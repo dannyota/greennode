@@ -341,6 +341,16 @@ impl Client {
         let raw = reader.get(SOURCE_QUOTA, &[]).await?;
         let quota = reader.decode(decode_quota(&raw))?;
         let detail = read_synthetic_detail(&quota, &mut reader).await?;
+        if [
+            &quota.id_fields.id,
+            &quota.id_fields.package_id,
+            &detail.class_id,
+        ]
+        .into_iter()
+        .any(|id| super::unsafe_synthetic_id(id, &reader.evidence))
+        {
+            return Err(reader.invalid());
+        }
         if quota.end_time.0 != expiry {
             return Err(Error::new(ErrorClass::Api).with_outer_detail(ErrorDetail::QuotaChanged));
         }
@@ -392,6 +402,7 @@ impl Client {
         evidence: &mut Evidence,
         identifiers: &[&str],
     ) -> Result<(), Error> {
+        crate::monitor::credit_inputs(identifiers);
         let mut jitter = || self.session.retry_jitter();
         let runtime = self
             .session
@@ -450,7 +461,14 @@ async fn finish_quote(
         terms.package_id,
         resource_id,
     ];
-    if ids.iter().any(|id| reader.evidence.id_reflects(id)) {
+    if ids.iter().any(|id| {
+        !id.is_empty()
+            && if terms.class_id.is_some() {
+                super::unsafe_synthetic_id(id, &reader.evidence)
+            } else {
+                reader.evidence.id_reflects(id)
+            }
+    }) {
         return Err(reader.invalid());
     }
     let op = reader.read.id;

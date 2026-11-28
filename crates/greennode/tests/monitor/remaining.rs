@@ -411,3 +411,195 @@ fn monitor_list_and_quote_decode_envelopes() {
         }
     }
 }
+
+#[test]
+fn monitor_composite_decode_envelopes_follow_every_request_leg() {
+    fn check(
+        command: &str,
+        args: &[&str],
+        replies: &[&str],
+        status: u8,
+        expected: serde_json::Value,
+        case: &str,
+    ) {
+        let server = Server::start(replies.iter().copied().map(response).collect());
+        let args: Vec<_> = std::iter::once(command)
+            .chain(args.iter().copied())
+            .collect();
+        let (exit, stdout, stderr) = invoke(&args, &server);
+        let actual = serde_json::from_slice::<serde_json::Value>(&stderr);
+        assert!(
+            exit == ExitCode::from(status)
+                && stdout.is_empty()
+                && actual.is_ok_and(|error| error == serde_json::json!({"error":expected})),
+            "{command} {case}"
+        );
+        assert_eq!(server.requests(), replies.len(), "{command} {case}");
+    }
+    let request_failed = "check alarm request failed; response withheld";
+    let rejected = "check alarm response rejected; body withheld";
+    let history = "list-check-alarm-history";
+    let history_args = &[
+        "--check-id",
+        "chk-1",
+        "--start",
+        "2000-01-01T00:00:00Z",
+        "--end",
+        "2000-01-05T00:00:00Z",
+    ];
+    let snap = fixture!("check_alarm_snapshot");
+    let definition = fixture!("check_alarm_definition");
+    for (leg, prefix, nested, wrong) in [
+        (
+            "snapshot",
+            &[][..],
+            r#"{"id":"chk-1","history_alarm":"alarm-1","options":null}"#,
+            r#"{"id":42}"#,
+        ),
+        (
+            "definition",
+            &[snap][..],
+            r#"{"data":null}"#,
+            r#"{"data":42}"#,
+        ),
+        (
+            "history",
+            &[snap, definition][..],
+            r#"{"data":null}"#,
+            r#"{"data":42}"#,
+        ),
+    ] {
+        for (case, body, message) in [
+            ("syntax", "{", request_failed),
+            ("null", "null", rejected),
+            ("nested null", nested, rejected),
+            ("wrong shape", wrong, request_failed),
+        ] {
+            let replies: Vec<_> = prefix.iter().copied().chain([body]).collect();
+            check(
+                history,
+                history_args,
+                &replies,
+                1,
+                serde_json::json!({"code":"InvalidResponse","message":message,"status":200,"operation":"monitor.ListCheckAlarmHistory"}),
+                &format!("{leg} {case}"),
+            );
+        }
+    }
+    let quota = "get-synthetic-quota";
+    let quota_record = fixture!("quota_synthetic");
+    for (leg, prefix, nested) in [
+        ("quota", &[][..], r#"{"id":null}"#),
+        ("detail", &[quota_record][..], r#"{"classId":null}"#),
+    ] {
+        for (case, body, message) in [
+            ("syntax", "{", "quota response withheld"),
+            ("null", "null", "quota response had invalid structure"),
+            (
+                "nested null",
+                nested,
+                "quota response had invalid structure",
+            ),
+            ("wrong shape", "[]", "quota response had invalid structure"),
+        ] {
+            let replies: Vec<_> = prefix.iter().copied().chain([body]).collect();
+            check(
+                quota,
+                &[],
+                &replies,
+                1,
+                serde_json::json!({"code":"InvalidResponse","message":message,"status":200,"operation":"monitor.GetSyntheticQuota"}),
+                &format!("{leg} {case}"),
+            );
+        }
+    }
+    let first_page = fixture!("remaining_channels")
+        .replace("channel-1", "different")
+        .replace("\"totalItem\": 1", "\"totalItem\": 2");
+    for (leg, prefix) in [
+        ("first page", &[][..]),
+        ("next page", &[first_page.as_str()][..]),
+    ] {
+        for (case, raw) in [("syntax", "{"), ("wrong shape", r#"{"lstData":42}"#)] {
+            let replies: Vec<_> = prefix.iter().copied().chain([raw]).collect();
+            check(
+                "get-channel",
+                &["--channel-id", "channel-1"],
+                &replies,
+                1,
+                serde_json::json!({"code":"RequestFailed","message":"monitor.ListChannels: request failed: response failed to decode","operation":"monitor.ListChannels"}),
+                &format!("{leg} {case}"),
+            );
+        }
+        for (case, raw) in [("null", "null"), ("nested null", r#"{"lstData":null}"#)] {
+            let replies: Vec<_> = prefix.iter().copied().chain([raw]).collect();
+            check(
+                "get-channel",
+                &["--channel-id", "channel-1"],
+                &replies,
+                4,
+                serde_json::json!({"code":"NotFound","message":"vngcloud: resource not found: channel channel-1"}),
+                &format!("{leg} {case}"),
+            );
+        }
+    }
+    for (command, args, operation, raw) in [
+        (
+            "list-alarms",
+            &["--kind", "Log"][..],
+            "monitor.ListAlarms",
+            r#"{"lstData":null,"page":1,"pageSize":10,"totalPage":0,"totalItem":0}"#,
+        ),
+        (
+            "list-log-projects",
+            &[][..],
+            "monitor.ListLogProjects",
+            r#"{"content":null,"currentPage":0,"pageSize":10,"totalPages":0,"totalElements":0}"#,
+        ),
+    ] {
+        check(
+            command,
+            args,
+            &[raw],
+            1,
+            serde_json::json!({"code":"InvalidResponse","message":"name search was incomplete or ambiguous","status":200,"operation":operation}),
+            "null item collection",
+        );
+    }
+    let quote = "quote-create-log-project";
+    let args = &["--name", "Logs"];
+    for (case, raw) in [("class syntax", "{"), ("class shape", "{}")] {
+        check(
+            quote,
+            args,
+            &[raw],
+            1,
+            serde_json::json!({"code":"RequestFailed","message":"monitor.QuoteCreateLogProject: request failed: response failed to decode","operation":"monitor.QuoteCreateLogProject"}),
+            case,
+        );
+    }
+    for raw in [
+        "null",
+        r#"[{"name":"Basic","status":"ACTIVE","config":null}]"#,
+    ] {
+        check(
+            quote,
+            args,
+            &[raw],
+            2,
+            serde_json::json!({"code":"InvalidUsage","message":"vngcloud: invalid input: monitor.QuoteCreateLogProject class \"Basic\" is not an orderable class"}),
+            "empty or null class config",
+        );
+    }
+    check(
+        quote,
+        args,
+        &[
+            fixture!("remaining_log_classes"),
+            r#"{"propertiesPrice":[{"name":null,"description":null}]}"#,
+        ],
+        1,
+        serde_json::json!({"code":"RequestFailed","message":"quote response had no price","status":200,"operation":"monitor.QuoteCreateLogProject"}),
+        "price nested null",
+    );
+}

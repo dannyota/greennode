@@ -214,9 +214,8 @@ impl<'de> Deserialize<'de> for FieldText {
 }
 impl WireField for TextMap {
     fn redact(&mut self, evidence: &Evidence) -> bool {
-        self.0
-            .retain(|key, _| !evidence.text_reflects(key) && !super::withholds_credential_key(key));
-        self.0.values_mut().all(|value| value.0.redact(evidence))
+        super::retain_safe_keys(&mut self.0, evidence)
+            && self.0.values_mut().all(|value| value.0.redact(evidence))
     }
 }
 
@@ -253,10 +252,9 @@ impl WireField for CheckRequest {
     fn redact(&mut self, evidence: &Evidence) -> bool {
         for map in [&mut self.headers, &mut self.query] {
             if let Some(map) = map {
-                map.retain(|key, _| {
-                    !evidence.text_reflects(key) && !super::withholds_credential_key(key)
-                });
-                if !map.values_mut().all(|value| value.redact(evidence)) {
+                if !super::retain_safe_keys(map, evidence)
+                    || !map.values_mut().all(|value| value.redact(evidence))
+                {
                     return false;
                 }
             } else if evidence.text_reflects("null") {
@@ -305,6 +303,7 @@ impl Client {
         input: GetCheckInput,
     ) -> Result<GetCheckOutput, Failure<GetCheckOutput>> {
         crate::wire::product::exit::finish!(async {
+            super::credit_inputs(&[&input.check_id]);
             check_path_id(GET.id, "CheckID", &input.check_id)?;
             let mut evidence = Evidence::new();
             let raw = self

@@ -161,7 +161,9 @@ impl<'a> Object<'a> {
     }
 
     pub(super) fn text(&self, key: &str) -> Option<String> {
-        token(self.required(key)?)
+        let mut text = token::<String>(self.required(key)?)?;
+        crate::monitor::redact_credential_key(&mut text);
+        Some(text)
     }
 
     pub(super) fn integer(&self, key: &str) -> Option<i64> {

@@ -211,12 +211,18 @@ pub(super) fn usage_descriptions(
 impl Screen for BTreeMap<String, UsageDescription> {
     fn screen(&mut self, evidence: &Evidence) -> bool {
         for (mut key, mut description) in std::mem::take(self) {
-            if evidence.text_reflects(&key) {
-                continue;
+            match crate::monitor::clean_key(evidence, &key) {
+                Some(true) => (),
+                Some(false) => continue,
+                None => return false,
             }
-            crate::monitor::redact_credential_key(&mut key);
-            if evidence.text_reflects(&key) {
-                continue;
+            if crate::monitor::withholds_credential_key(&key) {
+                key = crate::monitor::GO_REDACTED.into();
+                match crate::monitor::clean_key(evidence, &key) {
+                    Some(true) => (),
+                    Some(false) => continue,
+                    None => return false,
+                }
             }
             if !description.screen(evidence) {
                 return false;
@@ -224,5 +230,35 @@ impl Screen for BTreeMap<String, UsageDescription> {
             self.entry(key).or_insert(description);
         }
         true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Screen, UsageDescription};
+    use crate::wire::product::{
+        evidence::Evidence,
+        response::{ScanBudget, with_budget},
+    };
+    use std::collections::BTreeMap;
+
+    #[test]
+    fn indeterminate_description_key_refuses_the_map() {
+        let mut evidence = Evidence::new();
+        evidence.add_secret(&crate::Secret::new("test-credential"));
+        let entries = || {
+            BTreeMap::from([(
+                "description-key".into(),
+                UsageDescription {
+                    name: "name".into(),
+                    specs: "specs".into(),
+                    unit: "unit".into(),
+                },
+            )])
+        };
+        assert!(entries().screen(&evidence));
+        let budget = ScanBudget::new(0);
+        assert!(budget.charge(64 << 10));
+        assert!(!with_budget(&budget, || entries().screen(&evidence)));
     }
 }

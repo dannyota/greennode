@@ -298,6 +298,7 @@ impl Client {
         input: GetLogProjectInput,
     ) -> Result<GetLogProjectOutput, Failure<GetLogProjectOutput>> {
         crate::wire::product::exit::finish!(async {
+            super::credit_inputs(&[&input.log_project_id]);
             check_path_id(GET.id, "LogProjectID", &input.log_project_id)?;
             let mut evidence = Evidence::new();
             let raw = self
@@ -321,6 +322,7 @@ impl Client {
         input: ListLogProjectsInput,
     ) -> Result<ListLogProjectsOutput, Failure<ListLogProjectsOutput>> {
         crate::wire::product::exit::finish!(async {
+            super::credit_inputs(&[&input.query, &input.billing_status]);
             let mut evidence = Evidence::new();
             let (page, size) = page_values(input.page, input.size, 0, 100);
             let mut query = vec![("page", page.as_str()), ("size", size.as_str())];
@@ -417,6 +419,7 @@ impl Client {
         input: CreateLogProjectInput,
     ) -> Result<QuoteCreateLogProjectOutput, Failure<QuoteCreateLogProjectOutput>> {
         crate::wire::product::exit::finish!(async {
+            super::credit_inputs(&[&input.name, &input.description, &input.class]);
             if input.name.is_empty() {
                 return Err(requires_failure(LOG_QUOTE, "Name"));
             }
@@ -524,10 +527,7 @@ impl Client {
         .checked_mul(days)
         .ok_or_else(|| quote_input(format!("{LOG_QUOTE} quantity overflows"), &evidence))?;
         let ids = [retention.package_id.as_str()];
-        if ids
-            .iter()
-            .any(|id| super::withholds_credential_key(id) || evidence.id_reflects(id))
-        {
+        if ids.iter().any(|id| evidence.id_reflects(id)) {
             return Err(QUOTE.invalid(&evidence));
         }
         let body = json!({"redirectUrl":"https://vmonitor.console.vngcloud.vn/quota-usages/log","packageId":retention.package_id,"quantity":quantity,"buyWith":{},"monthPeriod":1,"projectName":input.name,"projectDescription":input.description,"pay":true});

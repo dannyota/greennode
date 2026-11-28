@@ -244,9 +244,7 @@ impl Client {
         if let Some(credentials) = runtime.configured_credentials {
             evidence.absorb(credentials);
         }
-        if path.iter().any(|segment| {
-            super::withholds_credential_key(segment) || evidence.id_reflects(segment)
-        }) {
+        if path.iter().any(|segment| evidence.id_reflects(segment)) {
             return Err(Error::new(ErrorClass::InvalidInput));
         }
         let operation = Operation {
@@ -392,7 +390,7 @@ pub(super) fn decode<T: DeserializeOwned>(
     read: &Read,
     evidence: &Evidence,
 ) -> Result<T, Error> {
-    let decoded = serde_json::from_str::<Option<T>>(raw.get()).map_err(|error| {
+    let decoded = serde_json::from_str::<T>(raw.get()).map_err(|error| {
         if matches!(read.family, Family::CheckAlarm)
             && !error.to_string().starts_with("missing field")
         {
@@ -405,7 +403,17 @@ pub(super) fn decode<T: DeserializeOwned>(
     })?;
     validate_canonical_shape(raw.get().as_bytes(), shape, raw.get().len())
         .map_err(|_| read.invalid(evidence))?;
-    decoded.ok_or_else(|| read.invalid(evidence))
+    Ok(decoded)
+}
+
+pub(super) fn nullable_rows<'de, D, T>(decoder: D) -> Result<Option<Vec<T>>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: serde::Deserialize<'de> + Default,
+{
+    use serde::Deserialize;
+    Option::<Vec<Option<T>>>::deserialize(decoder)
+        .map(|rows| rows.map(|rows| rows.into_iter().map(Option::unwrap_or_default).collect()))
 }
 
 pub(super) fn failure<T>(error: Error) -> Failure<T> {

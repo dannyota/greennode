@@ -85,11 +85,19 @@ impl SentCredentials {
     }
 
     pub(crate) fn text_reflects(&self, text: &str) -> bool {
-        response::reflects_credential(text, self)
+        !self.scan_public_text(text, false).is_clean()
     }
 
     pub(crate) fn id_reflects(&self, text: &str) -> bool {
-        response::reflects_identifier(text, self)
+        !self.scan_public_text(text, true).is_clean()
+    }
+
+    fn scan_public_text(&self, text: &str, identifier: bool) -> Screen {
+        let result = BodyMatcher::new(self, text.len()).scan(text.as_bytes(), identifier);
+        if matches!(result, Screen::Indeterminate) {
+            response::note_indeterminate_projection();
+        }
+        result
     }
 
     pub(crate) fn record(&mut self, secret: &Secret) {
@@ -543,12 +551,16 @@ impl Evidence {
         Failure::new(self.screen_error(error), partial, dispatch)
     }
 
+    pub(crate) fn text_screen(&self, text: &str) -> Screen {
+        self.credentials.scan_public_text(text, false)
+    }
+
     pub(crate) fn text_reflects(&self, text: &str) -> bool {
-        response::reflects_credential(text, &self.credentials)
+        !self.text_screen(text).is_clean()
     }
 
     pub(crate) fn id_reflects(&self, id: &str) -> bool {
-        response::reflects_identifier(id, &self.credentials)
+        self.credentials.id_reflects(id)
     }
 
     pub(crate) fn peer_bytes_reflect(&self, body: &[u8]) -> bool {

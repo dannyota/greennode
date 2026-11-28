@@ -503,7 +503,7 @@ pub(super) async fn quote_offer(
         [class_id, package_id]
             .into_iter()
             .chain(class_ids(&classes))
-            .any(|id| reader.evidence.id_reflects(id))
+            .any(|id| super::unsafe_synthetic_id(id, &reader.evidence))
     };
     if reflected(reader) {
         return Err(reader.invalid());
@@ -568,7 +568,7 @@ pub(super) fn status_eligibility(
     if [class_id, package_id]
         .into_iter()
         .chain(class_ids(classes))
-        .any(|id| reader.evidence.id_reflects(id))
+        .any(|id| super::unsafe_synthetic_id(id, &reader.evidence))
     {
         return Err(reader.invalid());
     }

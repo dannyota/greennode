@@ -111,53 +111,55 @@ crate::wire::product::output::public_fields!(CheckLocationAlarm {
 
 #[derive(Deserialize)]
 struct Snapshot {
-    id: String,
-    history_alarm: String,
-    options: CheckOptions,
+    id: Option<String>,
+    history_alarm: Option<String>,
+    options: Option<CheckOptions>,
 }
 
 #[derive(Deserialize)]
 struct CheckOptions {
-    test_frequency: Box<RawValue>,
+    test_frequency: Option<Box<RawValue>>,
 }
 
 #[derive(Deserialize)]
 struct Envelope {
-    data: Definition,
+    data: Option<Definition>,
 }
 
 #[derive(Deserialize)]
 struct Definition {
-    id: String,
-    status: Status,
-    alarms: Vec<Location>,
+    id: Option<String>,
+    status: Option<Status>,
+    #[serde(default, deserialize_with = "super::wire::nullable_rows")]
+    alarms: Option<Vec<Location>>,
 }
 
 #[derive(Deserialize)]
 struct Status {
-    status: String,
-    status_updated_at: String,
+    status: Option<String>,
+    status_updated_at: Option<String>,
 }
 
-#[derive(Deserialize)]
+#[derive(Default, Deserialize)]
 struct Location {
-    id: String,
-    metrics: Vec<Metric>,
-    state: String,
-    state_updated_timestamp: String,
-    updated_timestamp: String,
-    created_timestamp: String,
+    id: Option<String>,
+    #[serde(default, deserialize_with = "super::wire::nullable_rows")]
+    metrics: Option<Vec<Metric>>,
+    state: Option<String>,
+    state_updated_timestamp: Option<String>,
+    updated_timestamp: Option<String>,
+    created_timestamp: Option<String>,
 }
 
-#[derive(Deserialize)]
+#[derive(Default, Deserialize)]
 struct Metric {
-    dimensions: LocationName,
+    dimensions: Option<LocationName>,
 }
 
 #[derive(Deserialize, PartialEq, Eq)]
 struct LocationName {
-    location_id: String,
-    location_name: String,
+    location_id: Option<String>,
+    location_name: Option<String>,
 }
 
 macro_rules! object {
@@ -184,6 +186,7 @@ impl Client {
         input: GetCheckAlarmInput,
     ) -> Result<GetCheckAlarmOutput, Failure<GetCheckAlarmOutput>> {
         crate::wire::product::exit::finish!(async {
+            super::credit_inputs(&[&input.check_id]);
             check_path_id(UPTIME.id, "CheckID", &input.check_id)?;
             let (alarm, _) = self
                 .read_alarm(ctx, UPTIME.id, &input.check_id, &mut Evidence::new())
@@ -206,14 +209,21 @@ impl Client {
             ..DEFINITION
         };
         let raw = self.read(ctx, &uptime, &[check_id], &[], evidence).await?;
-        let snapshot: Snapshot = decode(&raw, &SNAPSHOT, &uptime, evidence)?;
-        let frequency = integer(&snapshot.options.test_frequency)
+        let snapshot = decode::<Option<Snapshot>>(&raw, &SNAPSHOT, &uptime, evidence)?
+            .ok_or_else(|| uptime.invalid(evidence))?;
+        let frequency = snapshot
+            .options
+            .and_then(|options| options.test_frequency)
+            .as_deref()
+            .and_then(integer)
             .filter(|value| *value > 0)
             .ok_or_else(|| uptime.invalid(evidence))?;
-        if snapshot.id != check_id || evidence.id_reflects(&snapshot.id) {
+        if snapshot.id.as_deref() != Some(check_id) || evidence.id_reflects(check_id) {
             return Err(uptime.invalid(evidence));
         }
-        let reference = snapshot.history_alarm;
+        let reference = snapshot
+            .history_alarm
+            .ok_or_else(|| uptime.invalid(evidence))?;
         if reference.is_empty() {
             return Err(Error::new(ErrorClass::NotFound).with_cause(uptime.error(
                 None,
@@ -229,35 +239,39 @@ impl Client {
         let raw = self
             .read(ctx, &definition, &[&reference], &[], evidence)
             .await?;
-        let envelope: Envelope = decode(&raw, &ENVELOPE, &definition, evidence)?;
-        if !safe_id(&reference, evidence) || evidence.id_reflects(&snapshot.id) {
+        let data = decode::<Option<Envelope>>(&raw, &ENVELOPE, &definition, evidence)?
+            .and_then(|envelope| envelope.data)
+            .ok_or_else(|| definition.invalid(evidence))?;
+        if !safe_id(&reference, evidence) || evidence.id_reflects(check_id) {
             return Err(definition.invalid(evidence));
         }
-        Ok((
-            project_alarm(envelope.data, &definition, evidence)?,
-            frequency,
-        ))
+        Ok((project_alarm(data, &definition, evidence)?, frequency))
     }
 }
 
 fn project_alarm(
-    mut definition: Definition,
+    definition: Definition,
     read: &Read,
     evidence: &Evidence,
 ) -> Result<CheckAlarm, Error> {
     let invalid = || read.invalid(evidence);
-    let mut status = definition.status.status;
-    if !PathIds::Strict.allows(&definition.id)
-        || evidence.id_reflects(&definition.id)
-        || !super::inventory::id(&mut definition.id, evidence)
+    let mut id = definition.id.ok_or_else(invalid)?;
+    let wire_status = definition.status.ok_or_else(invalid)?;
+    let mut status = wire_status.status.ok_or_else(invalid)?;
+    if !PathIds::Strict.allows(&id)
+        || evidence.id_reflects(&id)
         || status.is_empty()
         || !super::redact_provider_text(&mut status, evidence)
     {
         return Err(invalid());
     }
-    let status_updated_at =
-        timestamp(&definition.status.status_updated_at, evidence).ok_or_else(invalid)?;
-    if definition.alarms.len() > 64 {
+    let status_updated_at = wire_status
+        .status_updated_at
+        .as_deref()
+        .and_then(|date| timestamp(date, evidence))
+        .ok_or_else(invalid)?;
+    let alarms = definition.alarms.ok_or_else(invalid)?;
+    if alarms.len() > 64 {
         return Err(read.error(
             Some(200),
             "FanOutLimitExceeded",
@@ -266,10 +280,10 @@ fn project_alarm(
             evidence,
         ));
     }
-    let mut locations = Vec::with_capacity(definition.alarms.len());
+    let mut locations = Vec::with_capacity(alarms.len());
     let mut location_ids = HashSet::new();
     let mut alarm_ids = HashSet::new();
-    for wire in definition.alarms {
+    for wire in alarms {
         let location = project_location(wire, evidence).ok_or_else(invalid)?;
         if !location_ids.insert(location.location_id.clone())
             || !alarm_ids.insert(location.alarm_id.clone())
@@ -278,8 +292,12 @@ fn project_alarm(
         }
         locations.push(location);
     }
+    super::redact_credential_key(&mut id);
+    if evidence.id_reflects(&id) {
+        return Err(invalid());
+    }
     Ok(CheckAlarm {
-        id: definition.id,
+        id,
         status,
         status_updated_at,
         locations,
@@ -287,33 +305,32 @@ fn project_alarm(
 }
 
 fn project_location(wire: Location, evidence: &Evidence) -> Option<CheckLocationAlarm> {
-    let mut metrics = wire.metrics.into_iter();
-    let LocationName {
-        location_id,
-        mut location_name,
-    } = metrics.next()?.dimensions;
-    let mut state = wire.state;
-    if !safe_id(&wire.id, evidence)
+    let mut metrics = wire.metrics?.into_iter();
+    let first = metrics.next()?.dimensions?;
+    let id = wire.id?;
+    let mut state = wire.state?;
+    if metrics.any(|metric| metric.dimensions.as_ref() != Some(&first)) {
+        return None;
+    }
+    let location_id = first.location_id?;
+    let mut location_name = first.location_name?;
+    if !safe_id(&id, evidence)
         || !safe_id(&location_id, evidence)
         || location_name.is_empty()
         || state.is_empty()
-        || metrics.any(|metric| {
-            metric.dimensions.location_id != location_id
-                || metric.dimensions.location_name != location_name
-        })
         || !super::redact_provider_text(&mut location_name, evidence)
         || !super::redact_provider_text(&mut state, evidence)
     {
         return None;
     }
     Some(CheckLocationAlarm {
-        alarm_id: wire.id,
+        alarm_id: id,
         location_id,
         location_name,
         state,
-        state_updated_at: timestamp(&wire.state_updated_timestamp, evidence)?,
-        updated_at: timestamp(&wire.updated_timestamp, evidence)?,
-        created_at: timestamp(&wire.created_timestamp, evidence)?,
+        state_updated_at: timestamp(&wire.state_updated_timestamp?, evidence)?,
+        updated_at: timestamp(&wire.updated_timestamp?, evidence)?,
+        created_at: timestamp(&wire.created_timestamp?, evidence)?,
     })
 }
 

@@ -495,3 +495,25 @@ async fn price_post_empty_body_is_invalid_structure_and_whitespace_is_withheld()
         assert_eq!(api.message(), message);
     }
 }
+
+#[tokio::test]
+async fn synthetic_quote_refuses_a_masked_catalog_decision_id() {
+    let units: Vec<Value> = serde_json::from_str(UNITS).unwrap();
+    let mut valid = units[0].clone();
+    valid["id"] = "client-secret-auxiliary".into();
+    let units = units.into_iter().chain([valid]).collect::<Vec<_>>();
+    let server = Server::start(prices(
+        vec![response("404 Not Found", ABSENT)],
+        &serde_json::to_string(&units).unwrap(),
+        PRICE,
+    ));
+    let (ctx, _) = RequestContext::new();
+    let result = client(&server)
+        .quote_create_synthetic_quota(
+            &ctx,
+            CreateSyntheticQuotaInput::new("class-1", "unit_1", 10),
+        )
+        .await;
+    assert!(result.is_err(), "catalog contains a masked decision ID");
+    assert_eq!(server.requests(), 4);
+}

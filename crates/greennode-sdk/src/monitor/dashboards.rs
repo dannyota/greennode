@@ -221,6 +221,7 @@ impl Client {
         input: GetDashboardInput,
     ) -> Result<GetDashboardOutput, Failure<GetDashboardOutput>> {
         crate::wire::product::exit::finish!(async {
+            super::credit_inputs(&[&input.dashboard_id]);
             if !PathIds::Strict.allows(&input.dashboard_id) {
                 return Err(path_id_failure(GET.id, "DashboardID"));
             }
@@ -297,8 +298,6 @@ impl Dashboard {
     fn redact(&mut self, evidence: &Evidence) -> bool {
         !evidence.id_reflects(&self.id)
             && !evidence.text_reflects(&self.name)
-            && super::redact_provider_text(&mut self.name, evidence)
-            && super::inventory::id(&mut self.id, evidence)
             && self.system.redact(evidence)
             && self.favorite.redact(evidence)
             && self.created_at.redact(evidence)

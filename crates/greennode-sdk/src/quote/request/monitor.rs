@@ -38,11 +38,7 @@ impl BearerSource for ScopedBearer<'_> {
                     .map_err(|error| *error)?;
             }
             evidence.add_secret(&token.token.access_token);
-            if self
-                .identifiers
-                .iter()
-                .any(|id| crate::monitor::withholds_credential_key(id) || evidence.id_reflects(id))
-            {
+            if self.identifiers.iter().any(|id| evidence.id_reflects(id)) {
                 return Err(evidence.screen_error(credential_conflict(self.operation)));
             }
             Ok(token)
@@ -132,10 +128,7 @@ pub(super) async fn exchange(
     if let Some(configured) = runtime.configured_credentials {
         evidence.absorb(configured);
     }
-    if identifiers
-        .iter()
-        .any(|id| crate::monitor::withholds_credential_key(id) || evidence.id_reflects(id))
-    {
+    if identifiers.iter().any(|id| evidence.id_reflects(id)) {
         return Err(Box::new(
             evidence.screen_error(credential_conflict(operation.id)),
         ));

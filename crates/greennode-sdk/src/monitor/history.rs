@@ -118,21 +118,23 @@ crate::wire::product::output::public_fields!(CheckSubAlarmState {
 
 #[derive(Deserialize)]
 struct History {
-    data: Vec<Transition>,
+    #[serde(default, deserialize_with = "super::wire::nullable_rows")]
+    data: Option<Vec<Transition>>,
 }
-#[derive(Deserialize)]
+#[derive(Default, Deserialize)]
 struct Transition {
-    id: String,
-    alarm_id: String,
-    old_state: String,
-    new_state: String,
-    timestamp: String,
-    sub_alarms: Vec<SubAlarm>,
+    id: Option<String>,
+    alarm_id: Option<String>,
+    old_state: Option<String>,
+    new_state: Option<String>,
+    timestamp: Option<String>,
+    #[serde(default, deserialize_with = "super::wire::nullable_rows")]
+    sub_alarms: Option<Vec<SubAlarm>>,
 }
-#[derive(Deserialize)]
+#[derive(Default, Deserialize)]
 struct SubAlarm {
-    sub_alarm_state: String,
-    current_values: Vec<Field<Option<f64>>>,
+    sub_alarm_state: Option<String>,
+    current_values: Option<Vec<Field<Option<f64>>>>,
 }
 
 macro_rules! obj {
@@ -152,6 +154,7 @@ impl Client {
         input: ListCheckAlarmHistoryInput,
     ) -> Result<ListCheckAlarmHistoryOutput, Failure<ListCheckAlarmHistoryOutput>> {
         crate::wire::product::exit::finish!(async {
+            super::credit_inputs(&[&input.check_id, &input.location_id, &input.start, &input.end]);
             check_path_id(HISTORY.id, "CheckID", &input.check_id)?;
             if !input.location_id.is_empty() {
                 check_path_id(HISTORY.id, "LocationID", &input.location_id)?;
@@ -244,12 +247,14 @@ impl Client {
                 )
                 .await?;
             remaining = remaining.saturating_sub(original_len);
-            let history: History = decode(&raw, &HISTORY_SHAPE, &read, &evidence)?;
+            let rows = decode::<Option<History>>(&raw, &HISTORY_SHAPE, &read, &evidence)?
+                .and_then(|history| history.data)
+                .ok_or_else(|| read.invalid(&evidence))?;
             let alarm_id: Arc<str> = location.alarm_id.into();
             let location_id: Arc<str> = location.location_id.into();
             let name_index = names.len();
             names.push(location.location_name);
-            for row in history.data {
+            for row in rows {
                 let item = transition(row, &alarm_id, &location_id, &evidence)
                     .ok_or_else(|| read.invalid(&evidence))?;
                 items.push((name_index, item));
@@ -270,6 +275,7 @@ impl Client {
         let names: Vec<Arc<str>> = names.into_iter().map(Arc::from).collect();
         let mut output = Vec::with_capacity(items.len());
         for (index, mut item) in items {
+            super::redact_credential_key(&mut item.id);
             if !super::inventory::id(&mut item.id, &evidence)
                 || evidence.id_reflects(&item.alarm_id)
                 || evidence.id_reflects(&item.location_id)
@@ -324,39 +330,43 @@ fn transition(
     location_id: &Arc<str>,
     evidence: &Evidence,
 ) -> Option<CheckAlarmTransition> {
-    if row.alarm_id != **alarm_id
-        || !PathIds::Strict.allows(&row.id)
-        || row.old_state.is_empty()
-        || row.new_state.is_empty()
+    let id = row.id?;
+    let old_state = row.old_state?;
+    let new_state = row.new_state?;
+    if row.alarm_id.as_deref() != Some(alarm_id)
+        || !PathIds::Strict.allows(&id)
+        || old_state.is_empty()
+        || new_state.is_empty()
     {
         return None;
     }
     let sub_alarms = row
-        .sub_alarms
+        .sub_alarms?
         .into_iter()
         .map(|sub| {
-            if sub.sub_alarm_state.is_empty() {
+            let state = sub.sub_alarm_state?;
+            if state.is_empty() {
                 return None;
             }
             let values = sub
-                .current_values
+                .current_values?
                 .into_iter()
                 .map(|value| value.0.map(ResponseField::Value))
                 .collect::<Option<_>>()?;
             Some(CheckSubAlarmState {
-                state: sub.sub_alarm_state,
+                state,
                 current_values: values,
             })
         })
         .collect::<Option<_>>()?;
     Some(CheckAlarmTransition {
-        id: row.id,
+        id,
         alarm_id: alarm_id.clone(),
         location_id: location_id.clone(),
         location_name: Arc::from(""),
-        old_state: row.old_state,
-        new_state: row.new_state,
-        timestamp: timestamp(&row.timestamp, evidence)?,
+        old_state,
+        new_state,
+        timestamp: timestamp(&row.timestamp?, evidence)?,
         sub_alarms,
     })
 }

@@ -319,6 +319,7 @@ impl Client {
         input: ListChannelsInput,
     ) -> Result<ListChannelsOutput, Failure<ListChannelsOutput>> {
         crate::wire::product::exit::finish!(async {
+            super::credit_inputs(&[&input.r#type]);
             let mut evidence = Evidence::new();
             let mut page = self
                 .channel_page(ctx, &input, &mut evidence)
@@ -337,6 +338,7 @@ impl Client {
         input: GetChannelInput,
     ) -> Result<GetChannelOutput, Failure<GetChannelOutput>> {
         crate::wire::product::exit::finish!(async {
+            super::credit_inputs(&[&input.channel_id]);
             const OP: &str = "monitor.GetChannel";
             if input.channel_id.is_empty() {
                 return Err(requires_failure(OP, "ChannelID"));

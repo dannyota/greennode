@@ -462,6 +462,7 @@ impl Client {
         input: GetAlarmInput,
     ) -> Result<GetAlarmOutput, Failure<GetAlarmOutput>> {
         crate::wire::product::exit::finish!(async {
+            super::credit_inputs(&[&input.alarm_id]);
             check_path_id(GET.id, "AlarmID", &input.alarm_id)?;
             let mut evidence = Evidence::new();
             self.read_projected(
@@ -493,6 +494,7 @@ impl Client {
         input: ListAlarmsInput,
     ) -> Result<ListAlarmsOutput, Failure<ListAlarmsOutput>> {
         crate::wire::product::exit::finish!(async {
+            super::credit_inputs(&[&input.kind, &input.name, &input.status, &input.severity]);
             if input.kind.is_empty() {
                 return Err(requires_failure(LIST.id, "Kind"));
             }

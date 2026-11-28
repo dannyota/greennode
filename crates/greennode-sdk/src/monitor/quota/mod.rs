@@ -53,6 +53,13 @@ impl<T: Screen> Screen for Option<T> {
     }
 }
 
+fn unsafe_synthetic_id(id: &str, evidence: &Evidence) -> bool {
+    id.is_empty()
+        || id.contains(super::GO_REDACTED)
+        || super::withholds_credential_key(id)
+        || evidence.id_reflects(id)
+}
+
 fn unique<T: Eq + Hash>(values: impl IntoIterator<Item = T>) -> bool {
     let mut seen = HashSet::new();
     values.into_iter().all(|value| seen.insert(value))

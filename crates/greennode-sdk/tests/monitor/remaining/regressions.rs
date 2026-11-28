@@ -343,3 +343,59 @@ async fn inventory_lists_share_projection_budget_across_rows() {
         "ListLogProjects"
     );
 }
+
+#[tokio::test]
+async fn log_quote_credits_a_clean_large_description_before_the_first_request() {
+    use greennode_sdk::monitor::CreateLogProjectInput;
+    let classes = include_str!("../../fixtures/monitor/remaining_log_classes.json");
+    let server = Server::start(vec![
+        response("200 OK", classes),
+        response("200 OK", r#"{"optimumPrice":1}"#),
+    ]);
+    let (ctx, _) = RequestContext::new();
+    let mut input = CreateLogProjectInput::new("Logs");
+    input.description = "d".repeat(64 << 10);
+    let result = client(&server).quote_create_log_project(&ctx, input).await;
+    assert!(result.is_ok(), "64 KiB description");
+    assert_eq!(server.requests(), 2);
+}
+
+#[tokio::test]
+async fn get_check_keeps_marker_named_header_and_accepts_grammar_valid_caller_id() {
+    use greennode_sdk::monitor::GetCheckInput;
+    let body = include_str!("../../fixtures/monitor/remaining_check.json")
+        .replace("chk-1", "client-secret-demo")
+        .replace("X-Value", "X-Client-Secret");
+    let server = Server::start(vec![response("200 OK", &body)]);
+    let (ctx, _) = RequestContext::new();
+    let result = client(&server)
+        .get_check(&ctx, GetCheckInput::new("client-secret-demo"))
+        .await
+        .expect("valid caller ID");
+    let output = serde_json::to_value(result).unwrap();
+    assert!(output["Check"]["ID"] == "client-secret-demo", "Check.ID");
+    assert!(
+        output["Check"]["Config"]["Request"]["Headers"]["X-Client-Secret"] == "one",
+        "Check.Config.Request.Headers"
+    );
+    assert_eq!(server.requests(), 1);
+}
+
+#[tokio::test]
+async fn log_quote_sends_retention_package_with_marker_when_go_leaves_it_opaque() {
+    use greennode_sdk::monitor::CreateLogProjectInput;
+    let classes = include_str!("../../fixtures/monitor/remaining_log_classes.json")
+        .replace("retention-1", "client-secret-retention");
+    let server = Server::start(vec![
+        response("200 OK", &classes),
+        response("200 OK", r#"{"optimumPrice":1}"#),
+    ]);
+    let (ctx, _) = RequestContext::new();
+    let result = client(&server)
+        .quote_create_log_project(&ctx, CreateLogProjectInput::new("Logs"))
+        .await;
+    assert!(result.is_ok(), "opaque retention package");
+    assert_eq!(server.requests(), 2);
+    let body: serde_json::Value = serde_json::from_slice(&server.bodies()[1]).unwrap();
+    assert!(body["packageId"] == "client-secret-retention", "packageId");
+}

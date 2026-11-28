@@ -115,6 +115,39 @@ impl<T: WireField> WireField for ResponseField<T> {
     }
 }
 
+fn credit_inputs(inputs: &[&str]) {
+    if let Some(budget) = crate::wire::product::response::active_budget() {
+        budget.credit(
+            inputs
+                .iter()
+                .fold(0usize, |total, input| total.saturating_add(input.len())),
+        );
+    }
+}
+
+fn clean_key(evidence: &Evidence, key: &str) -> Option<bool> {
+    match evidence.text_screen(key) {
+        crate::wire::product::response::Screen::Indeterminate => None,
+        screen => Some(screen.is_clean()),
+    }
+}
+
+fn retain_safe_keys<T>(
+    map: &mut std::collections::BTreeMap<String, T>,
+    evidence: &Evidence,
+) -> bool {
+    let mut complete = true;
+    map.retain(|key, _| {
+        if !complete {
+            return true;
+        }
+        let keep = clean_key(evidence, key);
+        complete = keep.is_some();
+        keep.unwrap_or(true)
+    });
+    complete
+}
+
 const GO_REDACTED: &str = "[redacted]";
 
 pub(crate) fn withholds_credential_key(text: &str) -> bool {

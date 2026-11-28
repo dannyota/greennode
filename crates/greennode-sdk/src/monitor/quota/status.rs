@@ -403,6 +403,12 @@ async fn synthetic_row(
 ) -> Result<(), Error> {
     let detail = read_synthetic_detail(quota, reader).await?;
     let fields = &quota.id_fields;
+    if [&fields.id, &fields.package_id, &detail.class_id]
+        .into_iter()
+        .any(|id| super::unsafe_synthetic_id(id, &reader.evidence))
+    {
+        return Err(reader.invalid());
+    }
     reader.decision_ids.push(detail.class_id.clone());
     row.class_name = detail.class_name;
     row.price = detail.price.map(ResponseField::Value);

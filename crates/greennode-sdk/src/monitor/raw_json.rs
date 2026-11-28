@@ -261,28 +261,20 @@ impl Projection for Redaction<'_> {
         if !role.kept {
             return Some(());
         }
-        let (screen, replacement) = match token {
-            Token::Text(text) if super::withholds_credential_key(&text) => {
-                (Screen::Clean, Some(super::GO_REDACTED))
-            }
-            Token::Text(text) => (self.matcher.scan(text.as_bytes(), role.identifier), None),
-            Token::Number(text) => (self.screen_number(text, role.identifier), None),
-            Token::Literal(text) => (self.matcher.scan(text.as_bytes(), false), None),
+        let screen = match token {
+            Token::Text(text) => self.matcher.scan(text.as_bytes(), role.identifier),
+            Token::Number(text) => self.screen_number(text, role.identifier),
+            Token::Literal(text) => self.matcher.scan(text.as_bytes(), false),
         };
-        let replacement = if reflected(screen)? {
-            Some(REPLACEMENT)
-        } else {
-            replacement
-        };
-        if let Some(replacement) = replacement {
+        if reflected(screen)? {
             if !self
                 .matcher
-                .scan(replacement.as_bytes(), role.identifier)
+                .scan(REPLACEMENT.as_bytes(), role.identifier)
                 .is_clean()
             {
                 return None;
             }
-            self.edits.push((span.start, span.end, Some(replacement)));
+            self.edits.push((span.start, span.end, Some(REPLACEMENT)));
         }
         Some(())
     }
@@ -299,9 +291,7 @@ impl Projection for Redaction<'_> {
     }
 
     fn key(&mut self, key: String, start: usize, role: &Role) -> Option<(Self::Key, Role)> {
-        let drop = role.kept
-            && (reflected(self.matcher.scan(key.as_bytes(), role.identifier))?
-                || super::withholds_credential_key(&key));
+        let drop = role.kept && reflected(self.matcher.scan(key.as_bytes(), role.identifier))?;
         Some((
             drop.then_some(start),
             Role {
