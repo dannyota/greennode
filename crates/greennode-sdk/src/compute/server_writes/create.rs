@@ -89,7 +89,7 @@ pub(super) fn create_error(
                 SafeText::new(&message, &[]),
                 observed.is_some_and(ApiError::retryable),
             ))
-            .retain_status_visibility(observed),
+            .retaining_response_proof(&error),
         )
     } else {
         error

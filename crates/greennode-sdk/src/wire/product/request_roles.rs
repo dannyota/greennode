@@ -30,6 +30,9 @@ pub(in crate::wire::product) fn body_key(name: &str) -> bool {
                 | "iamGroups"
                 | "serviceAccounts"
                 | "encryptionType"
+                | "rootDiskEncryptionType"
+                | "dataDiskEncryptionType"
+                | "securityGroup"
                 | "region"
         )
 }

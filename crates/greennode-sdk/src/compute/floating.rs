@@ -1,27 +1,28 @@
 use std::collections::{BTreeMap, HashSet};
 use std::net::IpAddr;
-use std::sync::Mutex;
 use std::time::Duration;
 
 use serde::Deserialize;
-use serde_json::{Value, value::RawValue};
+use serde_json::value::RawValue;
 use sha2::{Digest, Sha256};
 
 use crate::network::{exposure_invalid, exposure_reflects, read_security_group_exposure};
 use crate::wire::product::{
-    evidence::{Evidence, SentCredentials},
+    evidence::Evidence,
     options::{AttemptCheck, PathIds},
 };
 use crate::wire::strict_json::{self, field_matches};
-use crate::{Error, RequestContext, pricing::GetQuoteOutput};
+use crate::{Error, RequestContext};
 
 use super::quotes::path_id;
 use super::wire::{api, invalid_input};
 use super::{Client, Server};
 
+mod quote;
+pub(super) use quote::FloatingWatch;
+
 const MAX_GROUPS: usize = 64;
 const MAX_RULES: usize = 4096;
-const CREDENTIAL_LIMIT: usize = 256;
 const LOGIN_PORTS: [u16; 4] = [22, 234, 3389, 3490];
 const RULE_FIELDS: [&str; 7] = [
     "direction",
@@ -95,15 +96,17 @@ impl Client {
         if let Some(end) = ctx.check(self.session.clock()) {
             return Err(Box::new(end.into()));
         }
-        crate::wire::product::guard::decide(evidence, |_| ())?;
-        if !allow_open_login {
+        crate::wire::product::guard::decide(evidence, |decision| {
+            if allow_open_login {
+                return Ok(());
+            }
             check_exposure(
                 rules.iter().map(Box::as_ref),
-                evidence,
+                decision.evidence(),
                 &ctx,
                 self.session.clock(),
-            )?;
-        }
+            )
+        })??;
         let digest = digest.finalize().into();
         if let Some(end) = ctx.check(self.session.clock()) {
             return Err(Box::new(end.into()));
@@ -323,172 +326,7 @@ pub(super) fn address_settled(server: &Server, evidence: &Evidence) -> bool {
 
 pub(super) const ADDRESS_WAIT: Duration = Duration::from_secs(120);
 
-#[derive(Default)]
-pub(super) struct FloatingWatch {
-    quote: Mutex<Option<WatchedQuote>>,
-}
-
-struct WatchedQuote {
-    quote: GetQuoteOutput,
-    value: Value,
-    screened: HashSet<[u8; 32]>,
-}
-
-impl FloatingWatch {
-    pub(super) fn check(&self, credentials: &SentCredentials) -> Option<Box<Error>> {
-        if credentials.bearers().len() > CREDENTIAL_LIMIT {
-            let mut evidence = Evidence::new();
-            evidence.absorb(credentials);
-            return Some(Box::new(api(
-                "",
-                None,
-                "InvalidResponse",
-                "credential observation failed; response withheld",
-                &evidence,
-            )));
-        }
-        let Ok(mut quote) = self.quote.lock() else {
-            return Some(quote_invalid(&Evidence::new()));
-        };
-        let watched = quote.as_mut()?;
-        let mut newly_screened = Vec::new();
-        let evidence = Evidence::from_credentials(credentials);
-        for credential in credentials.values() {
-            let id = fingerprint(credential);
-            if !watched.screened.contains(&id) {
-                newly_screened.push(id);
-            }
-        }
-        if !newly_screened.is_empty()
-            && (evidence.serialized_output_reflects(&watched.quote)
-                || quote_reflects(&watched.value, &evidence))
-        {
-            return Some(quote_invalid(&evidence));
-        }
-        watched.screened.extend(newly_screened);
-        None
-    }
-
-    pub(super) fn retain_quote(
-        &self,
-        quote: &GetQuoteOutput,
-        evidence: &Evidence,
-    ) -> Result<(), Box<Error>> {
-        let value = serde_json::to_value(quote).map_err(|_| quote_invalid(evidence))?;
-        if evidence.serialized_output_reflects(quote) || quote_reflects(&value, evidence) {
-            return Err(quote_invalid(evidence));
-        }
-        let screened = evidence
-            .credentials()
-            .values()
-            .iter()
-            .map(fingerprint)
-            .collect();
-        *self.quote.lock().map_err(|_| quote_invalid(evidence))? = Some(WatchedQuote {
-            quote: quote.clone(),
-            value,
-            screened,
-        });
-        Ok(())
-    }
-}
-
-fn fingerprint(credential: &crate::Secret) -> [u8; 32] {
-    Sha256::digest(credential.expose_secret().as_bytes()).into()
-}
-
-pub(super) fn exhausted(evidence: &Evidence) -> bool {
-    evidence.credentials().bearers().len() > CREDENTIAL_LIMIT
-}
-
 pub(super) fn can_return_server(server: &Server, evidence: &Evidence) -> bool {
-    !exhausted(evidence)
+    evidence.can_retain_partial()
         && serde_json::to_string(server).is_ok_and(|text| !exposure_reflects(&text, evidence))
-}
-
-fn quote_invalid(evidence: &Evidence) -> Box<Error> {
-    Box::new(api(
-        "compute.CreateServer",
-        None,
-        "InvalidResponse",
-        "invalid server response; body withheld",
-        evidence,
-    ))
-}
-
-fn quote_reflects(value: &Value, evidence: &Evidence) -> bool {
-    if evidence.serialized_output_reflects(value) {
-        return true;
-    }
-    match value {
-        Value::Number(amount) => {
-            evidence.identifier_output_reflects(value)
-                || evidence.output_reflects(value)
-                || amount.as_f64().is_some_and(|amount| {
-                    evidence.text_reflects(&crate::output_number::fixed_two(amount))
-                        || [
-                            crate::output_number::Style::Json,
-                            crate::output_number::Style::Fixed,
-                        ]
-                        .into_iter()
-                        .any(|style| {
-                            crate::output_number::f64(amount, style)
-                                .is_none_or(|text| evidence.text_reflects(&text))
-                        })
-                })
-        }
-        Value::Object(fields) => fields
-            .iter()
-            .any(|(key, value)| evidence.text_reflects(key) || quote_reflects(value, evidence)),
-        Value::Array(items) => items.iter().any(|value| quote_reflects(value, evidence)),
-        _ => evidence.output_reflects(value),
-    }
-}
-
-#[cfg(test)]
-mod quote_tests {
-    use super::*;
-
-    #[test]
-    fn retained_quote_checks_struct_field_order() {
-        let watch = FloatingWatch::default();
-        let quote = GetQuoteOutput {
-            optimum_price: 20.0,
-            original_price: 25.0,
-            discount_price: 5.0,
-            discount_percent: 20.0,
-            properties: vec![],
-        };
-        watch.retain_quote(&quote, &Evidence::new()).unwrap();
-        let credentials =
-            SentCredentials::for_test(vec![crate::Secret::new("25.0,\"DiscountPrice\"")]);
-        assert!(watch.check(&credentials).is_some());
-    }
-
-    #[test]
-    fn quote_screens_cross_field_boundary_and_null() {
-        let mut evidence = Evidence::new();
-        evidence.add_bearer(&crate::Secret::new("Price\":20"));
-        assert!(quote_reflects(
-            &serde_json::json!({"OptimumPrice":20}),
-            &evidence
-        ));
-        let mut evidence = Evidence::new();
-        evidence.add_bearer(&crate::Secret::new("nUlL"));
-        assert!(quote_reflects(&serde_json::json!(null), &evidence));
-    }
-
-    #[test]
-    fn later_credential_matching_sdk_scientific_rendering_withholds_quote() {
-        let mut evidence = Evidence::new();
-        evidence.add_bearer(&crate::Secret::new(" 1.23456789e+20 "));
-        assert!(quote_reflects(&serde_json::json!(1.23456789e20), &evidence));
-    }
-
-    #[test]
-    fn later_credential_matching_fixed_numeric_rendering_withholds_quote() {
-        let mut evidence = Evidence::new();
-        evidence.add_bearer(&crate::Secret::new(" 0.0000001 "));
-        assert!(quote_reflects(&serde_json::json!(1e-7), &evidence));
-    }
 }

@@ -204,7 +204,6 @@ impl Client {
                     )
                     .await
                     .map_err(|error| not_sent(*error))?;
-                decide(&evidence, |_| ()).map_err(|error| not_sent(*error))?;
                 if current != snapshot {
                     let error = api(
                         "",

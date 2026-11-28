@@ -152,6 +152,10 @@ impl<'a> ScanWriter<'a> {
     pub(crate) fn bytes(&self) -> &[u8] {
         &self.bytes
     }
+
+    pub(crate) fn into_bytes(self) -> Zeroizing<Vec<u8>> {
+        self.bytes
+    }
 }
 
 impl std::io::Write for ScanWriter<'_> {

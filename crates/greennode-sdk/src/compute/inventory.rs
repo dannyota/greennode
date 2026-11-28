@@ -507,33 +507,46 @@ fn parse_page<T: WireField, O>(
     strict: bool,
     guard: bool,
 ) -> Result<PagedList<T>, Failure<O>> {
-    let incomplete = || failure(evidence.screen_error(super::wire::invalid_input(
+    let incomplete = || {
+        failure(evidence.screen_error(super::wire::invalid_input(
         "compute.CreateServer: could not confirm no server has the requested name: incomplete inventory",
-    )));
-    if guard && envelope.has_multiple_fields(&[
-        "listData",
-        "data",
-        "items",
-        "content",
-        "results",
-        "projects",
-        "regions",
-        "zones",
-        "quotas",
-        "quotaUsed",
-        "volumeTypes",
-        "volumeTypeZones",
-    ]) {
+    )))
+    };
+    if guard
+        && envelope.has_multiple_fields(&[
+            "listData",
+            "data",
+            "items",
+            "content",
+            "results",
+            "projects",
+            "regions",
+            "zones",
+            "quotas",
+            "quotaUsed",
+            "volumeTypes",
+            "volumeTypeZones",
+        ])
+    {
         return Err(incomplete());
     }
     let items: Option<Vec<T>> = envelope.field("listData", read, evidence)?;
-    let metadata = |name| envelope.field::<Option<i64>, O>(name, read, evidence).map_err(|error| {
-        if guard && error.error().detail::<crate::wire::product::operation::RefusedGuard>().is_none() {
-            incomplete()
-        } else {
-            error
-        }
-    });
+    let metadata = |name| {
+        envelope
+            .field::<Option<i64>, O>(name, read, evidence)
+            .map_err(|error| {
+                if guard
+                    && error
+                        .error()
+                        .detail::<crate::wire::product::operation::RefusedGuard>()
+                        .is_none()
+                {
+                    incomplete()
+                } else {
+                    error
+                }
+            })
+    };
     let page = metadata("page")?;
     let page_size = metadata("pageSize")?;
     let total_page = metadata("totalPage")?;

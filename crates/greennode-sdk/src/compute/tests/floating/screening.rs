@@ -176,7 +176,7 @@ impl CredentialsProvider for LongRotating {
 }
 
 #[tokio::test]
-async fn floating_accepts_256_distinct_kibibyte_bearers() {
+async fn floating_accepts_the_full_raw_credential_byte_allowance() {
     let mut input = floating_input();
     input.no_wait = true;
     input.security_group_ids = (0..64).map(|index| format!("sg-{index}")).collect();
@@ -204,7 +204,37 @@ async fn floating_accepts_256_distinct_kibibyte_bearers() {
         .await
         .unwrap();
     assert_eq!(output.server.uuid, "server-1");
+    assert_eq!(server.heads().len(), 259);
     assert_eq!(provider.0.load(Ordering::SeqCst), 259);
+}
+
+#[tokio::test]
+async fn floating_order_refuses_a_late_bearer_encoded_in_disk_encryption_id() {
+    let server = TestServer::start(vec![
+        response(LIST),
+        response(GROUP),
+        response(SAFE),
+        response(QUOTE),
+        response(GROUP),
+        response(SAFE),
+        http("202 Accepted", ACK),
+    ]);
+    let (ctx, _) = RequestContext::new();
+    let options = ConfigOptions::default().with_credentials_provider(Arc::new(Switch {
+        calls: AtomicUsize::new(0),
+        at: 6,
+        token: "jkl",
+    }));
+    let mut input = floating_input();
+    input.no_wait = true;
+    input.root_disk_encryption_type_id = "prefix6A6B6Csuffix".into();
+    let failure = floating_client(&server, options)
+        .create_server(&ctx, input)
+        .await
+        .unwrap_err();
+    assert!(failure.error().has_class(ErrorClass::InvalidInput));
+    assert_eq!(failure.write_dispatch(), crate::WriteDispatch::NotSent);
+    assert_eq!(server.heads().len(), 6);
 }
 
 struct WideRotating(AtomicUsize);
