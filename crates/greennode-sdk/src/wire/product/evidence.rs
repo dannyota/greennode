@@ -6,6 +6,7 @@ mod projection;
 mod roles;
 
 pub(crate) use manifest::SigninManifest;
+pub(super) use matcher::SelectionKey;
 pub(crate) use matcher::SharedIndex;
 
 #[cfg(test)]

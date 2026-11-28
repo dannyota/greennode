@@ -103,3 +103,32 @@ pub fn matcher_and_manifest_allocation_bound(
     stop();
     measured
 }
+
+pub fn measure_trimmed_issuance(start: impl FnOnce(), stop: impl FnOnce()) -> bool {
+    use crate::wire::product::evidence::Evidence;
+    let key = crate::Secret::new(format!(" {} ", "!".repeat((8 << 20) - 2)));
+    start();
+    let admitted = Evidence::new().add_issued_with_trimmed(&key);
+    stop();
+    admitted
+}
+
+pub fn measure_identifier_serialization(start: impl FnOnce(), stop: impl FnOnce()) -> bool {
+    use crate::wire::product::evidence::{Evidence, SentCredentials};
+    #[derive(Clone, serde::Serialize)]
+    struct Row {
+        #[serde(serialize_with = "crate::wire::product::identifier::serialize")]
+        id: &'static str,
+    }
+    let mut credentials = SentCredentials::default();
+    for i in 0..256 {
+        credentials.record(&crate::Secret::new(format!("synthetic-{i:03}-value")));
+    }
+    let evidence = Evidence::from_credentials(&credentials);
+    assert!(credentials.prepare_matcher().is_some());
+    let rows = vec![Row { id: "public" }; 1024];
+    start();
+    let reflected = evidence.serialized_output_reflects(&rows);
+    stop();
+    reflected
+}

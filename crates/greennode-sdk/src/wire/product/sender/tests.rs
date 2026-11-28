@@ -671,3 +671,5 @@ async fn deadline_stops_retry_sleep() {
     assert_eq!(server.requests(), 1);
     assert!(!sleeper.completed.load(Ordering::SeqCst));
 }
+
+mod approval;

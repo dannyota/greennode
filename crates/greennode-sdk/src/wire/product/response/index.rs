@@ -174,6 +174,23 @@ impl Index {
         root.len() == input.len() && self.bytes.equal(root.offset(), input, folded)
     }
 
+    pub(in crate::wire::product) fn record_screening_roles(
+        &mut self,
+        id: usize,
+        roles: u8,
+    ) -> bool {
+        let mut root = self.root(id);
+        if !root.add_screening_roles(roles) {
+            return false;
+        }
+        self.roots.write(id * Root::SIZE, &root.0[..]);
+        true
+    }
+
+    pub(in crate::wire::product) fn has_screening_roles(&self, id: usize, roles: u8) -> bool {
+        self.root(id).screening_roles() & roles == roles
+    }
+
     fn root(&self, id: usize) -> Root {
         Root(self.roots.read(id * Root::SIZE))
     }

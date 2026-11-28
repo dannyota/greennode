@@ -1,12 +1,23 @@
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 
-use super::{SentCredentials, SigninManifest, Source};
+use super::{SentCredentials, SigninManifest, Source, Sources};
 use crate::wire::product::response::index::{Candidate, Index, Selector, Source as Allowance};
 
 #[derive(Clone, Default)]
 pub(super) struct MatcherState {
     pub(super) shared: SharedIndex,
     cached: Arc<OnceLock<CachedSelection>>,
+}
+
+pub(in crate::wire::product) struct SelectionKey {
+    owner: SharedIndex,
+    credentials: Arc<OnceLock<CachedSelection>>,
+}
+
+impl SelectionKey {
+    pub(in crate::wire::product) fn same(&self, other: &Self) -> bool {
+        self.owner.same(&other.owner) && Arc::ptr_eq(&self.credentials, &other.credentials)
+    }
 }
 
 struct CachedSelection {
@@ -100,8 +111,31 @@ impl SharedIndex {
         manifest: &SigninManifest,
         credentials: &mut SentCredentials,
     ) -> Option<()> {
+        self.publish_records(
+            manifest.records(),
+            credentials,
+            manifest.contains_received_bearer(),
+        )
+    }
+
+    pub(super) fn issue(&self, values: &[&str], credentials: &mut SentCredentials) -> Option<()> {
+        let records = values
+            .iter()
+            .copied()
+            .filter(|value| !value.is_empty())
+            .map(|value| (value, Sources::one(Source::Issued)));
+        self.publish_records(records, credentials, true)
+    }
+
+    fn publish_records<'a>(
+        &self,
+        records: impl Iterator<Item = (&'a str, Sources)> + Clone,
+        credentials: &mut SentCredentials,
+        received: bool,
+    ) -> Option<()> {
         let mut state = self.0.lock().ok()?;
         if state.exhausted || state.closed {
+            state.incomplete |= received && !state.closed;
             return None;
         }
         credentials.matcher.shared = self.clone();
@@ -111,18 +145,21 @@ impl SharedIndex {
                 state.index = Some(Index::new().ok()?);
             }
             let index = state.index.as_mut()?;
-            index.append_iter(manifest.candidates()).ok()?;
-            for (value, roles) in manifest.records() {
-                credentials.record_root(index.root_id(value)?, roles);
+            index
+                .append_iter(records.clone().flat_map(candidates))
+                .ok()?;
+            let mut changed = false;
+            for (value, roles) in records {
+                let id = index.root_id(value)?;
+                credentials.record_root(id, roles);
+                changed |= index.record_screening_roles(id, roles.0);
             }
-            Some(())
+            state.advance_if_published(before, changed)
         })();
         if result.is_none() {
             state.exhausted = true;
-            state.incomplete |= manifest.contains_received_bearer();
+            state.incomplete |= received;
             state.generation = state.generation.saturating_add(1);
-        } else {
-            state.advance_if_published(before)?;
         }
         result
     }
@@ -202,9 +239,21 @@ impl SharedIndex {
     }
 }
 
+fn candidates((value, roles): (&str, Sources)) -> impl Iterator<Item = Candidate<'_>> + Clone {
+    roles.entries().map(move |source| {
+        let allowance = match source {
+            Source::Redaction | Source::Issued => Allowance::Local,
+            Source::Wire => Allowance::Wire,
+            Source::Derived => Allowance::Derived,
+            Source::OperationPassword | Source::Credential | Source::Bearer => Allowance::Raw,
+        };
+        Candidate::new(value, allowance)
+    })
+}
+
 impl State {
-    fn advance_if_published(&mut self, before: Option<usize>) -> Option<()> {
-        if self.index.as_ref().map(Index::admission_count) != before {
+    fn advance_if_published(&mut self, before: Option<usize>, roles_changed: bool) -> Option<()> {
+        if roles_changed || self.index.as_ref().map(Index::admission_count) != before {
             self.generation = self.generation.checked_add(1)?;
         }
         Some(())
@@ -224,19 +273,7 @@ impl State {
             .values
             .iter()
             .zip(&credentials.sources)
-            .flat_map(|(value, sources)| {
-                sources.entries().map(move |source| {
-                    let allowance = match source {
-                        Source::Redaction | Source::Issued => Allowance::Local,
-                        Source::Wire => Allowance::Wire,
-                        Source::Derived => Allowance::Derived,
-                        Source::OperationPassword | Source::Credential | Source::Bearer => {
-                            Allowance::Raw
-                        }
-                    };
-                    Candidate::new(value.expose_secret(), allowance)
-                })
-            });
+            .flat_map(|(value, roles)| candidates((value.expose_secret(), *roles)));
         #[cfg(any(test, feature = "test-support"))]
         if let Some(reservation) = self.reservation.take() {
             index
@@ -245,10 +282,18 @@ impl State {
                     Err(crate::wire::product::response::index::AdmissionError::Allocation)
                 })
                 .ok()?;
-            return self.advance_if_published(before);
+            return self.advance_if_published(before, false);
         }
         index.append_iter(candidates).ok()?;
-        self.advance_if_published(before)
+        let mut changed = false;
+        for (value, roles) in credentials.values.iter().zip(&credentials.sources) {
+            if value.expose_secret().is_empty() {
+                continue;
+            }
+            let id = index.root_id(value.expose_secret())?;
+            changed |= index.record_screening_roles(id, roles.0);
+        }
+        self.advance_if_published(before, changed)
     }
 }
 
@@ -281,11 +326,21 @@ impl SentCredentials {
             .ok_or_else(|| Box::new(crate::Error::new(crate::ErrorClass::InvalidInput)))
     }
 
+    pub(in crate::wire::product) fn selection_key(&self) -> SelectionKey {
+        SelectionKey {
+            owner: self.index_owner(),
+            credentials: self.matcher.cached.clone(),
+        }
+    }
+
     pub(in crate::wire::product) fn prepare_matcher(&self) -> Option<()> {
+        if self.matcher_selection().is_some() {
+            return Some(());
+        }
         self.index_owner().prepare(self)
     }
 
-    fn index_owner(&self) -> SharedIndex {
+    pub(super) fn index_owner(&self) -> SharedIndex {
         super::super::exit::current_index().unwrap_or_else(|| self.matcher.shared.clone())
     }
 
@@ -316,9 +371,13 @@ impl SentCredentials {
             for (id, _) in self.imported.iter() {
                 selector.insert(id);
             }
-            for value in &self.values {
+            for (value, roles) in self.values.iter().zip(&self.sources) {
                 if !value.expose_secret().is_empty() {
-                    selector.insert(index.root_id(value.expose_secret())?);
+                    let id = index.root_id(value.expose_secret())?;
+                    if !index.has_screening_roles(id, roles.0) {
+                        return None;
+                    }
+                    selector.insert(id);
                 }
             }
             Some(selector)
@@ -387,6 +446,19 @@ impl SharedIndex {
 mod tests {
     use super::*;
     use crate::wire::product::response::{BodyMatcher, Screen};
+
+    #[test]
+    fn promotion_within_raw_allowance_revokes_the_queued_handoff() {
+        let shared = SharedIndex::default();
+        let mut credentials = SentCredentials::default();
+        let value = crate::Secret::new("synthetic-value");
+        credentials.record_from(&value, Source::OperationPassword);
+        let approval = shared.admit(&credentials, false).unwrap();
+        credentials.record_bearer(&value);
+        let promoted = shared.admit(&credentials, false).unwrap();
+        assert_ne!(approval, promoted);
+        assert!(shared.handoff(approval, || ()).is_none());
+    }
 
     #[test]
     fn importing_the_configured_password_counts_one_root() {

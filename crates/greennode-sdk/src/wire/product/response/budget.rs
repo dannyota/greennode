@@ -1,3 +1,5 @@
+use super::PreparedSelection;
+use crate::wire::product::evidence::SelectionKey;
 use std::sync::{Arc, Mutex};
 use zeroize::Zeroizing;
 
@@ -12,6 +14,7 @@ struct Work {
     total: usize,
     remaining: usize,
     exhausted: bool,
+    selection: Option<(SelectionKey, Arc<PreparedSelection>)>,
 }
 
 impl ScanBudget {
@@ -27,6 +30,7 @@ impl ScanBudget {
             total,
             remaining: total,
             exhausted: false,
+            selection: None,
         })))
     }
 
@@ -76,12 +80,30 @@ impl ScanBudget {
         result
     }
 
+    pub(super) fn cached_selection(&self, key: &SelectionKey) -> Option<Arc<PreparedSelection>> {
+        let work = self.0.lock().ok()?;
+        let (owner, selection) = work.selection.as_ref()?;
+        owner.same(key).then(|| selection.clone())
+    }
+
+    pub(super) fn remember_selection(&self, key: SelectionKey, selection: Arc<PreparedSelection>) {
+        if let Ok(mut work) = self.0.lock() {
+            work.selection = Some((key, selection));
+        }
+    }
+
     pub(crate) fn with_debug<T>(&self, render: impl FnOnce() -> T) -> T {
         let budget = self.clone();
         crate::Error::with_render_meter(
             move |len| budget.charge(1) && budget.credit(len) && budget.charge(len),
             render,
         )
+    }
+
+    #[cfg(test)]
+    pub(crate) fn spent(&self) -> usize {
+        let work = self.0.lock().unwrap();
+        work.total - work.remaining
     }
 
     #[cfg(test)]

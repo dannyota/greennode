@@ -153,6 +153,21 @@ pub(crate) fn admit_received_bearer(
     true
 }
 
+pub(crate) fn observe_authenticated(
+    mut bearer: super::sender::BearerToken,
+) -> Result<(), Box<Error>> {
+    let mut credentials = SentCredentials::default();
+    if let Some(manifest) = bearer.signin_credentials.take() {
+        credentials.import_manifest(&manifest)?;
+    }
+    credentials.record_bearer(&bearer.token.access_token);
+    if !admit_registered(&credentials, false) {
+        return Err(Box::new(Error::new(ErrorClass::InvalidInput)));
+    }
+    observe_sent(&credentials);
+    Ok(())
+}
+
 pub(crate) fn authenticate_error(error: Error, configured: &SentCredentials) -> Error {
     if admission_exhausted() {
         return Error::new(ErrorClass::InvalidInput);
@@ -312,15 +327,18 @@ pub(crate) fn verify<T: Serialize + super::output::PublicOutput>(
                 ),
                 Err(failure) => failure,
             };
-            finish(Err(Box::new(result.screen_exit(
-                |error| budget.with_debug(|| error.screen_public(&diagnostic)),
-                reflected,
-                |secret| {
-                    let value = secret.expose_secret();
-                    !budget.credit(value.len()) || transport.reflects(value.as_bytes(), false)
-                },
-                diagnostic,
-            ))))
+            let failure = budget.with_debug(|| {
+                result.screen_exit(
+                    |error| error.screen_public(&diagnostic),
+                    reflected,
+                    |secret| {
+                        let value = secret.expose_secret();
+                        !budget.credit(value.len()) || transport.reflects(value.as_bytes(), false)
+                    },
+                    |text| matched.reflects(text.as_bytes(), false),
+                )
+            });
+            finish(Err(Box::new(failure)))
         })
         .await
     }
@@ -329,6 +347,44 @@ pub(crate) fn verify<T: Serialize + super::output::PublicOutput>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn final_failure_debug_uses_the_decisions_render_meter() {
+        use std::{
+            future::Future,
+            sync::{
+                Arc,
+                atomic::{AtomicUsize, Ordering},
+            },
+            task::Poll,
+        };
+        let outer = Arc::new(AtomicUsize::new(0));
+        let observed = outer.clone();
+        let mut result = std::pin::pin!(verify(async {
+            let credentials =
+                SentCredentials::for_test(vec![crate::Secret::new("synthetic-secret")]);
+            record(&credentials, &credentials, WriteDispatch::NotAWrite);
+            Err::<(), _>(Failure::new(
+                Error::new(ErrorClass::Api),
+                None,
+                WriteDispatch::NotAWrite,
+            ))
+        }));
+        std::future::poll_fn(|cx| {
+            let count = observed.clone();
+            let finished = Error::with_render_meter(
+                move |_| {
+                    count.fetch_add(1, Ordering::Relaxed);
+                    true
+                },
+                || result.as_mut().poll(cx),
+            );
+            assert!(matches!(finished, Poll::Ready(Err(_))));
+            Poll::Ready(())
+        })
+        .await;
+        assert_eq!(outer.load(Ordering::Relaxed), 0);
+    }
 
     #[test]
     fn public_product_methods_have_a_screened_exit() {

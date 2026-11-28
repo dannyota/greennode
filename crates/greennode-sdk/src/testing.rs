@@ -25,6 +25,7 @@ pub fn cause(error: Error, child: Error) -> Error {
 #[cfg(feature = "test-support")]
 pub use crate::wire::product::response::index::measurement::{
     MatcherValues, matcher_and_manifest_allocation_bound, matcher_index_allocation_bound,
+    measure_identifier_serialization, measure_trimmed_issuance,
 };
 pub use crate::wire::test_server::{Response, Server};
 

@@ -2,7 +2,6 @@ use std::sync::Arc;
 use zeroize::Zeroizing;
 
 use super::{SentCredentials, Source, Sources};
-use crate::wire::product::response::index::{Candidate, Source as Allowance};
 
 pub(crate) struct SigninManifest {
     bytes: Zeroizing<Vec<u8>>,
@@ -90,23 +89,6 @@ impl SigninManifest {
                 std::str::from_utf8(self.bytes.get(start..end)?).ok()?,
                 Sources(roles as u8),
             ))
-        })
-    }
-
-    pub(in crate::wire::product) fn candidates(
-        &self,
-    ) -> impl Iterator<Item = Candidate<'_>> + Clone {
-        self.records().flat_map(|(value, roles)| {
-            roles.entries().map(move |role| {
-                Candidate::new(
-                    value,
-                    if role == Source::Wire {
-                        Allowance::Wire
-                    } else {
-                        Allowance::Raw
-                    },
-                )
-            })
         })
     }
 }

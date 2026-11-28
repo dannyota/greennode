@@ -274,12 +274,11 @@ impl Response {
     }
 
     fn transport_screen(&self) -> response::Screen {
+        if !self.approval_current() || !self.work.charge(0) {
+            return response::Screen::Indeterminate;
+        }
         if self.clean_peer {
-            return if self.work.charge(0) {
-                response::Screen::Clean
-            } else {
-                response::Screen::Indeterminate
-            };
+            return response::Screen::Clean;
         }
         *self.transport_screen.get_or_init(|| {
             let credentials = self.credentials.wire_credentials();

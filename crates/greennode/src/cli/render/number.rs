@@ -49,6 +49,7 @@ impl ser::Serializer for Token {
     reject!(serialize_bytes, &[u8]);
 
     fn serialize_str(self, value: &str) -> Result<Node, Error> {
+        super::render_input(value.len())?;
         match self {
             Self::Number
                 if value.trim() == value

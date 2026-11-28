@@ -297,6 +297,7 @@ feature-graph checks when adding each crate.
 | [flate2] 1.1.11, [quick-xml] 0.42.0                             | dual; MIT                                                               | Rust `miniz_oxide` gzip backend. XML reader with no encoding or serde features; reject DTD/entities outside the baseline rules.                                                                                                                                                                            |
 | [rustix] 1.1.6                                                  | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT                     | Unix `fs` flags for no-follow, exclusive creation and nonblocking open; select the allowlisted license branch. Use `std::fs::File::try_lock` for cancelable lock polling without a lock crate.                                                                                                             |
 | [rcgen] 0.14.10, [tempfile] 3.27.0                              | dual                                                                    | Dev only: test roots with `ring` and isolated dirs, no PEM or X.509 parser features.                                                                                                                                                                                                                       |
+| [dhat] 0.3.3                                                    | MIT OR Apache-2.0                                                       | Dev only: the heap profiler's testing mode measures the matcher's live allocation peak, so the memory test needs no `unsafe` allocator of our own.                                                                                                                                                         |
 
 The pool adds connector and concurrency helpers. URL's ICU and TLS remain the
 largest dependency groups. Enable only the features each slice needs. Add S3 XML
@@ -388,3 +389,4 @@ account data or egress outside loopback.
 [rustix]: https://crates.io/crates/rustix
 [rcgen]: https://crates.io/crates/rcgen
 [tempfile]: https://crates.io/crates/tempfile
+[dhat]: https://crates.io/crates/dhat

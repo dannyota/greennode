@@ -315,3 +315,37 @@ fn valid_timestamp(text: &str) -> bool {
         parse_date(date).is_some() && TIME.as_ref().is_ok_and(|pattern| pattern.is_match(time))
     })
 }
+
+#[cfg(test)]
+mod setup_tests {
+    use super::*;
+    use crate::wire::product::response::{ScanBudget, with_budget};
+
+    #[test]
+    fn many_history_rows_charge_selection_setup_once() {
+        let row = Payment {
+            id: 17,
+            type_code: 2,
+            amount: 12.5,
+            transaction_id: "ordinary".into(),
+            gateway: String::new(),
+            status: String::new(),
+            created_at: String::new(),
+            description: None,
+        };
+        let credentials = SentCredentials::for_test(
+            (0..256)
+                .map(|n| crate::Secret::new(format!("synthetic-{n:03}-secret")))
+                .collect(),
+        );
+        let budget = ScanBudget::new(0);
+        with_budget(&budget, || {
+            for _ in 0..200 {
+                assert!(!row.reflects_numbers(&credentials));
+            }
+        });
+        let spent = budget.spent();
+        println!("200 history rows used {spent} work units");
+        assert!(spent < 32_768, "history scan used {spent} units");
+    }
+}

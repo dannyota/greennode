@@ -5,6 +5,7 @@ use super::spelling::{self, Recipe};
 const OFFSET_BITS: usize = 21;
 const OFFSET_MASK: u64 = (1 << OFFSET_BITS) - 1;
 const ROLE_OFFSET: usize = 2 * OFFSET_BITS;
+const SCREENING_OFFSET: usize = ROLE_OFFSET + 8;
 const PART_BITS: usize = 16;
 const RECIPE_BITS: usize = 4;
 const NEXT_BITS: usize = 18;
@@ -72,6 +73,20 @@ impl Root {
     pub(super) fn add_roles(&mut self, roles: u8) {
         let packed = word(&self.0[32..40]) | (u64::from(roles) << ROLE_OFFSET);
         self.0[32..40].copy_from_slice(&Zeroizing::new(packed.to_le_bytes())[..]);
+    }
+
+    pub(super) fn add_screening_roles(&mut self, roles: u8) -> bool {
+        let before = word(&self.0[32..40]);
+        let after = before | (u64::from(roles) << SCREENING_OFFSET);
+        if after == before {
+            return false;
+        }
+        self.0[32..40].copy_from_slice(&Zeroizing::new(after.to_le_bytes())[..]);
+        true
+    }
+
+    pub(super) fn screening_roles(&self) -> u8 {
+        (word(&self.0[32..40]) >> SCREENING_OFFSET) as u8
     }
 
     pub(super) fn minima(&self) -> [usize; 2] {

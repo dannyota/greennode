@@ -556,8 +556,12 @@ impl Session {
                 let _ = token;
                 Ok(())
             }
-            Auth::ServiceAccount(source) => source.token(ctx).await.map(|_| ()),
-            Auth::IamUser(source) => source.token(ctx).await.map(|_| ()),
+            Auth::ServiceAccount(source) => source.token(ctx).await.and_then(|bearer| {
+                crate::wire::product::exit::observe_authenticated(bearer).map_err(|error| *error)
+            }),
+            Auth::IamUser(source) => source.token(ctx).await.and_then(|bearer| {
+                crate::wire::product::exit::observe_authenticated(bearer).map_err(|error| *error)
+            }),
             Auth::Provider(provider) => {
                 use std::task::Poll;
                 let mut ended = std::pin::pin!(ctx.wait(&crate::SystemClock));

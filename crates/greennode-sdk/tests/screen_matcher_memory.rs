@@ -4,6 +4,7 @@ use std::cell::Cell;
 
 use greennode_sdk::testing::{
     MatcherValues, matcher_and_manifest_allocation_bound, matcher_index_allocation_bound,
+    measure_identifier_serialization, measure_trimmed_issuance,
 };
 
 #[global_allocator]
@@ -122,6 +123,7 @@ fn index_peak_fits_computed_layout_at_credential_limits() {
         },
         1_667_072,
     );
+    trimmed_and_identifier_allocation_bounds();
     combined_matcher_and_manifest_peak_stays_within_the_design_bound();
 }
 
@@ -153,5 +155,27 @@ fn combined_matcher_and_manifest_peak_stays_within_the_design_bound() {
     println!(
         "manifest plus matcher measured {}, B {matcher}, M {manifest}",
         measured.max_bytes
+    );
+}
+
+fn trimmed_and_identifier_allocation_bounds() {
+    let (admitted, trimmed) = profile(|start, stop| measure_trimmed_issuance(start, stop));
+    let (reflected, identifiers) =
+        profile(|start, stop| measure_identifier_serialization(start, stop));
+    println!(
+        "refused trim peak {}, typed identifier total {}",
+        trimmed.max_bytes, identifiers.total_bytes
+    );
+    assert!(!admitted);
+    assert!(
+        trimmed.max_bytes <= 64 << 10,
+        "trim peak {}",
+        trimmed.max_bytes
+    );
+    assert!(!reflected);
+    assert!(
+        identifiers.total_bytes <= 256 << 10,
+        "identifier allocation {}",
+        identifiers.total_bytes
     );
 }

@@ -212,14 +212,14 @@ fn credit_value(value: &Value, depth: usize) -> Result<(), Error> {
     }
 }
 
-fn credit_node(node: &Node) -> Result<(), Error> {
+fn charge_node(node: &Node) -> Result<(), Error> {
     render_work(1)?;
     match node {
-        Node::String(text) | Node::Number(text) | Node::Raw(text) => render_input(text.len()),
-        Node::Array(items) => items.iter().try_for_each(credit_node),
+        Node::String(text) | Node::Number(text) | Node::Raw(text) => render_work(text.len()),
+        Node::Array(items) => items.iter().try_for_each(charge_node),
         Node::Object(fields) => fields.iter().try_for_each(|(key, value)| {
-            render_input(key.len())?;
-            credit_node(value)
+            render_work(key.len())?;
+            charge_node(value)
         }),
         _ => Ok(()),
     }
@@ -243,7 +243,7 @@ pub(crate) fn write_projected_table<W: Write>(
     {
         source = items;
     }
-    credit_node(source)?;
+    charge_node(source)?;
     let project_row = |item: &Node| match item {
         Node::Object(fields) => Ok(Value::Object(
             fields

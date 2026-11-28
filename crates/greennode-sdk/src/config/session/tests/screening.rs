@@ -220,3 +220,63 @@ async fn password_post_records_cookie_and_csrf_before_a_dropped_signin() {
     .await;
     assert_eq!(signin.requests(), 2);
 }
+
+#[tokio::test]
+async fn authenticate_waiter_refuses_a_manifest_its_scope_cannot_admit() {
+    use crate::wire::{
+        product::{evidence::SentCredentials, exit},
+        test_server::{Response, Server},
+    };
+    use std::{future::Future, task::Poll};
+    let (started, waiting) = tokio::sync::oneshot::channel();
+    let (proceed, release) = tokio::sync::oneshot::channel();
+    let body = r#"{"access_token":"synthetic-token","expires_in":120}"#;
+    let response = format!(
+        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        body.len()
+    );
+    let peer = Server::start(vec![Response::Gated {
+        ready: started,
+        proceed: release,
+        response: response.into_bytes(),
+    }]);
+    let mut config = Config::new(
+        options()
+            .with_clock(Arc::new(crate::TestClock::new(
+                time::OffsetDateTime::UNIX_EPOCH,
+            )))
+            .with_service_account(service()),
+    )
+    .unwrap();
+    let Auth::ServiceAccount(source) = &mut Arc::get_mut(&mut config.session).unwrap().auth else {
+        panic!("wrong auth kind")
+    };
+    source.set_test_endpoint(peer.origin.clone(), peer.root_der.clone());
+    let (ctx, _) = RequestContext::new();
+    let (first, second) = tokio::join!(config.authenticate(&ctx), async {
+        waiting.await.unwrap();
+        exit::scope(async {
+            let full = (0..256)
+                .map(|i| Secret::new(format!("synthetic-value-{i}")))
+                .collect();
+            let index = exit::current_index().unwrap();
+            assert!(
+                index
+                    .admit(&SentCredentials::for_test(full), false)
+                    .is_some()
+            );
+            let mut waiter = std::pin::pin!(config.authenticate(&ctx));
+            std::future::poll_fn(|cx| {
+                assert!(waiter.as_mut().poll(cx).is_pending());
+                Poll::Ready(())
+            })
+            .await;
+            proceed.send(()).unwrap();
+            waiter.await
+        })
+        .await
+    });
+    assert!(first.is_ok());
+    assert!(second.is_err_and(|error| error.class() == ErrorClass::InvalidInput));
+    assert_eq!(peer.requests(), 1);
+}

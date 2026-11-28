@@ -274,4 +274,29 @@ mod tests {
         assert!(matches!(result, Err(crate::cli::render::Error::TableLimit)));
         assert!(stream.bytes.is_empty());
     }
+
+    #[tokio::test]
+    async fn authenticated_projection_conversion_and_text_stop_on_exhaustion() {
+        use crate::cli::render;
+        let value = serde_json::json!({"Items":[{"Name":"ordinary"}]});
+        let projected = render::project(&value).unwrap();
+        let query_value = projected.for_query().unwrap();
+        greennode_sdk::testing::matcher_fixture_scope(async {
+            let budget = Budget::new();
+            assert!(!budget.work.charge_render(1 << 30));
+            budget
+                .rendering(async {
+                    assert!(render::project(&value).is_err());
+                    assert!(projected.for_query().is_err());
+                    let mut output = Stream::new(&budget);
+                    assert!(matches!(
+                        render::write_text(&mut output, &query_value),
+                        Err(render::Error::TableLimit)
+                    ));
+                    assert!(output.bytes.is_empty());
+                })
+                .await;
+        })
+        .await;
+    }
 }

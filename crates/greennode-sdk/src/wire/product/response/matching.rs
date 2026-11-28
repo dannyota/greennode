@@ -102,11 +102,17 @@ impl<'a> BodyMatcher<'a> {
         self.prepared
             .get_or_init(|| {
                 let credentials = self.credentials?;
+                let key = credentials.selection_key();
+                if let Some(selection) = self.budget().cached_selection(&key) {
+                    return Some(selection);
+                }
                 credentials.prepare_matcher()?;
                 let (shared, selector) = credentials.matcher_selection()?;
                 let selection = shared
                     .read(|index| self.budget().spend(|work| index.select(selector, work)))??;
-                Some(std::sync::Arc::new(PreparedSelection { shared, selection }))
+                let selection = std::sync::Arc::new(PreparedSelection { shared, selection });
+                self.budget().remember_selection(key, selection.clone());
+                Some(selection)
             })
             .as_ref()
     }

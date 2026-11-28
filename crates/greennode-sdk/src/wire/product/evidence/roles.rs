@@ -20,31 +20,37 @@ impl SentCredentials {
 
 impl super::Evidence {
     pub(crate) fn add_issued_secret(&mut self, value: &crate::Secret) -> bool {
-        self.add_issued_values(&[value])
+        self.add_issued_values(value, None)
     }
 
     pub(crate) fn add_issued_with_trimmed(&mut self, value: &crate::Secret) -> bool {
         let text = value.expose_secret();
         let trimmed = text.trim();
-        if trimmed.len() != text.len() {
-            self.add_issued_values(&[value, &crate::Secret::new(trimmed)])
-        } else {
-            self.add_issued_secret(value)
-        }
+        self.add_issued_values(value, (trimmed.len() != text.len()).then_some(trimmed))
     }
 
-    fn add_issued_values(&mut self, values: &[&crate::Secret]) -> bool {
+    fn add_issued_values(&mut self, value: &crate::Secret, trimmed: Option<&str>) -> bool {
+        let shared = self.credentials.index_owner();
         let mut batch = SentCredentials::default();
-        for value in values {
-            batch.record_from(value, Source::Issued);
-        }
-        if !super::super::exit::admit_registered(&batch, true) {
+        if shared
+            .issue(
+                &[value.expose_secret(), trimmed.unwrap_or_default()],
+                &mut batch,
+            )
+            .is_none()
+        {
             return false;
         }
-        self.credentials.extend(&batch);
-        for value in values {
-            super::super::exit::record_redaction(value, false);
+        self.credentials.record_from(value, Source::Issued);
+        if let Some(trimmed) = trimmed {
+            self.credentials
+                .record_from(&crate::Secret::new(trimmed), Source::Issued);
         }
+        super::super::exit::record(
+            &batch,
+            &SentCredentials::default(),
+            crate::WriteDispatch::NotAWrite,
+        );
         true
     }
 
