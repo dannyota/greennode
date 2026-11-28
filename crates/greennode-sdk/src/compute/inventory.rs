@@ -6,7 +6,7 @@ use crate::{
 };
 
 use super::models::Policy;
-use super::wire::{Envelope, Read, ReadStyle, api};
+use super::wire::{Envelope, EnvelopeDecode, Read, ReadStyle, api};
 use super::*;
 
 pub(super) const LIST_SERVERS: Read =
@@ -98,7 +98,15 @@ impl Client {
                 evidence,
                 attempt_check,
             )
-            .await?;
+            .await
+            .map_err(|error: Failure<O>| {
+                if reject_reflection && error.error().internal_detail::<EnvelopeDecode>().is_some()
+                {
+                    incomplete_server_inventory(evidence)
+                } else {
+                    error
+                }
+            })?;
         if reject_reflection && envelope.guard_reflects(evidence) {
             return Err(failure(LIST_SERVERS.invalid(evidence)));
         }
@@ -496,6 +504,12 @@ fn positive_or(value: i64, default: i64) -> i64 {
     if value > 0 { value } else { default }
 }
 
+fn incomplete_server_inventory<O>(evidence: &Evidence) -> Failure<O> {
+    failure(evidence.screen_error(super::wire::invalid_input(
+        "compute.CreateServer: could not confirm no server has the requested name: incomplete inventory",
+    )))
+}
+
 #[expect(
     clippy::result_large_err,
     reason = "The public API returns Failure by value"
@@ -507,11 +521,7 @@ fn parse_page<T: WireField, O>(
     strict: bool,
     guard: bool,
 ) -> Result<PagedList<T>, Failure<O>> {
-    let incomplete = || {
-        failure(evidence.screen_error(super::wire::invalid_input(
-        "compute.CreateServer: could not confirm no server has the requested name: incomplete inventory",
-    )))
-    };
+    let incomplete = || incomplete_server_inventory(evidence);
     if guard
         && envelope.has_multiple_fields(&[
             "listData",

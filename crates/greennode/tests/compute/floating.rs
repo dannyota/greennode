@@ -141,6 +141,52 @@ async fn create_inventory_errors_are_usage_and_list_ignores_extra_alias() {
 }
 
 #[tokio::test]
+async fn create_inventory_envelope_shape_errors_are_usage_in_both_modes() {
+    let reflected = format!("[\"{BEARER}\"]");
+    let cases = [
+        ("array", "[]", 2, "InvalidUsage"),
+        ("string", r#""inventory""#, 2, "InvalidUsage"),
+        ("number", "42", 2, "InvalidUsage"),
+        ("null", "null", 2, "InvalidUsage"),
+        (
+            "missing listData",
+            r#"{"page":1,"pageSize":10000,"totalPage":1,"totalItem":0}"#,
+            2,
+            "InvalidUsage",
+        ),
+        ("reflected array", reflected.as_str(), 1, "InvalidResponse"),
+        (
+            "noncanonical listData",
+            r#"{"ListData":[],"page":1,"pageSize":10000,"totalPage":1,"totalItem":0}"#,
+            1,
+            "InvalidResponse",
+        ),
+    ];
+    let mut results = Vec::new();
+    let mut expected = Vec::new();
+    for (mode, args) in [
+        ("floating", CREATE),
+        ("ordinary", &CREATE[..CREATE.len() - 1]),
+    ] {
+        for (kind, inventory, code, diagnostic) in cases {
+            let server = Server::start(vec![response("200 OK", inventory)]);
+            let (exit, stdout, stderr) = invoke(&server, args, false).await;
+            let error: serde_json::Value = serde_json::from_slice(&stderr).unwrap();
+            results.push((
+                mode,
+                kind,
+                exit,
+                error["error"]["code"].as_str().unwrap_or("").to_owned(),
+            ));
+            expected.push((mode, kind, ExitCode::from(code), diagnostic.to_owned()));
+            assert!(stdout.is_empty());
+            assert_eq!(server.requests(), 1);
+        }
+    }
+    assert_eq!(results, expected);
+}
+
+#[tokio::test]
 async fn floating_create_refuses_unrestricted_login_and_honors_read_only() {
     let unsafe_rules = SAFE.replace("192.0.2.8/32", "0.0.0.0/0");
     let server = Server::start(vec![

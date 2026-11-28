@@ -143,6 +143,27 @@ async fn regression_invalid_pagination_and_alias_collision_are_usage() {
     }
 }
 
+#[tokio::test]
+async fn inventory_envelope_with_reflected_user_data_keeps_the_guard_refusal() {
+    let data = "toy bootstrap data";
+    let inventory = serde_json::json!([data]).to_string();
+    let server = TestServer::start(vec![response(&inventory)]);
+    let (ctx, _) = RequestContext::new();
+    let mut input = floating_input();
+    input.ssh_key_id.clear();
+    input.user_data = Some(Secret::new(data));
+    let failure = floating_client(&server, key_options())
+        .create_server(&ctx, input)
+        .await
+        .unwrap_err();
+    assert_eq!(
+        failure.error().api_error().unwrap().code(),
+        "InvalidResponse"
+    );
+    assert_eq!(failure.write_dispatch(), crate::WriteDispatch::NotSent);
+    assert_eq!(server.heads().len(), 1);
+}
+
 struct LongRotating(AtomicUsize);
 impl CredentialsProvider for LongRotating {
     fn token<'a>(
