@@ -472,19 +472,21 @@ jobs:
           REPOSITORY: ${{ github.repository }}
         run: |
           body="$(gh api "repos/$REPOSITORY/releases/generate-notes" -f tag_name="$TAG" --jq .body)"
-          printf '%s' "$body" | grep -q '[^[:space:]]'
+          nonblank='[^[:space:]]'
+          [[ $body =~ $nonblank ]] || exit 1
           compare="$(printf '%s\n' "$body" | grep -o "https://github.com/$REPOSITORY/compare/[^ ]*" || true)"
           {
             printf "## What's Changed\n"
             if [ -z "$compare" ]; then
               printf '\nFirst release.\n'
             else
-              response="$(gh api "repos/$REPOSITORY/compare/${compare##*/}")"
-              printf '%s' "$response" | jq -e 'type == "object"' > /dev/null
-              printf '%s\n' "$response" | jq -r '
-                [.commits[] | select(.parents | length == 1)]
-                | .[]
-                | "* \(.commit.message | split("\n")[0]) (\(.sha[0:7]))"'
+              gh api "repos/$REPOSITORY/compare/${compare##*/}?per_page=100" --paginate --slurp | jq -nr '
+                input as $pages
+                | if ($pages | type) == "array" and ($pages | length) > 0 and all($pages[]; type == "object")
+                  then $pages[] | .commits[] | select(.parents | length == 1)
+                    | "* \(.commit.message | split("\n")[0]) (\(.sha[0:7]))"
+                  else error("compare response")
+                  end'
               printf '\n**Full Changelog**: %s\n' "$compare"
             fi
           } > notes.md
