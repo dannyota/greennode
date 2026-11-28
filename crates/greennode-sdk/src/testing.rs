@@ -22,6 +22,11 @@ pub fn cause(error: Error, child: Error) -> Error {
     error.with_cause(child)
 }
 
+#[cfg(feature = "test-support")]
+pub use crate::wire::product::response::index::measurement::{
+    MatcherValues, matcher_and_manifest_allocation_bound, matcher_index_allocation_bound,
+    measure_identifier_serialization, measure_trimmed_issuance,
+};
 pub use crate::wire::test_server::{Response, Server};
 
 macro_rules! products {
@@ -226,3 +231,6 @@ pub fn with_billing_loopback(
 ) -> crate::ConfigOptions {
     with_product_loopback(Product::Billing, options, server)
 }
+
+#[cfg(feature = "test-support")]
+pub use crate::wire::product::exit::{matcher_fixture_scope, received_refusal_fixture};

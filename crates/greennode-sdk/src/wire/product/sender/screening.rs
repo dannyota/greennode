@@ -1,0 +1,119 @@
+use super::{Auth, Error, Request, RouteInputs, SentCredentials, uri};
+use crate::wire::product::request_roles;
+
+impl RouteInputs<'_> {
+    pub(super) fn input_bytes(&self) -> usize {
+        self.path
+            .iter()
+            .chain(self.identifier_values)
+            .map(|part| part.len())
+            .sum::<usize>()
+            + self
+                .query
+                .iter()
+                .map(|(key, value)| key.len() + value.len())
+                .sum::<usize>()
+    }
+
+    #[cfg(test)]
+    pub(super) fn reflects(&self, credentials: &SentCredentials) -> bool {
+        self.reflects_with(&crate::wire::product::response::BodyMatcher::new(
+            credentials,
+            self.input_bytes(),
+        ))
+    }
+
+    pub(super) fn reflects_with(
+        &self,
+        matcher: &crate::wire::product::response::BodyMatcher<'_>,
+    ) -> bool {
+        self.path
+            .iter()
+            .chain(self.identifier_values)
+            .any(|id| matcher.reflects(id.as_bytes(), true))
+            || self.query.iter().any(|(key, value)| {
+                matcher.reflects(
+                    value.as_bytes(),
+                    self.identifier_query_keys.contains(key) || request_roles::query_key(key),
+                )
+            })
+    }
+}
+
+pub(super) fn validate_attempt(
+    op: &super::Operation<'_>,
+    request: &Request,
+    route_inputs: RouteInputs<'_>,
+    auth: Auth<'_>,
+    credentials: &SentCredentials,
+    outgoing: &SentCredentials,
+) -> Result<(), Error> {
+    let work = crate::wire::product::response::ScanBudget::new(input_bytes(request, route_inputs));
+    crate::wire::product::response::with_budget(&work, || {
+        if let Some(check) = op.attempt_check
+            && let Some(error) = (check.0)(credentials)
+        {
+            return Err(Error::Provider(error));
+        }
+        outbound(request, route_inputs, auth, credentials, outgoing, &work)
+    })
+}
+
+fn input_bytes(request: &Request, route_inputs: RouteInputs<'_>) -> usize {
+    request.body.len()
+        + route_inputs.input_bytes()
+        + request.url.as_str().len()
+        + request
+            .headers
+            .iter()
+            .map(|(name, value)| name.as_str().len() + value.as_bytes().len())
+            .sum::<usize>()
+}
+
+pub(super) fn outbound(
+    request: &Request,
+    route_inputs: RouteInputs<'_>,
+    auth: Auth<'_>,
+    credentials: &SentCredentials,
+    outgoing_credentials: &SentCredentials,
+    budget: &crate::wire::product::response::ScanBudget,
+) -> Result<(), Error> {
+    let header_matcher = crate::wire::product::response::BodyMatcher::shared(credentials, budget);
+    let uri_matcher =
+        crate::wire::product::response::BodyMatcher::shared(outgoing_credentials, budget);
+    if request.headers.iter().any(|(name, value)| {
+        let fixed_json = (name == http::header::ACCEPT || name == http::header::CONTENT_TYPE)
+            && value.as_bytes() == b"application/json";
+        let fixed_html = matches!(auth, Auth::None)
+            && name == http::header::ACCEPT
+            && value.as_bytes() == b"text/html";
+        !(fixed_json || fixed_html)
+            && match std::str::from_utf8(value.as_bytes()) {
+                Ok(text) => {
+                    header_matcher.error_text_reflects(text)
+                        || (request_roles::header_name(name.as_str())
+                            && header_matcher.reflects(text.as_bytes(), true))
+                }
+                Err(_) => header_matcher.raw(value.as_bytes()),
+            }
+    }) || uri::uri_contains_with_matcher(&request.url, &uri_matcher)
+    {
+        return Err(Error::InvalidRequest);
+    }
+    let transport = credentials.transport_only();
+    let matcher = crate::wire::product::response::BodyMatcher::shared(&transport, budget);
+    if route_inputs.reflects_with(&matcher)
+        || request_roles::body_paths_reflect(&request.body, route_inputs.identifier_paths, &matcher)
+        || crate::wire::product::evidence::body_reflects_with(
+            &request.body,
+            &transport,
+            route_inputs.password_slot,
+            &matcher,
+        )
+    {
+        return Err(Error::Provider(Box::new(crate::Error::new(
+            crate::ErrorClass::InvalidInput,
+        ))));
+    }
+    Ok(())
+}

@@ -220,3 +220,191 @@ async fn password_post_records_cookie_and_csrf_before_a_dropped_signin() {
     .await;
     assert_eq!(signin.requests(), 2);
 }
+
+#[tokio::test]
+async fn authenticate_waiter_refuses_a_manifest_its_scope_cannot_admit() {
+    use crate::wire::{
+        product::{evidence::SentCredentials, exit},
+        test_server::{Response, Server},
+    };
+    use std::{future::Future, task::Poll};
+    let (started, waiting) = tokio::sync::oneshot::channel();
+    let (proceed, release) = tokio::sync::oneshot::channel();
+    let body = r#"{"access_token":"synthetic-token","expires_in":120}"#;
+    let response = format!(
+        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        body.len()
+    );
+    let peer = Server::start(vec![Response::Gated {
+        ready: started,
+        proceed: release,
+        response: response.into_bytes(),
+    }]);
+    let mut config = Config::new(
+        options()
+            .with_clock(Arc::new(crate::TestClock::new(
+                time::OffsetDateTime::UNIX_EPOCH,
+            )))
+            .with_service_account(service()),
+    )
+    .unwrap();
+    let Auth::ServiceAccount(source) = &mut Arc::get_mut(&mut config.session).unwrap().auth else {
+        panic!("wrong auth kind")
+    };
+    source.set_test_endpoint(peer.origin.clone(), peer.root_der.clone());
+    let (ctx, _) = RequestContext::new();
+    let (first, second) = tokio::join!(config.authenticate(&ctx), async {
+        waiting.await.unwrap();
+        exit::scope(async {
+            let full = (0..256)
+                .map(|i| Secret::new(format!("synthetic-value-{i}")))
+                .collect();
+            let index = exit::current_index().unwrap();
+            assert!(
+                index
+                    .admit(&SentCredentials::for_test(full), false)
+                    .is_some()
+            );
+            let mut waiter = std::pin::pin!(config.authenticate(&ctx));
+            std::future::poll_fn(|cx| {
+                assert!(waiter.as_mut().poll(cx).is_pending());
+                Poll::Ready(())
+            })
+            .await;
+            proceed.send(()).unwrap();
+            waiter.await
+        })
+        .await
+    });
+    assert!(first.is_ok());
+    assert!(second.is_err_and(|error| error.class() == ErrorClass::InvalidInput));
+    assert_eq!(peer.requests(), 1);
+}
+
+#[tokio::test]
+async fn ssh_cleanup_reimports_builtin_auth_evidence_after_create_exits() {
+    use crate::{
+        compute::{Client, CreateSshKeyInput},
+        wire::{product::exit, test_server::Server},
+    };
+    let login = Server::start(vec![response(
+        "200 OK",
+        None,
+        r#"{"access_token":"synthetic-login-token","expires_in":120}"#,
+    )]);
+    let product = Server::start(vec![
+        response(
+            "201 Created",
+            None,
+            r#"{"data":{"id":"key-1","privateKey":"synthetic-issued-key"}}"#,
+        ),
+        response("204 No Content", None, ""),
+    ]);
+    let mut config = Config::new(
+        options()
+            .with_clock(Arc::new(crate::TestClock::new(
+                time::OffsetDateTime::UNIX_EPOCH,
+            )))
+            .with_service_account(service())
+            .with_project_id("project-1".into())
+            .with_endpoint_overrides(EndpointOverrides {
+                vserver: Some(product.origin.clone()),
+                ..Default::default()
+            }),
+    )
+    .unwrap();
+    let session = Arc::get_mut(&mut config.session).unwrap();
+    let Auth::ServiceAccount(source) = &mut session.auth else {
+        panic!("wrong auth kind")
+    };
+    source.set_test_endpoint(login.origin.clone(), login.root_der.clone());
+    session.set_test_product_root(product.root_der.clone());
+    let mut issued = Client::new(&config)
+        .create_ssh_key(
+            &RequestContext::new().0,
+            CreateSshKeyInput {
+                name: "synthetic-key-name".into(),
+            },
+        )
+        .await
+        .unwrap();
+    assert!(exit::current_index().is_none());
+    assert_eq!(product.requests(), 1);
+    assert!(issued.discard_after_delivery_failure().await);
+    let heads = product.heads();
+    assert_eq!(heads.len(), 2);
+    assert!(heads[1].starts_with(b"DELETE /v2/project-1/sshKeys/key-1 "));
+    assert_eq!(login.requests(), 1);
+}
+
+#[tokio::test]
+async fn received_credential_refusal_in_cleanup_revokes_the_outer_approval() {
+    use crate::{
+        compute::{Client, CreateSshKeyInput},
+        wire::{
+            product::{evidence::SentCredentials, exit},
+            test_server::Server,
+        },
+    };
+    use std::time::Duration;
+    let second =
+        serde_json::json!({"access_token": "a".repeat(4096), "expires_in": 120}).to_string();
+    let login = Server::start(vec![
+        response(
+            "200 OK",
+            None,
+            r#"{"access_token":"synthetic-login-token","expires_in":120}"#,
+        ),
+        response("200 OK", None, &second),
+    ]);
+    let product = Server::start(vec![
+        response(
+            "201 Created",
+            None,
+            r#"{"data":{"id":"key-1","privateKey":"synthetic-issued-key"}}"#,
+        ),
+        response("204 No Content", None, ""),
+    ]);
+    let clock = Arc::new(crate::TestClock::new(time::OffsetDateTime::UNIX_EPOCH));
+    let mut config = Config::new(
+        options()
+            .with_clock(clock.clone())
+            .with_service_account(service())
+            .with_project_id("project-1".into())
+            .with_endpoint_overrides(EndpointOverrides {
+                vserver: Some(product.origin.clone()),
+                ..Default::default()
+            }),
+    )
+    .unwrap();
+    let session = Arc::get_mut(&mut config.session).unwrap();
+    let Auth::ServiceAccount(source) = &mut session.auth else {
+        panic!("wrong auth kind")
+    };
+    source.set_test_endpoint(login.origin.clone(), login.root_der.clone());
+    session.set_test_product_root(product.root_der.clone());
+    RequestContext::with_response_screening(async {
+        let mut issued = Client::new(&config)
+            .create_ssh_key(
+                &RequestContext::new().0,
+                CreateSshKeyInput {
+                    name: "synthetic-key-name".into(),
+                },
+            )
+            .await
+            .unwrap();
+        let index = exit::current_index().unwrap();
+        let near_limit = SentCredentials::for_test(vec![Secret::new("Z".repeat(259_000))]);
+        assert!(index.admit(&near_limit, false).is_some());
+        let diagnostic = b"previously approved diagnostic";
+        assert!(!RequestContext::response_bytes_reflect(diagnostic));
+        clock.advance(Duration::from_secs(100));
+        let deleted = issued.discard_after_delivery_failure().await;
+        assert_eq!(login.requests(), 2);
+        assert!(RequestContext::response_bytes_reflect(diagnostic));
+        assert!(!crate::ResponseOutputBudget::new().close_admission());
+        assert!(!deleted);
+        assert_eq!(product.requests(), 1);
+    })
+    .await;
+}

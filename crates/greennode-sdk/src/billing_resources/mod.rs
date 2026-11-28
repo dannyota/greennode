@@ -189,7 +189,7 @@ pub(crate) async fn put(
         ..Options::DEFAULT
     };
     let mut account_redaction = Evidence::new();
-    account_redaction.add_redaction(&account.0);
+    account_redaction.add_received_redaction(&account.0);
     let reply = exchange(session, ctx, &op, &options, body, evidence)
         .await
         .map_err(|failure| {

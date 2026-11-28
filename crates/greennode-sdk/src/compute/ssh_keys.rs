@@ -90,26 +90,34 @@ impl CreateSshKeyOutput {
 
     /// Attempts to delete the newly issued key after private delivery fails.
     pub async fn discard_after_delivery_failure(&mut self) -> bool {
-        let (ctx, _) = RequestContext::new();
-        let ctx = ctx.child_with_deadline(
-            self.issuer.session.clock().monotonic_now() + Duration::from_secs(10),
-        );
-        let mut evidence = Evidence::for_write();
-        evidence.absorb(self.evidence.credentials());
-        let Ok(id) = self.ownership.recheck(&evidence) else {
-            return false;
-        };
-        if evidence.keep_acknowledgement(&self.ownership).is_err() {
-            return false;
-        }
-        let result = self.issuer.delete_key(&ctx, id, &mut evidence).await;
-        result.is_ok()
-            || result.is_err_and(|failure| {
-                let error = failure.error();
-                failure.write_dispatch() == WriteDispatch::MayHaveBeenSent
-                    && (crate::confirms_absence(error, DELETE.id, "DELETE", DELETE.template)
-                        || already_gone(error))
-            })
+        crate::wire::product::exit::scope(async {
+            let (ctx, _) = RequestContext::new();
+            let ctx = ctx.child_with_deadline(
+                self.issuer.session.clock().monotonic_now() + Duration::from_secs(10),
+            );
+            let mut evidence = Evidence::for_write();
+            if evidence
+                .import_retained(self.evidence.credentials())
+                .is_none()
+            {
+                return false;
+            }
+            let Ok(id) = self.ownership.recheck(&evidence) else {
+                return false;
+            };
+            if evidence.keep_acknowledgement(&self.ownership).is_err() {
+                return false;
+            }
+            let result = self.issuer.delete_key(&ctx, id, &mut evidence).await;
+            result.is_ok()
+                || result.is_err_and(|failure| {
+                    let error = failure.error();
+                    failure.write_dispatch() == WriteDispatch::MayHaveBeenSent
+                        && (crate::confirms_absence(error, DELETE.id, "DELETE", DELETE.template)
+                            || already_gone(error))
+                })
+        })
+        .await
     }
 }
 
@@ -191,7 +199,9 @@ impl Client {
             if evidence.text_reflects(private_key.expose_secret()) {
                 return Err(sent(invalid_mutation_response(&CREATE, &evidence)));
             }
-            evidence.add_redaction(&private_key);
+            if !evidence.add_issued_secret(&private_key) {
+                return Err(sent(Error::new(ErrorClass::InvalidInput)));
+            }
             if !ssh_key.id.is_empty() && !PathIds::Strict.allows(&ssh_key.id) {
                 return Err(sent(invalid_mutation_response(&CREATE, &evidence)));
             }
@@ -279,7 +289,9 @@ impl Client {
             let (mut ssh_key, unexpected_private_key) =
                 decode_key(receipt.body(), &IMPORT, &evidence)
                     .map_err(|error| ambiguous(sent(*error), &IMPORT, &input.name, &evidence))?;
-            evidence.add_redaction(&unexpected_private_key);
+            if !evidence.add_issued_secret(&unexpected_private_key) {
+                return Err(sent(Error::new(ErrorClass::InvalidInput)));
+            }
             if ssh_key.id.is_empty() {
                 return Err(sent(api(
                     IMPORT.id,

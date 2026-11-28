@@ -33,6 +33,12 @@ pub enum Response {
         sent: oneshot::Sender<()>,
         eof: oneshot::Sender<bool>,
     },
+    #[cfg(test)]
+    Gated {
+        ready: oneshot::Sender<()>,
+        proceed: oneshot::Receiver<()>,
+        response: Vec<u8>,
+    },
     Fragment {
         first: oneshot::Sender<()>,
         proceed: oneshot::Receiver<()>,
@@ -185,6 +191,12 @@ impl Server {
                                             if stream.write_all(&head).await.is_err() || stream.flush().await.is_err() { return; }
                                             if reset.await.is_ok() { let _ = stream.get_ref().0.set_zero_linger(); }
                                             return;
+                                        }
+                                        #[cfg(test)]
+                                        Response::Gated { ready, proceed, response } => {
+                                            let _ = ready.send(());
+                                            if proceed.await.is_err() { return; }
+                                            response
                                         }
                                         Response::Fragment { first, proceed, last } => {
                                             if stream.write_all(b"HTTP/1.1 401 Unauthorized\r\nTransfer-Encoding: chunked\r\nTrailer: X-Trailer\r\n\r\n3\r\nabc\r\n").await.is_err() || stream.flush().await.is_err() { return; }

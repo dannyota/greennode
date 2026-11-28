@@ -6,8 +6,8 @@ use crate::config::session::AuthKind;
 use crate::endpoint::{Base, vnetwork_regional_gateway};
 use crate::model::wire::{Field, go_json};
 use crate::wire::product::{
-    evidence::{Evidence, SentCredentials},
-    options::{AttemptCheck, Options, PathIds},
+    evidence::Evidence,
+    options::{Options, PathIds},
 };
 use crate::{Error, ErrorClass, RequestContext};
 
@@ -406,7 +406,7 @@ impl<'a> EndpointQuote<'a> {
             .collect();
         let filters = serde_json::to_string(spec.filters)
             .map_err(|_| Error::new(ErrorClass::InvalidInput))?;
-        let check = |credentials: &SentCredentials| Filter::check(spec.filters, credentials);
+        let identifiers = Filter::identifiers(spec.filters);
         for page in 1..=50 {
             let params = format!(r#"{{"search":{filters},"sort":{{}},"page":{page},"size":1000}}"#);
             let query: Vec<_> = [("params", params.as_str())]
@@ -423,8 +423,7 @@ impl<'a> EndpointQuote<'a> {
                         path: &path,
                         query: &query,
                         options: Options {
-                            identifier_query_keys: &["zoneUuid"],
-                            attempt_check: Some(AttemptCheck(&check)),
+                            identifier_values: &identifiers,
                             ..Options::DEFAULT
                         },
                     },

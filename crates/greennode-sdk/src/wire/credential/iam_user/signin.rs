@@ -32,7 +32,7 @@ pub(super) fn classify(
     }
     if target.origin() != dashboard.origin() || target.path() != dashboard.path() {
         if target.origin() == origin.origin() && super::is_two_factor_path(target.path()) {
-            return Ok(Next::TwoFactor(Secret::new(target.as_str())));
+            return Ok(Next::TwoFactor(Secret::new(location)));
         }
         return Err(failure("authorization code", false));
     }
@@ -124,19 +124,21 @@ pub(super) async fn signin_with_evidence(
         .header(header::ACCEPT_ENCODING, "gzip")
         .body(Full::new(Bytes::new()))
         .map_err(|_| page_error())?;
-    let page = send::with_sent_credentials(
-        &jar.sent,
-        send::once(
-            login.client.as_client(),
-            request,
-            1 << 20,
-            Encoding::Gzip,
-            login.clock,
-            login.deadline,
-        ),
+    let attempt =
+        send::admit(request, &jar.sent, &jar.sent, false).map_err(|_| LoginError::admission())?;
+    let page = send::once(
+        login.client.as_client(),
+        attempt,
+        1 << 20,
+        Encoding::Gzip,
+        login.clock,
+        login.deadline,
     )
     .await
     .map_err(|e| {
+        if matches!(e.kind(), send::Error::CredentialAdmission) {
+            return LoginError::admission();
+        }
         LoginError::new(
             "signin page",
             e.observed().map(|h| h.status.as_u16()),
@@ -182,20 +184,22 @@ pub(super) async fn signin_with_evidence(
         )))
         .map_err(|_| LoginError::new("signin submission", None, false))?;
     let mut evidence = send::Evidence::default();
-    let reply = send::with_sent_credentials(
-        &jar.sent,
-        send::once_with_expected(
-            login.client.as_client(),
-            request,
-            1 << 20,
-            Encoding::Gzip,
-            login.clock,
-            login.deadline,
-            (&mut evidence, &[]),
-        ),
+    let attempt =
+        send::admit(request, &jar.sent, &jar.sent, true).map_err(|_| LoginError::admission())?;
+    let reply = send::once_with_expected(
+        login.client.as_client(),
+        attempt,
+        1 << 20,
+        Encoding::Gzip,
+        login.clock,
+        login.deadline,
+        (&mut evidence, &[]),
     )
     .await
     .map_err(|e| {
+        if matches!(e.kind(), send::Error::CredentialAdmission) {
+            return LoginError::admission();
+        }
         LoginError::new(
             "signin submission",
             e.observed().map(|h| h.status.as_u16()),

@@ -14,16 +14,16 @@ use url::Url;
 
 mod credentials;
 mod response_body;
+mod screening;
 mod uri;
 use credentials::attempt_headers;
 use uri::redirect_target;
-use uri::uri_contains_credential;
 pub(super) use uri::uri_reflects_credential_forms;
 
 pub(crate) struct BearerToken {
     pub(crate) token: Token,
     pub(crate) obtained_at: Option<unauthorized::ObtainedAt>,
-    pub(crate) signin_credentials: Option<std::sync::Arc<SentCredentials>>,
+    pub(crate) signin_credentials: Option<std::sync::Arc<super::evidence::SigninManifest>>,
 }
 pub(crate) trait BearerSource: Send + Sync {
     fn refreshable(&self) -> bool {
@@ -84,12 +84,15 @@ pub(crate) type ResponseGuard = fn(
     &[u8],
     &SentCredentials,
     &SentCredentials,
+    Screen,
+    &super::response::ScanBudget,
 ) -> Option<Box<crate::Error>>;
 
 pub(crate) struct Operation<'a> {
     pub(crate) guard: Option<&'static str>,
     pub(crate) pacing: Option<&'a super::options::Pacing>,
     pub(crate) project_discovery: Option<ProjectDiscovery>,
+    pub(crate) catalogue_stream: bool,
     pub(crate) response_guard: Option<(&'static str, ResponseGuard)>,
     pub(crate) attempt_check: Option<super::options::AttemptCheck<'a>>,
     pub(crate) method: Method,
@@ -120,8 +123,11 @@ pub(crate) struct Response {
     pub(crate) headers: HeaderMap,
     body: zeroize::Zeroizing<Vec<u8>>,
     body_cap: usize,
+    pub(super) work: super::response::ScanBudget,
+    pub(super) approval: Option<(super::evidence::SharedIndex, u64)>,
     pub(crate) credentials: SentCredentials,
     pub(crate) reflection: Screen,
+    clean_peer: bool,
     receipt_screen: Screen,
     receipt_policy: super::guard::ReceiptPolicy,
     project_output: bool,
@@ -289,25 +295,12 @@ pub(super) struct RouteInputs<'a> {
     pub(super) query: &'a [(&'a str, &'a str)],
     pub(super) password_slot: Option<super::options::PasswordSlot<'a>>,
     pub(super) identifier_query_keys: &'a [&'a str],
+    pub(super) identifier_values: &'a [&'a str],
+    pub(super) identifier_paths: &'a [super::request_roles::IdentifierPath],
     pub(super) descriptor: Option<(&'static str, &'static str)>,
     pub(super) project_output: bool,
     pub(super) redact_output: bool,
     pub(super) receipt_policy: super::guard::ReceiptPolicy,
-}
-
-impl RouteInputs<'_> {
-    fn reflects(&self, credentials: &SentCredentials) -> bool {
-        self.path
-            .iter()
-            .any(|id| super::response::reflects_identifier(id, credentials))
-            || self.query.iter().any(|(key, value)| {
-                if self.identifier_query_keys.contains(key) {
-                    super::response::reflects_identifier(value, credentials)
-                } else {
-                    super::response::reflects_credential(value, credentials)
-                }
-            })
-    }
 }
 
 pub(super) async fn run(
@@ -317,38 +310,44 @@ pub(super) async fn run(
     request: &Request,
     route_inputs: RouteInputs<'_>,
 ) -> Result<Response, Failure> {
-    let dispatch = if matches!(op.class, redirect::Classification::Write) {
-        crate::WriteDispatch::NotSent
-    } else {
-        crate::WriteDispatch::NotAWrite
-    };
-    let mut evidence = Evidence {
-        status: None,
-        dispatch,
-        sent: SentCredentials::default(),
-        reflection: runtime.configured_credentials.cloned().unwrap_or_default(),
-    };
-    let result = run_inner(runtime, op, auth, request, route_inputs, &mut evidence).await;
-    let mut credentials = evidence.reflection;
-    credentials.extend(&evidence.sent);
-    super::exit::record(&credentials, &evidence.sent, evidence.dispatch);
-    match result {
-        Ok((reply, reflection, answered)) => Ok(Response::from_exchange(
-            reply,
-            reflection,
-            credentials,
-            op,
-            &request.url,
-            &answered,
-            route_inputs,
-        )),
-        Err(error) => Err(Failure {
-            error,
-            status: evidence.status,
-            dispatch: evidence.dispatch,
-            credentials,
-        }),
-    }
+    let shared = runtime
+        .configured_credentials
+        .map_or_else(Default::default, SentCredentials::shared_index);
+    let exchange = Box::pin(async move {
+        let dispatch = if matches!(op.class, redirect::Classification::Write) {
+            crate::WriteDispatch::NotSent
+        } else {
+            crate::WriteDispatch::NotAWrite
+        };
+        let mut evidence = Evidence {
+            status: None,
+            dispatch,
+            sent: SentCredentials::default(),
+            reflection: runtime.configured_credentials.cloned().unwrap_or_default(),
+        };
+        let result = run_inner(runtime, op, auth, request, route_inputs, &mut evidence).await;
+        let mut credentials = evidence.reflection;
+        credentials.extend(&evidence.sent);
+        super::exit::record(&credentials, &evidence.sent, evidence.dispatch);
+        match result {
+            Ok((reply, reflection, answered, budget)) => Ok(Response::from_exchange(
+                (reply, budget, !matches!(auth, Auth::None)),
+                reflection,
+                credentials,
+                op,
+                &request.url,
+                &answered,
+                route_inputs,
+            )),
+            Err(error) => Err(Failure {
+                error,
+                status: evidence.status,
+                dispatch: evidence.dispatch,
+                credentials,
+            }),
+        }
+    });
+    super::exit::scope_with(shared, exchange).await
 }
 
 struct Evidence {
@@ -365,7 +364,7 @@ async fn run_inner(
     request: &Request,
     route_inputs: RouteInputs<'_>,
     evidence: &mut Evidence,
-) -> Result<(send::Reply, Screen, Url), Error> {
+) -> Result<(send::Reply, Screen, Url, super::response::ScanBudget), Error> {
     let sent = &mut evidence.sent;
     let reflection = &mut evidence.reflection;
     let Runtime {
@@ -399,7 +398,10 @@ async fn run_inner(
         })
         || (matches!(auth, Auth::None) && !request.credentials.is_empty())
         || (matches!(auth, Auth::Key) && request.credentials.is_empty())
-        || route_inputs.reflects(&reflection.transport_only())
+        || route_inputs.reflects_with(&super::response::BodyMatcher::new(
+            &reflection.transport_only(),
+            route_inputs.input_bytes(),
+        ))
     {
         return Err(Error::InvalidRequest);
     }
@@ -423,12 +425,16 @@ async fn run_inner(
             reflection.record_product_credential(&token.token.access_token);
             reflection.record_bearer(&token.token.access_token);
         }
-        if let Some(credentials) = bearer
-            .as_ref()
-            .and_then(|value| value.signin_credentials.as_deref())
+        if let Some(manifest) = bearer
+            .as_mut()
+            .and_then(|value| value.signin_credentials.take())
         {
-            reflection.extend(credentials);
-            sent.extend(credentials);
+            let mut admitted = SentCredentials::default();
+            admitted
+                .import_manifest(&manifest)
+                .map_err(Error::Provider)?;
+            reflection.extend(&admitted);
+            sent.extend(&admitted);
         }
         evidence.status = None;
         let (headers, header_credentials) = attempt_headers(request, bearer.as_ref())?;
@@ -437,34 +443,6 @@ async fn run_inner(
         reflection.extend(&header_credentials);
         let mut credentials = reflection.clone();
         credentials.extend(&outgoing_credentials);
-        if let Some(check) = op.attempt_check
-            && let Some(error) = (check.0)(&credentials)
-        {
-            return Err(Error::Provider(error));
-        }
-        if request.headers.iter().any(|(name, value)| {
-            let fixed_json = (name == http::header::ACCEPT || name == http::header::CONTENT_TYPE)
-                && value.as_bytes() == b"application/json";
-            let fixed_html = matches!(auth, Auth::None)
-                && name == http::header::ACCEPT
-                && value.as_bytes() == b"text/html";
-            !(fixed_json || fixed_html)
-                && match std::str::from_utf8(value.as_bytes()) {
-                    Ok(text) => super::response::reflects_credential_forms(text, &credentials),
-                    Err(_) => credentials.reflects(value.as_bytes()),
-                }
-        }) || uri_contains_credential(&request.url, &outgoing_credentials)
-        {
-            return Err(Error::InvalidRequest);
-        }
-        let transport = credentials.transport_only();
-        if route_inputs.reflects(&transport)
-            || super::evidence::body_reflects(&request.body, &transport, route_inputs.password_slot)
-        {
-            return Err(Error::Provider(Box::new(crate::Error::new(
-                crate::ErrorClass::InvalidInput,
-            ))));
-        }
         let mut url = request.url.clone();
         let mut visited = std::collections::HashSet::new();
         visited.insert(url.clone());
@@ -512,22 +490,29 @@ async fn run_inner(
                 redirect = Some(decision);
                 false
             };
+            let attempt_request = send::admit(outgoing, &credentials, &outgoing_credentials, false)
+                .map_err(|_| Error::InvalidRequest)?;
+            screening::validate_attempt(
+                op,
+                request,
+                route_inputs,
+                auth,
+                &credentials,
+                &outgoing_credentials,
+            )?;
             let result = bounded(&ctx, clock, || {
                 sent.extend(&header_credentials);
                 if let Some(slot) = route_inputs.password_slot {
                     super::exit::observe_operation_password(slot);
                 }
-                send::with_sent_credentials(
-                    sent,
-                    send::once_with_evidence(
-                        client,
-                        outgoing,
-                        op.cap,
-                        op.encoding,
-                        clock,
-                        deadline,
-                        (&mut observed, read_body),
-                    ),
+                send::once_with_evidence(
+                    client,
+                    attempt_request,
+                    op.cap,
+                    op.encoding,
+                    clock,
+                    deadline,
+                    (&mut observed, read_body),
                 )
             })
             .await;
@@ -582,8 +567,17 @@ async fn run_inner(
                     }
                 }
             }
+            let reply_budget = super::response::ScanBudget::new(
+                result.as_ref().map_or(0, |reply| reply.body.len()),
+            );
             let body_reflection = result.as_ref().map_or(Screen::Indeterminate, |reply| {
-                op.screen_reply(matches!(auth, Auth::None), reply, reflection, sent)
+                op.screen_reply(
+                    matches!(auth, Auth::None),
+                    reply,
+                    reflection,
+                    sent,
+                    &reply_budget,
+                )
             });
             let refused = op.guard.filter(|_| {
                 op.project_discovery.is_none() && result.is_ok() && !body_reflection.is_clean()
@@ -591,7 +585,7 @@ async fn run_inner(
             let callback_refusal = if refused.is_none()
                 && let Ok(reply) = &result
             {
-                op.refuse_before_retry(reply, body_reflection, reflection, sent)
+                op.refuse_before_retry(reply, body_reflection, reflection, sent, &reply_budget)
             } else {
                 None
             };
@@ -687,8 +681,8 @@ async fn run_inner(
             return result
                 .map(|reply| {
                     let receipt_screen =
-                        op.receipt_screen(&reply, body_reflection, reflection, sent);
-                    (reply, receipt_screen, url)
+                        op.receipt_screen(&reply, body_reflection, reflection, sent, &reply_budget);
+                    (reply, receipt_screen, url, reply_budget)
                 })
                 .map_err(Error::Send);
         }

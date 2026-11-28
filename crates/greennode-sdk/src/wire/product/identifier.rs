@@ -1,15 +1,14 @@
 use super::{
     evidence::SentCredentials,
-    response::{BodyMatcher, Screen},
+    response::{BodyMatcher, PreparedSelection, ScanBudget, ScanWriter, Screen},
 };
 use serde::{Serialize, Serializer};
 use std::cell::RefCell;
 
-const MATCH_WORK: usize = 64 << 20;
-
+#[derive(Clone)]
 struct Scan {
-    credentials: SentCredentials,
-    remaining: usize,
+    selection: Option<std::sync::Arc<PreparedSelection>>,
+    budget: ScanBudget,
 }
 
 thread_local! {
@@ -24,11 +23,17 @@ impl Drop for Restore {
     }
 }
 
-pub(super) fn checking<T>(credentials: &SentCredentials, serialize: impl FnOnce() -> T) -> T {
+pub(super) fn checking<T>(
+    credentials: &SentCredentials,
+    budget: &ScanBudget,
+    serialize: impl FnOnce() -> T,
+) -> T {
     let previous = ACTIVE.with(|slot| {
         slot.borrow_mut().replace(Scan {
-            credentials: credentials.clone(),
-            remaining: MATCH_WORK,
+            selection: BodyMatcher::shared(credentials, budget)
+                .selection()
+                .cloned(),
+            budget: budget.clone(),
         })
     });
     let _restore = Restore(previous);
@@ -66,24 +71,16 @@ fn check_with<T: Serialize + ?Sized, E: serde::ser::Error>(
     value: &T,
     reflects: fn(&BodyMatcher<'_>, &[u8]) -> Screen,
 ) -> Result<(), E> {
-    if !ACTIVE.with(|slot| slot.borrow().is_some()) {
+    let Some(state) = ACTIVE.with(|slot| slot.borrow().clone()) else {
         return Ok(());
-    }
-    let bytes = zeroize::Zeroizing::new(serde_json::to_vec(value).map_err(E::custom)?);
-    let reflects = ACTIVE.with(|slot| {
-        let mut slot = slot.borrow_mut();
-        let Some(state) = slot.as_mut() else {
-            return true;
-        };
-        let matcher = BodyMatcher::with_work(&state.credentials, state.remaining);
-        match reflects(&matcher, &bytes) {
-            screen if screen.is_clean() => {
-                state.remaining = matcher.remaining();
-                false
-            }
-            _ => true,
-        }
-    });
+    };
+    let mut buffer = ScanWriter::new(&state.budget);
+    serde_json::to_writer(&mut buffer, value).map_err(E::custom)?;
+    let selection = state
+        .selection
+        .ok_or_else(|| E::custom("unsafe output field"))?;
+    let matcher = BodyMatcher::from_selection(selection, &state.budget);
+    let reflects = !reflects(&matcher, buffer.bytes()).is_clean();
     if reflects {
         Err(E::custom("unsafe output field"))
     } else {

@@ -70,11 +70,15 @@ impl serde::Serialize for Value {
     }
 }
 
+use crate::cli::screened_output::render_work;
+
 pub(super) fn convert(value: &Node) -> Result<Value, Error> {
+    render_work(1)?;
     match value {
         Node::Null => Ok(Value::Null),
         Node::Bool(v) => Ok(Value::Bool(*v)),
         Node::Number(v) => {
+            render_work(v.len())?;
             let n: f64 = v
                 .parse()
                 .map_err(|_| Error::Invalid("invalid number".into()))?;
@@ -84,6 +88,7 @@ pub(super) fn convert(value: &Node) -> Result<Value, Error> {
             Ok(Value::Number(n))
         }
         Node::Float32(v) => {
+            render_work(32)?;
             let text = super::float::f32(*v, super::float::Style::Json)?;
             let number = text
                 .parse()
@@ -92,13 +97,19 @@ pub(super) fn convert(value: &Node) -> Result<Value, Error> {
         }
         Node::Float64(v) => Ok(Value::Number(*v)),
         Node::Raw(v) => super::raw::query(v),
-        Node::String(v) => Ok(Value::String(v.clone())),
+        Node::String(v) => {
+            render_work(v.len())?;
+            Ok(Value::String(v.clone()))
+        }
         Node::Array(v) => Ok(Value::Array(
             v.iter().map(convert).collect::<Result<_, _>>()?,
         )),
         Node::Object(v) => Ok(Value::Object(
             v.iter()
-                .map(|(k, v)| Ok((k.clone(), convert(v)?)))
+                .map(|(k, v)| {
+                    render_work(k.len().saturating_add(1))?;
+                    Ok((k.clone(), convert(v)?))
+                })
                 .collect::<Result<_, Error>>()?,
         )),
     }
@@ -106,6 +117,7 @@ pub(super) fn convert(value: &Node) -> Result<Value, Error> {
 
 pub(super) fn check_depth(value: &Value) -> Result<(), Error> {
     fn visit(value: &Value, depth: usize) -> Result<(), Error> {
+        render_work(1)?;
         match value {
             Value::Array(items) => {
                 let next = depth.checked_add(1).ok_or(Error::DepthLimit)?;
@@ -168,6 +180,7 @@ pub(crate) fn escape(s: &str) -> String {
 }
 
 fn compact<W: Write>(w: &mut W, value: &Value) -> Result<(), Error> {
+    render_work(1)?;
     match value {
         Value::Null => write!(w, "null")?,
         Value::Bool(b) => write!(w, "{b}")?,
@@ -201,6 +214,7 @@ fn compact<W: Write>(w: &mut W, value: &Value) -> Result<(), Error> {
 
 pub(super) fn escape_write<W: Write>(w: &mut W, s: &str) -> Result<(), Error> {
     for c in s.chars() {
+        render_work(1)?;
         match c {
             '\t' => write!(w, "\\t")?,
             '\n' => write!(w, "\\n")?,
@@ -218,6 +232,7 @@ pub(super) fn escape_write<W: Write>(w: &mut W, s: &str) -> Result<(), Error> {
 }
 
 pub(super) fn write_cell<W: Write>(w: &mut W, value: &Value) -> Result<(), Error> {
+    render_work(1)?;
     match value {
         Value::Null => {}
         Value::Bool(value) => write!(w, "{value}")?,
@@ -232,23 +247,10 @@ pub(super) fn write_cell<W: Write>(w: &mut W, value: &Value) -> Result<(), Error
     Ok(())
 }
 
-pub(super) fn cell(value: &Value) -> Result<String, Error> {
-    match value {
-        Value::Null => Ok(String::new()),
-        Value::Bool(b) => Ok(b.to_string()),
-        Value::Number(n) => super::float::f64(*n, super::float::Style::Fixed),
-        Value::String(s) => Ok(escape(s)),
-        _ => {
-            let mut bytes = Vec::new();
-            compact(&mut bytes, value)?;
-            String::from_utf8(bytes).map_err(|_| Error::Invalid("invalid UTF-8".into()))
-        }
-    }
-}
-
 pub fn write_text<W: Write>(w: &mut W, value: &Value) -> Result<(), Error> {
     check_depth(value)?;
     for row in rows(value) {
+        render_work(1)?;
         match row {
             Value::Object(map) => {
                 for (i, item) in map.values().enumerate() {

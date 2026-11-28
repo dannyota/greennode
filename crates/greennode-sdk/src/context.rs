@@ -39,6 +39,44 @@ impl CancelHandle {
     }
 }
 
+#[doc(hidden)]
+#[allow(missing_docs)]
+#[derive(Clone)]
+pub struct ResponseOutputBudget(crate::wire::product::response::ScanBudget);
+
+#[allow(missing_docs)]
+impl ResponseOutputBudget {
+    pub fn new() -> Self {
+        Self(crate::wire::product::response::ScanBudget::new(0))
+    }
+
+    pub fn add_chunk(&self, len: usize) -> bool {
+        self.0.charge(1) && self.0.credit(len) && self.0.charge(len)
+    }
+
+    pub fn charge_render(&self, units: usize) -> bool {
+        self.0.charge(units)
+    }
+
+    pub fn credit_render_input(&self, len: usize) -> bool {
+        self.0.credit(len)
+    }
+
+    pub fn close_admission(&self) -> bool {
+        crate::wire::product::exit::close_admission()
+    }
+
+    pub fn reflects(&self, streams: &[&[u8]]) -> bool {
+        crate::wire::product::exit::streams_reflect(streams, &self.0)
+    }
+}
+
+impl Default for ResponseOutputBudget {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl RequestContext {
     /// Keeps response screening active until the supplied operation and its diagnostic finish.
     #[doc(hidden)]

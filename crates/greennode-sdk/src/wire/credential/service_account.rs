@@ -241,17 +241,16 @@ async fn exchange_timed_at(
     let started = clock.monotonic_now();
     let mut evidence = send::Evidence::default();
     let result = {
-        let send = send::with_sent_credentials(
-            &credentials,
-            send::once_with_expected(
-                client.as_client(),
-                request,
-                64 * 1024,
-                Encoding::Gzip,
-                clock,
-                bounded.deadline().ok_or_else(|| failed(None))?,
-                (&mut evidence, &[http::StatusCode::OK]),
-            ),
+        let attempt = send::admit(request, &credentials, &credentials, false)
+            .map_err(|_| Box::new(Error::new(ErrorClass::InvalidInput)))?;
+        let send = send::once_with_expected(
+            client.as_client(),
+            attempt,
+            64 * 1024,
+            Encoding::Gzip,
+            clock,
+            bounded.deadline().ok_or_else(|| failed(None))?,
+            (&mut evidence, &[http::StatusCode::OK]),
         );
         let mut send = Box::pin(send);
         let mut ended = Box::pin(context.wait(clock));
@@ -271,6 +270,12 @@ async fn exchange_timed_at(
             failed(status)
         });
     };
+    if result
+        .as_ref()
+        .is_err_and(|error| matches!(error.kind(), send::Error::CredentialAdmission))
+    {
+        return Err(Box::new(Error::new(ErrorClass::InvalidInput)));
+    }
     let status = match &result {
         Ok(reply) => Some(reply.status.as_u16()),
         Err(error) => error.observed().map(|head| head.status.as_u16()),
@@ -301,6 +306,9 @@ async fn exchange_timed_at(
         .ok_or_else(|| failure("invalid token response", status))?;
     if context.check(clock).is_some() {
         return Err(failed(status));
+    }
+    if !crate::wire::product::exit::admit_received_bearer(&mut credentials, &token.access_token) {
+        return Err(Box::new(Error::new(ErrorClass::InvalidInput)));
     }
     Ok(TimedToken {
         token,

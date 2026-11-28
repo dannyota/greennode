@@ -1,14 +1,15 @@
 use serde::{Serialize, Serializer};
+use std::sync::Arc;
 use zeroize::Zeroizing;
 
 /// A string that is zeroized on drop and redacted in debug and serialized output.
 #[derive(Clone)]
-pub struct Secret(Zeroizing<String>);
+pub struct Secret(Arc<Zeroizing<String>>);
 
 impl Secret {
     /// Takes ownership of the supplied string.
     pub fn new(value: impl Into<String>) -> Self {
-        Self(Zeroizing::new(value.into()))
+        Self(Arc::new(Zeroizing::new(value.into())))
     }
 
     /// Returns the plaintext; callers must protect it from logs and disclosure.

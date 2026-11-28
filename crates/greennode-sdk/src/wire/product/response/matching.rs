@@ -1,9 +1,19 @@
-use super::{Screen, SentCredentials, automaton::SCAN_BLOCK, marker, patterns::Patterns};
+use std::{cell::OnceCell, ops::Range};
+use zeroize::Zeroizing;
+
+use super::{
+    Screen, SentCredentials,
+    budget::ScanBudget,
+    index::{HistoryMatch, Selection, View},
+    marker,
+};
 use crate::go_json::{
     escaped_code_unit, hex_digit, printable_byte_prefix, repeated_code_unit_prefix,
 };
-use std::rc::Rc;
-use zeroize::Zeroizing;
+use crate::wire::product::evidence::SharedIndex;
+
+#[cfg(test)]
+pub(super) const BLOCK: usize = 24 << 10;
 
 #[derive(Clone, Copy)]
 pub(super) enum MatchContext {
@@ -17,242 +27,235 @@ pub(super) fn matches_credential_forms(
     credentials: &SentCredentials,
     context: MatchContext,
 ) -> bool {
-    let mut work = matching_work_limit(text.len(), matches!(context, MatchContext::ErrorText));
-    !match_with_budget(text, credentials, context, &mut work).is_clean()
+    !BodyMatcher::new(credentials, text.len())
+        .scan_context(text, context)
+        .is_clean()
 }
 
-pub(in crate::wire::product) struct BodyMatcher<'a> {
-    credentials: &'a SentCredentials,
-    remaining: std::cell::Cell<usize>,
+enum Work<'a> {
+    Owned(ScanBudget),
+    Shared(&'a ScanBudget),
+}
+
+pub(crate) struct PreparedSelection {
+    shared: SharedIndex,
+    selection: Selection,
+}
+
+pub(crate) struct BodyMatcher<'a> {
+    credentials: Option<&'a SentCredentials>,
+    work: Work<'a>,
+    prepared: OnceCell<Option<std::sync::Arc<PreparedSelection>>>,
 }
 
 impl<'a> BodyMatcher<'a> {
-    pub(in crate::wire::product) fn new(credentials: &'a SentCredentials, len: usize) -> Self {
+    pub(crate) fn new(credentials: &'a SentCredentials, len: usize) -> Self {
         Self {
-            credentials,
-            remaining: std::cell::Cell::new(matching_work_limit(len, false)),
+            credentials: Some(credentials),
+            work: Work::Owned(super::active_budget().unwrap_or_else(|| ScanBudget::new(len))),
+            prepared: OnceCell::new(),
         }
     }
 
-    pub(in crate::wire::product) fn for_output(
-        credentials: &'a SentCredentials,
-        len: usize,
+    pub(crate) fn shared(credentials: &'a SentCredentials, budget: &'a ScanBudget) -> Self {
+        Self {
+            credentials: Some(credentials),
+            work: Work::Shared(budget),
+            prepared: OnceCell::new(),
+        }
+    }
+
+    pub(in crate::wire::product) fn from_selection(
+        selection: std::sync::Arc<PreparedSelection>,
+        budget: &'a ScanBudget,
     ) -> Self {
         Self {
-            credentials,
-            remaining: std::cell::Cell::new(len.saturating_mul(48).clamp(8 << 20, 1 << 30)),
+            credentials: None,
+            work: Work::Shared(budget),
+            prepared: OnceCell::from(Some(selection)),
         }
     }
 
+    #[cfg(test)]
     pub(in crate::wire::product) fn with_work(
         credentials: &'a SentCredentials,
         remaining: usize,
     ) -> Self {
         Self {
-            credentials,
-            remaining: std::cell::Cell::new(remaining),
+            credentials: Some(credentials),
+            work: Work::Owned(ScanBudget::with_total(remaining)),
+            prepared: OnceCell::new(),
         }
     }
 
-    pub(in crate::wire::product) fn remaining(&self) -> usize {
-        self.remaining.get()
-    }
-
-    pub(in crate::wire::product) fn raw(&self, bytes: &[u8]) -> bool {
-        if bytes.is_empty() || self.credentials.values().is_empty() {
-            return false;
-        }
-        let Some(patterns) = self.credentials.patterns() else {
-            return true;
-        };
-        let mut work = self.remaining.get();
-        let reflects = patterns.raw(bytes, &mut work);
-        self.remaining.set(work);
-        reflects
-    }
-
-    pub(in crate::wire::product) fn raw_or_percent_decoded(&self, bytes: &[u8]) -> bool {
-        if self.raw(bytes) {
-            return true;
-        }
-        if self.credentials.values().is_empty() {
-            return false;
-        }
-        let Some(remaining) = self.remaining.get().checked_sub(bytes.len()) else {
-            return true;
-        };
-        self.remaining.set(remaining);
-        match percent_decode(bytes) {
-            Some(decoded) => self.raw(&decoded),
-            None => self.raw(bytes),
+    pub(crate) fn budget(&self) -> &ScanBudget {
+        match &self.work {
+            Work::Owned(work) => work,
+            Work::Shared(work) => work,
         }
     }
 
-    pub(in crate::wire::product) fn reflects(&self, bytes: &[u8], identifier: bool) -> bool {
-        !self.scan(bytes, identifier).is_clean()
+    pub(in crate::wire::product) fn selection(&self) -> Option<&std::sync::Arc<PreparedSelection>> {
+        if !self.budget().charge(0) {
+            return None;
+        }
+        self.prepared
+            .get_or_init(|| {
+                let credentials = self.credentials?;
+                let key = credentials.selection_key();
+                if let Some(selection) = self.budget().cached_selection(&key) {
+                    return Some(selection);
+                }
+                credentials.prepare_matcher()?;
+                let (shared, selector) = credentials.matcher_selection()?;
+                let selection = shared
+                    .read(|index| self.budget().spend(|work| index.select(selector, work)))??;
+                let selection = std::sync::Arc::new(PreparedSelection { shared, selection });
+                self.budget().remember_selection(key, selection.clone());
+                Some(selection)
+            })
+            .as_ref()
     }
 
-    pub(in crate::wire::product) fn scan(&self, bytes: &[u8], identifier: bool) -> Screen {
-        if self.credentials.values().is_empty() {
-            return Screen::Clean;
-        }
+    fn with_view<T>(&self, f: impl FnOnce(&View<'_>) -> Option<T>) -> Option<T> {
+        let prepared = self.selection()?;
+        prepared
+            .shared
+            .read(|index| f(&index.view(&prepared.selection)))?
+    }
+
+    pub(crate) fn raw(&self, input: &[u8]) -> bool {
+        self.with_view(|view| self.budget().spend(|work| view.raw(input, work)))
+            .unwrap_or(true)
+    }
+
+    pub(crate) fn raw_or_percent_decoded(&self, bytes: &[u8]) -> bool {
+        self.raw(bytes)
+            || !self.budget().charge(bytes.len())
+            || percent_decode(bytes).is_some_and(|decoded| self.raw(&decoded))
+    }
+
+    pub(crate) fn raw_spans(&self, bytes: &[u8], minimum: usize) -> Option<Vec<Range<usize>>> {
+        self.with_view(|view| {
+            self.budget()
+                .spend(|work| view.raw_spans(bytes, minimum, work))
+        })
+    }
+
+    pub(crate) fn history_spans(&self, text: &str) -> Option<HistoryMatch> {
+        self.with_view(|view| self.budget().spend(|work| view.history_spans(text, work)))
+    }
+
+    pub(crate) fn rendered_reflects(&self, text: &str, identifier: bool) -> bool {
+        !self.budget().credit(text.len())
+            || !self.budget().charge(text.len())
+            || self.reflects(text.as_bytes(), identifier)
+    }
+
+    pub(crate) fn reflects(&self, input: &[u8], identifier: bool) -> bool {
+        !self.scan(input, identifier).is_clean()
+    }
+
+    pub(crate) fn scan(&self, input: &[u8], identifier: bool) -> Screen {
         let context = if identifier {
             MatchContext::Identifier
         } else {
             MatchContext::Text
         };
-        let mut work = self.remaining.get();
-        let reflects = match_with_budget(bytes, self.credentials, context, &mut work);
-        self.remaining.set(work);
-        reflects
+        self.scan_context(input, context)
+    }
+
+    pub(crate) fn error_text_reflects(&self, text: &str) -> bool {
+        !self
+            .scan_context(text.as_bytes(), MatchContext::ErrorText)
+            .is_clean()
+    }
+
+    pub(super) fn scan_context(&self, input: &[u8], context: MatchContext) -> Screen {
+        self.with_view(|view| Some(scan_forms(input, [0; 4], view, context, self.budget())))
+            .unwrap_or(Screen::Indeterminate)
     }
 }
 
-fn match_with_budget(
-    text: &[u8],
-    credentials: &SentCredentials,
-    context: MatchContext,
-    work: &mut usize,
-) -> Screen {
-    let Some(patterns) = credentials.patterns() else {
-        return Screen::Indeterminate;
-    };
-    let error_text = matches!(context, MatchContext::ErrorText);
-    let mut state = MatchState {
-        work: *work,
-        forms: Vec::new(),
-        visited: Vec::new(),
-        patterns,
-        error_text,
-        strict_base64: matches!(context, MatchContext::Identifier),
-    };
-    let reflects = matches_forms(MatchInput::Borrowed(text), [0; 4], &mut state);
-    *work = state.work;
-    reflects
-}
-
-pub(super) fn matching_work_limit(length: usize, error_text: bool) -> usize {
-    const LIMIT: usize = 8 << 20;
-    if error_text {
-        LIMIT
-    } else {
-        length.saturating_mul(64).clamp(LIMIT, 24 * LIMIT)
-    }
-}
-
-#[derive(Clone)]
-enum MatchInput<'a> {
-    Borrowed(&'a [u8]),
-    Decoded(Rc<Zeroizing<Vec<u8>>>),
-}
-
-impl MatchInput<'_> {
-    fn bytes(&self) -> &[u8] {
-        match self {
-            Self::Borrowed(bytes) => bytes,
-            Self::Decoded(bytes) => bytes,
-        }
-    }
-}
-
-struct MatchState<'a, 'text> {
-    work: usize,
-    forms: Vec<(MatchInput<'text>, bool)>,
-    visited: Vec<(usize, [u8; 4])>,
-    patterns: &'a Patterns,
-    error_text: bool,
-    strict_base64: bool,
-}
-
-impl MatchState<'_, '_> {
-    fn charge(&mut self, work: usize) -> bool {
-        if work >= self.work {
-            return false;
-        }
-        self.work -= work;
-        true
-    }
-}
-
-fn matches_forms<'text>(
-    form: MatchInput<'text>,
+fn scan_forms(
+    input: &[u8],
     counts: [u8; 4],
-    state: &mut MatchState<'_, 'text>,
+    view: &View<'_>,
+    context: MatchContext,
+    budget: &ScanBudget,
 ) -> Screen {
-    let input = form.bytes();
-    let decoded_base64 = counts[3] != 0;
-    let mut found = None;
-    for index in 0..state.forms.len() {
-        if !state.charge(input.len()) {
-            return Screen::Indeterminate;
-        }
-        if state.forms[index].0.bytes() == input && state.forms[index].1 == decoded_base64 {
-            found = Some(index);
-            break;
-        }
+    if !budget.charge(1) {
+        return Screen::Indeterminate;
     }
-    let index = if let Some(index) = found {
-        index
-    } else {
-        if !state.charge(input.len()) {
+    let decoded = counts[3] != 0;
+    let strict = matches!(context, MatchContext::Identifier);
+    if !decoded && matches!(context, MatchContext::ErrorText) {
+        if !budget.charge(input.len()) {
             return Screen::Indeterminate;
         }
-        if state.error_text
-            && (marker::has_credential_marker_bytes(input)
-                || (!state.patterns.is_empty() && std::str::from_utf8(input).is_err()))
-        {
+        if marker::has_credential_marker_bytes(input) || !view.is_empty() && !input.is_ascii() {
             return Screen::Reflected;
         }
-        let screen = Screen::from_match(state.patterns.forms(
-            input,
-            decoded_base64,
-            state.strict_base64,
-            &mut state.work,
-        ));
-        if !screen.is_clean() {
-            return screen;
-        }
-        state.forms.push((form.clone(), decoded_base64));
-        state.forms.len() - 1
-    };
-    if state.visited.contains(&(index, counts)) {
+    } else if view.is_empty() && !matches!(context, MatchContext::ErrorText) {
         return Screen::Clean;
     }
-    state.visited.push((index, counts));
+    let screen = Screen::from_match(budget.spend(|work| view.forms(input, decoded, strict, work)));
+    if !screen.is_clean() {
+        return screen;
+    }
     for step in 0..4 {
-        if !state.charge(input.len()) {
+        if !budget.charge(input.len()) {
             return Screen::Indeterminate;
+        }
+        if step != 3 && counts[step] == 2 {
+            if transforms(input, step) {
+                return Screen::Indeterminate;
+            }
+            continue;
         }
         let next = match step {
             0 => remove_controls(input),
             1 => json_unescape(input),
             2 => percent_decode(input),
-            _ if state
-                .patterns
-                .can_decode_base64(input.len(), state.strict_base64) =>
-            {
-                decode_base64(input)
+            _ if view.can_decode_base64(input.len(), strict) => {
+                decode_base64(input, || budget.charge(input.len()))
             }
             _ => None,
         };
         if let Some(next) = next {
-            if step != 3 && counts[step] == 2 {
-                return Screen::Indeterminate;
-            }
             let mut next_counts = counts;
             next_counts[step] = if step == 3 { 1 } else { counts[step] + 1 };
-            let error_text = state.error_text;
-            if step == 3 {
-                state.error_text = false;
-            }
-            let matched = matches_forms(MatchInput::Decoded(Rc::new(next)), next_counts, state);
-            state.error_text = error_text;
-            if !matched.is_clean() {
-                return matched;
+            let screen = scan_forms(&next, next_counts, view, context, budget);
+            if !screen.is_clean() {
+                return screen;
             }
         }
     }
-    Screen::Clean
+    if budget.charge(0) {
+        Screen::Clean
+    } else {
+        Screen::Indeterminate
+    }
+}
+
+fn transforms(input: &[u8], step: usize) -> bool {
+    match step {
+        0 => printable_byte_prefix(input) != input.len(),
+        1 => {
+            let mut rest = input;
+            while let Some(offset) = rest.iter().position(|byte| *byte == b'\\') {
+                let (decoded, size) = json_escape(&rest[offset..]);
+                if decoded.is_some() {
+                    return true;
+                }
+                rest = &rest[offset + size..];
+            }
+            false
+        }
+        _ => input.windows(3).any(|part| {
+            part[0] == b'%' && hex_digit(part[1]).is_some() && hex_digit(part[2]).is_some()
+        }),
+    }
 }
 
 fn remove_controls(input: &[u8]) -> Option<Zeroizing<Vec<u8>>> {
@@ -262,35 +265,34 @@ fn remove_controls(input: &[u8]) -> Option<Zeroizing<Vec<u8>>> {
     }
     let mut output = Zeroizing::new(Vec::with_capacity(input.len()));
     output.extend_from_slice(&input[..first]);
-    let mut previous = None;
-    for block in input[first + 1..].chunks(SCAN_BLOCK) {
-        if let Some((input_block, start, end)) = previous
-            && block == input_block
-        {
-            output.extend_from_within(start..end);
-        } else {
-            let start = output.len();
-            let mut rest = block;
-            loop {
-                let end = printable_byte_prefix(rest);
-                output.extend_from_slice(&rest[..end]);
-                if end == rest.len() {
-                    break;
-                }
-                rest = &rest[end + 1..];
-            }
-            previous = Some((block, start, output.len()));
+    let mut rest = &input[first + 1..];
+    loop {
+        let end = printable_byte_prefix(rest);
+        output.extend_from_slice(&rest[..end]);
+        if end == rest.len() {
+            return Some(output);
         }
+        rest = &rest[end + 1..];
     }
-    Some(output)
 }
 
-fn decode_base64(input: &[u8]) -> Option<Zeroizing<Vec<u8>>> {
-    if input.is_empty() || !input.is_ascii() {
+fn decode_base64(input: &[u8], debit_decode: impl FnOnce() -> bool) -> Option<Zeroizing<Vec<u8>>> {
+    if input.is_empty() || input.len() % 4 == 1 {
         return None;
     }
-    let url_safe = input.contains(&b'-') || input.contains(&b'_');
-    let padded = input.contains(&b'=');
+    let (mut standard, mut url_safe, mut padded) = (false, false, false);
+    for &byte in input {
+        match byte {
+            b'=' => padded = true,
+            b'-' | b'_' => url_safe = true,
+            b'+' | b'/' => standard = true,
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' => {}
+            _ => return None,
+        }
+    }
+    if standard && url_safe {
+        return None;
+    }
     let encoding = match (url_safe, padded) {
         (false, false) => &data_encoding::BASE64_NOPAD,
         (false, true) => &data_encoding::BASE64,
@@ -298,47 +300,17 @@ fn decode_base64(input: &[u8]) -> Option<Zeroizing<Vec<u8>>> {
         (true, true) => &data_encoding::BASE64URL,
     };
     let len = encoding.decode_len(input.len()).ok()?;
-    let tail = (input.len().saturating_sub(1) / 4) * 4;
+    let tail = ((input.len() - 1) / 4) * 4;
     let mut last = Zeroizing::new([0; 3]);
     let tail_len = encoding.decode_len(input.len() - tail).ok()?;
     encoding
         .decode_mut(&input[tail..], &mut last[..tail_len])
         .ok()?;
-    let mut previous = &[][..];
-    for block in input[..tail].chunks(SCAN_BLOCK) {
-        if block != previous {
-            if !block.iter().copied().all(|byte| {
-                byte.is_ascii_alphanumeric()
-                    || (padded && byte == b'=')
-                    || if url_safe {
-                        matches!(byte, b'-' | b'_')
-                    } else {
-                        matches!(byte, b'+' | b'/')
-                    }
-            }) {
-                return None;
-            }
-            previous = block;
-        }
+    if !debit_decode() {
+        return None;
     }
     let mut decoded = Zeroizing::new(vec![0; len]);
-    let mut previous = None;
-    let mut written = 0;
-    for block in input.chunks(SCAN_BLOCK) {
-        if let Some((previous_block, start, end)) = previous
-            && block == previous_block
-        {
-            decoded.copy_within(start..end, written);
-            written += end - start;
-        } else {
-            let end = written + encoding.decode_len(block.len()).ok()?;
-            let count = encoding
-                .decode_mut(block, &mut decoded[written..end])
-                .ok()?;
-            previous = Some((block, written, written + count));
-            written += count;
-        }
-    }
+    let written = encoding.decode_mut(input, &mut decoded).ok()?;
     decoded.truncate(written);
     Some(decoded)
 }
@@ -374,12 +346,9 @@ fn json_escape(input: &[u8]) -> (Option<char>, usize) {
 }
 
 fn json_unescape(input: &[u8]) -> Option<Zeroizing<Vec<u8>>> {
-    if !input.contains(&b'\\') {
-        return None;
-    }
+    let mut index = input.iter().position(|&byte| byte == b'\\')?;
     let mut output = None;
     let mut copied = 0;
-    let mut index = 0;
     while index < input.len() {
         if input[index] != b'\\' {
             index += 1;
@@ -405,12 +374,9 @@ fn json_unescape(input: &[u8]) -> Option<Zeroizing<Vec<u8>>> {
 }
 
 fn percent_decode(input: &[u8]) -> Option<Zeroizing<Vec<u8>>> {
-    if !input.contains(&b'%') {
-        return None;
-    }
+    let mut index = input.iter().position(|&byte| byte == b'%')?;
     let mut output = None;
     let mut copied = 0;
-    let mut index = 0;
     while index + 2 < input.len() {
         if input[index] == b'%'
             && let (Some(a), Some(b)) = (hex_digit(input[index + 1]), hex_digit(input[index + 2]))
@@ -447,18 +413,18 @@ mod tests {
             ]
             .iter()
             .find_map(|encoding| encoding.decode(input.as_bytes()).ok());
-            let decoded = decode_base64(input.as_bytes());
+            let decoded = decode_base64(input.as_bytes(), || true);
             assert_eq!(decoded.as_deref(), old.as_ref());
         }
     }
 
     #[test]
     fn repeated_transforms_preserve_complete_output() {
-        let input = "YQ==YmNk".repeat(SCAN_BLOCK / 4);
+        let input = "YQ==YmNk".repeat(BLOCK / 4);
         let expected = data_encoding::BASE64.decode(input.as_bytes()).unwrap();
-        assert!(decode_base64(input.as_bytes()).as_deref() == Some(&expected));
-        let filtered = b"\x1cxy".repeat(SCAN_BLOCK);
-        assert!(remove_controls(&filtered).as_deref() == Some(&b"xy".repeat(SCAN_BLOCK)));
+        assert!(decode_base64(input.as_bytes(), || true).as_deref() == Some(&expected));
+        let filtered = b"\x1cxy".repeat(BLOCK);
+        assert!(remove_controls(&filtered).as_deref() == Some(&b"xy".repeat(BLOCK)));
     }
 
     #[test]
@@ -472,43 +438,5 @@ mod tests {
             let decoded = json_unescape(wire);
             assert_eq!(decoded.as_ref().map(|text| text.as_slice()), expected);
         }
-    }
-
-    #[test]
-    fn ten_long_credentials_allow_clean_256_kib_output() {
-        let credentials = SentCredentials::for_test(
-            (0..10)
-                .map(|index| {
-                    crate::Secret::new(format!(
-                        "synthetic-credential-{index}-{}",
-                        "secret".repeat(12)
-                    ))
-                })
-                .collect(),
-        );
-        let output = "ordinary output!".repeat(1 << 14);
-        assert_eq!(output.len(), 256 << 10);
-        assert!(
-            !BodyMatcher::for_output(&credentials, output.len()).reflects(output.as_bytes(), false)
-        );
-        let evidence = crate::wire::product::evidence::Evidence::from_credentials(&credentials);
-        assert!(!evidence.serialized_output_reflects(&serde_json::json!({"output": output})));
-    }
-
-    #[test]
-    fn bounded_output_scan_refuses_an_adversarial_prefix_run() {
-        let credentials = super::super::budget_test_credentials();
-        let mut output = vec![b'a'; 1 << 16];
-        output[0] = b'!';
-        let budget = 8 * output.len();
-        let clean = vec![b'!'; output.len()];
-        let matcher = BodyMatcher::with_work(&credentials, budget);
-        assert!(!matcher.reflects(&clean, false));
-        assert!(matcher.remaining() > 0);
-        let matcher = BodyMatcher::with_work(&credentials, budget);
-        assert!(matcher.reflects(&output, false));
-        assert_eq!(matcher.remaining(), 0);
-        let matcher = BodyMatcher::with_work(&credentials, 64 * output.len());
-        assert!(!matcher.reflects(&output, false));
     }
 }

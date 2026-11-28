@@ -281,7 +281,9 @@ impl BearerSource for GuardedSource<'_> {
             let mut evidence = Evidence::new();
             evidence.add_secret(&bearer.token.access_token);
             if let Some(credentials) = &bearer.signin_credentials {
-                evidence.absorb(credentials);
+                evidence
+                    .absorb_manifest(credentials)
+                    .map_err(|error| *error)?;
             }
             if reflected(&evidence, self.path, self.body) {
                 return Err(invalid_input(CREDENTIAL_INPUT.into()));

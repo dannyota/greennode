@@ -260,7 +260,7 @@ use std::{
         atomic::{AtomicUsize, Ordering},
     },
 };
-struct Rotating(AtomicUsize, usize);
+struct Rotating(AtomicUsize, usize, &'static str);
 impl crate::CredentialsProvider for Rotating {
     fn token<'a>(
         &'a self,
@@ -269,7 +269,7 @@ impl crate::CredentialsProvider for Rotating {
         let token = if self.0.fetch_add(1, Ordering::Relaxed) < self.1 {
             BEARER
         } else {
-            "toy-delete-bearer"
+            self.2
         };
         Box::pin(ready(Ok(crate::Token::new(Secret::new(token), None))))
     }
@@ -281,6 +281,40 @@ impl crate::CredentialsProvider for Rotating {
     ) -> Pin<Box<dyn Future<Output = Result<(), Error>> + Send + 'a>> {
         Box::pin(ready(Ok(())))
     }
+}
+
+#[tokio::test]
+async fn database_create_screens_volume_type_against_its_rotated_bearer() {
+    let storage_type = "pre6A6B6Cpost";
+    let mut replies = catalogs();
+    let catalog = serde_json::json!({"code":200,"data":{"data":[{"type":storage_type,"minVolumeSize":10,"maxVolumeSize":100}]}}).to_string();
+    replies[3] = response("200 OK", catalog.as_bytes());
+    replies.push(response(
+        "200 OK",
+        br#"{"code":200,"data":[{"resourceId":"db-1"}]}"#,
+    ));
+    replies.push(response("200 OK", DETAIL));
+    let server = Server::start(replies);
+    let client = Client::new(
+        &Config::new(with_write_loopback(
+            Product::Database,
+            ConfigOptions::default()
+                .with_region("hcm-3".into())
+                .with_project_id("project-1".into())
+                .with_credentials_provider(Arc::new(Rotating(0.into(), 5, "jkl"))),
+            &server,
+        ))
+        .unwrap(),
+    );
+    let mut input = create_input();
+    input.storage_type_id = storage_type.into();
+    let failure = client
+        .create_database_instance(&RequestContext::new().0, input)
+        .await
+        .unwrap_err();
+    assert_eq!(failure.write_dispatch(), WriteDispatch::NotSent);
+    assert_eq!(failure.error().class(), ErrorClass::InvalidInput);
+    assert_eq!(server.requests(), 5);
 }
 
 #[tokio::test]
@@ -304,7 +338,11 @@ async fn database_delete_rechecks_all_preflight_reads_with_the_write_bearer() {
                 ConfigOptions::default()
                     .with_region("hcm-3".into())
                     .with_project_id("project-1".into())
-                    .with_credentials_provider(Arc::new(Rotating(0.into(), 5))),
+                    .with_credentials_provider(Arc::new(Rotating(
+                        0.into(),
+                        5,
+                        "toy-delete-bearer",
+                    ))),
                 &server,
             ))
             .unwrap(),
@@ -503,7 +541,11 @@ async fn database_early_refusal_rechecks_prior_proofs() {
                 ConfigOptions::default()
                     .with_region("hcm-3".into())
                     .with_project_id("project-1".into())
-                    .with_credentials_provider(Arc::new(Rotating(0.into(), 3))),
+                    .with_credentials_provider(Arc::new(Rotating(
+                        0.into(),
+                        3,
+                        "toy-delete-bearer",
+                    ))),
                 &server,
             ))
             .unwrap(),

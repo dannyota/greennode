@@ -1,36 +1,84 @@
+mod manifest;
+mod matcher;
+mod outbound;
 mod peer;
+mod projection;
 mod roles;
 
-pub(super) use peer::raw_output_with;
+pub(crate) use manifest::SigninManifest;
+pub(super) use matcher::SelectionKey;
+pub(crate) use matcher::SharedIndex;
 
-use super::options::PasswordSlot;
-use super::response::{self, Screen};
+#[cfg(test)]
+use outbound::body_reflects;
+pub(super) use outbound::body_reflects_with;
+pub(super) use peer::{raw_output_with, request_reflects};
+
+use super::response::{self, BodyMatcher, ScanBudget, Screen};
 use crate::{Failure, Secret, WriteDispatch};
 use serde_json::Value;
-use std::sync::{Arc, LazyLock, OnceLock};
+use std::sync::{Arc, LazyLock};
 
 #[derive(Clone, Copy, Eq, Ord, PartialEq, PartialOrd)]
-enum Source {
+pub(in crate::wire::product) enum Source {
     Redaction,
+    Derived,
     Issued,
     OperationPassword,
+    Wire,
     Credential,
     Bearer,
+}
+
+#[derive(Clone, Copy)]
+struct Sources(u8);
+
+impl Source {
+    const ALL: [Self; 7] = [
+        Self::Redaction,
+        Self::Derived,
+        Self::Issued,
+        Self::OperationPassword,
+        Self::Wire,
+        Self::Credential,
+        Self::Bearer,
+    ];
+
+    fn bit(self) -> u8 {
+        1 << self as u8
+    }
+}
+
+impl Sources {
+    fn one(source: Source) -> Self {
+        Self(source.bit())
+    }
+
+    fn has(self, source: Source) -> bool {
+        self.0 & source.bit() != 0
+    }
+
+    fn entries(self) -> impl Iterator<Item = Source> + Clone {
+        Source::ALL
+            .into_iter()
+            .filter(move |source| self.has(*source))
+    }
 }
 
 #[derive(Clone, Default)]
 pub(crate) struct SentCredentials {
     values: Vec<Secret>,
-    sources: Vec<Source>,
+    sources: Vec<Sources>,
+    imported: manifest::ImportedRoots,
     numeric_product_credential: bool,
     incomplete_signin: bool,
-    patterns: Arc<OnceLock<Option<response::Patterns>>>,
+    matcher: matcher::MatcherState,
 }
 impl SentCredentials {
     #[cfg(test)]
     pub(crate) fn for_test(values: Vec<Secret>) -> Self {
         Self {
-            sources: vec![Source::Credential; values.len()],
+            sources: vec![Sources::one(Source::Credential); values.len()],
             values,
             ..Self::default()
         }
@@ -49,10 +97,23 @@ impl SentCredentials {
     }
 
     pub(crate) fn record_basic(&mut self, authorization: &str) {
-        self.record(&Secret::new(authorization));
+        self.record_wire(&Secret::new(authorization));
         if let Some(payload) = authorization.strip_prefix("Basic ") {
-            self.record(&Secret::new(payload));
+            self.record_wire(&Secret::new(payload));
         }
+    }
+
+    pub(crate) fn record_wire(&mut self, secret: &Secret) {
+        self.record_from(secret, Source::Wire);
+    }
+
+    pub(super) fn record_redaction(&mut self, value: &Secret, derived: bool) {
+        let role = if derived {
+            Source::Derived
+        } else {
+            Source::Redaction
+        };
+        self.record_from(value, role);
     }
 
     pub(crate) fn record_bearer(&mut self, secret: &Secret) {
@@ -63,12 +124,12 @@ impl SentCredentials {
         self.values
             .iter()
             .zip(&self.sources)
-            .filter(|(_, source)| **source == Source::Bearer)
+            .filter(|(_, sources)| sources.has(Source::Bearer))
             .map(|(value, _)| value)
             .collect()
     }
 
-    fn record_from(&mut self, secret: &Secret, source: Source) {
+    pub(in crate::wire::product) fn record_from(&mut self, secret: &Secret, source: Source) {
         if secret.expose_secret().is_empty() {
             return;
         }
@@ -78,34 +139,45 @@ impl SentCredentials {
             .zip(&mut self.sources)
             .find(|(value, _)| value.expose_secret() == secret.expose_secret())
         {
-            *known_source = (*known_source).max(source);
+            if !known_source.has(source) {
+                known_source.0 |= source.bit();
+                self.matcher = self.matcher.new_selection();
+            }
         } else {
             self.values.push(secret.clone());
-            self.sources.push(source);
-            self.patterns = Arc::default();
+            self.sources.push(Sources::one(source));
+            self.matcher = self.matcher.new_selection();
         }
     }
 
     fn without_operation_password(&self, password: &Secret) -> Self {
         self.filtered(|value, source| {
-            source != Source::OperationPassword || value.expose_secret() != password.expose_secret()
+            source != Source::OperationPassword
+                || value.is_some_and(|value| value.expose_secret() != password.expose_secret())
         })
     }
 
-    fn filtered(&self, keep: impl Fn(&Secret, Source) -> bool) -> Self {
+    fn filtered(&self, keep: impl Fn(Option<&Secret>, Source) -> bool) -> Self {
         let (values, sources) = self
             .values
             .iter()
-            .zip(self.sources.iter().copied())
-            .filter(|(value, source)| keep(value, *source))
-            .map(|(value, source)| (value.clone(), source))
+            .zip(&self.sources)
+            .filter_map(|(value, roles)| {
+                let kept = roles
+                    .entries()
+                    .filter(|source| keep(Some(value), *source))
+                    .fold(0, |mask, source| mask | source.bit());
+                (kept != 0).then(|| (value.clone(), Sources(kept)))
+            })
             .unzip();
+        let imported = self.imported.filtered(|source| keep(None, source));
         Self {
             values,
+            imported,
             sources,
             numeric_product_credential: self.numeric_product_credential,
             incomplete_signin: self.incomplete_signin,
-            patterns: Arc::default(),
+            matcher: self.matcher.new_selection(),
         }
     }
 
@@ -129,29 +201,16 @@ impl SentCredentials {
         self.incomplete_signin = true;
     }
 
-    pub(crate) fn extend(&mut self, credentials: &Self) {
-        self.incomplete_signin |= credentials.incomplete_signin;
-        self.numeric_product_credential |= credentials.numeric_product_credential;
-        for (secret, source) in credentials
-            .values
-            .iter()
-            .zip(credentials.sources.iter().copied())
-        {
-            self.record_from(secret, source);
-        }
-    }
     pub(crate) fn values(&self) -> &[Secret] {
         &self.values
     }
     pub(crate) fn integer_output_reflects(&self, value: i64) -> bool {
-        response::reflects_credential(&value.to_string(), self)
-            || crate::output_number::reflects(value as f64, self, false)
-    }
-
-    pub(super) fn patterns(&self) -> Option<&response::Patterns> {
-        self.patterns
-            .get_or_init(|| response::Patterns::compile(&self.values))
-            .as_ref()
+        let matcher = BodyMatcher::new(self, 0);
+        !matcher.budget().charge(1)
+            || matcher.rendered_reflects(&value.to_string(), false)
+            || crate::output_number::any_spelling(value as f64, false, |text| {
+                matcher.rendered_reflects(text, false)
+            })
     }
 
     pub(crate) fn reflects(&self, data: &[u8]) -> bool {
@@ -163,61 +222,6 @@ impl std::fmt::Debug for SentCredentials {
         f.write_str("SentCredentials([redacted])")
     }
 }
-pub(super) fn body_reflects(
-    body: &[u8],
-    credentials: &SentCredentials,
-    password_slot: Option<PasswordSlot<'_>>,
-) -> bool {
-    if let Some(slot) = password_slot {
-        return check_password_body(body, credentials, slot).unwrap_or(true);
-    }
-    if body.is_empty() {
-        return false;
-    }
-    let matcher = response::BodyMatcher::new(credentials, body.len());
-    matcher.reflects(body, false) || peer::retained_request_reflects(&matcher, body)
-}
-
-fn check_password_body(
-    body: &[u8],
-    credentials: &SentCredentials,
-    slot: PasswordSlot<'_>,
-) -> Option<bool> {
-    use serde_json::value::RawValue;
-    use std::collections::BTreeMap;
-    type Fields<'a> = BTreeMap<String, &'a RawValue>;
-
-    crate::wire::strict_json::validate(body, &[], body.len()).ok()?;
-    let mut fields: Fields<'_> = serde_json::from_slice(body).ok()?;
-    let mut user = Fields::new();
-    let (authorized_field, password, nested) = match slot {
-        PasswordSlot::DatabaseUser(password) => {
-            user = serde_json::from_str(fields.remove("user")?.get()).ok()?;
-            (user.remove("password")?, password, true)
-        }
-        PasswordSlot::IamUser(password) => (fields.remove("password")?, password, false),
-    };
-    let authorized_value =
-        zeroize::Zeroizing::new(serde_json::from_str::<String>(authorized_field.get()).ok()?);
-    if authorized_value.as_str() != password.expose_secret() {
-        return None;
-    }
-    let matcher = response::BodyMatcher::new(credentials, body.len());
-    let reflects = |text: &str| matcher.reflects(text.as_bytes(), false);
-    let other_credentials = credentials.without_operation_password(password);
-    Some(
-        (nested && reflects("user"))
-            || reflects("password")
-            || response::reflects_credential(authorized_field.get(), &other_credentials)
-            || fields.into_iter().chain(user).any(|(name, value)| {
-                let bytes = value.get().as_bytes();
-                reflects(&name)
-                    || matcher.reflects(bytes, false)
-                    || peer::request_reflects(&matcher, bytes, peer::request_identifier_key(&name))
-            }),
-    )
-}
-
 pub(super) fn retained_projection_reflects(
     matcher: &response::BodyMatcher<'_>,
     body: &[u8],
@@ -238,12 +242,32 @@ pub(crate) fn redact_identifier(value: &mut String, credentials: &SentCredential
     }
 }
 
-const REDACTED: &str = "<redacted>";
+pub(super) const REDACTED: &str = "<redacted>";
 
 const GUARD_BYTES: usize = 64 << 20;
 
-pub(crate) type CachedCheck =
-    std::sync::Arc<dyn Fn(&SentCredentials) -> Option<Box<crate::Error>> + Send + Sync>;
+type CachedCheckFn =
+    dyn Fn(&SentCredentials, &ScanBudget) -> Option<Box<crate::Error>> + Send + Sync;
+
+#[derive(Clone)]
+pub(crate) struct CachedCheck {
+    bytes: usize,
+    check: Arc<CachedCheckFn>,
+}
+
+impl CachedCheck {
+    pub(crate) fn input_bytes(&self) -> usize {
+        self.bytes
+    }
+
+    pub(crate) fn run(
+        &self,
+        credentials: &SentCredentials,
+        budget: &ScanBudget,
+    ) -> Option<Box<crate::Error>> {
+        (self.check)(credentials, budget)
+    }
+}
 
 #[derive(Default)]
 pub(crate) struct Evidence {
@@ -322,17 +346,36 @@ impl Evidence {
 
     pub(crate) fn add_redaction(&mut self, value: &Secret) {
         self.credentials.record_from(value, Source::Redaction);
-        super::exit::record_secret(value);
+        super::exit::admit_local(value, Source::Redaction, false);
+        super::exit::record_redaction(value, false);
     }
 
-    pub(crate) fn add_issued_secret(&mut self, value: &Secret) {
-        self.credentials.record_from(value, Source::Issued);
-        super::exit::record_secret(value);
+    pub(crate) fn add_received_redaction(&mut self, value: &Secret) {
+        self.credentials.record_from(value, Source::Redaction);
+        super::exit::admit_local(value, Source::Redaction, true);
+        super::exit::record_redaction(value, false);
+    }
+
+    pub(crate) fn add_derived_redaction(&mut self, value: &Secret) {
+        self.credentials.record_from(value, Source::Derived);
+        super::exit::admit_local(value, Source::Derived, false);
+        super::exit::record_redaction(value, true);
     }
 
     pub(crate) fn add_operation_password(&mut self, value: &Secret) {
         self.credentials
             .record_from(value, Source::OperationPassword);
+    }
+
+    pub(crate) fn absorb_manifest(
+        &mut self,
+        manifest: &SigninManifest,
+    ) -> Result<(), Box<crate::Error>> {
+        self.credentials.import_manifest(manifest)
+    }
+
+    pub(crate) fn import_retained(&mut self, credentials: &SentCredentials) -> Option<()> {
+        self.credentials.import_retained(credentials)
     }
 
     pub(crate) fn absorb(&mut self, credentials: &SentCredentials) {
@@ -429,13 +472,38 @@ impl Evidence {
 
     pub(crate) fn recheck_read_proofs(&self) -> Result<(), Box<crate::Error>> {
         let credentials = self.credentials();
-        self.recheck_guards(credentials)
-            .or_else(|| self.cached.iter().find_map(|check| check(credentials)))
+        let length = self
+            .guards
+            .iter()
+            .map(super::guard::Proof::input_bytes)
+            .sum::<usize>()
+            + self
+                .cached
+                .iter()
+                .map(CachedCheck::input_bytes)
+                .sum::<usize>();
+        let budget = ScanBudget::for_decision(length);
+        super::guard::check_proofs_with(&self.guards, credentials, &budget)
+            .or_else(|| {
+                self.cached
+                    .iter()
+                    .find_map(|check| check.run(credentials, &budget))
+            })
             .map_or(Ok(()), Err)
     }
 
-    pub(crate) fn keep_cached_check(&mut self, check: CachedCheck) {
-        self.cached.push(check);
+    pub(crate) fn keep_cached_check(
+        &mut self,
+        bytes: usize,
+        check: impl Fn(&SentCredentials, &ScanBudget) -> Option<Box<crate::Error>>
+        + Send
+        + Sync
+        + 'static,
+    ) {
+        self.cached.push(CachedCheck {
+            bytes,
+            check: Arc::new(check),
+        });
     }
 
     pub(crate) fn cached_checks(&self) -> &[CachedCheck] {
@@ -447,110 +515,7 @@ impl Evidence {
     }
 
     pub(crate) fn can_retain_partial(&self) -> bool {
-        !self.credentials.has_incomplete_signin()
-    }
-
-    pub(crate) fn serialized_output_reflects(&self, value: &impl serde::Serialize) -> bool {
-        if self.credentials.values().is_empty() {
-            return false;
-        }
-        super::identifier::checking(&self.credentials, || serde_json::to_vec(value))
-            .map_or(true, |body| !peer::output_reflects(self, &body).is_clean())
-    }
-
-    pub(crate) fn output_reflects(&self, value: &Value) -> bool {
-        self.output_value_reflects(value, false, false, &|_| false)
-    }
-
-    pub(crate) fn output_fields_reflect(&self, value: &Value) -> bool {
-        self.output_fields_reflect_with(value, &|_| false)
-    }
-
-    pub(crate) fn identifier_output_reflects(&self, value: &Value) -> bool {
-        self.output_value_reflects(value, true, true, &|_| false)
-    }
-
-    pub(crate) fn output_fields_reflect_with(
-        &self,
-        value: &Value,
-        number_policy: &impl Fn(&serde_json::Number) -> bool,
-    ) -> bool {
-        self.output_value_reflects(value, false, true, number_policy)
-    }
-
-    fn output_value_reflects(
-        &self,
-        value: &Value,
-        identifier: bool,
-        immutable_only: bool,
-        number_policy: &impl Fn(&serde_json::Number) -> bool,
-    ) -> bool {
-        match value {
-            Value::Array(items) => items.iter().any(|item| {
-                self.output_value_reflects(item, identifier, immutable_only, number_policy)
-            }),
-            Value::Object(map) => map.iter().any(|(key, item)| {
-                (!immutable_only && self.text_reflects(key))
-                    || (identifier && self.id_reflects(key))
-                    || self.output_value_reflects(
-                        item,
-                        identifier || identifier_key(key),
-                        immutable_only,
-                        number_policy,
-                    )
-            }),
-            Value::Number(number) if number_policy(number) => true,
-            Value::String(_) | Value::Bool(_) | Value::Null if immutable_only && !identifier => {
-                false
-            }
-            _ => self.output_scalar_reflects(value, identifier),
-        }
-    }
-
-    pub(crate) fn redact(&self, value: &mut Value) -> bool {
-        self.redact_value(value, false);
-        !self.output_reflects(value)
-    }
-
-    pub(crate) fn redact_identifier_value(&self, value: &mut Value) -> bool {
-        self.redact_value(value, true);
-        !self.identifier_output_reflects(value)
-    }
-
-    fn redact_value(&self, value: &mut Value, identifier: bool) {
-        match value {
-            Value::Array(items) => items
-                .iter_mut()
-                .for_each(|item| self.redact_value(item, identifier)),
-            Value::Object(map) => map.retain(|key, item| {
-                if self.string_reflects(key, identifier) {
-                    return false;
-                }
-                self.redact_value(item, identifier || identifier_key(key));
-                true
-            }),
-            _ if self.output_scalar_reflects(value, identifier) => {
-                *value = Value::String(REDACTED.to_owned());
-            }
-            _ => {}
-        }
-    }
-
-    fn output_scalar_reflects(&self, value: &Value, identifier: bool) -> bool {
-        match value {
-            Value::String(text) => self.string_reflects(text, identifier),
-            Value::Number(number) => {
-                self.string_reflects(number.as_str(), identifier)
-                    || number.as_f64().is_some_and(|amount| {
-                        crate::output_number::any_spelling(amount, false, |text| {
-                            self.string_reflects(text, identifier)
-                        })
-                    })
-            }
-            Value::Null => self.text_reflects("null"),
-            Value::Bool(value) => self.text_reflects(if *value { "true" } else { "false" }),
-            _ => false,
-        }
+        !self.credentials.has_incomplete_signin() && !super::exit::incomplete_evidence()
     }
 
     pub(crate) fn with_partial<T>(
@@ -583,20 +548,33 @@ impl Evidence {
         response::reflects_bytes(body, &self.credentials)
     }
 
+    #[cfg(test)]
     pub(super) fn opaque_body_screen(&self, body: &[u8]) -> Screen {
-        response::BodyMatcher::new(&self.credentials, body.len()).scan(body, false)
+        BodyMatcher::new(&self.credentials, body.len()).scan(body, false)
     }
 
+    #[cfg(test)]
     pub(super) fn discovery_body_screen(&self, body: &[u8], accepted: bool) -> Screen {
-        let matcher = response::BodyMatcher::new(&self.credentials, body.len());
+        Self::screen_discovery_with(
+            &BodyMatcher::new(&self.credentials, body.len()),
+            body,
+            accepted,
+        )
+    }
+
+    pub(super) fn screen_discovery_with(
+        matcher: &BodyMatcher<'_>,
+        body: &[u8],
+        accepted: bool,
+    ) -> Screen {
         matcher
             .scan(body, false)
-            .then(|| peer::discovery_stream_screen(&matcher, body, accepted))
+            .then(|| peer::discovery_stream_screen(matcher, body, accepted))
     }
 
+    #[cfg(test)]
     pub(super) fn not_found_body_screen(&self, body: &[u8]) -> Screen {
-        let matcher = response::BodyMatcher::new(&self.credentials, body.len());
-        Self::screen_not_found_with(&matcher, body)
+        Self::screen_not_found_with(&BodyMatcher::new(&self.credentials, body.len()), body)
     }
 
     pub(super) fn screen_not_found_with(
@@ -624,16 +602,22 @@ impl Evidence {
         )
     }
 
-    pub(super) fn screen_peer_with(
+    pub(crate) fn screen_peer_with(
         matcher: &response::BodyMatcher<'_>,
         body: &[u8],
         go_compatible: bool,
     ) -> Screen {
         matcher.scan(body, false).then(|| {
+            if !matcher.budget().charge(body.len()) {
+                return Screen::Indeterminate;
+            }
             if body.iter().all(u8::is_ascii_whitespace) {
                 return Screen::Clean;
             }
             if go_compatible {
+                if !matcher.budget().charge(body.len().saturating_mul(2)) {
+                    return Screen::Indeterminate;
+                }
                 return peer::decoded_reflects(
                     matcher,
                     crate::model::wire::go_json(body).as_bytes(),
@@ -656,19 +640,17 @@ impl Evidence {
     }
 
     pub(crate) fn screen_error(&self, error: crate::Error) -> crate::Error {
-        error.screen_api(&|text| self.text_reflects(text))
+        let matcher = BodyMatcher::new(&self.credentials, 0);
+        response::with_budget(matcher.budget(), || {
+            error.screen_api(&|text| matcher.rendered_reflects(text, false))
+        })
     }
 
     pub(crate) fn screen_public_error(&self, error: crate::Error) -> crate::Error {
-        error.screen_public(&|text| self.text_reflects(text))
-    }
-
-    fn string_reflects(&self, text: &str, identifier: bool) -> bool {
-        if identifier {
-            self.id_reflects(text)
-        } else {
-            self.text_reflects(text)
-        }
+        let matcher = BodyMatcher::new(&self.credentials, 0);
+        matcher
+            .budget()
+            .with_debug(|| error.screen_public(&|text| matcher.rendered_reflects(text, false)))
     }
 }
 
@@ -709,12 +691,13 @@ mod tests {
     }
 
     #[test]
-    fn literal_byte_scan_keeps_its_rules_and_refuses_uncompiled_credentials() {
+    fn literal_byte_scan_keeps_its_rules_and_refuses_over_limit_credentials() {
         let exact = SentCredentials::for_test(vec![crate::Secret::new("Toy-A\nlong-line")]);
         assert!(exact.reflects(b"\xffToy-A\nlong-line\xff"));
         assert!(!exact.reflects(b"toy-a\nlong-line"));
         assert!(!exact.reflects(b"long-line"));
-        let oversized = SentCredentials::for_test(vec![crate::Secret::new("x".repeat(64 << 10))]);
+        let oversized =
+            SentCredentials::for_test(vec![crate::Secret::new("x".repeat((256 << 10) + 1))]);
         assert!(oversized.reflects(b"ordinary"));
     }
 
@@ -785,11 +768,10 @@ mod tests {
     #[test]
     fn peer_body_charges_all_decoded_fields_to_one_budget() {
         let evidence = Evidence::from_credentials(&response::budget_test_credentials());
-        let field = format!("!{}", "a".repeat(255));
+        let field = "a".repeat(64);
         let single = serde_json::to_vec(&[field.as_str()]).unwrap();
         let page = serde_json::to_vec(&vec![field; 1024]).unwrap();
         assert_eq!(evidence.peer_body_screen(&single), Screen::Clean);
-        assert!(!evidence.peer_bytes_reflect(&page));
         assert_eq!(evidence.peer_body_screen(&page), Screen::Indeterminate);
     }
 
@@ -819,12 +801,13 @@ mod tests {
     }
 
     #[test]
-    fn oversized_multiline_credential_fails_closed_during_pattern_construction() {
+    fn multiline_credential_within_byte_limit_matches_its_lines() {
         let long = (0..600)
             .map(|index| format!("synthetic-{index:04}-segment"))
             .collect::<Vec<_>>()
             .join("\n");
-        assert!(evidence(&[&long]).text_reflects("ordinary output"));
+        assert!(!evidence(&[&long]).text_reflects("ordinary output"));
+        assert!(evidence(&[&long]).text_reflects("synthetic-0599-segment"));
         assert!(
             !evidence(&["synthetic-0000-segment\nsynthetic-0001-segment"])
                 .text_reflects("ordinary output")

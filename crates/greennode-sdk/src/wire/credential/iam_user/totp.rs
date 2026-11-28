@@ -102,19 +102,29 @@ pub(super) async fn complete(
     use http_body_util::Full;
 
     let source = source.ok_or_else(|| LoginError::new("totp requirement", None, false))?;
-    let target = url::Url::parse(location.expose_secret())
+    let target = login
+        .origin
+        .join(location.expose_secret())
         .map_err(|_| LoginError::new("totp page", None, false))?;
     if !allowed_target(&target, login.origin) {
         return Err(LoginError::new("totp page", None, false));
     }
     jar.sent.record(location);
-    if let Some(query) = target.query() {
-        for (_, value) in query.split('&').filter_map(|pair| pair.split_once('=')) {
+    if target.as_str() != location.expose_secret() {
+        jar.sent.record_wire(&Secret::new(target.as_str()));
+    }
+    let original_query = location
+        .expose_secret()
+        .split_once('?')
+        .map(|(_, query)| query);
+    for query in original_query.into_iter().chain(target.query()) {
+        for pair in query.split('&').filter(|pair| !pair.is_empty()) {
+            let value = pair.split_once('=').map_or("", |(_, value)| value);
             jar.sent.record(&Secret::new(value));
         }
-    }
-    for (_, value) in target.query_pairs() {
-        jar.record_form(&Secret::new(value));
+        for (_, value) in url::form_urlencoded::parse(query.as_bytes()) {
+            jar.record_form(&Secret::new(value));
+        }
     }
     let mut request = Request::get(target.as_str())
         .header(
@@ -128,19 +138,21 @@ pub(super) async fn complete(
     let request = request
         .body(Full::new(Bytes::new()))
         .map_err(|_| LoginError::new("totp page", None, false))?;
-    let page = send::with_sent_credentials(
-        &jar.sent,
-        send::once(
-            login.client.as_client(),
-            request,
-            1 << 20,
-            Encoding::Gzip,
-            login.clock,
-            login.deadline,
-        ),
+    let attempt =
+        send::admit(request, &jar.sent, &jar.sent, true).map_err(|_| LoginError::admission())?;
+    let page = send::once(
+        login.client.as_client(),
+        attempt,
+        1 << 20,
+        Encoding::Gzip,
+        login.clock,
+        login.deadline,
     )
     .await
     .map_err(|error| {
+        if matches!(error.kind(), send::Error::CredentialAdmission) {
+            return LoginError::admission();
+        }
         LoginError::new(
             "totp page",
             error.observed().map(|head| head.status.as_u16()),
@@ -194,20 +206,22 @@ pub(super) async fn complete(
         )))
         .map_err(|_| LoginError::new("totp submission", None, false))?;
     let mut evidence = send::Evidence::default();
-    let reply = send::with_sent_credentials(
-        &jar.sent,
-        send::once_with_expected(
-            login.client.as_client(),
-            request,
-            1 << 20,
-            Encoding::Gzip,
-            login.clock,
-            login.deadline,
-            (&mut evidence, &[]),
-        ),
+    let attempt =
+        send::admit(request, &jar.sent, &jar.sent, true).map_err(|_| LoginError::admission())?;
+    let reply = send::once_with_expected(
+        login.client.as_client(),
+        attempt,
+        1 << 20,
+        Encoding::Gzip,
+        login.clock,
+        login.deadline,
+        (&mut evidence, &[]),
     )
     .await
     .map_err(|error| {
+        if matches!(error.kind(), send::Error::CredentialAdmission) {
+            return LoginError::admission();
+        }
         LoginError::new(
             "totp submission",
             error.observed().map(|head| head.status.as_u16()),

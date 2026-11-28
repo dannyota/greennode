@@ -124,6 +124,7 @@ pub(crate) fn decode_string(input: &str) -> Result<String, Error> {
 }
 
 pub(super) fn query(input: &str) -> Result<Value, Error> {
+    super::render_work(input.len().saturating_add(1))?;
     if let Some(inner) = input.strip_prefix('[').and_then(|s| s.strip_suffix(']')) {
         return Ok(Value::Array(
             split_top(inner, ',')?

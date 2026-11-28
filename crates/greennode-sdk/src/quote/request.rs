@@ -8,7 +8,7 @@ use crate::wire::product::{
     operation::{self, Operation, Output},
     options::{Options, Pacing},
     redirect::{Classification, Retry},
-    retry, screened_discovery_stream, sender,
+    retry, sender,
 };
 use crate::wire::strict_json::{self, Shape};
 use crate::{ApiError, Error, ErrorClass, RequestContext, error::SafeText};
@@ -160,16 +160,16 @@ impl Output for VnetworkDocument {
 fn guard_discovery(
     op: &'static str,
     status: StatusCode,
-    body: &[u8],
-    known: &sender::SentCredentials,
-    sent: &sender::SentCredentials,
+    _body: &[u8],
+    _known: &sender::SentCredentials,
+    _sent: &sender::SentCredentials,
+    screen: crate::wire::product::response::Screen,
+    _budget: &crate::wire::product::response::ScanBudget,
 ) -> Option<Box<Error>> {
     if op == "pricing.GetQuote" {
         return None;
     }
-    let mut evidence = Evidence::from_credentials(known);
-    evidence.absorb(sent);
-    (!evidence.go_peer_body_screen(body).is_clean()).then(|| invalid(op, status.as_u16()))
+    (!screen.is_clean()).then(|| invalid(op, status.as_u16()))
 }
 
 fn guard_catalogue(
@@ -178,14 +178,18 @@ fn guard_catalogue(
     body: &[u8],
     known: &sender::SentCredentials,
     sent: &sender::SentCredentials,
+    screen: crate::wire::product::response::Screen,
+    budget: &crate::wire::product::response::ScanBudget,
 ) -> Option<Box<Error>> {
-    let normalized = screened_discovery_stream(body, known, sent, true);
-    let unsafe_body = normalized.is_none_or(|body| {
-        op == "pricing.GetQuote"
+    let unsafe_body = !screen.is_clean()
+        || (screen == crate::wire::product::response::Screen::CleanNotFound
+            && crate::wire::product::screened_discovery_stream(body, known, sent, true, budget)
+                .is_none())
+        || (op == "pricing.GetQuote"
             && [known, sent].into_iter().any(|credentials| {
-                crate::wire::product::response::reflects_credential_forms(&body, credentials)
-            })
-    });
+                crate::wire::product::response::BodyMatcher::shared(credentials, budget)
+                    .error_text_reflects(&crate::model::wire::go_json(body))
+            }));
     unsafe_body.then(|| invalid(op, status.as_u16()))
 }
 
@@ -246,6 +250,7 @@ pub(super) async fn exchange_validated(
     let options = Options {
         pacing,
         response_guard: (!direct && !vnetwork).then_some(guard_catalogue),
+        catalogue_stream: !direct && !vnetwork,
         headers: headers.as_ref().map_or(&[], |headers| headers.as_slice()),
         ..Options::DEFAULT
     };

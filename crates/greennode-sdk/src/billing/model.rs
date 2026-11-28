@@ -128,7 +128,7 @@ impl Budget {
     ]);
 
     pub(super) fn reflects_numbers(&self, credentials: &SentCredentials) -> bool {
-        if credentials.values().is_empty() {
+        if credentials.is_empty() {
             return false;
         }
         [

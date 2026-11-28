@@ -291,10 +291,7 @@ impl Client {
             Selection {
                 path: &[&scope.zone, &scope.project],
                 query,
-                options: Options {
-                    identifier_query_keys: &["zoneUuid"],
-                    ..Options::DEFAULT
-                },
+                options: Options { ..Options::DEFAULT },
             },
             evidence,
         )

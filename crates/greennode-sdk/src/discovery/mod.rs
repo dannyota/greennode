@@ -4,7 +4,7 @@ use crate::wire::product::{
     operation::{self, Operation},
     options::{Options, Pacing},
     redirect::{Classification, Retry},
-    retry, screened_discovery_stream,
+    retry,
     sender::{BearerSource, Runtime, SentCredentials},
 };
 use crate::wire::strict_json::{Shape, ShapeField};
@@ -360,8 +360,11 @@ fn guard_estimate_project_response(
     body: &[u8],
     known: &SentCredentials,
     sent: &SentCredentials,
+    screen: crate::wire::product::response::Screen,
+    budget: &crate::wire::product::response::ScanBudget,
 ) -> Option<Box<Error>> {
-    screened_discovery_stream(body, known, sent, true)
-        .is_none()
-        .then(|| invalid_response(status))
+    (!screen.is_clean()
+        || crate::wire::product::screened_discovery_stream(body, known, sent, true, budget)
+            .is_none())
+    .then(|| invalid_response(status))
 }

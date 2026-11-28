@@ -143,6 +143,7 @@ impl Client {
             );
             let options = Options {
                 headers: &[("user-type", "IAM_USER")],
+                identifier_paths: <CreateBody<'_> as crate::wire::product::request_roles::RequestModel>::IDENTIFIER_PATHS,
                 password_slot: Some(crate::wire::product::options::PasswordSlot::DatabaseUser(
                     &input.password,
                 )),
@@ -494,6 +495,11 @@ struct CreateBody<'a> {
     package_id: &'a str,
     poc: bool,
     locate_zone_id: &'a str,
+}
+
+impl crate::wire::product::request_roles::RequestModel for CreateBody<'_> {
+    const IDENTIFIER_PATHS: &'static [crate::wire::product::request_roles::IdentifierPath] =
+        &[&["volumeType"]];
 }
 
 fn create_body(

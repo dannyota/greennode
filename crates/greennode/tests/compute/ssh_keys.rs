@@ -133,6 +133,7 @@ struct RaceDestination {
     path: PathBuf,
     wrote: AtomicBool,
     bearer: &'static str,
+    cleanup_bearer: Option<&'static str>,
 }
 
 impl CredentialsProvider for RaceDestination {
@@ -141,10 +142,13 @@ impl CredentialsProvider for RaceDestination {
         _: &'a RequestContext,
     ) -> Pin<Box<dyn Future<Output = Result<Token, Error>> + Send + 'a>> {
         Box::pin(async move {
-            if !self.wrote.swap(true, Ordering::SeqCst) {
+            let bearer = if self.wrote.swap(true, Ordering::SeqCst) {
+                self.cleanup_bearer.unwrap_or(self.bearer)
+            } else {
                 std::fs::write(&self.path, "keep").unwrap();
-            }
-            Ok(Token::new(Secret::new(self.bearer), None))
+                self.bearer
+            };
+            Ok(Token::new(Secret::new(bearer), None))
         })
     }
 
@@ -169,6 +173,7 @@ async fn failed_secret_delivery_cleans_up_only_the_issued_key_without_printing_i
         path: path.clone(),
         wrote: AtomicBool::new(false),
         bearer: BEARER,
+        cleanup_bearer: None,
     }));
     let args = [
         "create-ssh-key",
@@ -266,6 +271,7 @@ async fn issued_key_hex_reflection_is_never_used_for_cleanup() {
         path: path.clone(),
         wrote: AtomicBool::new(false),
         bearer: BEARER,
+        cleanup_bearer: None,
     }));
     let args = [
         "create-ssh-key",
@@ -300,6 +306,7 @@ async fn ssh_file_cleanup_requires_clean_absence_even_when_delete_operation_is_w
                 path: path.clone(),
                 wrote: AtomicBool::new(false),
                 bearer,
+                cleanup_bearer: None,
             }));
         let args = [
             "create-ssh-key",
@@ -325,4 +332,45 @@ async fn ssh_file_cleanup_requires_clean_absence_even_when_delete_operation_is_w
         );
         assert_eq!(server.requests(), 2);
     }
+}
+
+#[tokio::test]
+async fn rotated_cleanup_bearer_is_withheld_from_final_stderr() {
+    let directory = TestDirectory::new();
+    let path = directory.0.join("toy.key");
+    let server = Server::start(vec![
+        response("201 Created", CREATED),
+        response("204 No Content", ""),
+    ]);
+    let rotated = "deleted";
+    let options = ConfigOptions::default().with_credentials_provider(Arc::new(RaceDestination {
+        path: path.clone(),
+        wrote: AtomicBool::new(false),
+        bearer: BEARER,
+        cleanup_bearer: Some(rotated),
+    }));
+    let args = [
+        "create-ssh-key",
+        "--project-id",
+        "proj-1",
+        "--name",
+        "example",
+        "--secret-file",
+        path.to_str().unwrap(),
+    ];
+    let (exit, stdout, stderr) = invoke_with_options(&server, &args, false, options).await;
+    assert_eq!(exit, ExitCode::FAILURE);
+    assert!(stdout.is_empty());
+    let heads = server.heads();
+    assert_eq!(heads.len(), 2);
+    assert!(heads[1].starts_with(b"DELETE /v2/proj-1/sshKeys/key-1 "));
+    let header = format!("authorization: Bearer {rotated}\r\n");
+    assert!(
+        heads[1]
+            .windows(header.len())
+            .any(|value| value.eq_ignore_ascii_case(header.as_bytes()))
+    );
+    assert!(!String::from_utf8_lossy(&stderr).contains(rotated));
+    let diagnostic: serde_json::Value = serde_json::from_slice(&stderr).unwrap();
+    assert_eq!(diagnostic["error"]["code"], "OutputWithheld");
 }

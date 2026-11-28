@@ -5,9 +5,9 @@ use crate::network::NetworkAcl;
 use crate::{Error, Failure, RequestContext, WriteDispatch};
 
 use super::super::super::Client;
-use super::body::{IdentifierPath, RequestModel};
 use super::models::*;
 use super::wire::{BOUND, INTERVAL, NetworkWriteError, Request, Write, is_4xx, is_5xx, not_sent};
+use crate::wire::product::request_roles::{IdentifierPath, RequestModel};
 
 const CREATE: Request = Request::new(
     "network.CreateNetworkACL",

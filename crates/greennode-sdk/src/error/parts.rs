@@ -165,6 +165,7 @@ pub(crate) enum LoginFailureKind {
     SigninRejected,
     TotpRejected,
     TokenCache,
+    Admission,
 }
 
 /// Safe details of an IAM user login failure.
@@ -189,6 +190,11 @@ impl LoginError {
             status,
             captcha_suspected,
         }
+    }
+
+    pub(crate) fn admission() -> Self {
+        Self::new("credential admission refused", None, false)
+            .with_kind(LoginFailureKind::Admission)
     }
 
     pub(crate) fn with_kind(mut self, kind: LoginFailureKind) -> Self {

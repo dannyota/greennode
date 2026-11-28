@@ -100,7 +100,7 @@ crate::wire::product::output::public_fields!(Payment {
 pub(super) trait HistoryRow: DeserializeOwned {
     fn id(&self) -> i64;
     fn reflects_numbers(&self, credentials: &SentCredentials) -> bool;
-    fn redact(&mut self, redactor: &Redactor);
+    fn redact(&mut self, redactor: &Redactor<'_>) -> bool;
 }
 
 #[derive(Default)]
@@ -221,15 +221,18 @@ impl HistoryRow for Transaction {
             || output_number::reflects(self.balance, credentials, true)
     }
 
-    fn redact(&mut self, redactor: &Redactor) {
+    fn redact(&mut self, redactor: &Redactor<'_>) -> bool {
         for text in [&mut self.r#type, &mut self.direction, &mut self.created_at]
             .into_iter()
             .chain(self.source_reference.as_mut())
             .chain(self.description.as_mut())
             .chain(self.user_service_reference.as_mut())
         {
-            redactor.redact(text);
+            if !redactor.redact(text) {
+                return false;
+            }
         }
+        true
     }
 }
 
@@ -279,7 +282,7 @@ impl HistoryRow for Payment {
             || output_number::reflects(self.amount, credentials, true)
     }
 
-    fn redact(&mut self, redactor: &Redactor) {
+    fn redact(&mut self, redactor: &Redactor<'_>) -> bool {
         for text in [
             &mut self.transaction_id,
             &mut self.gateway,
@@ -289,8 +292,11 @@ impl HistoryRow for Payment {
         .into_iter()
         .chain(self.description.as_mut())
         {
-            redactor.redact(text);
+            if !redactor.redact(text) {
+                return false;
+            }
         }
+        true
     }
 }
 
@@ -308,4 +314,38 @@ fn valid_timestamp(text: &str) -> bool {
     text.split_once('T').is_some_and(|(date, time)| {
         parse_date(date).is_some() && TIME.as_ref().is_ok_and(|pattern| pattern.is_match(time))
     })
+}
+
+#[cfg(test)]
+mod setup_tests {
+    use super::*;
+    use crate::wire::product::response::{ScanBudget, with_budget};
+
+    #[test]
+    fn many_history_rows_charge_selection_setup_once() {
+        let row = Payment {
+            id: 17,
+            type_code: 2,
+            amount: 12.5,
+            transaction_id: "ordinary".into(),
+            gateway: String::new(),
+            status: String::new(),
+            created_at: String::new(),
+            description: None,
+        };
+        let credentials = SentCredentials::for_test(
+            (0..256)
+                .map(|n| crate::Secret::new(format!("synthetic-{n:03}-secret")))
+                .collect(),
+        );
+        let budget = ScanBudget::new(0);
+        with_budget(&budget, || {
+            for _ in 0..200 {
+                assert!(!row.reflects_numbers(&credentials));
+            }
+        });
+        let spent = budget.spent();
+        println!("200 history rows used {spent} work units");
+        assert!(spent < 32_768, "history scan used {spent} units");
+    }
 }

@@ -149,8 +149,8 @@ async fn write_route_and_body_cannot_reflect_the_full_credential_header() {
 }
 
 #[tokio::test]
-async fn raw_uri_and_header_checks_refuse_uncompiled_credentials() {
-    let credentials = SentCredentials::for_test(vec![Secret::new("x".repeat(64 << 10))]);
+async fn raw_uri_and_header_checks_refuse_over_limit_credentials() {
+    let credentials = SentCredentials::for_test(vec![Secret::new("x".repeat((256 << 10) + 1))]);
     let mut refused = [false; 2];
     for (index, raw_header) in [false, true].into_iter().enumerate() {
         let server = Server::start(vec![response("200 OK", &[])]);

@@ -1,4 +1,4 @@
-use greennode_sdk::RequestContext;
+use greennode_sdk::ResponseOutputBudget;
 use std::{
     cell::Cell,
     io::{self, Write},
@@ -11,16 +11,52 @@ const WITHHELD: &[u8] =
     b"{\"error\":{\"code\":\"OutputWithheld\",\"message\":\"Command output withheld. Check the operation outcome before retrying.\"}}\n";
 
 pub(super) struct Budget {
+    work: ResponseOutputBudget,
     remaining: Cell<usize>,
     exhausted: Cell<bool>,
 }
 
+tokio::task_local! {
+    static RENDER_BUDGET: ResponseOutputBudget;
+}
+
+pub(super) fn render_work(units: usize) -> Result<(), crate::cli::render::Error> {
+    if RENDER_BUDGET
+        .try_with(|budget| budget.charge_render(units))
+        .unwrap_or(true)
+    {
+        Ok(())
+    } else {
+        Err(crate::cli::render::Error::TableLimit)
+    }
+}
+
+pub(super) fn render_input(bytes: usize) -> Result<(), crate::cli::render::Error> {
+    if !RENDER_BUDGET
+        .try_with(|budget| budget.credit_render_input(bytes))
+        .unwrap_or(true)
+    {
+        return Err(crate::cli::render::Error::TableLimit);
+    }
+    render_work(bytes.saturating_add(1))
+}
+
 impl Budget {
-    pub(super) const fn new() -> Self {
+    pub(super) fn new() -> Self {
         Self {
+            work: ResponseOutputBudget::new(),
             remaining: Cell::new(OUTPUT_CAP - WRITE_SUCCEEDED.len()),
             exhausted: Cell::new(false),
         }
+    }
+
+    pub(super) async fn rendering<T>(&self, render: impl std::future::Future<Output = T>) -> T {
+        RENDER_BUDGET.scope(self.work.clone(), render).await
+    }
+
+    #[cfg(test)]
+    fn with_render_scope<T>(&self, render: impl FnOnce() -> T) -> T {
+        RENDER_BUDGET.sync_scope(self.work.clone(), render)
     }
 }
 
@@ -50,6 +86,10 @@ impl Write for Stream<'_> {
             self.budget.exhausted.set(true);
             return Err(io::Error::other("command output exceeds limit"));
         };
+        if !self.budget.work.add_chunk(bytes.len()) {
+            self.budget.exhausted.set(true);
+            return Err(io::Error::other("command output exceeds work allowance"));
+        }
         self.budget.remaining.set(remaining);
         self.bytes.extend_from_slice(bytes);
         Ok(bytes.len())
@@ -68,12 +108,19 @@ pub(super) fn publish(
     status: u8,
     write: bool,
 ) -> u8 {
+    if !output.budget.work.close_admission() {
+        return 1;
+    }
+    let withheld_approved =
+        output.budget.work.add_chunk(WITHHELD.len()) && !output.budget.work.reflects(&[WITHHELD]);
     if output.budget.exhausted.get()
         || diagnostics.budget.exhausted.get()
-        || RequestContext::response_bytes_reflect(&output.bytes)
-        || RequestContext::response_bytes_reflect(&diagnostics.bytes)
+        || output
+            .budget
+            .work
+            .reflects(&[&output.bytes, &diagnostics.bytes])
     {
-        if !RequestContext::response_bytes_reflect(WITHHELD) {
+        if withheld_approved {
             let _ = stderr.write_all(WITHHELD);
         }
         return 1;
@@ -81,9 +128,11 @@ pub(super) fn publish(
     let output = stdout.write_all(&output.bytes);
     if output.is_err() && write && status == 0 {
         let original = diagnostics.bytes.len();
-        diagnostics.bytes.extend_from_slice(WRITE_SUCCEEDED);
-        if RequestContext::response_bytes_reflect(&diagnostics.bytes) {
-            diagnostics.bytes.truncate(original);
+        if diagnostics.budget.work.add_chunk(WRITE_SUCCEEDED.len()) {
+            diagnostics.bytes.extend_from_slice(WRITE_SUCCEEDED);
+            if diagnostics.budget.work.reflects(&[&diagnostics.bytes]) {
+                diagnostics.bytes.truncate(original);
+            }
         }
     }
     let diagnostics = stderr.write_all(&diagnostics.bytes);
@@ -100,6 +149,7 @@ mod tests {
     #[test]
     fn combined_output_limit_withholds_both_streams() {
         let budget = Budget {
+            work: ResponseOutputBudget::new(),
             remaining: Cell::new(12),
             exhausted: Cell::new(false),
         };
@@ -127,6 +177,7 @@ mod tests {
             }
         }
         let budget = Budget {
+            work: ResponseOutputBudget::new(),
             remaining: Cell::new(1),
             exhausted: Cell::new(false),
         };
@@ -139,5 +190,163 @@ mod tests {
             1
         );
         assert_eq!(stderr, WRITE_SUCCEEDED);
+    }
+
+    #[tokio::test]
+    async fn combined_cap_publishes_stdout_and_diagnostics_with_full_index() {
+        greennode_sdk::testing::matcher_fixture_scope(async {
+            struct Count {
+                byte: u8,
+                seen: usize,
+            }
+            impl Write for Count {
+                fn write(&mut self, chunk: &[u8]) -> io::Result<usize> {
+                    assert!(chunk.iter().all(|&byte| byte == self.byte));
+                    self.seen += chunk.len();
+                    Ok(chunk.len())
+                }
+                fn flush(&mut self) -> io::Result<()> {
+                    Ok(())
+                }
+            }
+            let budget = Budget::new();
+            let available = budget.remaining.get();
+            let (mut output, mut diagnostics) = (Stream::new(&budget), Stream::new(&budget));
+            let chunk = [b'!'; 64 << 10];
+            for _ in 0..(available - 1) / chunk.len() {
+                output.write_all(&chunk).unwrap();
+            }
+            output
+                .write_all(&chunk[..(available - 1) % chunk.len()])
+                .unwrap();
+            diagnostics.write_all(b"?").unwrap();
+            let mut stdout = Count {
+                byte: b'!',
+                seen: 0,
+            };
+            let mut stderr = Count {
+                byte: b'?',
+                seen: 0,
+            };
+            assert_eq!(
+                publish(&mut stdout, &mut stderr, output, diagnostics, 7, false),
+                7
+            );
+            assert_eq!(stdout.seen, available - 1);
+            assert_eq!(stderr.seen, 1);
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn received_refusal_discards_previously_buffered_output_and_fallback() {
+        let budget = Budget::new();
+        let (mut output, mut diagnostics) = (Stream::new(&budget), Stream::new(&budget));
+        output.write_all(b"previously approved result").unwrap();
+        diagnostics
+            .write_all(b"previously approved diagnostic")
+            .unwrap();
+        let (mut stdout, mut stderr) = (Vec::new(), Vec::new());
+        let code = greennode_sdk::testing::received_refusal_fixture(async {
+            publish(&mut stdout, &mut stderr, output, diagnostics, 0, true)
+        })
+        .await;
+        assert_eq!(code, 1);
+        assert!(stdout.is_empty());
+        assert!(stderr.is_empty());
+    }
+
+    #[test]
+    fn exhausted_render_budget_refuses_a_table_before_writing() {
+        let budget = Budget::new();
+        let value =
+            crate::cli::render::project(&serde_json::json!({"Items":[{"Name":"ordinary"}]}))
+                .unwrap();
+        let view = crate::cli::render::TableView {
+            columns: &["Name"],
+            show_empty_headers: true,
+        };
+        let mut stream = Stream::new(&budget);
+        assert!(!budget.work.charge_render(1 << 30));
+        let result = budget.with_render_scope(|| {
+            crate::cli::render::write_projected_table(&mut stream, &value, view)
+        });
+        assert!(matches!(result, Err(crate::cli::render::Error::TableLimit)));
+        assert!(stream.bytes.is_empty());
+    }
+
+    #[tokio::test]
+    async fn authenticated_projection_conversion_and_text_stop_on_exhaustion() {
+        use crate::cli::render;
+        let value = serde_json::json!({"Items":[{"Name":"ordinary"}]});
+        let projected = render::project(&value).unwrap();
+        let query_value = projected.for_query().unwrap();
+        greennode_sdk::testing::matcher_fixture_scope(async {
+            let budget = Budget::new();
+            assert!(!budget.work.charge_render(1 << 30));
+            budget
+                .rendering(async {
+                    assert!(render::project(&value).is_err());
+                    assert!(projected.for_query().is_err());
+                    let mut output = Stream::new(&budget);
+                    assert!(matches!(
+                        render::write_text(&mut output, &query_value),
+                        Err(render::Error::TableLimit)
+                    ));
+                    assert!(output.bytes.is_empty());
+                })
+                .await;
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn authenticated_json_projection_accepts_uneven_map_keys() {
+        use crate::cli::render;
+        use serde::ser::SerializeMap;
+        use std::collections::BTreeMap;
+
+        struct Reversed<'a>(&'a BTreeMap<String, u32>);
+
+        impl serde::Serialize for Reversed<'_> {
+            fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+                let mut map = serializer.serialize_map(Some(self.0.len()))?;
+                for (key, value) in self.0.iter().rev() {
+                    map.serialize_entry(key, value)?;
+                }
+                map.end()
+            }
+        }
+
+        let mut values: BTreeMap<_, _> = (0..127).map(|i| (format!("row-{i:03}"), i)).collect();
+        values.insert("q".repeat(4096), 127);
+        let mut expected = serde_json::to_vec_pretty(&values).unwrap();
+        expected.push(b'\n');
+        for reverse in [false, true] {
+            greennode_sdk::testing::matcher_fixture_scope(async {
+                let budget = Budget::new();
+                let mut output = Stream::new(&budget);
+                let diagnostics = Stream::new(&budget);
+                budget
+                    .rendering(async {
+                        let projected = if reverse {
+                            render::project(&Reversed(&values))
+                        } else {
+                            render::project(&values)
+                        }
+                        .unwrap();
+                        render::write_json(&mut output, &projected).unwrap();
+                    })
+                    .await;
+                let (mut stdout, mut stderr) = (Vec::new(), Vec::new());
+                assert_eq!(
+                    publish(&mut stdout, &mut stderr, output, diagnostics, 0, false),
+                    0
+                );
+                assert!(stderr.is_empty());
+                assert!(stdout == expected);
+            })
+            .await;
+        }
     }
 }

@@ -205,10 +205,7 @@ impl<'a> Reads<'a> {
             return true;
         }
         let hex = data_encoding::HEXLOWER.encode(text.as_bytes());
-        credentials
-            .values()
-            .iter()
-            .any(|secret| secret.expose_secret().eq_ignore_ascii_case(&hex))
+        credentials.contains_exact(&hex, true)
     }
 
     pub(super) fn protected_output<T: serde::Serialize>(

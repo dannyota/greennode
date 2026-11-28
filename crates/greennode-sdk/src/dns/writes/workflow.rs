@@ -486,8 +486,8 @@ impl<'a> Workflow<'a> {
     }
 
     fn diagnostic(&self, class: ErrorClass, message: &str) -> Error {
-        let secrets: Vec<_> = self.evidence.credentials().values().iter().collect();
-        let message = SafeText::new(message, &secrets);
+        let message =
+            crate::wire::product::response::exact_safe_text(message, self.evidence.credentials());
         let safe = if message.as_str().is_empty() {
             SafeText::new("DNS write outcome could not be confirmed", &[])
         } else {

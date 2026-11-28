@@ -12,7 +12,6 @@ use crate::wire::product::{
     operation::{self, Operation, RouteAuth},
     options::{Options, PathIds},
     redirect::{Classification, Retry},
-    response::reflects_credential_forms,
     retry,
     sender::SentCredentials,
 };
@@ -332,13 +331,18 @@ fn guard_bandwidth(
     body: &[u8],
     known: &SentCredentials,
     sent: &SentCredentials,
+    screen: crate::wire::product::response::Screen,
+    budget: &crate::wire::product::response::ScanBudget,
 ) -> Option<Box<Error>> {
-    let body = go_json(body);
-    (operation::unsafe_json_response(body.as_bytes(), known, sent)
+    (!screen.is_clean()
         || (!status.is_success()
-            && [known, sent]
-                .into_iter()
-                .any(|credentials| reflects_credential_forms(&body, credentials))))
+            && (!budget.charge(body.len().saturating_mul(2)) || {
+                let body = go_json(body);
+                [known, sent].into_iter().any(|credentials| {
+                    crate::wire::product::response::BodyMatcher::shared(credentials, budget)
+                        .error_text_reflects(&body)
+                })
+            })))
     .then(|| {
         let message = if status == StatusCode::OK {
             "invalid bandwidth response; body withheld"

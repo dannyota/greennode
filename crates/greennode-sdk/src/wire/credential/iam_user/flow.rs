@@ -61,40 +61,42 @@ async fn run_with_rng(
     source: Option<super::totp::Source<'_>>,
     rng: &mut (dyn FnMut(&mut [u8]) -> Result<(), ()> + Send),
 ) -> Result<TimedToken, LoginError> {
-    let pkce = super::pkce(rng).map_err(|_| LoginError::new("signin page", None, false))?;
-    let mut jar = super::CookieJar::new(login.origin.clone());
-    let result = async {
-        let (verifier, next) = super::signin::signin_with_evidence(login, pkce, &mut jar).await?;
-        let code = match next {
-            super::signin::Next::Code(code) => code,
-            super::signin::Next::TwoFactor(location) => {
-                super::totp::complete(&login, &mut jar, &location, source).await?
+    crate::wire::product::exit::scope(async {
+        let pkce = super::pkce(rng).map_err(|_| LoginError::new("signin page", None, false))?;
+        let mut jar = super::CookieJar::new(login.origin.clone());
+        let result = async {
+            let (verifier, next) =
+                super::signin::signin_with_evidence(login, pkce, &mut jar).await?;
+            let code = match next {
+                super::signin::Next::Code(code) => code,
+                super::signin::Next::TwoFactor(location) => {
+                    super::totp::complete(&login, &mut jar, &location, source).await?
+                }
+            };
+            super::token::exchange(super::token::Exchange {
+                client: login.client,
+                token_url,
+                dashboard: login.dashboard,
+                code: &code,
+                verifier: &verifier,
+                clock: login.clock,
+                deadline: login.deadline,
+            })
+            .await
+        }
+        .await;
+        match result {
+            Ok(mut token) => {
+                token.credentials.extend(&jar.sent);
+                Ok(token)
             }
-        };
-        jar.record_form(&code);
-        jar.record_form(&verifier);
-        super::token::exchange(super::token::Exchange {
-            client: login.client,
-            token_url,
-            dashboard: login.dashboard,
-            code: &code,
-            verifier: &verifier,
-            clock: login.clock,
-            deadline: login.deadline,
-        })
-        .await
-    }
-    .await;
-    match result {
-        Ok(mut token) => {
-            token.credentials.extend(&jar.sent);
-            Ok(token)
+            Err(mut error) => {
+                error.screen(|text| jar.sent.text_reflects(text));
+                Err(error)
+            }
         }
-        Err(mut error) => {
-            error.screen(|text| jar.sent.text_reflects(text));
-            Err(error)
-        }
-    }
+    })
+    .await
 }
 
 #[cfg(test)]
@@ -382,6 +384,7 @@ mod tests {
     #[tokio::test]
     async fn dropped_iam_sends_keep_attempt_credentials() {
         use crate::wire::product::exit::recorded_exactly;
+        let location = "/ap/auth/iam/google?session=totp%2ftick\tet+ready";
         for step in 0..5 {
             let (sent, received) = tokio::sync::oneshot::channel();
             let page = br#"<input name="_csrf" value="login-csrf">"#;
@@ -401,11 +404,7 @@ mod tests {
                     ],
                     body: page.to_vec(),
                 },
-                response(
-                    "302 Found",
-                    Some("/ap/auth/iam/google?session=totp-ticket"),
-                    "",
-                ),
+                response("302 Found", Some(location), ""),
                 response("200 OK", None, r#"<input name="_csrf" value="totp-csrf">"#),
                 response(
                     "302 Found",
@@ -442,6 +441,7 @@ mod tests {
             let client_id = super::super::CLIENT_ID;
             let payload = data_encoding::BASE64.encode(format!("{client_id}:").as_bytes());
             let authorization = format!("Basic {payload}");
+            let serialized = origin.join(location).unwrap();
             let expected: [&[&str]; 5] = [
                 &[client_id, "toy-root@example.test", &challenge],
                 &[
@@ -452,7 +452,16 @@ mod tests {
                     "toy-user",
                     "toy-password",
                 ],
-                &["totp-ticket"],
+                &[
+                    location,
+                    serialized.as_str(),
+                    "totp%2ftick\tet+ready",
+                    "totp%2fticket+ready",
+                    "totp/tick\tet ready",
+                    "totp%2Ftick%09et+ready",
+                    "totp/ticket ready",
+                    "totp%2Fticket+ready",
+                ],
                 &["totp-csrf", "345678"],
                 &[
                     "authorization-code",

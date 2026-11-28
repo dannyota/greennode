@@ -33,7 +33,9 @@ impl BearerSource for ScopedBearer<'_> {
             let token = self.source.token(ctx).await?;
             let mut evidence = Evidence::new();
             if let Some(credentials) = token.signin_credentials.as_deref() {
-                evidence.absorb(credentials);
+                evidence
+                    .absorb_manifest(credentials)
+                    .map_err(|error| *error)?;
             }
             evidence.add_secret(&token.token.access_token);
             if self.identifiers.iter().any(|id| evidence.id_reflects(id)) {

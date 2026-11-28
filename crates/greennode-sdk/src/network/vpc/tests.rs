@@ -668,3 +668,26 @@ async fn subnet_and_vpc_zone_ignore_lone_case_variants() {
             .is_err()
     );
 }
+
+#[tokio::test]
+async fn capped_protected_vpc_read_returns_the_clean_projection() {
+    const CAP: usize = 8 << 20;
+    let start = "{\"data\":{\"id\":\"sg-1\",\"name\":\"";
+    let end = "\"}}";
+    let payload = "!".repeat(CAP - start.len() - end.len());
+    let body = format!("{start}{payload}{end}");
+    let server = Server::start(vec![reply("200 OK", &body)]);
+    let (ctx, _) = RequestContext::new();
+    let token = crate::wire::product::evidence::SentCredentials::matcher_fixture_bearer();
+    let client = client_with_token(&server, &token);
+    let output = crate::wire::product::exit::matcher_fixture_scope(client.get_security_group(
+        &ctx,
+        GetSecurityGroupInput {
+            security_group_id: "sg-1".into(),
+        },
+    ))
+    .await
+    .unwrap();
+    assert!(output.security_group.name == payload);
+    assert_eq!(server.requests(), 1);
+}

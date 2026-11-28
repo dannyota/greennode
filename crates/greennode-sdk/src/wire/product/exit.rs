@@ -1,4 +1,7 @@
-use super::evidence::{Evidence, SentCredentials};
+use super::{
+    evidence::{Evidence, SentCredentials},
+    response::{BodyMatcher, ScanBudget, ScanWriter},
+};
 use crate::{Error, ErrorClass, Failure, WriteDispatch};
 use serde::Serialize;
 use std::{cell::RefCell, future::Future};
@@ -12,14 +15,84 @@ struct Observed {
 
 tokio::task_local! {
     static OBSERVED: RefCell<Observed>;
+    static INDEX: super::evidence::SharedIndex;
+}
+
+pub(crate) fn current_index() -> Option<super::evidence::SharedIndex> {
+    INDEX.try_with(Clone::clone).ok()
 }
 
 pub(crate) async fn scope<T>(future: impl Future<Output = T>) -> T {
+    scope_with(super::evidence::SharedIndex::default(), future).await
+}
+
+pub(super) async fn scope_with<T>(
+    index: super::evidence::SharedIndex,
+    future: impl Future<Output = T>,
+) -> T {
     if OBSERVED.try_with(|_| ()).is_ok() {
         future.await
     } else {
-        OBSERVED.scope(RefCell::default(), future).await
+        INDEX
+            .scope(index, OBSERVED.scope(RefCell::default(), future))
+            .await
     }
+}
+
+#[cfg(test)]
+pub(crate) async fn admission_attempt_failure_scope<T>(
+    attempt: u64,
+    future: impl Future<Output = T>,
+) -> T {
+    scope_with(
+        super::evidence::SharedIndex::attempt_failure(attempt),
+        future,
+    )
+    .await
+}
+
+#[cfg(test)]
+pub(crate) async fn admission_seed_failure_scope<T>(future: impl Future<Output = T>) -> T {
+    INDEX
+        .scope(
+            super::evidence::SharedIndex::seed_failure(),
+            OBSERVED.scope(RefCell::default(), future),
+        )
+        .await
+}
+
+#[cfg(any(test, feature = "test-support"))]
+#[allow(missing_docs)]
+pub async fn matcher_fixture_scope<T>(future: impl Future<Output = T>) -> T {
+    let credentials = SentCredentials::matcher_limit_fixture();
+    INDEX
+        .scope(
+            super::evidence::SharedIndex::seeded(),
+            OBSERVED.scope(
+                RefCell::new(Observed {
+                    public: credentials.clone(),
+                    transport: credentials.transport_only(),
+                    write: None,
+                }),
+                async move {
+                    assert!(credentials.prepare_matcher().is_some());
+                    future.await
+                },
+            ),
+        )
+        .await
+}
+
+#[cfg(feature = "test-support")]
+#[allow(missing_docs)]
+pub async fn received_refusal_fixture<T>(future: impl Future<Output = T>) -> T {
+    scope(async move {
+        let mut evidence = Evidence::new();
+        evidence.add_issued_secret(&crate::Secret::new("!".repeat(131_073)));
+        assert!(incomplete_evidence());
+        future.await
+    })
+    .await
 }
 
 pub(super) fn record(public: &SentCredentials, transport: &SentCredentials, write: WriteDispatch) {
@@ -40,17 +113,65 @@ pub(crate) fn observe_sent(credentials: &SentCredentials) {
 
 #[cfg(test)]
 pub(crate) fn recorded_exactly(value: &str) -> bool {
-    OBSERVED.with(|state| {
-        state
-            .borrow()
-            .public
-            .values()
-            .iter()
-            .any(|secret| secret.expose_secret() == value)
-    })
+    OBSERVED.with(|state| state.borrow().public.contains_exact(value, false))
+}
+
+pub(crate) fn admission_exhausted() -> bool {
+    current_index().is_some_and(|index| index.exhausted())
+}
+
+pub(crate) fn incomplete_evidence() -> bool {
+    current_index().is_some_and(|index| index.incomplete())
+}
+
+pub(crate) fn close_admission() -> bool {
+    current_index().is_none_or(|index| index.close())
+}
+
+pub(super) fn admit_local(value: &crate::Secret, source: super::evidence::Source, received: bool) {
+    let mut batch = SentCredentials::default();
+    batch.record_from(value, source);
+    let _ = admit_registered(&batch, received);
+}
+
+pub(super) fn admit_registered(batch: &SentCredentials, received: bool) -> bool {
+    let shared = current_index().unwrap_or_else(|| batch.shared_index());
+    shared.admit(batch, received).is_some()
+}
+
+pub(crate) fn admit_received_bearer(
+    credentials: &mut SentCredentials,
+    bearer: &crate::Secret,
+) -> bool {
+    let mut batch = SentCredentials::default();
+    batch.record_bearer(bearer);
+    if !admit_registered(&batch, true) {
+        return false;
+    }
+    credentials.record_bearer(bearer);
+    record(&batch, &batch, WriteDispatch::NotAWrite);
+    true
+}
+
+pub(crate) fn observe_authenticated(
+    mut bearer: super::sender::BearerToken,
+) -> Result<(), Box<Error>> {
+    let mut credentials = SentCredentials::default();
+    if let Some(manifest) = bearer.signin_credentials.take() {
+        credentials.import_manifest(&manifest)?;
+    }
+    credentials.record_bearer(&bearer.token.access_token);
+    if !admit_registered(&credentials, false) {
+        return Err(Box::new(Error::new(ErrorClass::InvalidInput)));
+    }
+    observe_sent(&credentials);
+    Ok(())
 }
 
 pub(crate) fn authenticate_error(error: Error, configured: &SentCredentials) -> Error {
+    if admission_exhausted() {
+        return Error::new(ErrorClass::InvalidInput);
+    }
     let mut evidence = Evidence::from_credentials(configured);
     let _ = OBSERVED.try_with(|state| evidence.absorb(&state.borrow().public));
     evidence.screen_public_error(error)
@@ -66,14 +187,29 @@ pub(super) fn record_secret(secret: &crate::Secret) {
     let _ = OBSERVED.try_with(|state| state.borrow_mut().public.record(secret));
 }
 
+pub(super) fn record_redaction(value: &crate::Secret, derived: bool) {
+    let _ = OBSERVED.try_with(|state| state.borrow_mut().public.record_redaction(value, derived));
+}
+
 pub(crate) fn bytes_reflect(bytes: &[u8]) -> bool {
-    !bytes.is_empty()
-        && OBSERVED
-            .try_with(|state| {
-                super::response::BodyMatcher::for_output(&state.borrow().public, bytes.len())
-                    .reflects(bytes, false)
-            })
-            .unwrap_or(false)
+    let budget = ScanBudget::new(bytes.len());
+    streams_reflect(&[bytes], &budget)
+}
+
+pub(crate) fn streams_reflect(streams: &[&[u8]], budget: &ScanBudget) -> bool {
+    if incomplete_evidence() {
+        return true;
+    }
+    OBSERVED
+        .try_with(|state| {
+            let state = state.borrow();
+            if state.public.is_empty() {
+                return !budget.charge(0);
+            }
+            let matcher = BodyMatcher::shared(&state.public, budget);
+            streams.iter().any(|bytes| matcher.reflects(bytes, false))
+        })
+        .unwrap_or_else(|_| !budget.charge(0))
 }
 
 pub(crate) fn screen_text(text: &str) -> &str {
@@ -112,39 +248,143 @@ pub(crate) fn verify<T: Serialize + super::output::PublicOutput>(
     future: impl Future<Output = Result<T, Failure<T>>>,
 ) -> impl Future<Output = Result<T, Box<Failure<T>>>> {
     let future = Box::pin(future);
-    scope(async move {
-        let result = future.await;
-        let state = OBSERVED.with(|state| state.borrow().clone());
-        if state.public.values().is_empty() {
-            return result.map_err(Box::new);
-        }
-        let evidence = Evidence::from_credentials(&state.public);
-        let reflected = |output: &T| {
-            output.public_reflects(&super::output::FieldScan::new(&evidence), false)
-                || evidence.serialized_output_reflects(output)
-                || crate::error::debug_reflects(output, &|text| bytes_reflect(text.as_bytes()))
-        };
-        let result = match result {
-            Ok(output) if !reflected(&output) => return Ok(output),
-            Ok(_) => Failure::new(
-                Error::new(ErrorClass::Api),
-                None,
-                state.write.unwrap_or(WriteDispatch::NotAWrite),
-            ),
-            Err(failure) => failure,
-        };
-        Err(Box::new(result.screen_exit(
-            |error| evidence.screen_public_error(error),
-            reflected,
-            |secret| state.transport.text_reflects(secret.expose_secret()),
-            |text| evidence.text_reflects(text),
-        )))
-    })
+    async move {
+        let outer = current_index().is_none();
+        scope(async move {
+            let result = future.await;
+            let state = OBSERVED.with(|state| state.borrow().clone());
+            let dispatch = match &result {
+                Err(failure) if failure.write_dispatch() == WriteDispatch::MayHaveBeenSent => {
+                    WriteDispatch::MayHaveBeenSent
+                }
+                Err(failure) if state.write.is_none() => failure.write_dispatch(),
+                _ => state.write.unwrap_or(WriteDispatch::NotAWrite),
+            };
+            let refused = || {
+                Err(Box::new(Failure::new(
+                    Error::new(ErrorClass::InvalidInput),
+                    None,
+                    dispatch,
+                )))
+            };
+            let index = current_index();
+            if admission_exhausted() {
+                if outer {
+                    close_admission();
+                }
+                return refused();
+            }
+            if !state.public.is_empty() && state.public.prepare_matcher().is_none() {
+                if outer {
+                    close_admission();
+                }
+                return refused();
+            }
+            let generation = index
+                .as_ref()
+                .and_then(super::evidence::SharedIndex::generation);
+            let finish = |result| {
+                let approved = index.as_ref().is_some_and(|index| {
+                    if outer {
+                        index.close_at(generation)
+                    } else {
+                        generation.is_some_and(|generation| index.released(generation))
+                    }
+                });
+                if approved { result } else { refused() }
+            };
+            if state.public.is_empty() {
+                return finish(result.map_err(Box::new));
+            }
+            let evidence = Evidence::from_credentials(&state.public);
+            let budget = ScanBudget::new(0);
+            let matched = BodyMatcher::shared(&state.public, &budget);
+            let transport = BodyMatcher::shared(&state.transport, &budget);
+            let reflected = |output: &T| {
+                output.public_reflects(&super::output::FieldScan::shared(&evidence, &budget), false)
+                    || evidence.serialized_with_budget(output, &budget)
+                    || [false, true].into_iter().any(|alternate| {
+                        use std::fmt::Write;
+                        let mut writer = ScanWriter::new(&budget);
+                        let formatted = budget.with_debug(|| {
+                            if alternate {
+                                write!(writer, "{output:#?}")
+                            } else {
+                                write!(writer, "{output:?}")
+                            }
+                        });
+                        formatted.is_err() || matched.reflects(writer.bytes(), false)
+                    })
+            };
+            let diagnostic =
+                |text: &str| !budget.credit(text.len()) || matched.reflects(text.as_bytes(), false);
+            let result = match result {
+                Ok(output) if !reflected(&output) => return finish(Ok(output)),
+                Ok(_) => Failure::new(
+                    Error::new(ErrorClass::Api),
+                    None,
+                    state.write.unwrap_or(WriteDispatch::NotAWrite),
+                ),
+                Err(failure) => failure,
+            };
+            let failure = budget.with_debug(|| {
+                result.screen_exit(
+                    |error| error.screen_public(&diagnostic),
+                    reflected,
+                    |secret| {
+                        let value = secret.expose_secret();
+                        !budget.credit(value.len()) || transport.reflects(value.as_bytes(), false)
+                    },
+                    |text| matched.reflects(text.as_bytes(), false),
+                )
+            });
+            finish(Err(Box::new(failure)))
+        })
+        .await
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn final_failure_debug_uses_the_decisions_render_meter() {
+        use std::{
+            future::Future,
+            sync::{
+                Arc,
+                atomic::{AtomicUsize, Ordering},
+            },
+            task::Poll,
+        };
+        let outer = Arc::new(AtomicUsize::new(0));
+        let observed = outer.clone();
+        let mut result = std::pin::pin!(verify(async {
+            let credentials =
+                SentCredentials::for_test(vec![crate::Secret::new("synthetic-secret")]);
+            record(&credentials, &credentials, WriteDispatch::NotAWrite);
+            Err::<(), _>(Failure::new(
+                Error::new(ErrorClass::Api),
+                None,
+                WriteDispatch::NotAWrite,
+            ))
+        }));
+        std::future::poll_fn(|cx| {
+            let count = observed.clone();
+            let finished = Error::with_render_meter(
+                move |_| {
+                    count.fetch_add(1, Ordering::Relaxed);
+                    true
+                },
+                || result.as_mut().poll(cx),
+            );
+            assert!(matches!(finished, Poll::Ready(Err(_))));
+            Poll::Ready(())
+        })
+        .await;
+        assert_eq!(outer.load(Ordering::Relaxed), 0);
+    }
 
     #[test]
     fn public_product_methods_have_a_screened_exit() {
@@ -191,7 +431,7 @@ mod tests {
     #[tokio::test]
     async fn output_screening_refuses_when_its_work_budget_is_exhausted() {
         let credentials = super::super::response::budget_test_credentials();
-        let field = format!("!{}", "a".repeat(255));
+        let field = "a".repeat(80);
         let clean = finish!(async {
             record(&credentials, &credentials, WriteDispatch::NotAWrite);
             Ok(vec![field.clone()])

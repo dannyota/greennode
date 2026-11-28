@@ -628,6 +628,32 @@ async fn registry_private_delivery_only_extracts_the_declared_secret() {
 }
 
 #[tokio::test]
+async fn oversized_issued_registry_key_invalidates_private_delivery_and_lookup() {
+    let value = "!".repeat(131_073);
+    let issued = serde_json::json!({"secretKey": value, "echo": value}).to_string();
+    let server = Server::start(vec![
+        response("200 OK", r#"[{"uuid":"policy-1","action":"pull"}]"#),
+        response("200 OK", r#"{"data":[],"totalPage":0,"totalItem":0}"#),
+        response("200 OK", &issued),
+    ]);
+    let failure = client(&server)
+        .create_user(
+            &RequestContext::new().0,
+            CreateUserInput::new(
+                "app-ci",
+                vec![UserPermission::new("repo-1", vec!["pull".into()])],
+            ),
+        )
+        .await
+        .unwrap_err();
+    assert!(issued_user_secret(&failure).is_none());
+    assert!(failure.partial().is_none());
+    assert_eq!(failure.error().class(), crate::ErrorClass::InvalidInput);
+    assert_eq!(failure.write_dispatch(), WriteDispatch::MayHaveBeenSent);
+    assert_eq!(server.requests(), 3);
+}
+
+#[tokio::test]
 async fn discarded_registry_write_acknowledgement_checks_transport_credentials() {
     let server = Server::start(vec![response(
         "200 OK",

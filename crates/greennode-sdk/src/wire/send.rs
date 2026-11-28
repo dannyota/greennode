@@ -49,6 +49,7 @@ impl Write for Bounded {
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum Error {
     InvalidRequest,
+    CredentialAdmission,
     BodyTooLarge,
     Deadline,
     SwitchingProtocols,
@@ -283,9 +284,41 @@ pub(crate) struct Evidence<'a> {
     pub(crate) status: Option<StatusCode>,
 }
 
+pub(crate) struct Attempt {
+    request: Request<Full<Bytes>>,
+    admission: Option<(crate::wire::product::evidence::SharedIndex, u64)>,
+}
+
+#[cfg(test)]
+impl From<Request<Full<Bytes>>> for Attempt {
+    fn from(request: Request<Full<Bytes>>) -> Self {
+        Self {
+            request,
+            admission: None,
+        }
+    }
+}
+
+pub(crate) fn admit(
+    request: Request<Full<Bytes>>,
+    screened: &crate::wire::product::evidence::SentCredentials,
+    sent: &crate::wire::product::evidence::SentCredentials,
+    received: bool,
+) -> Result<Attempt, Error> {
+    let shared = crate::wire::product::exit::current_index().unwrap_or_default();
+    let approval = shared
+        .admit(screened, received)
+        .ok_or(Error::CredentialAdmission)?;
+    crate::wire::product::exit::observe_sent(sent);
+    Ok(Attempt {
+        request,
+        admission: Some((shared, approval)),
+    })
+}
+
 pub(crate) async fn once(
     client: &Client,
-    request: Request<Full<Bytes>>,
+    request: impl Into<Attempt>,
     cap: usize,
     encoding: Encoding,
     clock: &dyn Clock,
@@ -293,7 +326,7 @@ pub(crate) async fn once(
 ) -> Result<Reply, Error> {
     once_inner(
         client,
-        request,
+        request.into(),
         cap,
         encoding,
         clock,
@@ -305,7 +338,7 @@ pub(crate) async fn once(
 
 pub(crate) async fn once_with_evidence(
     client: &Client,
-    request: Request<Full<Bytes>>,
+    request: impl Into<Attempt>,
     cap: usize,
     encoding: Encoding,
     clock: &dyn Clock,
@@ -315,12 +348,21 @@ pub(crate) async fn once_with_evidence(
         impl FnOnce(StatusCode, &HeaderMap) -> bool + Send,
     ),
 ) -> Result<Reply, Error> {
-    once_inner(client, request, cap, encoding, clock, deadline, action).await
+    once_inner(
+        client,
+        request.into(),
+        cap,
+        encoding,
+        clock,
+        deadline,
+        action,
+    )
+    .await
 }
 
 pub(crate) async fn once_with_expected(
     client: &Client,
-    request: Request<Full<Bytes>>,
+    request: impl Into<Attempt>,
     cap: usize,
     encoding: Encoding,
     clock: &dyn Clock,
@@ -329,7 +371,7 @@ pub(crate) async fn once_with_expected(
 ) -> Result<Reply, Error> {
     once_inner(
         client,
-        request,
+        request.into(),
         cap,
         encoding,
         clock,
@@ -341,7 +383,10 @@ pub(crate) async fn once_with_expected(
 
 async fn once_inner(
     client: &Client,
-    mut request: Request<Full<Bytes>>,
+    Attempt {
+        mut request,
+        admission,
+    }: Attempt,
     cap: usize,
     encoding: Encoding,
     clock: &dyn Clock,
@@ -383,7 +428,12 @@ async fn once_inner(
         complete: false,
     };
     let is_head = request.method() == Method::HEAD;
-    let mut request = Box::pin(client.request(request));
+    let mut request = Box::pin(match admission {
+        Some((shared, approval)) => shared
+            .handoff(approval, || client.request(request))
+            .ok_or(Error::CredentialAdmission)?,
+        None => client.request(request),
+    });
     let send = poll_fn(|cx| {
         if !evidence.attempted {
             evidence.attempted = true;
@@ -536,12 +586,4 @@ async fn once_inner(
         headers,
         body,
     })
-}
-
-pub(crate) async fn with_sent_credentials<T>(
-    credentials: &crate::wire::product::evidence::SentCredentials,
-    send: impl std::future::Future<Output = T>,
-) -> T {
-    crate::wire::product::exit::observe_sent(credentials);
-    send.await
 }

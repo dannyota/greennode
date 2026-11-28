@@ -42,6 +42,7 @@ struct Provider {
     count: AtomicUsize,
     rejected: Mutex<Vec<String>>,
     empty: bool,
+    later: Option<&'static str>,
 }
 impl CredentialsProvider for Provider {
     fn token<'a>(
@@ -56,7 +57,7 @@ impl CredentialsProvider for Provider {
                 } else if n == 0 {
                     "toy-first"
                 } else {
-                    "toy-next"
+                    self.later.unwrap_or("toy-next")
                 }),
                 None,
             ))
@@ -101,6 +102,7 @@ fn operation(method: Method, retry: redirect::Retry) -> Operation<'static> {
         guard: None,
         pacing: None,
         project_discovery: None,
+        catalogue_stream: false,
         response_guard: None,
         attempt_check: None,
         method,
@@ -669,3 +671,5 @@ async fn deadline_stops_retry_sleep() {
     assert_eq!(server.requests(), 1);
     assert!(!sleeper.completed.load(Ordering::SeqCst));
 }
+
+mod approval;

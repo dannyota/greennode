@@ -14,7 +14,7 @@ The SDK has configuration, both sign-in kinds with the token cache, the request 
 |-|-|
 |What should the product become?|[Architecture](docs/design/architecture.md)|
 |How are settings, profiles, and the vngcloud fallback resolved?|[Configuration design](docs/design/config.md)|
-|What is the SDK's public interface, and how may it send requests?|[SDK design](docs/design/sdk.md) and [request policies](docs/design/sdk-requests.md); [credential screening](docs/design/sdk-screening.md)|
+|What is the SDK's public interface, and how may it send requests?|[SDK design](docs/design/sdk.md) and [request policies](docs/design/sdk-requests.md); [credential screening](docs/design/sdk-screening.md) and [matcher](docs/design/sdk-matcher.md)|
 |How are commands declared, guarded, run, and printed?|[CLI design](docs/design/cli.md) and [CLI output](docs/design/cli-output.md)|
 |What must hold for credentials, requests, and writes?|[Security design](docs/design/security.md)|
 |How does a version reach crates.io?|[Release design](docs/design/release.md); [Mac recovery](docs/design/release-first.md)|
@@ -64,7 +64,7 @@ Direct owner instructions and platform safety rules come first. An accepted ADR 
 |`crates/greennode-sdk/src/discovery/`|Project discovery: the region's projects read, selection and the shared discovery gate (crate-private)|
 |`crates/greennode-sdk/src/config/session/tests/queries.rs`, `tests/monitor.rs`|Session project access and auth and endpoint query tests, and the monitor quota scrub test that needs a sign-in endpoint hook|
 |`crates/greennode-sdk/src/endpoint/`|Endpoint defaults, validation, and route assembly (crate-private)|
-|`crates/greennode-sdk/src/wire/`|HTTPS-only connection builder, the bounded single-send step with gzip, product redirect, retry and 401 decisions, the product send loop, the operation client with strict schema decoding and Go's lossy string decoding (`wire/product/lossy.rs`), safe response classification, the shared absence proof (`wire/product/absence.rs`), strict token validation, the service-account exchange, the IAM user sign-in with PKCE, cookies and TOTP, and the loopback TLS test server (crate-private)|
+|`crates/greennode-sdk/src/wire/`|HTTPS-only connection builder, the bounded single-send step with gzip, product redirect, retry and 401 decisions, the product send loop, the operation client with strict schema decoding and Go's lossy string decoding (`wire/product/lossy.rs`), safe response classification, the shared absence proof (`wire/product/absence.rs`), the credential matcher index (`wire/product/response/index/`), operation admission and the sign-in manifest (`wire/product/evidence/matcher.rs`, `manifest.rs`), request identifier roles (`wire/product/request_roles.rs`), strict token validation, the service-account exchange, the IAM user sign-in with PKCE, cookies and TOTP, and the loopback TLS test server (crate-private)|
 |`scripts/`|Gates that `make check` and CI run, with their tests in `scripts/test/`|
 
 The [architecture](docs/design/architecture.md#layout) owns the intended layout. Add a row here in the change that adds the path.

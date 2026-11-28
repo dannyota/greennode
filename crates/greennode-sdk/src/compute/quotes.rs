@@ -222,7 +222,7 @@ impl Client {
 pub(super) fn add_user_data(input: &CreateServerInput, evidence: &mut Evidence) {
     if let Some(data) = &input.user_data {
         evidence.add_redaction(data);
-        evidence.add_redaction(&encoded_user_data(data));
+        evidence.add_derived_redaction(&encoded_user_data(data));
     }
 }
 

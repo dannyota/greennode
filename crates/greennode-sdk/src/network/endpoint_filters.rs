@@ -1,8 +1,5 @@
 use serde::Serialize;
 
-use crate::wire::product::evidence::SentCredentials;
-use crate::{Error, ErrorClass};
-
 #[derive(Clone, Copy, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(super) enum FilterField {
@@ -35,10 +32,11 @@ impl<'a> Filter<'a> {
         Self { field, value }
     }
 
-    pub(super) fn check(filters: &[Self], credentials: &SentCredentials) -> Option<Box<Error>> {
+    pub(super) fn identifiers(filters: &[Self]) -> Vec<&'a str> {
         filters
             .iter()
-            .any(|filter| filter.field.is_identifier() && credentials.id_reflects(filter.value))
-            .then(|| Box::new(Error::new(ErrorClass::InvalidInput)))
+            .filter(|filter| filter.field.is_identifier())
+            .map(|filter| filter.value)
+            .collect()
     }
 }

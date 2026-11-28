@@ -1,4 +1,5 @@
 mod float;
+mod map_order;
 mod number;
 mod raw;
 mod redaction;
@@ -78,6 +79,7 @@ impl ObjectKey {
 
     fn finish<F: FnOnce() -> Result<Node, Error>>(self, value: F) -> Result<(String, Node), Error> {
         let node = if self.redacted {
+            render_work("<redacted>".len())?;
             Node::String("<redacted>".into())
         } else {
             value()?
@@ -86,18 +88,28 @@ impl ObjectKey {
     }
 }
 
+use super::screened_output::{render_input, render_work};
+
 const MAX_DEPTH: usize = 128;
 
 struct Encoder(usize, bool);
 
 impl Encoder {
     fn descend(&self) -> Result<usize, Error> {
+        render_work(1)?;
         let depth = self.0.checked_add(1).ok_or(Error::DepthLimit)?;
         if depth > MAX_DEPTH {
             return Err(Error::DepthLimit);
         }
         Ok(depth)
     }
+}
+
+fn integer(value: impl std::fmt::Display, max_len: usize) -> Result<Node, Error> {
+    render_work(max_len)?;
+    let text = value.to_string();
+    render_input(text.len())?;
+    Ok(Node::Number(text))
 }
 
 impl ser::Serializer for Encoder {
@@ -111,6 +123,7 @@ impl ser::Serializer for Encoder {
     type SerializeStruct = Map;
     type SerializeStructVariant = VariantMap;
     fn serialize_bool(self, v: bool) -> Result<Node, Error> {
+        render_work(1)?;
         Ok(Node::Bool(v))
     }
     fn serialize_i8(self, v: i8) -> Result<Node, Error> {
@@ -123,10 +136,10 @@ impl ser::Serializer for Encoder {
         self.serialize_i64(v.into())
     }
     fn serialize_i64(self, v: i64) -> Result<Node, Error> {
-        Ok(Node::Number(v.to_string()))
+        integer(v, 20)
     }
     fn serialize_i128(self, v: i128) -> Result<Node, Error> {
-        Ok(Node::Number(v.to_string()))
+        integer(v, 40)
     }
     fn serialize_u8(self, v: u8) -> Result<Node, Error> {
         self.serialize_u64(v.into())
@@ -138,45 +151,54 @@ impl ser::Serializer for Encoder {
         self.serialize_u64(v.into())
     }
     fn serialize_u64(self, v: u64) -> Result<Node, Error> {
-        Ok(Node::Number(v.to_string()))
+        integer(v, 20)
     }
     fn serialize_u128(self, v: u128) -> Result<Node, Error> {
-        Ok(Node::Number(v.to_string()))
+        integer(v, 39)
     }
     fn serialize_f32(self, v: f32) -> Result<Node, Error> {
+        render_work(1)?;
         if !v.is_finite() {
             return Err(Error::Invalid("nonfinite float".into()));
         }
         Ok(Node::Float32(v))
     }
     fn serialize_f64(self, v: f64) -> Result<Node, Error> {
+        render_work(1)?;
         if !v.is_finite() {
             return Err(Error::Invalid("nonfinite float".into()));
         }
         Ok(Node::Float64(v))
     }
     fn serialize_char(self, v: char) -> Result<Node, Error> {
-        self.serialize_str(&v.to_string())
+        self.serialize_str(v.encode_utf8(&mut [0; 4]))
     }
     fn serialize_str(self, v: &str) -> Result<Node, Error> {
+        render_input(v.len())?;
         Ok(Node::String(v.into()))
     }
     fn serialize_bytes(self, v: &[u8]) -> Result<Node, Error> {
         self.descend()?;
+        render_input(v.len())?;
+        render_work(v.len().saturating_mul(4))?;
         Ok(Node::Array(
             v.iter().map(|n| Node::Number(n.to_string())).collect(),
         ))
     }
     fn serialize_none(self) -> Result<Node, Error> {
+        render_work(1)?;
         Ok(Node::Null)
     }
     fn serialize_some<T: ?Sized + Serialize>(self, v: &T) -> Result<Node, Error> {
+        render_work(1)?;
         v.serialize(self)
     }
     fn serialize_unit(self) -> Result<Node, Error> {
+        render_work(1)?;
         Ok(Node::Null)
     }
     fn serialize_unit_struct(self, _: &'static str) -> Result<Node, Error> {
+        render_work(1)?;
         Ok(Node::Null)
     }
     fn serialize_unit_variant(
@@ -205,7 +227,10 @@ impl ser::Serializer for Encoder {
             }
             let depth = self.descend()?;
             return match v.serialize(Encoder(depth, false))? {
-                Node::String(raw) => Ok(Node::Raw(raw::validate(&raw, depth)?)),
+                Node::String(raw) => {
+                    render_work(raw.len())?;
+                    Ok(Node::Raw(raw::validate(&raw, depth)?))
+                }
                 _ => Err(Error::Invalid("invalid raw JSON".into())),
             };
         }
@@ -219,6 +244,7 @@ impl ser::Serializer for Encoder {
         value: &T,
     ) -> Result<Node, Error> {
         let depth = self.descend()?;
+        render_input(variant.len())?;
         let key = ObjectKey::new(variant.into(), self.1);
         Ok(Node::Object(vec![
             key.finish(|| value.serialize(Encoder(depth, self.1)))?,
@@ -240,6 +266,7 @@ impl ser::Serializer for Encoder {
         variant: &'static str,
         _: usize,
     ) -> Result<VariantSeq, Error> {
+        render_input(variant.len())?;
         Ok(VariantSeq(
             ObjectKey::new(variant.into(), self.1),
             Vec::new(),
@@ -287,6 +314,7 @@ impl ser::Serializer for Encoder {
         variant: &'static str,
         _: usize,
     ) -> Result<VariantMap, Error> {
+        render_input(variant.len())?;
         Ok(VariantMap(
             ObjectKey::new(variant.into(), self.1),
             Vec::new(),
@@ -301,6 +329,7 @@ impl SerializeSeq for Seq {
     type Ok = Node;
     type Error = Error;
     fn serialize_element<T: ?Sized + Serialize>(&mut self, v: &T) -> Result<(), Error> {
+        render_work(1)?;
         self.0.push(v.serialize(Encoder(self.1, self.2))?);
         Ok(())
     }
@@ -333,6 +362,7 @@ impl SerializeTupleVariant for VariantSeq {
     type Ok = Node;
     type Error = Error;
     fn serialize_field<T: ?Sized + Serialize>(&mut self, v: &T) -> Result<(), Error> {
+        render_work(1)?;
         if !self.0.redacted {
             self.1.push(v.serialize(Encoder(self.2, self.3))?);
         }
@@ -356,6 +386,7 @@ impl SerializeMap for Map {
     type Ok = Node;
     type Error = Error;
     fn serialize_key<T: ?Sized + Serialize>(&mut self, key: &T) -> Result<(), Error> {
+        render_work(1)?;
         if self.key.is_some() {
             return Err(Error::Invalid("missing map value".into()));
         }
@@ -366,10 +397,12 @@ impl SerializeMap for Map {
             Node::Bool(b) => b.to_string(),
             _ => return Err(Error::Invalid("invalid map key".into())),
         };
+        render_work(key.len())?;
         self.key = Some(ObjectKey::new(key, self.dynamic));
         Ok(())
     }
     fn serialize_value<T: ?Sized + Serialize>(&mut self, v: &T) -> Result<(), Error> {
+        render_work(1)?;
         let key = self
             .key
             .take()
@@ -392,7 +425,7 @@ impl SerializeMap for Map {
             return Err(Error::Invalid("invalid JSON token".into()));
         }
         if self.sort {
-            self.fields.sort_by(|a, b| a.0.cmp(&b.0));
+            map_order::sort(&mut self.fields)?;
         }
         Ok(Node::Object(self.fields))
     }
@@ -405,6 +438,7 @@ impl SerializeStruct for Map {
         key: &'static str,
         v: &T,
     ) -> Result<(), Error> {
+        render_input(key.len())?;
         if let Some((name, token)) = self.token {
             if key != name || !self.fields.is_empty() {
                 return Err(Error::Invalid("invalid JSON token".into()));
@@ -430,6 +464,7 @@ impl SerializeStructVariant for VariantMap {
         key: &'static str,
         v: &T,
     ) -> Result<(), Error> {
+        render_input(key.len())?;
         if !self.0.redacted {
             let key = ObjectKey::new(key.into(), self.3);
             self.1
@@ -521,6 +556,7 @@ fn emit<W: Write>(w: &mut W, n: &Node, depth: usize) -> Result<(), Error> {
 pub struct Projected(Node);
 
 pub fn project<T: ?Sized + Serialize>(value: &T) -> Result<Projected, Error> {
+    render_work(1)?;
     Ok(Projected(value.serialize(Encoder(0, false))?))
 }
 

@@ -90,7 +90,7 @@ impl<'a> Reader<'a> {
                 accept_not_found,
             )
             .await;
-        if self.evidence.credentials().values().len() > CREDENTIAL_LIMIT {
+        if self.evidence.credentials().len() > CREDENTIAL_LIMIT {
             self.exhausted = true;
             return Err(read.error(
                 response.as_ref().map_or_else(

@@ -1,7 +1,7 @@
 #[cfg(any(unix, test))]
 use crate::ErrorClass;
 use crate::wire::product::{
-    sender::{BearerSource, BearerToken, SentCredentials},
+    sender::{BearerSource, BearerToken},
     unauthorized::ObtainedAt,
 };
 use crate::{Clock, Error, RequestContext, Secret, Token};
@@ -44,7 +44,7 @@ struct State {
 
 struct Cached {
     token: Token,
-    signin_credentials: Option<Arc<SentCredentials>>,
+    signin_credentials: Option<Arc<crate::wire::product::evidence::SigninManifest>>,
     obtained: ObtainedAt,
     expires_monotonic: Option<tokio::time::Instant>,
 }
@@ -258,6 +258,8 @@ impl ServiceAccount {
                 let timed = self.exchange(ctx).await?;
                 let exchange_wall = timed.started_wall;
                 let exchange_mono = timed.started_monotonic;
+                let manifest =
+                    crate::wire::product::evidence::SigninManifest::checked(&timed.credentials)?;
                 let token = timed.token;
                 let obtained = clock.utc_now();
                 let mono = clock.monotonic_now();
@@ -310,7 +312,7 @@ impl ServiceAccount {
                     .and_then(|duration| exchange_mono.checked_add(duration));
                 let cached = Cached {
                     token,
-                    signin_credentials: Some(Arc::new(timed.credentials)),
+                    signin_credentials: Some(manifest),
                     obtained: ObtainedAt::InProcess(mono),
                     expires_monotonic,
                 };
@@ -331,6 +333,7 @@ impl ServiceAccount {
         let timed = self.exchange(ctx).await?;
         let exchange_wall = timed.started_wall;
         let exchange_mono = timed.started_monotonic;
+        let manifest = crate::wire::product::evidence::SigninManifest::checked(&timed.credentials)?;
         let token = timed.token;
         if let Some(end) = ctx.check(clock) {
             return Err(Box::new(end.into()));
@@ -342,7 +345,7 @@ impl ServiceAccount {
             .and_then(|duration| exchange_mono.checked_add(duration));
         let cached = Cached {
             token,
-            signin_credentials: Some(Arc::new(timed.credentials)),
+            signin_credentials: Some(manifest),
             obtained: ObtainedAt::InProcess(mono),
             expires_monotonic,
         };

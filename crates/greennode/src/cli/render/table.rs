@@ -1,8 +1,9 @@
 use std::collections::BTreeMap;
 use std::io::Write;
 
-use super::value::{cell, check_depth, convert, escape, escape_write, rows, write_cell};
+use super::value::{check_depth, convert, escape_write, rows, write_cell};
 use super::{Error, Node, Projected, Value};
+use crate::cli::screened_output::{render_input, render_work};
 
 const BYTE_LIMIT: usize = 64 << 20;
 
@@ -58,8 +59,30 @@ struct Counter {
     limit: usize,
 }
 
+struct CellBytes(Vec<u8>);
+
+impl Write for CellBytes {
+    fn write(&mut self, data: &[u8]) -> std::io::Result<usize> {
+        render_work(data.len().saturating_add(1)).map_err(std::io::Error::other)?;
+        self.0.extend_from_slice(data);
+        Ok(data.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+fn cell_bytes(write: impl FnOnce(&mut CellBytes) -> Result<(), Error>) -> Result<String, Error> {
+    let mut cell = CellBytes(Vec::new());
+    write(&mut cell)?;
+    render_work(cell.0.len())?;
+    String::from_utf8(cell.0).map_err(|_| Error::Invalid("invalid UTF-8".into()))
+}
+
 impl Write for Counter {
     fn write(&mut self, data: &[u8]) -> std::io::Result<usize> {
+        render_work(data.len().saturating_add(1)).map_err(std::io::Error::other)?;
         let bytes = self
             .bytes
             .checked_add(data.len())
@@ -129,11 +152,23 @@ fn measure<'a>(
     Ok(())
 }
 
+fn pad<W: Write>(w: &mut W, byte: u8, mut count: usize) -> Result<(), Error> {
+    render_work(count)?;
+    let bytes = [byte; 1024];
+    while count > 0 {
+        let size = count.min(bytes.len());
+        w.write_all(&bytes[..size])?;
+        count -= size;
+    }
+    Ok(())
+}
+
 fn border<W: Write>(w: &mut W, sizes: &[(&str, (usize, usize))]) -> Result<(), Error> {
     write!(w, "+")?;
     for (_, (width, _)) in sizes {
         let length = width.checked_add(2).ok_or(Error::TableLimit)?;
-        write!(w, "{}+", "-".repeat(length))?;
+        pad(w, b'-', length)?;
+        write!(w, "+")?;
     }
     writeln!(w)?;
     Ok(())
@@ -142,17 +177,52 @@ fn border<W: Write>(w: &mut W, sizes: &[(&str, (usize, usize))]) -> Result<(), E
 fn row<W: Write>(w: &mut W, cells: impl Iterator<Item = (String, usize)>) -> Result<(), Error> {
     write!(w, "|")?;
     for (text, width) in cells {
-        let pad = width
+        render_work(text.len())?;
+        let padding = width
             .checked_sub(text.chars().count())
             .ok_or(Error::TableLimit)?;
-        write!(w, " {text}{} |", " ".repeat(pad))?;
+        write!(w, " {text}")?;
+        pad(w, b' ', padding)?;
+        write!(w, " |")?;
     }
     writeln!(w)?;
     Ok(())
 }
 
 pub fn write_table<W: Write>(w: &mut W, value: &Value) -> Result<(), Error> {
+    credit_value(value, 0)?;
     write_table_with_columns(w, value, None, BYTE_LIMIT)
+}
+
+fn credit_value(value: &Value, depth: usize) -> Result<(), Error> {
+    render_work(1)?;
+    if depth >= super::MAX_DEPTH && matches!(value, Value::Array(_) | Value::Object(_)) {
+        return Err(Error::DepthLimit);
+    }
+    match value {
+        Value::String(text) => render_input(text.len()),
+        Value::Array(items) => items
+            .iter()
+            .try_for_each(|item| credit_value(item, depth + 1)),
+        Value::Object(fields) => fields.iter().try_for_each(|(key, value)| {
+            render_input(key.len())?;
+            credit_value(value, depth + 1)
+        }),
+        _ => Ok(()),
+    }
+}
+
+fn charge_node(node: &Node) -> Result<(), Error> {
+    render_work(1)?;
+    match node {
+        Node::String(text) | Node::Number(text) | Node::Raw(text) => render_work(text.len()),
+        Node::Array(items) => items.iter().try_for_each(charge_node),
+        Node::Object(fields) => fields.iter().try_for_each(|(key, value)| {
+            render_work(key.len())?;
+            charge_node(value)
+        }),
+        _ => Ok(()),
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -166,12 +236,14 @@ pub(crate) fn write_projected_table<W: Write>(
     projected: &Projected,
     view: TableView,
 ) -> Result<(), Error> {
+    render_work(1)?;
     let mut source = &projected.0;
     if let Node::Object(fields) = source
         && let Some((_, items @ Node::Array(_))) = fields.iter().rfind(|(name, _)| name == "Items")
     {
         source = items;
     }
+    charge_node(source)?;
     let project_row = |item: &Node| match item {
         Node::Object(fields) => Ok(Value::Object(
             fields
@@ -197,6 +269,7 @@ fn write_table_with_columns<W: Write>(
     view: Option<TableView>,
     limit: usize,
 ) -> Result<(), Error> {
+    render_work(1)?;
     check_depth(value)?;
     let items = rows(value);
     let columns = view
@@ -209,9 +282,11 @@ fn write_table_with_columns<W: Write>(
         }
     }
     for item in items {
+        render_work(1)?;
         match item {
             Value::Object(map) => {
                 for (key, value) in map {
+                    render_work(1)?;
                     if columns.is_none_or(|columns| columns.contains(&key.as_str())) {
                         measure(&mut sizes, key, value, limit)?;
                     }
@@ -257,20 +332,24 @@ fn write_table_with_columns<W: Write>(
         None => sizes.into_iter().collect(),
     };
     border(w, &sizes)?;
-    row(
-        w,
-        sizes.iter().map(|(key, (width, _))| (escape(key), *width)),
-    )?;
+    let headers = sizes
+        .iter()
+        .map(|(key, (width, _))| {
+            cell_bytes(|cell| escape_write(cell, key)).map(|text| (text, *width))
+        })
+        .collect::<Result<Vec<_>, Error>>()?;
+    row(w, headers.into_iter())?;
     border(w, &sizes)?;
     for item in items {
         let mut cells = Vec::new();
         for (key, (width, _)) in &sizes {
+            render_work(1)?;
             let text = match item {
                 Value::Object(map) => match map.get(*key) {
-                    Some(v) => cell(v)?,
+                    Some(v) => cell_bytes(|cell| write_cell(cell, v))?,
                     None => String::new(),
                 },
-                _ if *key == "Value" => cell(item)?,
+                _ if *key == "Value" => cell_bytes(|cell| write_cell(cell, item))?,
                 _ => String::new(),
             };
             cells.push((text, *width));

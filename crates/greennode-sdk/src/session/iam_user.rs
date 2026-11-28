@@ -1,6 +1,6 @@
 use crate::wire::credential::iam_user::{flow, totp};
 use crate::wire::product::{
-    sender::{BearerSource, BearerToken, SentCredentials},
+    sender::{BearerSource, BearerToken},
     unauthorized::ObtainedAt,
 };
 use crate::{Clock, Error, ErrorClass, RequestContext, Secret, Token};
@@ -54,7 +54,7 @@ struct State {
 
 struct Cached {
     token: Token,
-    signin_credentials: Option<Arc<SentCredentials>>,
+    signin_credentials: Option<Arc<crate::wire::product::evidence::SigninManifest>>,
     obtained: ObtainedAt,
     expires_monotonic: Option<tokio::time::Instant>,
 }
@@ -236,6 +236,8 @@ impl IamUser {
                     &mut state,
                 )
                 .await?;
+            let manifest =
+                crate::wire::product::evidence::SigninManifest::checked(&timed.credentials)?;
             let token = timed.token;
             let obtained = clock.utc_now();
             let obtained_mono = clock.monotonic_now();
@@ -280,7 +282,7 @@ impl IamUser {
                 .and_then(|duration| timed.started_monotonic.checked_add(duration));
             let cached = Cached {
                 token,
-                signin_credentials: Some(Arc::new(timed.credentials)),
+                signin_credentials: Some(manifest),
                 obtained: ObtainedAt::InProcess(obtained_mono),
                 expires_monotonic,
             };
@@ -298,6 +300,7 @@ impl IamUser {
             return Ok(result);
         }
         let timed = self.login(ctx, None, &mut state).await?;
+        let manifest = crate::wire::product::evidence::SigninManifest::checked(&timed.credentials)?;
         let token = timed.token;
         if let Some(end) = ctx.check(clock) {
             return Err(Box::new(end.into()));
@@ -308,7 +311,7 @@ impl IamUser {
             .and_then(|duration| timed.started_monotonic.checked_add(duration));
         let cached = Cached {
             token,
-            signin_credentials: Some(Arc::new(timed.credentials)),
+            signin_credentials: Some(manifest),
             obtained: ObtainedAt::InProcess(clock.monotonic_now()),
             expires_monotonic,
         };
@@ -462,7 +465,9 @@ impl IamUser {
             {
                 state.failure = Some((clock.utc_now(), error.clone()));
             }
-            if error.kind() == LoginFailureKind::TokenCache {
+            if error.kind() == LoginFailureKind::Admission {
+                Box::new(Error::new(ErrorClass::InvalidInput))
+            } else if error.kind() == LoginFailureKind::TokenCache {
                 Box::new(Error::new(ErrorClass::TokenCache))
             } else {
                 Box::new(Error::new(ErrorClass::Auth).with_login(error))
