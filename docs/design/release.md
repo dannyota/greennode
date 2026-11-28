@@ -180,12 +180,15 @@ attempt, not a rerun. Default permissions are `{}`.
 
 1. Give `publish` `contents: read`, `actions: read` and `id-token: write`.
    Require the `crates-io` environment, its owner reviewer to still be
-   configured, and a recorded owner approval for this run and environment. Check
-   protected `master`, the exact tag commit and safe checkout again.
-   Independently reload the receipt from the immutable Release and compare it
-   with `verify`'s expected identity and digest. Require the exact-run artifacts
-   still exist. Use a fresh checkout that did not compile the tag, with helpers
-   only from the protected dispatch commit.
+   configured, and a recorded owner approval for this run and environment. The
+   owner may delegate that click: after approving the release in chat, the
+   primary session approves the pending deployment as `dannyota` through the
+   GitHub API, only for a run it dispatched for that tag after its preflight
+   passed. Check protected `master`, the exact tag commit and safe checkout
+   again. Independently reload the receipt from the immutable Release and
+   compare it with `verify`'s expected identity and digest. Require the
+   exact-run artifacts still exist. Use a fresh checkout that did not compile
+   the tag, with helpers only from the protected dispatch commit.
 2. Reconcile both crates before exchange. If both match, do not mint a token.
    Otherwise exchange once with the pinned [`rust-lang/crates-io-auth-action`].
    crates.io [binds all matching crate IDs] to one token and [checks membership
