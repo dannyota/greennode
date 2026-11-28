@@ -21,6 +21,7 @@ use super::{Client, failure};
 pub(super) enum ReadStyle {
     Plain,
     Server,
+    CreateInventory,
     Console,
 }
 
@@ -47,7 +48,7 @@ impl Read {
 
     pub(super) fn invalid(&self, evidence: &Evidence) -> Error {
         match self.style {
-            ReadStyle::Server => api(
+            ReadStyle::Server | ReadStyle::CreateInventory => api(
                 self.id,
                 Some(200),
                 "InvalidResponse",
@@ -359,7 +360,7 @@ impl Client {
                         "console log response exceeds 8 MiB",
                         evidence,
                     ),
-                    ReadStyle::Server => api(
+                    ReadStyle::Server | ReadStyle::CreateInventory => api(
                         read.id,
                         status,
                         "InvalidResponse",
@@ -400,11 +401,15 @@ impl Client {
                 }
                 let text = go_json(body);
                 let raw = serde_json::from_str::<&RawValue>(&text).map_err(|_| {
-                    Box::new(if matches!(read.style, ReadStyle::Console) {
-                        read.invalid(evidence)
-                    } else {
-                        read.decode_error(evidence)
-                    })
+                    Box::new(
+                        if read.style == ReadStyle::Console
+                            || (read.style == ReadStyle::CreateInventory && body.is_empty())
+                        {
+                            read.invalid(evidence)
+                        } else {
+                            read.decode_error(evidence)
+                        },
+                    )
                 })?;
                 strict_json::validate(raw.get().as_bytes(), &[], raw.get().len())
                     .map_err(|_| Box::new(read.invalid(evidence)))?;

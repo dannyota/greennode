@@ -143,26 +143,54 @@ async fn create_inventory_errors_are_usage_and_list_ignores_extra_alias() {
 #[tokio::test]
 async fn create_inventory_envelope_shape_errors_are_usage_in_both_modes() {
     let reflected = format!("[\"{BEARER}\"]");
+    let usage = serde_json::json!({"error": {
+        "code": "InvalidUsage",
+        "message": "vngcloud: invalid input: compute.CreateServer: could not confirm no server has the requested name: incomplete inventory"
+    }});
+    let invalid = serde_json::json!({"error": {
+        "code": "InvalidResponse",
+        "message": "response failed validation; body withheld",
+        "operation": "compute.ListServers"
+    }});
     let cases = [
-        ("array", "[]", 2, "InvalidUsage"),
-        ("string", r#""inventory""#, 2, "InvalidUsage"),
-        ("number", "42", 2, "InvalidUsage"),
-        ("null", "null", 2, "InvalidUsage"),
-        ("empty body", "", 1, "RequestFailed"),
-        ("whitespace-only body", " \t\r\n", 1, "RequestFailed"),
-        ("truncated JSON", r#"{"listData":["#, 1, "InvalidResponse"),
+        ("array", "[]", 2, usage.clone()),
+        ("string", r#""inventory""#, 2, usage.clone()),
+        ("number", "42", 2, usage.clone()),
+        ("null", "null", 2, usage.clone()),
+        (
+            "empty body",
+            "",
+            1,
+            serde_json::json!({"error": {
+                "code": "InvalidResponse",
+                "message": "invalid server response; body withheld",
+                "status": 200,
+                "operation": "compute.ListServers"
+            }}),
+        ),
+        (
+            "whitespace-only body",
+            " \t\r\n",
+            1,
+            serde_json::json!({"error": {
+                "code": "RequestFailed",
+                "message": "response failed to decode; body withheld",
+                "operation": "compute.ListServers"
+            }}),
+        ),
+        ("truncated JSON", r#"{"listData":["#, 1, invalid.clone()),
         (
             "missing listData",
             r#"{"page":1,"pageSize":10000,"totalPage":1,"totalItem":0}"#,
             2,
-            "InvalidUsage",
+            usage,
         ),
-        ("reflected array", reflected.as_str(), 1, "InvalidResponse"),
+        ("reflected array", reflected.as_str(), 1, invalid.clone()),
         (
             "noncanonical listData",
             r#"{"ListData":[],"page":1,"pageSize":10000,"totalPage":1,"totalItem":0}"#,
             1,
-            "InvalidResponse",
+            invalid,
         ),
     ];
     let mut results = Vec::new();
@@ -171,17 +199,12 @@ async fn create_inventory_envelope_shape_errors_are_usage_in_both_modes() {
         ("floating", CREATE),
         ("ordinary", &CREATE[..CREATE.len() - 1]),
     ] {
-        for (kind, inventory, code, diagnostic) in cases {
+        for (kind, inventory, code, diagnostic) in &cases {
             let server = Server::start(vec![response("200 OK", inventory)]);
             let (exit, stdout, stderr) = invoke(&server, args, false).await;
             let error: serde_json::Value = serde_json::from_slice(&stderr).unwrap();
-            results.push((
-                mode,
-                kind,
-                exit,
-                error["error"]["code"].as_str().unwrap_or("").to_owned(),
-            ));
-            expected.push((mode, kind, ExitCode::from(code), diagnostic.to_owned()));
+            results.push((mode, kind, exit, error));
+            expected.push((mode, kind, ExitCode::from(*code), diagnostic.clone()));
             assert!(stdout.is_empty());
             assert_eq!(server.requests(), 1);
         }

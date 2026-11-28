@@ -145,112 +145,114 @@ impl Server {
                             let request_bodies = Arc::clone(&request_bodies);
                             let stop_accept = stop_accept.clone();
                             tasks.spawn(async move {
-                                let _ = tokio::time::timeout(std::time::Duration::from_secs(60), async move {
-                                let Ok(mut stream) = acceptor.accept(stream).await else { return };
+                                let timeout = std::time::Duration::from_secs(60);
+                                let Ok(Ok(mut stream)) = tokio::time::timeout(timeout, acceptor.accept(stream)).await else { return; };
                                 let negotiated = match stream.get_ref().1.alpn_protocol() { Some(b"h2") => 3, Some(b"http/1.1") => 2, _ => 1 };
                                 protocol.store(negotiated, Ordering::SeqCst);
                                 loop {
-                                    let mut head = Vec::new();
-                                    while !head.ends_with(b"\r\n\r\n") {
-                                        let mut byte = [0];
-                                        if stream.read_exact(&mut byte).await.is_err() { return; }
-                                        head.push(byte[0]);
-                                        if head.len() > 65536 { return; }
-                                    }
-                                    request_heads.lock().unwrap().push(head.clone());
-                                    let text = String::from_utf8_lossy(&head);
-                                    let length = text.lines().filter_map(|line| line.split_once(':')).find_map(|(key, value)| {
-                                        if key.eq_ignore_ascii_case("content-length") { value.trim().parse::<usize>().ok() } else { None }
-                                    }).unwrap_or(0);
-                                    if length > 8 * 1024 * 1024 { return; }
-                                    let response = responses.lock().unwrap().pop_front();
-                                    let Some(response) = response else { return; };
-                                    let response = match response {
-                                        Response::ResetMidBody(notify) => {
+                                    let keep_open = tokio::time::timeout(timeout, async {
+                                        let mut head = Vec::new();
+                                        while !head.ends_with(b"\r\n\r\n") {
                                             let mut byte = [0];
-                                            if stream.read_exact(&mut byte).await.is_err() { return; }
-                                            if stream.get_ref().0.set_zero_linger().is_err() { return; }
-                                            let _ = notify.send(());
-                                            return;
+                                            if stream.read_exact(&mut byte).await.is_err() { return false; }
+                                            head.push(byte[0]);
+                                            if head.len() > 65536 { return false; }
                                         }
-                                        response => response,
-                                    };
-                                    let mut body = vec![0; length];
-                                    if stream.read_exact(&mut body).await.is_err() { return; }
-                                    request_bodies.lock().unwrap().push(body);
-                                    let count = requests.fetch_add(1, Ordering::SeqCst) + 1;
-                                    let final_response = stop_after == Some(count);
-                                    if final_response {
-                                        let (ack, done) = oneshot::channel();
-                                        if stop_accept.send(ack).is_err() || done.await.is_err() { return; }
-                                    }
-                                    let mut close = final_response;
-                                    let bytes = match response {
-                                        Response::ResetMidBody(_) => unreachable!(),
-                                        Response::ResetResponseBody { head, reset } => {
-                                            if stream.write_all(&head).await.is_err() || stream.flush().await.is_err() { return; }
-                                            if reset.await.is_ok() { let _ = stream.get_ref().0.set_zero_linger(); }
-                                            return;
-                                        }
-                                        #[cfg(test)]
-                                        Response::Gated { ready, proceed, response } => {
-                                            let _ = ready.send(());
-                                            if proceed.await.is_err() { return; }
-                                            response
-                                        }
-                                        Response::Fragment { first, proceed, last } => {
-                                            if stream.write_all(b"HTTP/1.1 401 Unauthorized\r\nTransfer-Encoding: chunked\r\nTrailer: X-Trailer\r\n\r\n3\r\nabc\r\n").await.is_err() || stream.flush().await.is_err() { return; }
-                                            let _ = first.send(());
-                                            if proceed.await.is_err() { return; }
-                                            let written = stream.write_all(b"1\r\nd\r\n0\r\nX-Trailer: done\r\n\r\n").await.is_ok() && stream.flush().await.is_ok();
-                                            let _ = last.send(written);
-                                            return;
-                                        }
-                                        Response::ObserveStall { head, sent, eof } => {
-                                            if stream.write_all(&head).await.is_err() || stream.flush().await.is_err() { return; }
-                                            let _ = sent.send(());
-                                            let mut byte = [0];
-                                            let result = stream.read(&mut byte).await;
-                                            let _ = eof.send(matches!(result, Ok(0)) || matches!(result, Err(ref e) if matches!(e.kind(), std::io::ErrorKind::UnexpectedEof | std::io::ErrorKind::ConnectionReset)));
-                                            return;
-                                        }
-                                        Response::Close => return,
-                                        Response::StallBeforeHead(started) => {
-                                            let _ = started.send(());
-                                            std::future::pending::<()>().await;
-                                            return;
-                                        }
-                                        Response::Stall(started, length) => {
-                                            if stream.write_all(format!("HTTP/1.1 200 OK\r\nContent-Length: {length}\r\n\r\n").as_bytes()).await.is_err() || stream.flush().await.is_err() { return; }
-                                            let _ = started.send(());
-                                            std::future::pending::<()>().await;
-                                            return;
-                                        }
-                                        Response::RawClose(bytes) => {
-                                            let _ = stream.write_all(&bytes).await;
-                                            let _ = stream.flush().await;
-                                            return;
-                                        }
-                                        Response::Raw(bytes) => bytes,
-                                        Response::Http { status, headers, body } => {
-                                            let mut bytes = format!("HTTP/1.1 {status}\r\n").into_bytes();
-                                            for (name, value) in headers {
-                                                close |= (name.eq_ignore_ascii_case("content-length")
-                                                    && value.parse::<usize>().is_ok_and(|length| length > body.len()))
-                                                    || (name.eq_ignore_ascii_case("connection")
-                                                        && value.eq_ignore_ascii_case("close"));
-                                                bytes.extend_from_slice(format!("{name}: {value}\r\n").as_bytes());
+                                        request_heads.lock().unwrap().push(head.clone());
+                                        let text = String::from_utf8_lossy(&head);
+                                        let length = text.lines().filter_map(|line| line.split_once(':')).find_map(|(key, value)| {
+                                            if key.eq_ignore_ascii_case("content-length") { value.trim().parse::<usize>().ok() } else { None }
+                                        }).unwrap_or(0);
+                                        if length > 8 * 1024 * 1024 { return false; }
+                                        let response = responses.lock().unwrap().pop_front();
+                                        let Some(response) = response else { return false; };
+                                        let response = match response {
+                                            Response::ResetMidBody(notify) => {
+                                                let mut byte = [0];
+                                                if stream.read_exact(&mut byte).await.is_err() { return false; }
+                                                if stream.get_ref().0.set_zero_linger().is_err() { return false; }
+                                                let _ = notify.send(());
+                                                return false;
                                             }
-                                            if final_response { bytes.extend_from_slice(b"Connection: close\r\n"); }
-                                            bytes.extend_from_slice(b"\r\n");
-                                            bytes.extend_from_slice(&body);
-                                            bytes
+                                            response => response,
+                                        };
+                                        let mut body = vec![0; length];
+                                        if stream.read_exact(&mut body).await.is_err() { return false; }
+                                        request_bodies.lock().unwrap().push(body);
+                                        let count = requests.fetch_add(1, Ordering::SeqCst) + 1;
+                                        let final_response = stop_after == Some(count);
+                                        if final_response {
+                                            let (ack, done) = oneshot::channel();
+                                            if stop_accept.send(ack).is_err() || done.await.is_err() { return false; }
                                         }
-                                    };
-                                    if stream.write_all(&bytes).await.is_err() || stream.flush().await.is_err() { return; }
-                                    if close { return; }
+                                        let mut close = final_response;
+                                        let bytes = match response {
+                                            Response::ResetMidBody(_) => unreachable!(),
+                                            Response::ResetResponseBody { head, reset } => {
+                                                if stream.write_all(&head).await.is_err() || stream.flush().await.is_err() { return false; }
+                                                if reset.await.is_ok() { let _ = stream.get_ref().0.set_zero_linger(); }
+                                                return false;
+                                            }
+                                            #[cfg(test)]
+                                            Response::Gated { ready, proceed, response } => {
+                                                let _ = ready.send(());
+                                                if proceed.await.is_err() { return false; }
+                                                response
+                                            }
+                                            Response::Fragment { first, proceed, last } => {
+                                                if stream.write_all(b"HTTP/1.1 401 Unauthorized\r\nTransfer-Encoding: chunked\r\nTrailer: X-Trailer\r\n\r\n3\r\nabc\r\n").await.is_err() || stream.flush().await.is_err() { return false; }
+                                                let _ = first.send(());
+                                                if proceed.await.is_err() { return false; }
+                                                let written = stream.write_all(b"1\r\nd\r\n0\r\nX-Trailer: done\r\n\r\n").await.is_ok() && stream.flush().await.is_ok();
+                                                let _ = last.send(written);
+                                                return false;
+                                            }
+                                            Response::ObserveStall { head, sent, eof } => {
+                                                if stream.write_all(&head).await.is_err() || stream.flush().await.is_err() { return false; }
+                                                let _ = sent.send(());
+                                                let mut byte = [0];
+                                                let result = stream.read(&mut byte).await;
+                                                let _ = eof.send(matches!(result, Ok(0)) || matches!(result, Err(ref e) if matches!(e.kind(), std::io::ErrorKind::UnexpectedEof | std::io::ErrorKind::ConnectionReset)));
+                                                return false;
+                                            }
+                                            Response::Close => return false,
+                                            Response::StallBeforeHead(started) => {
+                                                let _ = started.send(());
+                                                std::future::pending::<()>().await;
+                                                return false;
+                                            }
+                                            Response::Stall(started, length) => {
+                                                if stream.write_all(format!("HTTP/1.1 200 OK\r\nContent-Length: {length}\r\n\r\n").as_bytes()).await.is_err() || stream.flush().await.is_err() { return false; }
+                                                let _ = started.send(());
+                                                std::future::pending::<()>().await;
+                                                return false;
+                                            }
+                                            Response::RawClose(bytes) => {
+                                                let _ = stream.write_all(&bytes).await;
+                                                let _ = stream.flush().await;
+                                                return false;
+                                            }
+                                            Response::Raw(bytes) => bytes,
+                                            Response::Http { status, headers, body } => {
+                                                let mut bytes = format!("HTTP/1.1 {status}\r\n").into_bytes();
+                                                for (name, value) in headers {
+                                                    close |= (name.eq_ignore_ascii_case("content-length")
+                                                        && value.parse::<usize>().is_ok_and(|length| length > body.len()))
+                                                        || (name.eq_ignore_ascii_case("connection")
+                                                            && value.eq_ignore_ascii_case("close"));
+                                                    bytes.extend_from_slice(format!("{name}: {value}\r\n").as_bytes());
+                                                }
+                                                if final_response { bytes.extend_from_slice(b"Connection: close\r\n"); }
+                                                bytes.extend_from_slice(b"\r\n");
+                                                bytes.extend_from_slice(&body);
+                                                bytes
+                                            }
+                                        };
+                                        if stream.write_all(&bytes).await.is_err() || stream.flush().await.is_err() { return false; }
+                                        !close
+                                    }).await.unwrap_or(false);
+                                    if !keep_open { return; }
                                 }
-                                }).await;
                             });
                         }
                     }

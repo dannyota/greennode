@@ -11,6 +11,11 @@ use super::*;
 
 pub(super) const LIST_SERVERS: Read =
     Read::new("compute.ListServers", "v2/{}/servers", ReadStyle::Server);
+const CREATE_INVENTORY: Read = Read::new(
+    LIST_SERVERS.id,
+    LIST_SERVERS.template,
+    ReadStyle::CreateInventory,
+);
 pub(super) const GET_SERVER: Read =
     Read::new("compute.GetServer", "v2/{}/servers/{}", ReadStyle::Server);
 const CONSOLE: Read = Read::new(
@@ -89,10 +94,15 @@ impl Client {
     ) -> Result<PagedList<Server>, Failure<O>> {
         let ctx = self.server_deadline(ctx);
         let [page, size] = page_query(page, size);
+        let read = if reject_reflection {
+            &CREATE_INVENTORY
+        } else {
+            &LIST_SERVERS
+        };
         let envelope = self
             .read_with_attempt(
                 &ctx,
-                &LIST_SERVERS,
+                read,
                 &[],
                 &[("page", &page), ("size", &size)],
                 evidence,
@@ -108,9 +118,9 @@ impl Client {
                 }
             })?;
         if reject_reflection && envelope.guard_reflects(evidence) {
-            return Err(failure(LIST_SERVERS.invalid(evidence)));
+            return Err(failure(read.invalid(evidence)));
         }
-        parse_page(envelope, &LIST_SERVERS, evidence, true, reject_reflection)
+        parse_page(envelope, read, evidence, true, reject_reflection)
     }
 
     /// Reads the server identified by the input.
