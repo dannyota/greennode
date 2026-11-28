@@ -90,26 +90,34 @@ impl CreateSshKeyOutput {
 
     /// Attempts to delete the newly issued key after private delivery fails.
     pub async fn discard_after_delivery_failure(&mut self) -> bool {
-        let (ctx, _) = RequestContext::new();
-        let ctx = ctx.child_with_deadline(
-            self.issuer.session.clock().monotonic_now() + Duration::from_secs(10),
-        );
-        let mut evidence = Evidence::for_write();
-        evidence.absorb(self.evidence.credentials());
-        let Ok(id) = self.ownership.recheck(&evidence) else {
-            return false;
-        };
-        if evidence.keep_acknowledgement(&self.ownership).is_err() {
-            return false;
-        }
-        let result = self.issuer.delete_key(&ctx, id, &mut evidence).await;
-        result.is_ok()
-            || result.is_err_and(|failure| {
-                let error = failure.error();
-                failure.write_dispatch() == WriteDispatch::MayHaveBeenSent
-                    && (crate::confirms_absence(error, DELETE.id, "DELETE", DELETE.template)
-                        || already_gone(error))
-            })
+        crate::wire::product::exit::fresh_scope(async {
+            let (ctx, _) = RequestContext::new();
+            let ctx = ctx.child_with_deadline(
+                self.issuer.session.clock().monotonic_now() + Duration::from_secs(10),
+            );
+            let mut evidence = Evidence::for_write();
+            if evidence
+                .import_retained(self.evidence.credentials())
+                .is_none()
+            {
+                return false;
+            }
+            let Ok(id) = self.ownership.recheck(&evidence) else {
+                return false;
+            };
+            if evidence.keep_acknowledgement(&self.ownership).is_err() {
+                return false;
+            }
+            let result = self.issuer.delete_key(&ctx, id, &mut evidence).await;
+            result.is_ok()
+                || result.is_err_and(|failure| {
+                    let error = failure.error();
+                    failure.write_dispatch() == WriteDispatch::MayHaveBeenSent
+                        && (crate::confirms_absence(error, DELETE.id, "DELETE", DELETE.template)
+                            || already_gone(error))
+                })
+        })
+        .await
     }
 }
 

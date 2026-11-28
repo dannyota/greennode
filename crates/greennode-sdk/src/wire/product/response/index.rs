@@ -166,6 +166,22 @@ impl Index {
         self.layout.source_values.iter().sum()
     }
 
+    pub(in crate::wire::product) fn root_len(&self, id: usize) -> Option<usize> {
+        (id < self.layout.roots).then(|| self.root(id).len())
+    }
+
+    pub(in crate::wire::product) fn copy_root(&self, id: usize, out: &mut [u8]) -> Option<()> {
+        if id >= self.layout.roots {
+            return None;
+        }
+        let root = self.root(id);
+        if root.len() != out.len() {
+            return None;
+        }
+        self.bytes.read_into(root.offset(), out);
+        Some(())
+    }
+
     pub(crate) fn root_is(&self, id: usize, input: &[u8], folded: bool) -> bool {
         if id >= self.layout.roots {
             return false;

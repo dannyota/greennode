@@ -374,6 +374,10 @@ impl Evidence {
         self.credentials.import_manifest(manifest)
     }
 
+    pub(crate) fn import_retained(&mut self, credentials: &SentCredentials) -> Option<()> {
+        self.credentials.import_retained(credentials)
+    }
+
     pub(crate) fn absorb(&mut self, credentials: &SentCredentials) {
         self.credentials.extend(credentials);
     }

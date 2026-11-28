@@ -299,4 +299,54 @@ mod tests {
         })
         .await;
     }
+
+    #[tokio::test]
+    async fn authenticated_json_projection_accepts_uneven_map_keys() {
+        use crate::cli::render;
+        use serde::ser::SerializeMap;
+        use std::collections::BTreeMap;
+
+        struct Reversed<'a>(&'a BTreeMap<String, u32>);
+
+        impl serde::Serialize for Reversed<'_> {
+            fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+                let mut map = serializer.serialize_map(Some(self.0.len()))?;
+                for (key, value) in self.0.iter().rev() {
+                    map.serialize_entry(key, value)?;
+                }
+                map.end()
+            }
+        }
+
+        let mut values: BTreeMap<_, _> = (0..127).map(|i| (format!("row-{i:03}"), i)).collect();
+        values.insert("q".repeat(4096), 127);
+        let mut expected = serde_json::to_vec_pretty(&values).unwrap();
+        expected.push(b'\n');
+        for reverse in [false, true] {
+            greennode_sdk::testing::matcher_fixture_scope(async {
+                let budget = Budget::new();
+                let mut output = Stream::new(&budget);
+                let diagnostics = Stream::new(&budget);
+                budget
+                    .rendering(async {
+                        let projected = if reverse {
+                            render::project(&Reversed(&values))
+                        } else {
+                            render::project(&values)
+                        }
+                        .unwrap();
+                        render::write_json(&mut output, &projected).unwrap();
+                    })
+                    .await;
+                let (mut stdout, mut stderr) = (Vec::new(), Vec::new());
+                assert_eq!(
+                    publish(&mut stdout, &mut stderr, output, diagnostics, 0, false),
+                    0
+                );
+                assert!(stderr.is_empty());
+                assert!(stdout == expected);
+            })
+            .await;
+        }
+    }
 }

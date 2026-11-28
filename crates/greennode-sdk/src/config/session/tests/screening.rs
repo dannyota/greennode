@@ -280,3 +280,59 @@ async fn authenticate_waiter_refuses_a_manifest_its_scope_cannot_admit() {
     assert!(second.is_err_and(|error| error.class() == ErrorClass::InvalidInput));
     assert_eq!(peer.requests(), 1);
 }
+
+#[tokio::test]
+async fn ssh_cleanup_reimports_builtin_auth_evidence_after_create_exits() {
+    use crate::{
+        compute::{Client, CreateSshKeyInput},
+        wire::{product::exit, test_server::Server},
+    };
+    let login = Server::start(vec![response(
+        "200 OK",
+        None,
+        r#"{"access_token":"synthetic-login-token","expires_in":120}"#,
+    )]);
+    let product = Server::start(vec![
+        response(
+            "201 Created",
+            None,
+            r#"{"data":{"id":"key-1","privateKey":"synthetic-issued-key"}}"#,
+        ),
+        response("204 No Content", None, ""),
+    ]);
+    let mut config = Config::new(
+        options()
+            .with_clock(Arc::new(crate::TestClock::new(
+                time::OffsetDateTime::UNIX_EPOCH,
+            )))
+            .with_service_account(service())
+            .with_project_id("project-1".into())
+            .with_endpoint_overrides(EndpointOverrides {
+                vserver: Some(product.origin.clone()),
+                ..Default::default()
+            }),
+    )
+    .unwrap();
+    let session = Arc::get_mut(&mut config.session).unwrap();
+    let Auth::ServiceAccount(source) = &mut session.auth else {
+        panic!("wrong auth kind")
+    };
+    source.set_test_endpoint(login.origin.clone(), login.root_der.clone());
+    session.set_test_product_root(product.root_der.clone());
+    let mut issued = Client::new(&config)
+        .create_ssh_key(
+            &RequestContext::new().0,
+            CreateSshKeyInput {
+                name: "synthetic-key-name".into(),
+            },
+        )
+        .await
+        .unwrap();
+    assert!(exit::current_index().is_none());
+    assert_eq!(product.requests(), 1);
+    assert!(issued.discard_after_delivery_failure().await);
+    let heads = product.heads();
+    assert_eq!(heads.len(), 2);
+    assert!(heads[1].starts_with(b"DELETE /v2/project-1/sshKeys/key-1 "));
+    assert_eq!(login.requests(), 1);
+}

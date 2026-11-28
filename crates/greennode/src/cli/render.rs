@@ -1,4 +1,5 @@
 mod float;
+mod map_order;
 mod number;
 mod raw;
 mod redaction;
@@ -424,17 +425,7 @@ impl SerializeMap for Map {
             return Err(Error::Invalid("invalid JSON token".into()));
         }
         if self.sort {
-            let longest = self
-                .fields
-                .iter()
-                .map(|(key, _)| key.len())
-                .max()
-                .unwrap_or(0);
-            let entries = self.fields.len();
-            let comparisons =
-                entries.saturating_mul(entries.checked_ilog2().unwrap_or(0) as usize + 1);
-            render_work(comparisons.saturating_mul(longest.saturating_add(1)))?;
-            self.fields.sort_by(|a, b| a.0.cmp(&b.0));
+            map_order::sort(&mut self.fields)?;
         }
         Ok(Node::Object(self.fields))
     }

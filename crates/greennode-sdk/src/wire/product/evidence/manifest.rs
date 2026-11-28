@@ -3,6 +3,9 @@ use zeroize::Zeroizing;
 
 use super::{SentCredentials, Source, Sources};
 
+const RAW_CAP: (usize, usize) = (256, 262_144);
+const WIRE_CAP: (usize, usize) = (1024, 1_048_576);
+
 pub(crate) struct SigninManifest {
     bytes: Zeroizing<Vec<u8>>,
     entries: Zeroizing<Vec<[u32; 4]>>,
@@ -57,7 +60,11 @@ impl SigninManifest {
             }
             total = total.checked_add(len)?;
         }
-        if counts[0] > 256 || counts[1] > 1024 || lengths[0] > 262_144 || lengths[1] > 1_048_576 {
+        if counts[0] > RAW_CAP.0
+            || counts[1] > WIRE_CAP.0
+            || lengths[0] > RAW_CAP.1
+            || lengths[1] > WIRE_CAP.1
+        {
             return None;
         }
         let mut bytes = Zeroizing::new(Vec::new());
@@ -70,6 +77,46 @@ impl SigninManifest {
             bytes.extend_from_slice(text.as_bytes());
         }
         Some(Arc::new(Self { bytes, entries }))
+    }
+
+    fn from_imported(credentials: &SentCredentials) -> Option<Self> {
+        credentials.matcher.shared.read(|index| {
+            let records = || credentials.imported.iter();
+            let (count, length) =
+                records().try_fold((0usize, 0usize), |(count, length), (id, roles)| {
+                    if !roles.entries().all(|role| {
+                        matches!(role, Source::Wire | Source::Credential | Source::Bearer)
+                    }) {
+                        return None;
+                    }
+                    Some((
+                        count.checked_add(1)?,
+                        length.checked_add(index.root_len(id)?)?,
+                    ))
+                })?;
+            if count > RAW_CAP.0 + WIRE_CAP.0 || length > RAW_CAP.1 + WIRE_CAP.1 {
+                return None;
+            }
+            let mut bytes = Zeroizing::new(Vec::new());
+            bytes.try_reserve_exact(length).ok()?;
+            bytes.resize(length, 0);
+            let mut entries = Zeroizing::new(Vec::new());
+            entries.try_reserve_exact(count).ok()?;
+            let mut offset = 0usize;
+            for (id, roles) in records() {
+                let length = index.root_len(id)?;
+                let end = offset.checked_add(length)?;
+                index.copy_root(id, bytes.get_mut(offset..end)?)?;
+                entries.push([
+                    u32::try_from(offset).ok()?,
+                    u32::try_from(length).ok()?,
+                    u32::from(roles.0),
+                    0,
+                ]);
+                offset = end;
+            }
+            Some(Self { bytes, entries })
+        })?
     }
 
     #[cfg(feature = "test-support")]
@@ -154,6 +201,23 @@ impl SentCredentials {
                 }
             }
         }
+        self.extend_owned(credentials);
+    }
+
+    pub(super) fn import_retained(&mut self, credentials: &Self) -> Option<()> {
+        if credentials.incomplete_signin {
+            return None;
+        }
+        if !credentials.imported.is_empty() {
+            let manifest = SigninManifest::from_imported(credentials)?;
+            self.import_manifest(&manifest).ok()?;
+        }
+        self.numeric_product_credential |= credentials.numeric_product_credential;
+        self.extend_owned(credentials);
+        self.prepare_matcher()
+    }
+
+    fn extend_owned(&mut self, credentials: &Self) {
         for (secret, roles) in credentials.values.iter().zip(&credentials.sources) {
             for source in roles.entries() {
                 self.record_from(secret, source);

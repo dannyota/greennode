@@ -26,6 +26,15 @@ pub(crate) async fn scope<T>(future: impl Future<Output = T>) -> T {
     scope_with(super::evidence::SharedIndex::default(), future).await
 }
 
+pub(crate) async fn fresh_scope<T>(future: impl Future<Output = T>) -> T {
+    INDEX
+        .scope(
+            super::evidence::SharedIndex::default(),
+            OBSERVED.scope(RefCell::default(), future),
+        )
+        .await
+}
+
 pub(super) async fn scope_with<T>(
     index: super::evidence::SharedIndex,
     future: impl Future<Output = T>,

@@ -72,16 +72,19 @@ impl<const LIMIT: usize> Pages<LIMIT> {
 
     pub(super) fn read<const N: usize>(&self, offset: usize) -> Zeroizing<[u8; N]> {
         let mut buffer = Zeroizing::new([0; N]);
-        let mut copied = 0;
-        while copied < N {
-            let start = (offset + copied) % PAGE_SIZE;
-            let count = (N - copied).min(PAGE_SIZE - start);
-            buffer[copied..copied + count].copy_from_slice(
-                &self.pages[(offset + copied) / PAGE_SIZE].0[start..start + count],
-            );
-            copied += count;
-        }
+        self.read_into(offset, &mut buffer[..]);
         buffer
+    }
+
+    pub(super) fn read_into(&self, mut offset: usize, mut buffer: &mut [u8]) {
+        while !buffer.is_empty() {
+            let start = offset % PAGE_SIZE;
+            let count = buffer.len().min(PAGE_SIZE - start);
+            buffer[..count]
+                .copy_from_slice(&self.pages[offset / PAGE_SIZE].0[start..start + count]);
+            offset += count;
+            buffer = &mut buffer[count..];
+        }
     }
 
     pub(super) fn byte(&self, offset: usize) -> u8 {
