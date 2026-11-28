@@ -166,7 +166,7 @@ impl Client {
     {
         crate::wire::product::exit::finish!(async {
             self.notification_quote(ctx, input).await.map_err(failure)
-        })
+        }; monitor)
     }
 
     async fn notification_quote(
@@ -247,7 +247,7 @@ impl Client {
             self.create_synthetic_quote(ctx, input)
                 .await
                 .map_err(failure)
-        })
+        }; monitor)
     }
 
     /// Quotes one month of renewal for the active synthetic quota at the expected expiry.
@@ -260,7 +260,7 @@ impl Client {
             self.renew_synthetic_quote(ctx, input)
                 .await
                 .map_err(failure)
-        })
+        }; monitor)
     }
 
     async fn create_synthetic_quote(

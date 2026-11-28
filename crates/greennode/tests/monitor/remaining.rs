@@ -271,3 +271,143 @@ fn routes_for(operation: &str) -> &'static [&'static str] {
         _ => panic!("unknown Monitor command"),
     }
 }
+
+#[test]
+fn monitor_list_and_quote_decode_envelopes() {
+    let history_args = &[
+        "--check-id",
+        "chk-1",
+        "--start",
+        "2000-01-01T00:00:00Z",
+        "--end",
+        "2000-01-05T00:00:00Z",
+    ][..];
+    for (command, op, args, prefix, wrong, null_error) in [
+        ("list-checks", "ListChecks", &[][..], &[][..], "{}", None),
+        (
+            "list-locations",
+            "ListLocations",
+            &[][..],
+            &[][..],
+            "{}",
+            None,
+        ),
+        (
+            "list-channel-types",
+            "ListChannelTypes",
+            &[][..],
+            &[][..],
+            r#"{"lstData":42}"#,
+            None,
+        ),
+        (
+            "list-channels",
+            "ListChannels",
+            &[][..],
+            &[][..],
+            r#"{"lstData":42}"#,
+            None,
+        ),
+        (
+            "list-log-project-classes",
+            "ListLogProjectClasses",
+            &[][..],
+            &[][..],
+            "{}",
+            None,
+        ),
+        (
+            "list-log-projects",
+            "ListLogProjects",
+            &[][..],
+            &[][..],
+            r#"{"content":42}"#,
+            Some(("InvalidResponse", "name search was incomplete or ambiguous")),
+        ),
+        (
+            "list-alarms",
+            "ListAlarms",
+            &["--kind", "Log"][..],
+            &[][..],
+            r#"{"lstData":42}"#,
+            Some(("InvalidResponse", "name search was incomplete or ambiguous")),
+        ),
+        (
+            "list-notification-packages",
+            "ListNotificationPackages",
+            &["--kind", "Email"][..],
+            &[][..],
+            "{}",
+            Some(("InvalidResponse", "quota response had invalid structure")),
+        ),
+        (
+            "list-check-alarm-history",
+            "ListCheckAlarmHistory",
+            history_args,
+            &[
+                fixture!("check_alarm_snapshot"),
+                fixture!("check_alarm_definition"),
+            ][..],
+            r#"{"data":42}"#,
+            Some((
+                "InvalidResponse",
+                "check alarm response rejected; body withheld",
+            )),
+        ),
+        (
+            "quote-create-log-project",
+            "QuoteCreateLogProject",
+            &["--name", "Logs"][..],
+            &[fixture!("remaining_log_classes")][..],
+            r#"{"originalPrice":"bad"}"#,
+            Some(("RequestFailed", "quote response had no price")),
+        ),
+    ] {
+        let operation = format!("monitor.{op}");
+        let decode = format!("{operation}: request failed: response failed to decode");
+        for (index, body) in ["{", "null", wrong].into_iter().enumerate() {
+            let server =
+                Server::start(prefix.iter().copied().chain([body]).map(response).collect());
+            let args: Vec<_> = std::iter::once(command)
+                .chain(args.iter().copied())
+                .collect();
+            let (exit, stdout, stderr) = invoke(&args, &server);
+            let expectation = match (command, index) {
+                (_, 1) => null_error.map(|(code, message)| (code, message, Some(200))),
+                ("list-check-alarm-history", 0 | 2) => Some((
+                    "InvalidResponse",
+                    "check alarm request failed; response withheld",
+                    Some(200),
+                )),
+                ("list-notification-packages", 0) => {
+                    Some(("InvalidResponse", "quota response withheld", Some(200)))
+                }
+                ("list-notification-packages", 2) => Some((
+                    "InvalidResponse",
+                    "quota response had invalid structure",
+                    Some(200),
+                )),
+                _ => Some(("RequestFailed", decode.as_str(), None)),
+            };
+            if let Some((code, message, status)) = expectation {
+                let mut expected =
+                    serde_json::json!({"code":code,"message":message,"operation":operation});
+                if let Some(status) = status {
+                    expected["status"] = status.into();
+                }
+                let actual = serde_json::from_slice::<serde_json::Value>(&stderr);
+                assert!(
+                    exit == ExitCode::from(1)
+                        && stdout.is_empty()
+                        && actual.is_ok_and(|error| error == serde_json::json!({"error":expected})),
+                    "{command} response {index}"
+                );
+            } else {
+                assert!(
+                    exit == ExitCode::SUCCESS && !stdout.is_empty() && stderr.is_empty(),
+                    "{command} null response"
+                );
+            }
+        }
+    }
+}

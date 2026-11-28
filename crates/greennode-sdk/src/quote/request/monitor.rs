@@ -38,7 +38,11 @@ impl BearerSource for ScopedBearer<'_> {
                     .map_err(|error| *error)?;
             }
             evidence.add_secret(&token.token.access_token);
-            if self.identifiers.iter().any(|id| evidence.id_reflects(id)) {
+            if self
+                .identifiers
+                .iter()
+                .any(|id| crate::monitor::withholds_credential_key(id) || evidence.id_reflects(id))
+            {
                 return Err(evidence.screen_error(credential_conflict(self.operation)));
             }
             Ok(token)
@@ -128,7 +132,10 @@ pub(super) async fn exchange(
     if let Some(configured) = runtime.configured_credentials {
         evidence.absorb(configured);
     }
-    if identifiers.iter().any(|id| evidence.id_reflects(id)) {
+    if identifiers
+        .iter()
+        .any(|id| crate::monitor::withholds_credential_key(id) || evidence.id_reflects(id))
+    {
         return Err(Box::new(
             evidence.screen_error(credential_conflict(operation.id)),
         ));
@@ -312,20 +319,12 @@ fn log_document(
             op.id,
             None,
             "",
-            "response failed to decode; body withheld",
+            &format!("{}: request failed: response failed to decode", op.id),
             false,
         ))
     };
     let text = go_json(body);
-    let raw: Box<RawValue> = serde_json::from_str(&text).map_err(|_| {
-        Box::new(error(
-            op.id,
-            None,
-            "",
-            &format!("{}: request failed: response failed to decode", op.id),
-            false,
-        ))
-    })?;
+    let raw: Box<RawValue> = serde_json::from_str(&text).map_err(|_| decode_failure())?;
     validate_exact_shape(raw.get().as_bytes(), &LOG, raw.get().len())
         .map_err(|_| decode_failure())?;
     crate::model::wire::decode_lenient(|| {

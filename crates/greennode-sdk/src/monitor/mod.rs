@@ -117,16 +117,30 @@ impl<T: WireField> WireField for ResponseField<T> {
 
 const GO_REDACTED: &str = "[redacted]";
 
-fn withholds_credential_key(text: &str) -> bool {
+pub(crate) fn withholds_credential_key(text: &str) -> bool {
+    if crate::wire::product::response::active_budget()
+        .is_some_and(|budget| !budget.charge(text.len()))
+    {
+        return true;
+    }
     const KEY: &[u8] = b"clientsecret";
-    let normalized: Vec<u8> = text
-        .chars()
-        .filter_map(crate::go_text::credential_key_byte)
-        .collect();
-    normalized.windows(KEY.len()).any(|window| window == KEY)
+    const PREFIX: [usize; KEY.len()] = [0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0];
+    let mut matched = 0;
+    for byte in text.chars().filter_map(crate::go_text::credential_key_byte) {
+        while matched > 0 && byte != KEY[matched] {
+            matched = PREFIX[matched - 1];
+        }
+        if byte == KEY[matched] {
+            matched += 1;
+            if matched == KEY.len() {
+                return true;
+            }
+        }
+    }
+    false
 }
 
-fn redact_credential_key(text: &mut String) {
+pub(crate) fn redact_credential_key(text: &mut String) {
     if withholds_credential_key(text) {
         *text = GO_REDACTED.into();
     }

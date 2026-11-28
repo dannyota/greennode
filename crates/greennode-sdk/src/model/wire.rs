@@ -118,6 +118,9 @@ impl<T: WireField> WireField for Option<T> {
 
 impl WireField for String {
     fn redact(&mut self, evidence: &Evidence) -> bool {
+        if crate::wire::product::response::monitor_projection_active() {
+            crate::monitor::redact_credential_key(self);
+        }
         if evidence.text_reflects(self) {
             *self = "<redacted>".into();
             return !evidence.text_reflects(self);
@@ -126,6 +129,9 @@ impl WireField for String {
     }
 
     fn redact_identifier(&mut self, evidence: &Evidence) -> bool {
+        if crate::wire::product::response::monitor_projection_active() {
+            crate::monitor::redact_credential_key(self);
+        }
         crate::wire::product::evidence::redact_identifier(self, evidence.credentials());
         !evidence.id_reflects(self)
     }

@@ -190,7 +190,7 @@ impl Client {
                 .await
                 .map_err(failure)?;
             Ok(GetCheckAlarmOutput { alarm })
-        })
+        }; monitor)
     }
 
     pub(super) async fn read_alarm(
@@ -241,13 +241,15 @@ impl Client {
 }
 
 fn project_alarm(
-    definition: Definition,
+    mut definition: Definition,
     read: &Read,
     evidence: &Evidence,
 ) -> Result<CheckAlarm, Error> {
     let invalid = || read.invalid(evidence);
     let mut status = definition.status.status;
-    if !safe_id(&definition.id, evidence)
+    if !PathIds::Strict.allows(&definition.id)
+        || evidence.id_reflects(&definition.id)
+        || !super::inventory::id(&mut definition.id, evidence)
         || status.is_empty()
         || !super::redact_provider_text(&mut status, evidence)
     {
@@ -292,8 +294,7 @@ fn project_location(wire: Location, evidence: &Evidence) -> Option<CheckLocation
     } = metrics.next()?.dimensions;
     let mut state = wire.state;
     if !safe_id(&wire.id, evidence)
-        || !PathIds::Strict.allows(&location_id)
-        || evidence.id_reflects(&location_id)
+        || !safe_id(&location_id, evidence)
         || location_name.is_empty()
         || state.is_empty()
         || metrics.any(|metric| {
@@ -340,5 +341,5 @@ pub(super) fn timestamp(text: &str, evidence: &Evidence) -> Option<OffsetDateTim
 }
 
 pub(super) fn safe_id(id: &str, evidence: &Evidence) -> bool {
-    PathIds::Strict.allows(id) && !evidence.id_reflects(id)
+    PathIds::Strict.allows(id) && !super::withholds_credential_key(id) && !evidence.id_reflects(id)
 }

@@ -134,6 +134,34 @@ pub(crate) fn active_budget() -> Option<ScanBudget> {
     ACTIVE.with(|slot| slot.borrow().clone())
 }
 
+tokio::task_local! {
+    static MONITOR_PROJECTION: ScanBudget;
+}
+
+pub(crate) fn monitor_projection_active() -> bool {
+    MONITOR_PROJECTION.try_with(|_| ()).is_ok()
+}
+
+pub(crate) async fn monitor_projection<T>(future: impl std::future::Future<Output = T>) -> T {
+    let budget = ScanBudget::new(0);
+    let mut future = std::pin::pin!(future);
+    MONITOR_PROJECTION
+        .scope(
+            budget.clone(),
+            std::future::poll_fn(|cx| with_budget(&budget, || future.as_mut().poll(cx))),
+        )
+        .await
+}
+
+pub(in crate::wire::product) fn reply_budget(bytes: usize) -> ScanBudget {
+    MONITOR_PROJECTION
+        .try_with(|budget| {
+            budget.credit(bytes);
+            budget.clone()
+        })
+        .unwrap_or_else(|_| ScanBudget::new(bytes))
+}
+
 pub(crate) struct ScanWriter<'a> {
     bytes: Zeroizing<Vec<u8>>,
     budget: &'a ScanBudget,

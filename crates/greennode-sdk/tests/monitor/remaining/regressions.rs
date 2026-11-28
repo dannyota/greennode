@@ -136,7 +136,10 @@ async fn log_quote_decodes_all_prices_before_checking_for_missing_price() {
         .unwrap_err();
     let api = failure.error().api_error().unwrap();
     assert_eq!(api.status(), None);
-    assert_eq!(api.message(), "response failed to decode; body withheld");
+    assert_eq!(
+        api.message(),
+        "monitor.QuoteCreateLogProject: request failed: response failed to decode"
+    );
 }
 
 #[tokio::test]
@@ -233,4 +236,110 @@ async fn notification_packages_keep_opaque_package_ids() {
         .await
         .unwrap();
     assert!(output.items[0].id == "opaque/package.1", "Items[0].ID");
+}
+
+#[tokio::test]
+async fn history_applies_credential_markers_to_transition_ids() {
+    let history = HISTORY.replace("transition-1", "client-secret-transition");
+    let server = Server::start(vec![
+        response("200 OK", SNAPSHOT),
+        response("200 OK", DEFINITION),
+        response("200 OK", &history),
+    ]);
+    let (ctx, _) = RequestContext::new();
+    let out = client(&server)
+        .list_check_alarm_history(&ctx, history_input())
+        .await
+        .unwrap();
+    assert!(out.items[0].id == "[redacted]", "Items[0].ID");
+}
+
+#[tokio::test]
+async fn history_refuses_marker_in_provider_reference_before_followup() {
+    let snapshot = SNAPSHOT.replace("alarm-1", "client-secret-alarm");
+    let server = Server::start(vec![
+        response("200 OK", &snapshot),
+        response("200 OK", DEFINITION),
+    ]);
+    let (ctx, _) = RequestContext::new();
+    let result = client(&server)
+        .list_check_alarm_history(&ctx, history_input())
+        .await;
+    assert!(result.is_err(), "marked reference");
+    assert_eq!(server.requests(), 1);
+}
+
+#[tokio::test]
+async fn usage_drops_reflected_original_description_key_before_marker_replacement() {
+    use greennode_sdk::monitor::GetSyntheticQuotaUsageInput;
+    let body = include_str!("../../fixtures/monitor/remaining_synthetic_usage.json")
+        .replace("\"api\": {", "\"client-secret-canary-key\": {");
+    let server = Server::start(vec![response("200 OK", &body)]);
+    let (ctx, _) = RequestContext::new();
+    let output = client_with_token(&server, "canary-key")
+        .get_synthetic_quota_usage(&ctx, GetSyntheticQuotaUsageInput)
+        .await
+        .unwrap();
+    assert!(output.usage.descriptions.is_empty(), "Usage.Descriptions");
+}
+
+#[tokio::test]
+async fn log_quote_sends_opaque_retention_package_id() {
+    use greennode_sdk::monitor::CreateLogProjectInput;
+    let classes = include_str!("../../fixtures/monitor/remaining_log_classes.json")
+        .replace("retention-1", "retention.1");
+    let server = Server::start(vec![
+        response("200 OK", &classes),
+        response("200 OK", r#"{"optimumPrice":1}"#),
+    ]);
+    let (ctx, _) = RequestContext::new();
+    let result = client(&server)
+        .quote_create_log_project(&ctx, CreateLogProjectInput::new("Logs"))
+        .await;
+    assert!(result.is_ok(), "QuoteCreateLogProject");
+    let body: serde_json::Value = serde_json::from_slice(&server.bodies()[1]).unwrap();
+    assert!(body["packageId"] == "retention.1", "packageId");
+}
+
+#[tokio::test]
+async fn inventory_lists_share_projection_budget_across_rows() {
+    use greennode_sdk::monitor::{ListChannelsInput, ListChecksInput, ListLogProjectsInput};
+    let bearer = format!("{}Zaaaaaaaa", "a".repeat(254));
+    let row = |name: &str| serde_json::json!({"id": "item-1", "name": name});
+    let mut rows = vec![row(&bearer)];
+    rows.extend(std::iter::repeat_n(
+        row(&format!("{}{bearer}", "a".repeat(155))),
+        12,
+    ));
+    let (ctx, _) = RequestContext::new();
+    let server = Server::start(vec![response(
+        "200 OK",
+        &serde_json::to_string(&rows).unwrap(),
+    )]);
+    assert!(
+        client_with_token(&server, &bearer)
+            .list_checks(&ctx, ListChecksInput)
+            .await
+            .is_err(),
+        "ListChecks"
+    );
+    let channels =
+        serde_json::json!({"lstData": rows, "page": 1, "pageSize":20,"totalPage":1,"totalItem":13});
+    let server = Server::start(vec![response("200 OK", &channels.to_string())]);
+    assert!(
+        client_with_token(&server, &bearer)
+            .list_channels(&ctx, ListChannelsInput::default())
+            .await
+            .is_err(),
+        "ListChannels"
+    );
+    let projects = serde_json::json!({"content": rows, "currentPage":0,"pageSize":20,"totalPages":1,"totalElements":13});
+    let server = Server::start(vec![response("200 OK", &projects.to_string())]);
+    assert!(
+        client_with_token(&server, &bearer)
+            .list_log_projects(&ctx, ListLogProjectsInput::default())
+            .await
+            .is_err(),
+        "ListLogProjects"
+    );
 }

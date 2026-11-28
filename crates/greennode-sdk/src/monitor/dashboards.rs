@@ -211,7 +211,7 @@ impl Client {
                 .await
                 .map_err(failure)?;
             page_output(&raw, input.system, page, size, &evidence).map_err(failure)
-        })
+        }; monitor)
     }
 
     /// Reads a dashboard by identifier.
@@ -235,7 +235,7 @@ impl Client {
                 return Err(failure(GET.invalid(&evidence)));
             }
             Ok(GetDashboardOutput { dashboard })
-        })
+        }; monitor)
     }
 }
 
@@ -297,6 +297,8 @@ impl Dashboard {
     fn redact(&mut self, evidence: &Evidence) -> bool {
         !evidence.id_reflects(&self.id)
             && !evidence.text_reflects(&self.name)
+            && super::redact_provider_text(&mut self.name, evidence)
+            && super::inventory::id(&mut self.id, evidence)
             && self.system.redact(evidence)
             && self.favorite.redact(evidence)
             && self.created_at.redact(evidence)

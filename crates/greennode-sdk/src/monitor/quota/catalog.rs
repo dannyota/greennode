@@ -205,7 +205,7 @@ impl Client {
                 return Err(failure(reader.invalid()));
             }
             Ok(output)
-        })
+        }; monitor)
     }
 }
 

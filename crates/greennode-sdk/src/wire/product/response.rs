@@ -73,7 +73,11 @@ use crate::wire::send;
 use bytes::Bytes;
 use full_error::full_error;
 
-pub(crate) use budget::{ScanBudget, ScanWriter, active_budget, with_budget};
+pub(super) use budget::reply_budget;
+pub(crate) use budget::{
+    ScanBudget, ScanWriter, active_budget, monitor_projection, monitor_projection_active,
+    with_budget,
+};
 use http::StatusCode;
 pub(crate) use marker::has_credential_marker;
 pub(crate) use matching::{BodyMatcher, PreparedSelection};

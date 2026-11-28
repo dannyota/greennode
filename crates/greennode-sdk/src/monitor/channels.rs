@@ -255,6 +255,9 @@ fn mask_address(address: &str) -> Option<String> {
         return None;
     }
     let (before_fragment, fragment) = address.split_once('#').unwrap_or((address, ""));
+    if before_fragment.bytes().any(|byte| byte.is_ascii_control()) {
+        return None;
+    }
     let (hierarchy, _) = before_fragment
         .split_once('?')
         .unwrap_or((before_fragment, ""));
@@ -307,7 +310,7 @@ impl Client {
                 return Err(failure(TYPES.invalid(&evidence)));
             }
             Ok(List { items: wire.items })
-        })
+        }; monitor)
     }
     /// Lists one page of notification channels.
     pub async fn list_channels(
@@ -325,7 +328,7 @@ impl Client {
                 return Err(failure(LIST.invalid(&evidence)));
             }
             Ok(page)
-        })
+        }; monitor)
     }
     /// Finds a channel by identifier across the account's channel pages.
     pub async fn get_channel(
@@ -388,7 +391,7 @@ impl Client {
             Err(failure(
                 Error::new(ErrorClass::NotFound).with_outer_detail(message.as_str().to_owned()),
             ))
-        })
+        }; monitor)
     }
     async fn channel_page(
         &self,
@@ -413,6 +416,26 @@ impl Client {
 #[cfg(test)]
 mod tests {
     use super::{Channel, mask_address};
+
+    #[test]
+    fn masks_whole_webhook_with_ascii_controls_before_fragment() {
+        for control in ['\t', '\n', '\u{7f}'] {
+            for template in [
+                "htt{}ps://example.test/path",
+                "https://user{}@example.test/path",
+                "https://exam{}ple.test/path",
+                "https://example.test/control{}/path",
+                "https://example.test/path?q={}value",
+            ] {
+                let address = template.replace("{}", &control.to_string());
+                assert!(
+                    mask_address(&address).is_none(),
+                    "ASCII control U+{:04x}",
+                    control as u32
+                );
+            }
+        }
+    }
 
     #[test]
     fn masks_whole_webhook_with_invalid_percent_escape_in_path() {

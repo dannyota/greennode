@@ -110,7 +110,7 @@ impl Client {
                 return Err(failure(reader.invalid()));
             }
             Ok(output)
-        })
+        }; monitor)
     }
 
     /// Reads the number of messages charged against the Email notification quota.
@@ -135,7 +135,7 @@ impl Client {
                 return Err(failure(reader.invalid()));
             }
             Ok(output)
-        })
+        }; monitor)
     }
 }
 
@@ -211,6 +211,9 @@ pub(super) fn usage_descriptions(
 impl Screen for BTreeMap<String, UsageDescription> {
     fn screen(&mut self, evidence: &Evidence) -> bool {
         for (mut key, mut description) in std::mem::take(self) {
+            if evidence.text_reflects(&key) {
+                continue;
+            }
             crate::monitor::redact_credential_key(&mut key);
             if evidence.text_reflects(&key) {
                 continue;

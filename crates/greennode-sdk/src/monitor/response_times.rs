@@ -182,20 +182,21 @@ impl Client {
             let mut evidence = Evidence::new();
             let Some(window) = Window::parse(&input, self.session.clock().utc_now()) else {
                 return Err(failure(Error::new(ErrorClass::InvalidInput).with_cause(
-                    CHECK.error(
-                        None,
-                        "InvalidInput",
-                        "Start and End must form a nonempty RFC 3339 range at millisecond precision",
-                        false,
-                        &evidence,
-                    ),
-                )));
+                CHECK.error(
+                    None,
+                    "InvalidInput",
+                    "Start and End must form a nonempty RFC 3339 range at millisecond precision",
+                    false,
+                    &evidence,
+                ),
+            )));
             };
             let raw = self
                 .read(ctx, &CHECK, &[&input.check_id], &[], &mut evidence)
                 .await
                 .map_err(failure)?;
-            let snapshot: Snapshot = decode(&raw, &SNAPSHOT, &CHECK, &evidence).map_err(failure)?;
+            let snapshot: Snapshot =
+                decode(&raw, &SNAPSHOT, &CHECK, &evidence).map_err(failure)?;
             let locations = snapshot
                 .locations
                 .iter()
@@ -263,7 +264,7 @@ impl Client {
                 start: window.start,
                 end: window.end,
             })
-        })
+        }; monitor)
     }
 }
 
@@ -273,7 +274,7 @@ impl Snapshot {
             || [&self.id, &self.history_alarm]
                 .into_iter()
                 .chain(&self.locations)
-                .any(|value| evidence.id_reflects(value))
+                .any(|value| super::withholds_credential_key(value) || evidence.id_reflects(value))
     }
 }
 

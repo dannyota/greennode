@@ -194,14 +194,14 @@ pub(super) fn redact(raw: &str, evidence: &Evidence) -> Option<String> {
     walk(raw, &mut projection)?;
     let mut output = String::new();
     let mut previous = 0;
-    for (start, end, replace) in projection.edits {
+    for (start, end, replacement) in projection.edits {
         output.push_str(raw.get(previous..start)?);
-        if replace {
-            if !matcher.budget().charge(REPLACEMENT.len() + 2) {
+        if let Some(replacement) = replacement {
+            if !matcher.budget().charge(replacement.len() + 2) {
                 return None;
             }
             output.push('"');
-            output.push_str(REPLACEMENT);
+            output.push_str(replacement);
             output.push('"');
         }
         previous = end;
@@ -222,7 +222,7 @@ fn reflected(screen: Screen) -> Option<bool> {
 
 struct Redaction<'a> {
     matcher: &'a BodyMatcher<'a>,
-    edits: Vec<(usize, usize, bool)>,
+    edits: Vec<(usize, usize, Option<&'static str>)>,
 }
 
 struct ObjectRedaction {
@@ -261,20 +261,28 @@ impl Projection for Redaction<'_> {
         if !role.kept {
             return Some(());
         }
-        let screen = match token {
-            Token::Text(text) => self.matcher.scan(text.as_bytes(), role.identifier),
-            Token::Number(text) => self.screen_number(text, role.identifier),
-            Token::Literal(text) => self.matcher.scan(text.as_bytes(), false),
+        let (screen, replacement) = match token {
+            Token::Text(text) if super::withholds_credential_key(&text) => {
+                (Screen::Clean, Some(super::GO_REDACTED))
+            }
+            Token::Text(text) => (self.matcher.scan(text.as_bytes(), role.identifier), None),
+            Token::Number(text) => (self.screen_number(text, role.identifier), None),
+            Token::Literal(text) => (self.matcher.scan(text.as_bytes(), false), None),
         };
-        if reflected(screen)? {
+        let replacement = if reflected(screen)? {
+            Some(REPLACEMENT)
+        } else {
+            replacement
+        };
+        if let Some(replacement) = replacement {
             if !self
                 .matcher
-                .scan(REPLACEMENT.as_bytes(), role.identifier)
+                .scan(replacement.as_bytes(), role.identifier)
                 .is_clean()
             {
                 return None;
             }
-            self.edits.push((span.start, span.end, true));
+            self.edits.push((span.start, span.end, Some(replacement)));
         }
         Some(())
     }
@@ -291,7 +299,9 @@ impl Projection for Redaction<'_> {
     }
 
     fn key(&mut self, key: String, start: usize, role: &Role) -> Option<(Self::Key, Role)> {
-        let drop = role.kept && reflected(self.matcher.scan(key.as_bytes(), role.identifier))?;
+        let drop = role.kept
+            && (reflected(self.matcher.scan(key.as_bytes(), role.identifier))?
+                || super::withholds_credential_key(&key));
         Some((
             drop.then_some(start),
             Role {
@@ -311,10 +321,10 @@ impl Projection for Redaction<'_> {
     ) {
         if let Some(start) = dropped {
             if let Some(comma_end) = comma_end {
-                self.edits.push((start, comma_end, false));
+                self.edits.push((start, comma_end, None));
             } else {
                 self.edits.truncate(object.after_last_kept);
-                self.edits.push((object.last_kept_end, end, false));
+                self.edits.push((object.last_kept_end, end, None));
             }
         } else {
             object.last_kept_end = end;

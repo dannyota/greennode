@@ -195,7 +195,7 @@ impl Client {
                 .map_err(failure)?;
             let usage = reader.decode(aggregate(&raw)).map_err(failure)?;
             screened(GetQuotaUsageOutput { usage }, &reader).map_err(failure)
-        })
+        }; monitor)
     }
     /// Reads the current synthetic quota and its detail.
     pub async fn get_synthetic_quota(
@@ -221,7 +221,7 @@ impl Client {
                 &reader,
             )
             .map_err(failure)
-        })
+        }; monitor)
     }
     /// Reads usage and provider descriptions for synthetic quota.
     pub async fn get_synthetic_quota_usage(
@@ -237,7 +237,7 @@ impl Client {
                 .map_err(failure)?;
             let usage = reader.decode(synthetic_usage(&raw)).map_err(failure)?;
             screened(GetSyntheticQuotaUsageOutput { usage }, &reader).map_err(failure)
-        })
+        }; monitor)
     }
     /// Lists notification package prices without ordering them.
     pub async fn list_notification_packages(
@@ -278,7 +278,7 @@ impl Client {
                 return Err(failure(reader.invalid()));
             }
             Ok(List { items })
-        })
+        }; monitor)
     }
 }
 fn redirecting<'a>(client: &'a Client, ctx: &'a RequestContext, op: &'static str) -> Reader<'a> {

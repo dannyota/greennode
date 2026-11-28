@@ -157,7 +157,7 @@ impl Client {
                 check_path_id(HISTORY.id, "LocationID", &input.location_id)?;
             }
             self.check_alarm_history(ctx, input).await.map_err(failure)
-        })
+        }; monitor)
     }
 
     async fn check_alarm_history(

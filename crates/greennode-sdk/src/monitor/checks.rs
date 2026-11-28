@@ -214,7 +214,8 @@ impl<'de> Deserialize<'de> for FieldText {
 }
 impl WireField for TextMap {
     fn redact(&mut self, evidence: &Evidence) -> bool {
-        self.0.retain(|key, _| !evidence.text_reflects(key));
+        self.0
+            .retain(|key, _| !evidence.text_reflects(key) && !super::withholds_credential_key(key));
         self.0.values_mut().all(|value| value.0.redact(evidence))
     }
 }
@@ -252,7 +253,9 @@ impl WireField for CheckRequest {
     fn redact(&mut self, evidence: &Evidence) -> bool {
         for map in [&mut self.headers, &mut self.query] {
             if let Some(map) = map {
-                map.retain(|key, _| !evidence.text_reflects(key));
+                map.retain(|key, _| {
+                    !evidence.text_reflects(key) && !super::withholds_credential_key(key)
+                });
                 if !map.values_mut().all(|value| value.redact(evidence)) {
                     return false;
                 }
@@ -315,7 +318,7 @@ impl Client {
                 return Err(failure(GET.invalid(&evidence)));
             }
             Ok(GetCheckOutput { check })
-        })
+        }; monitor)
     }
     /// Lists synthetic checks in provider order.
     pub async fn list_checks(
@@ -336,7 +339,7 @@ impl Client {
                 return Err(failure(LIST.invalid(&evidence)));
             }
             Ok(List { items })
-        })
+        }; monitor)
     }
     /// Lists probe locations.
     pub async fn list_locations(
@@ -361,7 +364,7 @@ impl Client {
                 return Err(failure(LOCATIONS.invalid(&evidence)));
             }
             Ok(List { items })
-        })
+        }; monitor)
     }
 }
 

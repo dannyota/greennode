@@ -414,7 +414,7 @@ async fn malformed_log_quote_shape_is_not_reported_as_quota_error() {
         .unwrap_err();
     assert_eq!(
         failure.error().api_error().unwrap().message(),
-        "response failed to decode; body withheld"
+        "monitor.QuoteCreateLogProject: request failed: response failed to decode"
     );
 }
 

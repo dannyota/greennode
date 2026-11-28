@@ -484,7 +484,7 @@ impl Client {
             )
             .await
             .map_err(failure)
-        })
+        }; monitor)
     }
     /// Lists alerts of the requested kind.
     pub async fn list_alarms(
@@ -525,7 +525,7 @@ impl Client {
             })
             .await
             .map_err(failure)
-        })
+        }; monitor)
     }
 }
 

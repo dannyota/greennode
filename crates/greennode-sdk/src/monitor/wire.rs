@@ -64,6 +64,16 @@ impl Read {
         self.error(Some(200), "InvalidResponse", message, false, evidence)
     }
 
+    pub(super) fn decode_failed(&self, evidence: &Evidence) -> Error {
+        self.error(
+            None,
+            "",
+            &format!("{}: request failed: response failed to decode", self.id),
+            false,
+            evidence,
+        )
+    }
+
     pub(super) fn error(
         &self,
         status: Option<u16>,
@@ -234,7 +244,9 @@ impl Client {
         if let Some(credentials) = runtime.configured_credentials {
             evidence.absorb(credentials);
         }
-        if path.iter().any(|segment| evidence.id_reflects(segment)) {
+        if path.iter().any(|segment| {
+            super::withholds_credential_key(segment) || evidence.id_reflects(segment)
+        }) {
             return Err(Error::new(ErrorClass::InvalidInput));
         }
         let operation = Operation {
@@ -337,6 +349,11 @@ impl Client {
         }
         let (raw, value_len) = reply
             .decode_projection(|body| {
+                if crate::wire::product::response::active_budget()
+                    .is_some_and(|budget| !budget.charge(body.len().saturating_mul(4)))
+                {
+                    return Err(Box::new(read.invalid(evidence)));
+                }
                 let text =
                     if body.is_empty() && matches!(read.family, Family::Plain { strict: false }) {
                         std::borrow::Cow::Borrowed("null")
@@ -345,13 +362,7 @@ impl Client {
                     };
                 let raw = serde_json::from_str(&text).map_err(|_| {
                     Box::new(match read.family {
-                        Family::Plain { .. } => read.error(
-                            None,
-                            "",
-                            &format!("{}: request failed: response failed to decode", read.id),
-                            false,
-                            evidence,
-                        ),
+                        Family::Plain { .. } => read.decode_failed(evidence),
                         Family::Dashboard => read.invalid(evidence),
                         Family::Quota { .. } if absence.is_some() => read
                             .error(
@@ -381,9 +392,20 @@ pub(super) fn decode<T: DeserializeOwned>(
     read: &Read,
     evidence: &Evidence,
 ) -> Result<T, Error> {
+    let decoded = serde_json::from_str::<Option<T>>(raw.get()).map_err(|error| {
+        if matches!(read.family, Family::CheckAlarm)
+            && !error.to_string().starts_with("missing field")
+        {
+            read.request_failed(Some(200), false, evidence)
+        } else if read.id == crate::quote::request::monitor::LOG_QUOTE {
+            read.decode_failed(evidence)
+        } else {
+            read.invalid(evidence)
+        }
+    })?;
     validate_canonical_shape(raw.get().as_bytes(), shape, raw.get().len())
         .map_err(|_| read.invalid(evidence))?;
-    serde_json::from_str(raw.get()).map_err(|_| read.invalid(evidence))
+    decoded.ok_or_else(|| read.invalid(evidence))
 }
 
 pub(super) fn failure<T>(error: Error) -> Failure<T> {

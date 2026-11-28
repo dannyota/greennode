@@ -34,35 +34,28 @@ pub(super) fn output<T: DeserializeOwned>(
     {
         return Err(read.invalid(evidence));
     }
-    validate_exact_shape(raw.get().as_bytes(), shape, raw.get().len())
-        .map_err(|_| read.invalid(evidence))?;
     let decoded = if evidence.guards_reads() {
         decode_guarded(|| serde_json::from_str(raw.get()))
     } else {
         decode_lenient(|| serde_json::from_str(raw.get()))
     };
-    decoded.map_err(|error: serde_json::Error| {
+    let value = decoded.map_err(|error: serde_json::Error| {
         if error.to_string().starts_with("duplicate response field") {
-            return read.invalid(evidence);
+            read.invalid(evidence)
+        } else {
+            read.decode_failed(evidence)
         }
-        read.error(
-            None,
-            "",
-            &format!("{}: request failed: response failed to decode", read.id),
-            false,
-            evidence,
-        )
-    })
+    })?;
+    validate_exact_shape(raw.get().as_bytes(), shape, raw.get().len())
+        .map_err(|_| read.invalid(evidence))?;
+    Ok(value)
 }
 
 pub(super) fn id(value: &mut String, evidence: &Evidence) -> bool {
     if value.is_empty() {
         return true;
     }
-    if evidence.id_reflects(value) {
-        *value = "<redacted>".into();
-    }
-    !evidence.id_reflects(value)
+    value.redact_identifier(evidence)
 }
 
 pub(super) fn page_values(

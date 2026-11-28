@@ -235,6 +235,11 @@ pub(crate) fn private_safe(secret: &crate::Secret) -> bool {
 }
 
 macro_rules! finish {
+    ($future:expr; monitor) => {
+        $crate::wire::product::exit::finish!($crate::wire::product::response::monitor_projection(
+            $future
+        ))
+    };
     ($future:expr) => {
         $crate::wire::product::exit::verify($future)
             .await

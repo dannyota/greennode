@@ -304,14 +304,15 @@ impl Client {
                 .read(ctx, &GET, &[&input.log_project_id], &[], &mut evidence)
                 .await
                 .map_err(failure)?;
-            let mut log_project = output::<Field<LogProject>>(&raw, &Shape::Any, &GET, &evidence)
-                .map_err(failure)?
-                .0;
+            let mut log_project =
+                output::<Field<LogProject>>(&raw, &Shape::Any, &GET, &evidence)
+                    .map_err(failure)?
+                    .0;
             if !id(&mut log_project.id, &evidence) || !log_project.redact(&evidence) {
                 return Err(failure(GET.invalid(&evidence)));
             }
             Ok(GetLogProjectOutput { log_project })
-        })
+        }; monitor)
     }
     /// Lists one page of log projects.
     pub async fn list_log_projects(
@@ -333,7 +334,9 @@ impl Client {
                 .read(ctx, &LIST, &[], &query, &mut evidence)
                 .await
                 .map_err(failure)?;
-            let wire: ProjectPage = output(&raw, &PAGE, &LIST, &evidence).map_err(failure)?;
+            let wire = output::<Option<ProjectPage>>(&raw, &PAGE, &LIST, &evidence)
+                .map_err(failure)?
+                .unwrap_or_default();
             let ProjectPage {
                 items: Some(mut items),
                 page: Some(mut page),
@@ -366,7 +369,7 @@ impl Client {
                 total_item,
                 total_page,
             })
-        })
+        }; monitor)
     }
     /// Lists classes and retention options for log projects.
     pub async fn list_log_project_classes(
@@ -405,7 +408,7 @@ impl Client {
                     })
                     .collect(),
             })
-        })
+        }; monitor)
     }
     /// Quotes the cost to create a log project.
     pub async fn quote_create_log_project(
@@ -418,7 +421,7 @@ impl Client {
                 return Err(requires_failure(LOG_QUOTE, "Name"));
             }
             self.log_quote(ctx, input).await.map_err(failure)
-        })
+        }; monitor)
     }
     async fn log_classes(
         &self,
@@ -521,10 +524,10 @@ impl Client {
         .checked_mul(days)
         .ok_or_else(|| quote_input(format!("{LOG_QUOTE} quantity overflows"), &evidence))?;
         let ids = [retention.package_id.as_str()];
-        if ids.iter().any(|id| {
-            !crate::wire::product::options::PathIds::WithUnderscore.allows(id)
-                || evidence.id_reflects(id)
-        }) {
+        if ids
+            .iter()
+            .any(|id| super::withholds_credential_key(id) || evidence.id_reflects(id))
+        {
             return Err(QUOTE.invalid(&evidence));
         }
         let body = json!({"redirectUrl":"https://vmonitor.console.vngcloud.vn/quota-usages/log","packageId":retention.package_id,"quantity":quantity,"buyWith":{},"monthPeriod":1,"projectName":input.name,"projectDescription":input.description,"pay":true});
