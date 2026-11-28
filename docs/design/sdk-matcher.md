@@ -71,7 +71,10 @@ pre-dispatch refusal, including failure to initialize the hash seed, returns a
 fixed `InvalidInput` through both sender families. It sends no bytes on the
 refused attempt and never retries. An undispatched write reports `NotSent`. A
 read reports `NotAWrite`. Preserve `MayHaveBeenSent` after earlier possible
-write dispatch.
+write dispatch. A refusal is terminal for the operation: under the admission
+lock it marks the scope exhausted, and every later or queued attempt in that
+operation is refused the same way before dispatch, even if its own batch would
+fit, as Go's observer rejects every attempt once exhausted.
 
 If admission rejects a response-derived value, roll back the index changes and
 advance the approval generation under the admission lock. This includes values
@@ -345,7 +348,9 @@ allowance. Those cases have separate refusal tests.
   reservation failure. Assert request counts, dispatch state and no retry.
   Verify TOTP exact membership for the complete target and original, decoded and
   re-encoded query spellings. Distinguish in-memory manifest reuse from a disk
-  hit and test a waiter whose admission fails.
+  hit and test a waiter whose admission fails. Refuse a 257th credential while
+  another attempt that reuses admitted credentials is queued, and assert that
+  neither attempt reaches the server.
 - After a possible write dispatch, return an issued value that exceeds the
   remaining admission allowance and repeat it in another field. Stage a partial,
   private delivery and CLI bytes before failure. Assert none is released, an
