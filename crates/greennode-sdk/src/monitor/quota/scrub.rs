@@ -1,4 +1,4 @@
-const GO_REDACTED: &str = "[redacted]";
+use crate::monitor::{GO_REDACTED, withholds_credential_key};
 const GO_SHORT_VALUE: usize = 8;
 const GO_WORK_LIMIT: usize = 8 << 20;
 const GO_SPAN_LIMIT: usize = 4096;
@@ -382,15 +382,6 @@ fn find_spans(
             .copied()?;
     }
     Some(spans)
-}
-
-fn withholds_credential_key(text: &str) -> bool {
-    const KEY: &[u8] = b"clientsecret";
-    let normalized: Vec<u8> = text
-        .chars()
-        .filter_map(crate::go_text::credential_key_byte)
-        .collect();
-    normalized.windows(KEY.len()).any(|window| window == KEY)
 }
 
 fn go_escape(text: &str) -> String {

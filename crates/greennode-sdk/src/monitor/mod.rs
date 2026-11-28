@@ -5,10 +5,18 @@
     reason = "SDK methods return Failure with the typed output"
 )]
 
+mod alarms;
+mod channels;
 mod check_alarm;
+mod checks;
 mod dashboards;
+mod history;
+mod inventory;
+mod log_projects;
 mod quota;
+mod raw_json;
 mod response_times;
+mod timestamp;
 mod wire;
 pub(crate) use wire::response_read_failure;
 
@@ -21,8 +29,13 @@ use crate::config::Session;
 use crate::model::wire::{Field, WireField};
 use crate::wire::product::evidence::Evidence;
 
+pub use alarms::*;
+pub use channels::*;
 pub use check_alarm::*;
+pub use checks::*;
 pub use dashboards::*;
+pub use history::*;
+pub use log_projects::*;
 pub use quota::*;
 pub use response_times::*;
 
@@ -100,5 +113,91 @@ impl<T: WireField> WireField for ResponseField<T> {
             *self = Self::Redacted;
         }
         !matches!(self, Self::Redacted) || !evidence.text_reflects("<redacted>")
+    }
+}
+
+fn credit_inputs(inputs: &[&str]) {
+    if let Some(budget) = crate::wire::product::response::active_budget() {
+        budget.credit(
+            inputs
+                .iter()
+                .fold(0usize, |total, input| total.saturating_add(input.len())),
+        );
+    }
+}
+
+fn clean_key(evidence: &Evidence, key: &str) -> Option<bool> {
+    match evidence.text_screen(key) {
+        crate::wire::product::response::Screen::Indeterminate => None,
+        screen => Some(screen.is_clean()),
+    }
+}
+
+fn retain_safe_keys<T>(
+    map: &mut std::collections::BTreeMap<String, T>,
+    evidence: &Evidence,
+) -> bool {
+    let mut complete = true;
+    map.retain(|key, _| {
+        if !complete {
+            return true;
+        }
+        let keep = clean_key(evidence, key);
+        complete = keep.is_some();
+        keep.unwrap_or(true)
+    });
+    complete
+}
+
+const GO_REDACTED: &str = "[redacted]";
+
+pub(crate) fn withholds_credential_key(text: &str) -> bool {
+    if crate::wire::product::response::active_budget()
+        .is_some_and(|budget| !budget.charge(text.len()))
+    {
+        return true;
+    }
+    const KEY: &[u8] = b"clientsecret";
+    const PREFIX: [usize; KEY.len()] = [0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0];
+    let mut matched = 0;
+    for byte in text.chars().filter_map(crate::go_text::credential_key_byte) {
+        while matched > 0 && byte != KEY[matched] {
+            matched = PREFIX[matched - 1];
+        }
+        if byte == KEY[matched] {
+            matched += 1;
+            if matched == KEY.len() {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+pub(crate) fn redact_credential_key(text: &mut String) {
+    if withholds_credential_key(text) {
+        *text = GO_REDACTED.into();
+    }
+}
+
+fn redact_provider_text(text: &mut String, evidence: &Evidence) -> bool {
+    redact_credential_key(text);
+    text.redact(evidence)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::ResponseField;
+    use crate::Secret;
+    use crate::model::wire::WireField;
+    use crate::wire::product::evidence::Evidence;
+
+    #[test]
+    fn numeric_response_redacts_encoded_credential() {
+        let mut evidence = Evidence::new();
+        evidence.add_secret(&Secret::new("abc"));
+        let mut field = ResponseField::Value(616263_i64);
+        assert!(field.redact(&evidence));
+        assert_eq!(field, ResponseField::Redacted);
     }
 }

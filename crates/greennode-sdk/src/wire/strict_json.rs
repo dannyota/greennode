@@ -59,6 +59,25 @@ impl FieldNames {
     }
 }
 
+pub(crate) enum ShapeFailure {
+    Field,
+    Type,
+}
+
+pub(crate) fn response_shape(
+    raw: &RawValue,
+    shape: &Shape<'_>,
+    names: FieldNames,
+) -> Result<(), ShapeFailure> {
+    let text = raw.get();
+    validate(text.as_bytes(), &[], text.len()).map_err(|_| ShapeFailure::Field)?;
+    let fields = match names {
+        FieldNames::Compatible => FieldShape::Exact,
+        FieldNames::Canonical => FieldShape::Canonical,
+    };
+    shape_value(raw, shape, fields)
+}
+
 #[derive(Clone, Copy)]
 enum FieldShape {
     Folded,
@@ -98,7 +117,7 @@ pub(crate) fn validate_folded_canonical_shape(
     }
     let raw: &RawValue = serde_json::from_slice(body).map_err(|_| Error)?;
     validate_value(raw.get(), &[], 0, true)?;
-    shape_value(raw, shape, FieldShape::Canonical)
+    shape_value(raw, shape, FieldShape::Canonical).map_err(|_| Error)
 }
 
 fn validate_fields(
@@ -109,10 +128,10 @@ fn validate_fields(
 ) -> Result<(), Error> {
     validate(body, &[], limit)?;
     let raw: &RawValue = serde_json::from_slice(body).map_err(|_| Error)?;
-    shape_value(raw, shape, fields)
+    shape_value(raw, shape, fields).map_err(|_| Error)
 }
 
-fn shape_value(raw: &RawValue, shape: &Shape<'_>, mode: FieldShape) -> Result<(), Error> {
+fn shape_value(raw: &RawValue, shape: &Shape<'_>, mode: FieldShape) -> Result<(), ShapeFailure> {
     if raw.get() == "null" {
         return Ok(());
     }
@@ -129,7 +148,7 @@ fn shape_value(raw: &RawValue, shape: &Shape<'_>, mode: FieldShape) -> Result<()
         Shape::Any => Ok(()),
         Shape::Object(fields) => {
             let values: std::collections::BTreeMap<String, &RawValue> =
-                serde_json::from_str(raw.get()).map_err(|_| Error)?;
+                serde_json::from_str(raw.get()).map_err(|_| ShapeFailure::Type)?;
             let mut assigned = HashSet::new();
             for (name, value) in values {
                 let index = fields
@@ -142,13 +161,13 @@ fn shape_value(raw: &RawValue, shape: &Shape<'_>, mode: FieldShape) -> Result<()
                     });
                 if let Some(index) = index {
                     if !assigned.insert(index) && !matches!(mode, FieldShape::CanonicalNames) {
-                        return Err(Error);
+                        return Err(ShapeFailure::Field);
                     }
                     if let Some(field) = fields.get(index) {
                         if matches!(mode, FieldShape::Canonical | FieldShape::CanonicalNames)
                             && field.name != name
                         {
-                            return Err(Error);
+                            return Err(ShapeFailure::Field);
                         }
                         let child_mode = if matches!(mode, FieldShape::Exact) && field.name != name
                         {
@@ -163,7 +182,8 @@ fn shape_value(raw: &RawValue, shape: &Shape<'_>, mode: FieldShape) -> Result<()
             Ok(())
         }
         Shape::Array(item) => {
-            let values: Vec<&RawValue> = serde_json::from_str(raw.get()).map_err(|_| Error)?;
+            let values: Vec<&RawValue> =
+                serde_json::from_str(raw.get()).map_err(|_| ShapeFailure::Type)?;
             for value in values {
                 shape_value(value, item, mode)?;
             }

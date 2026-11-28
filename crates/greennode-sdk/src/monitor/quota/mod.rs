@@ -4,6 +4,7 @@ mod notification;
 mod quotes;
 mod scrub;
 mod status;
+mod usage;
 mod wire;
 
 pub(super) use wire::integer;
@@ -12,6 +13,7 @@ pub use catalog::*;
 pub use notification::*;
 pub use quotes::*;
 pub use status::*;
+pub use usage::*;
 
 use std::collections::HashSet;
 use std::hash::Hash;
@@ -26,7 +28,7 @@ trait Screen {
 
 impl Screen for String {
     fn screen(&mut self, evidence: &Evidence) -> bool {
-        self.redact(evidence)
+        super::redact_provider_text(self, evidence)
     }
 }
 
@@ -49,6 +51,13 @@ impl<T: Screen> Screen for Option<T> {
             |value| value.screen(evidence),
         )
     }
+}
+
+fn unsafe_synthetic_id(id: &str, evidence: &Evidence) -> bool {
+    id.is_empty()
+        || id.contains(super::GO_REDACTED)
+        || super::withholds_credential_key(id)
+        || evidence.id_reflects(id)
 }
 
 fn unique<T: Eq + Hash>(values: impl IntoIterator<Item = T>) -> bool {

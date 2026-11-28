@@ -13,7 +13,6 @@ use crate::wire::strict_json::field_matches;
 use crate::{Error, RequestContext};
 
 const COMPOSITE_LIMIT: usize = 8 << 20;
-const CREDENTIAL_LIMIT: usize = 256;
 
 pub(super) struct Reader<'a> {
     client: &'a Client,
@@ -79,7 +78,7 @@ impl<'a> Reader<'a> {
                 .with_body_too_large());
         }
         let read = Read { route, ..self.read };
-        let response = self
+        let (status, raw, absence, _) = self
             .client
             .read_status(
                 self.ctx,
@@ -89,21 +88,7 @@ impl<'a> Reader<'a> {
                 &mut self.evidence,
                 accept_not_found,
             )
-            .await;
-        if self.evidence.credentials().len() > CREDENTIAL_LIMIT {
-            self.exhausted = true;
-            return Err(read.error(
-                response.as_ref().map_or_else(
-                    |error| error.api_error().and_then(crate::ApiError::status),
-                    |(status, _, _)| Some(status.as_u16()),
-                ),
-                "InvalidResponse",
-                "quota credential safety limit exceeded",
-                false,
-                &self.evidence,
-            ));
-        }
-        let (status, raw, absence) = response?;
+            .await?;
         let body = ValidBody::check(raw.get()).map_err(|()| {
             if absence.is_some() {
                 read.error(
@@ -176,7 +161,9 @@ impl<'a> Object<'a> {
     }
 
     pub(super) fn text(&self, key: &str) -> Option<String> {
-        token(self.required(key)?)
+        let mut text = token::<String>(self.required(key)?)?;
+        crate::monitor::redact_credential_key(&mut text);
+        Some(text)
     }
 
     pub(super) fn integer(&self, key: &str) -> Option<i64> {

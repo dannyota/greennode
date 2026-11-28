@@ -3,6 +3,22 @@ use crate::wire::product::options::PathIds;
 use crate::{ErrorClass, Failure, Secret, WriteDispatch};
 use serde_json::{Value, json};
 
+#[test]
+fn numeric_json_screening_detects_encoded_credentials_without_refusing_zero() {
+    let credentials = sender::SentCredentials::for_test(vec![Secret::new("abc")]);
+    assert!(
+        !Evidence::from_credentials(&credentials)
+            .peer_body_screen(br#"{"n":616263}"#)
+            .is_clean()
+    );
+    let ordinary = sender::SentCredentials::for_test(vec![Secret::new("toy30token")]);
+    assert!(
+        Evidence::from_credentials(&ordinary)
+            .peer_body_screen(br#"{"n":0}"#)
+            .is_clean()
+    );
+}
+
 #[derive(Default, serde::Deserialize)]
 pub(super) struct Json(Value);
 

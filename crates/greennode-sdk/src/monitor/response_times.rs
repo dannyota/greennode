@@ -3,7 +3,8 @@ use std::collections::HashSet;
 use serde::{Deserialize, Serialize, Serializer};
 use time::{Duration, OffsetDateTime, UtcOffset, format_description::well_known::Rfc3339};
 
-use super::wire::{Family, Read, check_path_id, decode, failure};
+use super::timestamp::{Layout, parse_timestamp};
+use super::wire::{Family, Read, check_path_id, decode_projected, failure};
 use super::{Client, ResponseField};
 use crate::model::wire::WireField;
 use crate::wire::product::{evidence::Evidence, options::PathIds};
@@ -178,24 +179,26 @@ impl Client {
         input: ListCheckResponseTimesInput,
     ) -> Result<ListCheckResponseTimesOutput, Failure<ListCheckResponseTimesOutput>> {
         crate::wire::product::exit::finish!(async {
+            super::credit_inputs(&[&input.check_id, &input.start, &input.end]);
             check_path_id(CHECK.id, "CheckID", &input.check_id)?;
             let mut evidence = Evidence::new();
             let Some(window) = Window::parse(&input, self.session.clock().utc_now()) else {
                 return Err(failure(Error::new(ErrorClass::InvalidInput).with_cause(
-                    CHECK.error(
-                        None,
-                        "InvalidInput",
-                        "Start and End must form a nonempty RFC 3339 range at millisecond precision",
-                        false,
-                        &evidence,
-                    ),
-                )));
+                CHECK.error(
+                    None,
+                    "InvalidInput",
+                    "Start and End must form a nonempty RFC 3339 range at millisecond precision",
+                    false,
+                    &evidence,
+                ),
+            )));
             };
             let raw = self
                 .read(ctx, &CHECK, &[&input.check_id], &[], &mut evidence)
                 .await
                 .map_err(failure)?;
-            let snapshot: Snapshot = decode(&raw, &SNAPSHOT, &CHECK, &evidence).map_err(failure)?;
+            let snapshot: Snapshot =
+                decode_projected(&raw, &SNAPSHOT, &CHECK, &evidence).map_err(failure)?;
             let locations = snapshot
                 .locations
                 .iter()
@@ -256,24 +259,25 @@ impl Client {
             }
             check_limits(&raw, &evidence).map_err(failure)?;
             let groups =
-                decode(&raw, &Shape::Array(&GROUP), &STATISTICS, &evidence).map_err(failure)?;
+                decode_projected(&raw, &Shape::Array(&GROUP), &STATISTICS, &evidence).map_err(failure)?;
             let items = series(groups, locations, &window, &evidence).map_err(failure)?;
             Ok(ListCheckResponseTimesOutput {
                 items,
                 start: window.start,
                 end: window.end,
             })
-        })
+        }; monitor)
     }
 }
 
 impl Snapshot {
     fn decision_reflects(&self, evidence: &Evidence) -> bool {
-        evidence.text_reflects(&self.subtype)
+        super::withholds_credential_key(&self.subtype)
+            || evidence.text_reflects(&self.subtype)
             || [&self.id, &self.history_alarm]
                 .into_iter()
                 .chain(&self.locations)
-                .any(|value| evidence.id_reflects(value))
+                .any(|value| super::withholds_credential_key(value) || evidence.id_reflects(value))
     }
 }
 
@@ -341,7 +345,7 @@ impl Window {
     }
 }
 
-fn milliseconds(time: OffsetDateTime) -> i128 {
+pub(super) fn milliseconds(time: OffsetDateTime) -> i128 {
     time.unix_timestamp_nanos().div_euclid(1_000_000)
 }
 
@@ -359,19 +363,7 @@ pub(super) fn safe_time(time: OffsetDateTime, evidence: &Evidence) -> bool {
 }
 
 fn parse_time(text: &str) -> Option<OffsetDateTime> {
-    let seconds = text.get(17..19)?.parse::<u8>().ok()?;
-    if seconds > 59
-        || text.contains(',')
-        || !text
-            .as_bytes()
-            .get(10)
-            .is_some_and(|byte| matches!(byte, b'T' | b't'))
-    {
-        return None;
-    }
-    let time = OffsetDateTime::parse(text, &Rfc3339)
-        .ok()?
-        .checked_to_offset(UtcOffset::UTC)?;
+    let time = parse_timestamp(text, Layout::ResponseTime)?.checked_to_offset(UtcOffset::UTC)?;
     (1..=9999).contains(&time.year()).then_some(time)
 }
 

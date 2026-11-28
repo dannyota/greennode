@@ -18,6 +18,7 @@ pub(crate) struct Selector {
 }
 
 impl Selector {
+    #[cfg(test)]
     pub(crate) fn count(&self) -> usize {
         self.roots
             .iter()

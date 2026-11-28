@@ -14,11 +14,12 @@ use crate::wire::product::{
     redirect::{Classification, Retry},
     retry,
 };
-use crate::wire::strict_json::{Shape, validate_canonical_shape};
+use crate::wire::strict_json::{FieldNames, Shape, ShapeFailure, response_shape};
 use crate::{ApiError, Error, ErrorClass, Failure, RequestContext, WriteDispatch};
 
 #[derive(Clone, Copy)]
 pub(super) enum Family {
+    Plain { strict: bool },
     Dashboard,
     CheckAlarm,
     Quota { no_redirect: bool },
@@ -48,18 +49,29 @@ impl Read {
     fn no_redirect(&self) -> bool {
         match self.family {
             Family::Dashboard => true,
-            Family::CheckAlarm => false,
+            Family::Plain { .. } | Family::CheckAlarm => false,
             Family::Quota { no_redirect } => no_redirect,
         }
     }
 
     pub(super) fn invalid(&self, evidence: &Evidence) -> Error {
         let message = match self.family {
+            Family::Plain { .. } => "response failed to decode; body withheld",
             Family::Dashboard => "vMonitor response withheld",
             Family::Quota { .. } => "quota response had invalid structure",
             Family::CheckAlarm => "check alarm response rejected; body withheld",
         };
         self.error(Some(200), "InvalidResponse", message, false, evidence)
+    }
+
+    pub(super) fn decode_failed(&self, evidence: &Evidence) -> Error {
+        self.error(
+            None,
+            "",
+            &format!("{}: request failed: response failed to decode", self.id),
+            false,
+            evidence,
+        )
     }
 
     pub(super) fn error(
@@ -80,6 +92,9 @@ impl Read {
     }
 
     fn failure(&self, error: Error, evidence: &Evidence) -> Error {
+        if matches!(self.family, Family::Plain { .. }) {
+            return evidence.screen_error(error);
+        }
         let api = error.api_error();
         let status = api.and_then(ApiError::observed_status);
         if error.is_body_too_large() {
@@ -94,8 +109,10 @@ impl Read {
         {
             return response_read_failure(error, self.request_failed(status, false, evidence));
         }
-        if matches!(self.family, Family::Quota { .. }) && status.is_some() {
-            return self.request_failed(status, api.is_some_and(ApiError::retryable), evidence);
+        if matches!(self.family, Family::Quota { .. } | Family::CheckAlarm) && status.is_some() {
+            return self
+                .request_failed(status, api.is_some_and(ApiError::retryable), evidence)
+                .retain_status_visibility(api);
         }
         if matches!(self.family, Family::Dashboard) && status.is_none()
             || error.class() != ErrorClass::Api
@@ -108,6 +125,7 @@ impl Read {
 
     fn overflow(&self, status: Option<u16>, evidence: &Evidence) -> Error {
         let (code, message) = match self.family {
+            Family::Plain { .. } => ("", "transport: response body exceeds limit"),
             Family::Dashboard => ("", "vMonitor response withheld"),
             Family::Quota { .. } => ("ResponseTooLarge", "quota response exceeded size limit"),
             Family::CheckAlarm => (
@@ -121,6 +139,7 @@ impl Read {
 
     fn request_failed(&self, status: Option<u16>, retryable: bool, evidence: &Evidence) -> Error {
         let (code, message) = match self.family {
+            Family::Plain { .. } => ("", "response failed to decode; body withheld"),
             Family::Dashboard => ("", "vMonitor response withheld"),
             Family::CheckAlarm | Family::Quota { .. } => (
                 if status.is_some_and(|status| status >= 400) {
@@ -149,7 +168,7 @@ impl Client {
     ) -> Result<Box<RawValue>, Error> {
         self.read_status(ctx, read, path, query, evidence, false)
             .await
-            .map(|(_, raw, _)| raw)
+            .map(|(_, raw, _, _)| raw)
     }
 
     pub(super) async fn read_status(
@@ -165,6 +184,49 @@ impl Client {
             StatusCode,
             Box<RawValue>,
             Option<crate::wire::product::absence::CleanAbsence>,
+            usize,
+        ),
+        Error,
+    > {
+        self.read_status_projected(
+            ctx,
+            read,
+            (path, query),
+            evidence,
+            accept_not_found,
+            |raw, _| Ok(raw),
+        )
+        .await
+    }
+
+    pub(super) async fn read_projected<T>(
+        &self,
+        ctx: &RequestContext,
+        read: &Read,
+        path: &[&str],
+        query: &[(&str, &str)],
+        evidence: &mut Evidence,
+        project: impl FnOnce(Box<RawValue>, &Evidence) -> Result<T, Error>,
+    ) -> Result<T, Error> {
+        self.read_status_projected(ctx, read, (path, query), evidence, false, project)
+            .await
+            .map(|(_, value, _, _)| value)
+    }
+
+    async fn read_status_projected<T>(
+        &self,
+        ctx: &RequestContext,
+        read: &Read,
+        (path, query): (&[&str], &[(&str, &str)]),
+        evidence: &mut Evidence,
+        accept_not_found: bool,
+        project: impl FnOnce(Box<RawValue>, &Evidence) -> Result<T, Error>,
+    ) -> Result<
+        (
+            StatusCode,
+            T,
+            Option<crate::wire::product::absence::CleanAbsence>,
+            usize,
         ),
         Error,
     > {
@@ -203,13 +265,13 @@ impl Client {
             keep_status: false,
             raw_body: false,
             overflow_overrides_status: false,
-            sensitive: true,
+            sensitive: !matches!(read.family, Family::Plain { .. }),
             reflection: crate::wire::product::operation::Reflection::Redact,
             no_redirect: read.no_redirect(),
             report_redirect: read.no_redirect(),
             retry_config: retry::Config::default(),
         };
-        let reply = match execute_raw(
+        let result = execute_raw(
             runtime,
             base,
             &operation,
@@ -228,13 +290,27 @@ impl Client {
             Bytes::new(),
             evidence,
         )
-        .await
-        {
+        .await;
+        let reply = match result {
             Ok(reply) => reply,
             Err(failure) => return Err(read.failure(failure.into_parts().0, evidence)),
         };
         let absence = reply.clean_absence();
         if !operation.success.contains(&reply.status) {
+            if matches!(read.family, Family::Plain { .. }) {
+                return Err(reply
+                    .classify(
+                        read.id,
+                        operation.success,
+                        (true, false, operation.retry),
+                        false,
+                    )
+                    .err()
+                    .map_or_else(
+                        || read.invalid(evidence),
+                        |error| evidence.screen_error(*error),
+                    ));
+            }
             let retryable = matches!(reply.status.as_u16(), 429 | 502 | 503 | 504);
             return Err(read
                 .request_failed(Some(reply.status.as_u16()), retryable, evidence)
@@ -248,6 +324,9 @@ impl Client {
                 false,
                 evidence,
             ));
+        }
+        if reply.empty_body() && matches!(read.family, Family::CheckAlarm) {
+            return Err(read.invalid(evidence));
         }
         if reply.empty_body() && matches!(read.family, Family::Quota { .. }) {
             let status = reply.status.as_u16();
@@ -266,11 +345,22 @@ impl Client {
                 )
                 .with_clean_absence(absence));
         }
-        let raw = reply
+        let (raw, value_len) = reply
             .decode_projection(|body| {
-                let text = go_json(body);
-                serde_json::from_str(&text).map_err(|_| {
+                if crate::wire::product::response::active_budget()
+                    .is_some_and(|budget| !budget.charge(body.len().saturating_mul(4)))
+                {
+                    return Err(Box::new(read.invalid(evidence)));
+                }
+                let text =
+                    if body.is_empty() && matches!(read.family, Family::Plain { strict: false }) {
+                        std::borrow::Cow::Borrowed("null")
+                    } else {
+                        go_json(body)
+                    };
+                let raw = serde_json::from_str(&text).map_err(|_| {
                     Box::new(match read.family {
+                        Family::Plain { .. } => read.decode_failed(evidence),
                         Family::Dashboard => read.invalid(evidence),
                         Family::Quota { .. } if absence.is_some() => read
                             .error(
@@ -285,22 +375,59 @@ impl Client {
                             read.request_failed(Some(reply.status.as_u16()), false, evidence)
                         }
                     })
-                })
+                })?;
+                let value = project(raw, evidence).map_err(Box::new)?;
+                Ok((value, body.trim_ascii().len()))
             })
             .map_err(|error| *error)?;
-        Ok((reply.status, raw, absence))
+        Ok((reply.status, raw, absence, value_len))
     }
 }
 
-pub(super) fn decode<T: DeserializeOwned>(
+pub(super) fn decode_typed<T: DeserializeOwned>(
     raw: &RawValue,
     shape: &Shape<'_>,
     read: &Read,
     evidence: &Evidence,
 ) -> Result<T, Error> {
-    validate_canonical_shape(raw.get().as_bytes(), shape, raw.get().len())
-        .map_err(|_| read.invalid(evidence))?;
-    serde_json::from_str(raw.get()).map_err(|_| read.invalid(evidence))
+    let failure = || match read.family {
+        Family::CheckAlarm => read.request_failed(Some(200), false, evidence),
+        _ => read.decode_failed(evidence),
+    };
+    decode_with(raw, shape, read, evidence, failure)
+}
+
+pub(super) fn decode_projected<T: DeserializeOwned>(
+    raw: &RawValue,
+    shape: &Shape<'_>,
+    read: &Read,
+    evidence: &Evidence,
+) -> Result<T, Error> {
+    decode_with(raw, shape, read, evidence, || read.invalid(evidence))
+}
+
+fn decode_with<T: DeserializeOwned>(
+    raw: &RawValue,
+    shape: &Shape<'_>,
+    read: &Read,
+    evidence: &Evidence,
+    decode_error: impl Fn() -> Error,
+) -> Result<T, Error> {
+    response_shape(raw, shape, FieldNames::Canonical).map_err(|failure| match failure {
+        ShapeFailure::Field => read.invalid(evidence),
+        ShapeFailure::Type => decode_error(),
+    })?;
+    serde_json::from_str(raw.get()).map_err(|_| decode_error())
+}
+
+pub(super) fn nullable_rows<'de, D, T>(decoder: D) -> Result<Option<Vec<T>>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: serde::Deserialize<'de> + Default,
+{
+    use serde::Deserialize;
+    Option::<Vec<Option<T>>>::deserialize(decoder)
+        .map(|rows| rows.map(|rows| rows.into_iter().map(Option::unwrap_or_default).collect()))
 }
 
 pub(super) fn failure<T>(error: Error) -> Failure<T> {
@@ -525,5 +652,138 @@ mod tests {
                 "quota response withheld"
             )
         );
+    }
+
+    mod remaining {
+        use super::super::{Family, Read, failure};
+        use crate::testing::{Product, Response, Server, with_product_loopback};
+        use crate::wire::product::{evidence::Evidence, exit, sender::SentCredentials};
+        use crate::{
+            Config, ConfigOptions, ErrorClass, Failure, RequestContext, Secret, WriteDispatch,
+        };
+
+        fn canary(index: usize) -> Secret {
+            Secret::new(format!(
+                "toy-monitor-{index:04}-{}{index:08x}",
+                "x".repeat(90)
+            ))
+        }
+
+        async fn read_at_credential_limit(
+            prior: usize,
+            bearer: Secret,
+            response: Response,
+        ) -> (Failure<()>, usize, bool) {
+            let server = Server::start(vec![response]);
+            let options = ConfigOptions::default()
+                .with_region("hcm-3".into())
+                .with_static_token(bearer);
+            let client = crate::monitor::Client::new(
+                &Config::new(with_product_loopback(Product::Monitor, options, &server)).unwrap(),
+            );
+            let read = Read {
+                id: "monitor.ListCheckAlarmHistory",
+                route: "test",
+                limit: 16,
+                family: Family::CheckAlarm,
+            };
+            let (ctx, _) = RequestContext::new();
+            exit::scope(async {
+                let mut credentials = SentCredentials::default();
+                for i in 0..prior {
+                    let bearer = canary(i);
+                    credentials.record_bearer(&bearer);
+                    credentials
+                        .record_wire(&Secret::new(format!("Bearer {}", bearer.expose_secret())));
+                }
+                assert!(
+                    exit::current_index()
+                        .unwrap()
+                        .admit(&credentials, false)
+                        .is_some()
+                );
+                let mut evidence = Evidence::from_credentials(&credentials);
+                let result: Result<(), Failure<()>> = exit::finish!(async {
+                    client
+                        .read(&ctx, &read, &[], &[], &mut evidence)
+                        .await
+                        .map(|_| ())
+                        .map_err(failure)
+                });
+                (
+                    result.unwrap_err(),
+                    server.requests(),
+                    exit::admission_exhausted(),
+                )
+            })
+            .await
+        }
+
+        fn oversized(status: &str) -> Response {
+            Response::Http {
+                status: status.into(),
+                headers: vec![("Content-Length".into(), "64".into())],
+                body: vec![b'x'; 64],
+            }
+        }
+
+        #[tokio::test]
+        async fn check_alarm_failed_request_retains_safe_status_at_credential_limit() {
+            let (failure, requests, exhausted) =
+                read_at_credential_limit(255, canary(255), oversized("404 Not Found")).await;
+            assert_eq!(requests, 1);
+            assert!(!exhausted);
+            assert_eq!(failure.write_dispatch(), WriteDispatch::NotAWrite);
+            let api = failure.error().api_error().unwrap();
+            assert_eq!(api.status(), Some(404));
+            assert_eq!(api.code(), "NotFound");
+            assert_eq!(
+                api.message(),
+                "check alarm request failed; response withheld"
+            );
+        }
+
+        #[tokio::test]
+        async fn check_alarm_limit_screens_observed_status_against_credentials() {
+            let (failure, requests, exhausted) =
+                read_at_credential_limit(255, Secret::new("404"), oversized("404 Not Found")).await;
+            assert_eq!(requests, 1);
+            assert!(!exhausted);
+            let api = failure.error().api_error().unwrap();
+            assert_eq!(api.observed_status(), Some(404));
+            assert_eq!(api.status(), None);
+        }
+
+        #[tokio::test]
+        async fn check_alarm_limit_distinguishes_overflow_and_truncated_body() {
+            for (response, expected) in [
+                (oversized("200 OK"), Some(200)),
+                (
+                    Response::RawClose(
+                        b"HTTP/1.1 200 OK\r\nContent-Length: 12\r\nConnection: close\r\n\r\n{}"
+                            .to_vec(),
+                    ),
+                    None,
+                ),
+            ] {
+                let (failure, requests, exhausted) =
+                    read_at_credential_limit(255, canary(255), response).await;
+                assert_eq!(requests, 1);
+                assert!(!exhausted);
+                assert_eq!(failure.error().api_error().unwrap().status(), expected);
+                assert_eq!(failure.error().is_body_too_large(), expected.is_some());
+            }
+        }
+
+        #[tokio::test]
+        async fn check_alarm_refuses_the_257th_credential_before_dispatch() {
+            let (failure, requests, exhausted) =
+                read_at_credential_limit(256, canary(256), oversized("404 Not Found")).await;
+            assert_eq!(requests, 0);
+            assert!(exhausted);
+            assert_eq!(failure.error().class(), ErrorClass::InvalidInput);
+            assert!(failure.error().api_error().is_none());
+            assert_eq!(failure.write_dispatch(), WriteDispatch::NotAWrite);
+        }
     }
 }

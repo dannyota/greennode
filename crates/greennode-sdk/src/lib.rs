@@ -21,6 +21,9 @@ mod error;
 mod event;
 mod file_diagnostic;
 pub mod globalloadbalancer;
+#[doc(hidden)]
+#[allow(missing_docs)]
+pub mod go_float;
 mod go_json;
 mod go_text;
 pub mod iam;

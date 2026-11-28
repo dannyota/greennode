@@ -44,7 +44,9 @@ pub(super) fn declared_wire(wire: &str) -> bool {
     super::evidence::identifier_key(wire)
         || matches!(
             wire,
-            "serverIdList"
+            "history_alarm"
+                | "logProject"
+                | "serverIdList"
                 | "ServerIDList"
                 | "server_id_list"
                 | "policyIdList"

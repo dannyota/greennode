@@ -352,15 +352,7 @@ fn output_number_reflects(
     {
         return Screen::Clean;
     }
-    let mut screen = Screen::Clean;
-    if crate::output_number::any_spelling(number, false, |spelling| {
-        screen = matches(spelling, identifier);
-        !screen.is_clean()
-    }) && screen.is_clean()
-    {
-        return Screen::Indeterminate;
-    }
-    screen
+    crate::output_number::rendered_screen(number, |spelling| matches(spelling, identifier))
 }
 
 fn check_decoded(

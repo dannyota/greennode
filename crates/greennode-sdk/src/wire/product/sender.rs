@@ -567,9 +567,8 @@ async fn run_inner(
                     }
                 }
             }
-            let reply_budget = super::response::ScanBudget::new(
-                result.as_ref().map_or(0, |reply| reply.body.len()),
-            );
+            let reply_budget =
+                super::response::reply_budget(result.as_ref().map_or(0, |reply| reply.body.len()));
             let body_reflection = result.as_ref().map_or(Screen::Indeterminate, |reply| {
                 op.screen_reply(
                     matches!(auth, Auth::None),

@@ -1,8 +1,8 @@
 use std::collections::HashSet;
 
+use crate::monitor::timestamp::{Layout, parse_timestamp};
 use http::StatusCode;
 use serde_json::{Value, json};
-use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 
 use super::super::{
     Client, ResponseField,
@@ -166,7 +166,7 @@ impl Client {
     {
         crate::wire::product::exit::finish!(async {
             self.notification_quote(ctx, input).await.map_err(failure)
-        })
+        }; monitor)
     }
 
     async fn notification_quote(
@@ -247,7 +247,7 @@ impl Client {
             self.create_synthetic_quote(ctx, input)
                 .await
                 .map_err(failure)
-        })
+        }; monitor)
     }
 
     /// Quotes one month of renewal for the active synthetic quota at the expected expiry.
@@ -260,7 +260,7 @@ impl Client {
             self.renew_synthetic_quote(ctx, input)
                 .await
                 .map_err(failure)
-        })
+        }; monitor)
     }
 
     async fn create_synthetic_quote(
@@ -331,8 +331,7 @@ impl Client {
         ctx: &RequestContext,
         input: RenewSyntheticQuotaInput,
     ) -> Result<QuotaQuote, Error> {
-        let expiry = OffsetDateTime::parse(&input.expected_end_time, &Rfc3339)
-            .ok()
+        let expiry = parse_timestamp(&input.expected_end_time, Layout::Rfc3339)
             .filter(|time| *time != QuotaTimestamp::default().0)
             .ok_or_else(|| usage(RENEW, "ExpectedEndTime must be RFC 3339"))?;
         let mut reader = Reader::new(self, ctx, RENEW);
@@ -341,6 +340,16 @@ impl Client {
         let raw = reader.get(SOURCE_QUOTA, &[]).await?;
         let quota = reader.decode(decode_quota(&raw))?;
         let detail = read_synthetic_detail(&quota, &mut reader).await?;
+        if [
+            &quota.id_fields.id,
+            &quota.id_fields.package_id,
+            &detail.class_id,
+        ]
+        .into_iter()
+        .any(|id| super::unsafe_synthetic_id(id, &reader.evidence))
+        {
+            return Err(reader.invalid());
+        }
         if quota.end_time.0 != expiry {
             return Err(Error::new(ErrorClass::Api).with_outer_detail(ErrorDetail::QuotaChanged));
         }
@@ -392,6 +401,7 @@ impl Client {
         evidence: &mut Evidence,
         identifiers: &[&str],
     ) -> Result<(), Error> {
+        crate::monitor::credit_inputs(identifiers);
         let mut jitter = || self.session.retry_jitter();
         let runtime = self
             .session
@@ -450,7 +460,14 @@ async fn finish_quote(
         terms.package_id,
         resource_id,
     ];
-    if ids.iter().any(|id| reader.evidence.id_reflects(id)) {
+    if ids.iter().any(|id| {
+        !id.is_empty()
+            && if terms.class_id.is_some() {
+                super::unsafe_synthetic_id(id, &reader.evidence)
+            } else {
+                reader.evidence.id_reflects(id)
+            }
+    }) {
         return Err(reader.invalid());
     }
     let op = reader.read.id;
@@ -473,9 +490,7 @@ async fn finish_quote(
     )
     .await
     .map_err(|error| *error)?;
-    if ids.iter().any(|id| reader.evidence.id_reflects(id))
-        || reader.evidence.credentials().len() > 256
-    {
+    if ids.iter().any(|id| reader.evidence.id_reflects(id)) {
         return Err(reader.invalid());
     }
     let optimum = reader.decode(request::monitor::price(&raw))?;

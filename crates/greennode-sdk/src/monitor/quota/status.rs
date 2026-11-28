@@ -1,7 +1,11 @@
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use time::{Duration, OffsetDateTime, UtcOffset, format_description::well_known::Rfc3339};
 
-use super::super::{Client, ResponseField, wire::failure};
+use super::super::{
+    Client, ResponseField,
+    timestamp::{Layout, parse_timestamp},
+    wire::failure,
+};
 use super::catalog::{
     ACTIVE, read_class_packages, read_classes, read_settings, status_eligibility,
 };
@@ -80,9 +84,9 @@ impl Serialize for QuotaTimestamp {
 impl<'de> Deserialize<'de> for QuotaTimestamp {
     fn deserialize<D: Deserializer<'de>>(input: D) -> Result<Self, D::Error> {
         let text = String::deserialize(input)?;
-        OffsetDateTime::parse(&text, &Rfc3339)
+        parse_timestamp(&text, Layout::Rfc3339)
             .map(Self)
-            .map_err(serde::de::Error::custom)
+            .ok_or_else(|| serde::de::Error::custom("invalid quota timestamp"))
     }
 }
 
@@ -273,7 +277,7 @@ impl Client {
                 return Err(failure(reader.invalid()));
             }
             Ok(output)
-        })
+        }; monitor)
     }
 }
 
@@ -403,6 +407,12 @@ async fn synthetic_row(
 ) -> Result<(), Error> {
     let detail = read_synthetic_detail(quota, reader).await?;
     let fields = &quota.id_fields;
+    if [&fields.id, &fields.package_id, &detail.class_id]
+        .into_iter()
+        .any(|id| super::unsafe_synthetic_id(id, &reader.evidence))
+    {
+        return Err(reader.invalid());
+    }
     reader.decision_ids.push(detail.class_id.clone());
     row.class_name = detail.class_name;
     row.price = detail.price.map(ResponseField::Value);
@@ -520,7 +530,7 @@ pub(super) fn decode_quota(raw: &serde_json::value::RawValue) -> Option<DecodedQ
     let o = Object::of(raw)?;
     let id = o.text("id")?;
     let package_id = o.text("packageId")?;
-    if !PathIds::Strict.allows(&id) || !PathIds::WithUnderscore.allows(&package_id) {
+    if !PathIds::Strict.allows(&id) || package_id.is_empty() {
         return None;
     }
     let flag = |name| match o.integer(name)? {
@@ -549,7 +559,9 @@ pub(super) fn decode_quota(raw: &serde_json::value::RawValue) -> Option<DecodedQ
 
 pub(super) struct Detail {
     pub(super) class_id: String,
-    class_name: String,
+    pub(super) class_name: String,
+    pub(super) tier_name: String,
+    pub(super) limits: [Option<i64>; 6],
     pub(super) api: i64,
     pub(super) location: i64,
     pub(super) price: Option<f64>,
@@ -564,16 +576,26 @@ fn synthetic_detail(raw: &serde_json::value::RawValue, quota: &QuotaIds) -> Opti
     if !PathIds::Strict.allows(&class_id) {
         return None;
     }
-    token::<Option<String>>(o.required("tierName")?)?;
-    for channel in ["email", "sms", "slack", "webhook", "telegram", "teams"] {
+    let tier_name = token::<Option<String>>(o.required("tierName")?)?.unwrap_or_default();
+    let mut limits = [None; 6];
+    for (limit, channel) in limits
+        .iter_mut()
+        .zip(["email", "sms", "slack", "webhook", "telegram", "teams"])
+    {
         let value = o.required(channel)?;
-        if value.get() != "null" && integer(value)? < 0 {
-            return None;
+        if value.get() != "null" {
+            let value = integer(value)?;
+            if value < 0 {
+                return None;
+            }
+            *limit = Some(value);
         }
     }
     Some(Detail {
         class_id,
         class_name: o.text("className")?,
+        tier_name,
+        limits,
         api: o.integer("api")?,
         location: o.integer("location")?,
         price: o.price()?,
@@ -582,8 +604,9 @@ fn synthetic_detail(raw: &serde_json::value::RawValue, quota: &QuotaIds) -> Opti
 
 pub(super) struct NotificationPackage {
     pub(super) id: String,
-    name: String,
+    pub(super) name: String,
     pub(super) price: Option<f64>,
+    pub(super) amount: i64,
 }
 
 pub(super) fn notification_packages(
@@ -593,11 +616,11 @@ pub(super) fn notification_packages(
     for item in array(raw)? {
         let o = Object::of(item)?;
         let id = o.text("id")?;
-        if !PathIds::WithUnderscore.allows(&id) {
+        if id.is_empty() {
             return None;
         }
-        o.integer("amount")?;
         packages.push(NotificationPackage {
+            amount: o.integer("amount")?,
             id,
             name: o.text("name")?,
             price: o.price()?,

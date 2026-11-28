@@ -1,6 +1,5 @@
 use std::collections::BTreeMap;
 
-use serde::Serializer;
 use serde_json::value::RawValue;
 
 use super::super::{
@@ -61,10 +60,12 @@ output! {
 output! {
     /// Detailed usage for a Monitor quota.
     struct QuotaUsageDetail {
+        /// Synthetic counters when reported.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        counts: Option<super::usage::UsageCounts> => "Counts",
         /// Amount of quota used.
         amount: ResponseField<i64> => "Amount",
         /// Provider descriptions keyed by field.
-        #[serde(serialize_with = "serialize_descriptions")]
         descriptions: BTreeMap<String, UsageDescription> => "Descriptions",
     }
 }
@@ -109,7 +110,7 @@ impl Client {
                 return Err(failure(reader.invalid()));
             }
             Ok(output)
-        })
+        }; monitor)
     }
 
     /// Reads the number of messages charged against the Email notification quota.
@@ -134,7 +135,7 @@ impl Client {
                 return Err(failure(reader.invalid()));
             }
             Ok(output)
-        })
+        }; monitor)
     }
 }
 
@@ -181,35 +182,83 @@ pub(super) fn notification_kind(op: &'static str, kind: &str) -> Result<Notifica
 fn notification_usage(raw: &RawValue) -> Option<QuotaUsageDetail> {
     let object = Object::of(raw)?;
     let usage = Object::of(object.required("usage")?)?;
-    let descriptions = Object::of(object.required("description")?)?
+    Some(QuotaUsageDetail {
+        counts: None,
+        amount: ResponseField::Value(usage.integer("amount")?),
+        descriptions: usage_descriptions(&object)?,
+    })
+}
+
+pub(super) fn usage_descriptions(
+    object: &Object<'_>,
+) -> Option<BTreeMap<String, UsageDescription>> {
+    Object::of(object.required("description")?)?
         .entries()
         .map(|(key, raw)| {
             let item = Object::of(raw)?;
-            let description = UsageDescription {
-                name: item.text("name")?,
-                specs: item.text("specs")?,
-                unit: item.text("unit")?,
-            };
-            Some((key, description))
+            Some((
+                key,
+                UsageDescription {
+                    name: item.text("name")?,
+                    specs: item.text("specs")?,
+                    unit: item.text("unit")?,
+                },
+            ))
         })
-        .collect::<Option<_>>()?;
-    Some(QuotaUsageDetail {
-        amount: ResponseField::Value(usage.integer("amount")?),
-        descriptions,
-    })
+        .collect()
 }
 
 impl Screen for BTreeMap<String, UsageDescription> {
     fn screen(&mut self, evidence: &Evidence) -> bool {
-        self.retain(|key, _| !evidence.text_reflects(key));
-        self.values_mut()
-            .all(|description| description.screen(evidence))
+        for (mut key, mut description) in std::mem::take(self) {
+            match crate::monitor::clean_key(evidence, &key) {
+                Some(true) => (),
+                Some(false) => continue,
+                None => return false,
+            }
+            if crate::monitor::withholds_credential_key(&key) {
+                key = crate::monitor::GO_REDACTED.into();
+                match crate::monitor::clean_key(evidence, &key) {
+                    Some(true) => (),
+                    Some(false) => continue,
+                    None => return false,
+                }
+            }
+            if !description.screen(evidence) {
+                return false;
+            }
+            self.entry(key).or_insert(description);
+        }
+        true
     }
 }
 
-fn serialize_descriptions<S: Serializer>(
-    descriptions: &BTreeMap<String, UsageDescription>,
-    serializer: S,
-) -> Result<S::Ok, S::Error> {
-    serializer.serialize_newtype_struct("$greennode::dynamic-map", descriptions)
+#[cfg(test)]
+mod tests {
+    use super::{Screen, UsageDescription};
+    use crate::wire::product::{
+        evidence::Evidence,
+        response::{ScanBudget, with_budget},
+    };
+    use std::collections::BTreeMap;
+
+    #[test]
+    fn indeterminate_description_key_refuses_the_map() {
+        let mut evidence = Evidence::new();
+        evidence.add_secret(&crate::Secret::new("test-credential"));
+        let entries = || {
+            BTreeMap::from([(
+                "description-key".into(),
+                UsageDescription {
+                    name: "name".into(),
+                    specs: "specs".into(),
+                    unit: "unit".into(),
+                },
+            )])
+        };
+        assert!(entries().screen(&evidence));
+        let budget = ScanBudget::new(0);
+        assert!(budget.charge(64 << 10));
+        assert!(!with_budget(&budget, || entries().screen(&evidence)));
+    }
 }
