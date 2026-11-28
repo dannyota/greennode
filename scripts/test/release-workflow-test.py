@@ -22,6 +22,7 @@ def parse_workflow(text):
 
 def validate(text):
     assert '__CARGO_TEST' not in text, 'Cargo test override'
+    assert not re.search(r'\$\{[A-Za-z_][A-Za-z0-9_]*//', text), 'pattern substitution'
     workflow = parse_workflow(text)
     assert '__CARGO_TEST' not in json.dumps(workflow), 'Cargo test override'
     assert workflow.get('on') == {'push': {'tags': ['v*']}}, "trigger"
@@ -113,21 +114,31 @@ class WorkflowTest(unittest.TestCase):
         step = next(s for s in workflow['jobs']['release']['steps'] if s.get('name') == 'Generate release notes')
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
-            for name in ('jq', 'grep'):
+            for name in ('jq', 'grep', 'cat'):
                 executable = shutil.which(name)
                 self.assertIsNotNone(executable)
                 (root / name).symlink_to(executable)
             gh = root / 'gh'
-            gh.write_text('#!/bin/sh\ncase "$2" in */generate-notes) [ "${FAIL:-}" != body ] || exit 1; printf "%s\\n" "$BODY";; *) [ "${FAIL:-}" != compare ] || exit 1; printf "%s\\n" "$COMPARISON";; esac\n')
+            gh.write_text('#!/bin/sh\ncase "$2" in */generate-notes) [ "${FAIL:-}" != body ] || exit 1; printf "%s\\n" "$BODY";; *) [ "${FAIL:-}" != compare ] || exit 1; case "$*" in *"per_page=100 --paginate --slurp"*) ;; *) exit 2;; esac; if [ -n "${COMPARISON_FILE:-}" ]; then cat "$COMPARISON_FILE"; else printf "%s\\n" "$COMPARISON"; fi;; esac\n')
             gh.chmod(0o755)
             url = 'https://github.com/dannyota/greennode/compare/v0.1.0...v0.2.0'
             comparison = {'commits': [{'parents': [{}], 'sha': '123456789', 'commit': {'message': 'Fix\nbody'}}, {'parents': [{}, {}], 'sha': 'abcdef123', 'commit': {'message': 'Merge'}}]}
-            for body, expected in [('First release notes', "## What's Changed\n\nFirst release.\n"), (url, f"## What's Changed\n* Fix (1234567)\n\n**Full Changelog**: {url}\n")]:
-                env = {'PATH': directory, 'TAG': 'v0.2.0', 'REPOSITORY': 'dannyota/greennode', 'BODY': body, 'COMPARISON': json.dumps(comparison)}
+            notes = f"## What's Changed\n* Fix (1234567)\n\n**Full Changelog**: {url}\n"
+            for body, expected in [('First release notes', "## What's Changed\n\nFirst release.\n"), (url, notes), ('Changed\n' * 15000 + url, notes)]:
+                env = {'PATH': directory, 'TAG': 'v0.2.0', 'REPOSITORY': 'dannyota/greennode', 'BODY': body, 'COMPARISON': json.dumps([comparison])}
                 result = subprocess.run(['/bin/bash', '-e', '-o', 'pipefail', '-c', step['run']], cwd=root, env=env, capture_output=True, text=True)
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertEqual((root / 'notes.md').read_text(), expected)
-            for body, response, fail in [('', '{}', ''), (' ', '{}', ''), (url, '', ''), (url, ' ', ''), ('First release notes', '{}', 'body'), (url, '{}', 'compare')]:
+            filler = {'parents': [{}, {}], 'sha': 'f' * 40, 'commit': {'message': 'x' * 2000}}
+            first = dict(comparison, files=[{'patch': ' ' * 4000}] * 300, commits=comparison['commits'] + [filler] * 98)
+            second = {'commits': [filler] * 99 + [{'parents': [{}], 'sha': '987654321', 'commit': {'message': 'Later\nbody'}}]}
+            large_file = root / 'comparison.json'
+            large_file.write_text(json.dumps([first, second]))
+            env = {'PATH': directory, 'TAG': 'v0.2.0', 'REPOSITORY': 'dannyota/greennode', 'BODY': url, 'COMPARISON_FILE': str(large_file)}
+            result = subprocess.run(['/bin/bash', '-e', '-o', 'pipefail', '-c', step['run']], cwd=root, env=env, capture_output=True, text=True, timeout=60)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual((root / 'notes.md').read_text(), f"## What's Changed\n* Fix (1234567)\n* Later (9876543)\n\n**Full Changelog**: {url}\n")
+            for body, response, fail in [('', '[{}]', ''), (' ', '[{}]', ''), (url, '', ''), (url, ' ', ''), (url, '[]', ''), (url, '{}', ''), (url, '[1]', ''), ('First release notes', '[{}]', 'body'), (url, '[{}]', 'compare')]:
                 env = {'PATH': directory, 'TAG': 'v0.2.0', 'REPOSITORY': 'dannyota/greennode', 'BODY': body, 'COMPARISON': response, 'FAIL': fail}
                 result = subprocess.run(['/bin/bash', '-e', '-o', 'pipefail', '-c', step['run']], cwd=root, env=env, capture_output=True, text=True)
                 self.assertNotEqual(result.returncode, 0, (body, response, fail))
@@ -188,6 +199,11 @@ class WorkflowTest(unittest.TestCase):
                 broken = text[:index] + 'ref: ${{ needs.verify.outputs.commit }}' + text[index + len(needle):]
                 with self.assertRaisesRegex(AssertionError, 'checkout ref'):
                     validate(broken)
+
+    def test_pattern_substitution_rejected(self):
+        text = WORKFLOW.read_text().replace('[[ $body =~ $nonblank ]] || exit 1', 'test -n "${body//[[:space:]]/}"')
+        with self.assertRaisesRegex(AssertionError, 'pattern substitution'):
+            validate(text)
 
     def test_job_token_rejected(self):
         text = WORKFLOW.read_text().replace('  packages:\n', '  packages:\n    env:\n      GH_TOKEN: ${{ github.token }}\n', 1)
