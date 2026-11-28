@@ -473,9 +473,7 @@ async fn finish_quote(
     )
     .await
     .map_err(|error| *error)?;
-    if ids.iter().any(|id| reader.evidence.id_reflects(id))
-        || reader.evidence.credentials().len() > 256
-    {
+    if ids.iter().any(|id| reader.evidence.id_reflects(id)) {
         return Err(reader.invalid());
     }
     let optimum = reader.decode(request::monitor::price(&raw))?;

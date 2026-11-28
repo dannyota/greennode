@@ -149,6 +149,23 @@ pub(crate) fn any_spelling(
         })
 }
 
+pub(crate) fn rendered_screen(
+    value: f64,
+    mut matches: impl FnMut(&str) -> crate::wire::product::response::Screen,
+) -> crate::wire::product::response::Screen {
+    use crate::wire::product::response::Screen;
+
+    let mut screen = Screen::Clean;
+    if any_spelling(value, false, |text| {
+        screen = matches(text);
+        !screen.is_clean()
+    }) && screen.is_clean()
+    {
+        return Screen::Indeterminate;
+    }
+    screen
+}
+
 #[cfg(test)]
 mod tests {
     use super::reflects;

@@ -230,6 +230,7 @@ impl SentCredentials {
         self.values.is_empty() && self.imported.is_empty()
     }
 
+    #[cfg(test)]
     pub(crate) fn len(&self) -> usize {
         if self.imported.is_empty() {
             return self.values.len();

@@ -201,6 +201,7 @@ impl SentCredentials {
         self.incomplete_signin = true;
     }
 
+    #[cfg(test)]
     pub(crate) fn values(&self) -> &[Secret] {
         &self.values
     }
@@ -696,7 +697,9 @@ mod tests {
         let matcher = response::BodyMatcher::with_work(&credentials, 4096);
         let body = br#"{"amount":12345}"#;
         assert_eq!(peer::output_with_matcher(&matcher, body), Screen::Clean);
-        assert!((0..4096).any(|_| peer::output_with_matcher(&matcher, body) == Screen::Indeterminate));
+        assert!(
+            (0..4096).any(|_| peer::output_with_matcher(&matcher, body) == Screen::Indeterminate)
+        );
     }
 
     #[test]

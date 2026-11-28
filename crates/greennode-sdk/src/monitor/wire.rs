@@ -81,28 +81,7 @@ impl Read {
         )))
     }
 
-    fn credential_limit(&self, evidence: &Evidence, status: Option<u16>) -> Option<Error> {
-        (matches!(self.family, Family::CheckAlarm) && evidence.credentials().values().len() > 256)
-            .then(|| {
-                self.error(
-                    status,
-                    if status.is_some_and(|status| status >= 400) {
-                        ""
-                    } else {
-                        "InvalidResponse"
-                    },
-                    "check alarm credential safety limit exceeded",
-                    false,
-                    evidence,
-                )
-            })
-    }
-
     fn failure(&self, error: Error, evidence: &Evidence) -> Error {
-        let api_status = error.api_error().and_then(ApiError::observed_status);
-        if let Some(limit) = self.credential_limit(evidence, api_status) {
-            return limit;
-        }
         if matches!(self.family, Family::Plain { .. }) {
             return evidence.screen_error(error);
         }
@@ -120,8 +99,10 @@ impl Read {
         {
             return response_read_failure(error, self.request_failed(status, false, evidence));
         }
-        if matches!(self.family, Family::Quota { .. }) && status.is_some() {
-            return self.request_failed(status, api.is_some_and(ApiError::retryable), evidence);
+        if matches!(self.family, Family::Quota { .. } | Family::CheckAlarm) && status.is_some() {
+            return self
+                .request_failed(status, api.is_some_and(ApiError::retryable), evidence)
+                .retain_status_visibility(api);
         }
         if matches!(self.family, Family::Dashboard) && status.is_none()
             || error.class() != ErrorClass::Api
@@ -263,9 +244,6 @@ impl Client {
             Err(failure) => return Err(read.failure(failure.into_parts().0, evidence)),
         };
         let absence = reply.clean_absence();
-        if let Some(limit) = read.credential_limit(evidence, Some(reply.status.as_u16())) {
-            return Err(limit);
-        }
         if !operation.success.contains(&reply.status) {
             if matches!(read.family, Family::Plain { .. }) {
                 return Err(reply
@@ -590,28 +568,29 @@ mod tests {
     }
 
     mod remaining {
-        use super::super::{Family, Read};
-        use crate::wire::product::evidence::Evidence;
-        use crate::{Error, ErrorClass, Secret};
+        use super::super::{Family, Read, failure};
+        use crate::testing::{Product, Response, Server, with_product_loopback};
+        use crate::wire::product::{evidence::Evidence, exit, sender::SentCredentials};
+        use crate::{
+            Config, ConfigOptions, ErrorClass, Failure, RequestContext, Secret, WriteDispatch,
+        };
 
         fn canary(index: usize) -> Secret {
-            Secret::new(format!("bearer-{index:04}-{}", "x".repeat(103)))
+            Secret::new(format!(
+                "toy-monitor-{index:04}-{}{index:08x}",
+                "x".repeat(90)
+            ))
         }
 
-        #[tokio::test]
-        async fn check_alarm_failed_request_retains_safe_status_at_credential_limit() {
-            use crate::testing::{Product, Response, Server, with_product_loopback};
-            use crate::{Config, ConfigOptions, RequestContext};
-
-            let body = vec![b'x'; 64];
-            let server = Server::start(vec![Response::Http {
-                status: "404 Not Found".into(),
-                headers: vec![("Content-Length".into(), body.len().to_string())],
-                body,
-            }]);
+        async fn read_at_credential_limit(
+            prior: usize,
+            bearer: Secret,
+            response: Response,
+        ) -> (Failure<()>, usize, bool) {
+            let server = Server::start(vec![response]);
             let options = ConfigOptions::default()
                 .with_region("hcm-3".into())
-                .with_static_token(Secret::new("ordinary-token"));
+                .with_static_token(bearer);
             let client = crate::monitor::Client::new(
                 &Config::new(with_product_loopback(Product::Monitor, options, &server)).unwrap(),
             );
@@ -621,74 +600,77 @@ mod tests {
                 limit: 16,
                 family: Family::CheckAlarm,
             };
-            let mut evidence = Evidence::new();
-            for i in 0..257 {
-                evidence.add_secret(&canary(i));
-            }
             let (ctx, _) = RequestContext::new();
-            let error = client
-                .read_status(&ctx, &read, &[], &[], &mut evidence, false)
-                .await
-                .unwrap_err();
-            let api = error.api_error().unwrap();
+            exit::scope(async {
+                let mut credentials = SentCredentials::default();
+                for i in 0..prior {
+                    let bearer = canary(i);
+                    credentials.record_bearer(&bearer);
+                    credentials
+                        .record_wire(&Secret::new(format!("Bearer {}", bearer.expose_secret())));
+                }
+                assert!(
+                    exit::current_index()
+                        .unwrap()
+                        .admit(&credentials, false)
+                        .is_some()
+                );
+                let mut evidence = Evidence::from_credentials(&credentials);
+                let result: Result<(), Failure<()>> = exit::finish!(async {
+                    client
+                        .read(&ctx, &read, &[], &[], &mut evidence)
+                        .await
+                        .map(|_| ())
+                        .map_err(failure)
+                });
+                (
+                    result.unwrap_err(),
+                    server.requests(),
+                    exit::admission_exhausted(),
+                )
+            })
+            .await
+        }
+
+        fn oversized(status: &str) -> Response {
+            Response::Http {
+                status: status.into(),
+                headers: vec![("Content-Length".into(), "64".into())],
+                body: vec![b'x'; 64],
+            }
+        }
+
+        #[tokio::test]
+        async fn check_alarm_failed_request_retains_safe_status_at_credential_limit() {
+            let (failure, requests, exhausted) =
+                read_at_credential_limit(255, canary(255), oversized("404 Not Found")).await;
+            assert_eq!(requests, 1);
+            assert!(!exhausted);
+            assert_eq!(failure.write_dispatch(), WriteDispatch::NotAWrite);
+            let api = failure.error().api_error().unwrap();
             assert_eq!(api.status(), Some(404));
             assert_eq!(api.code(), "NotFound");
             assert_eq!(
                 api.message(),
-                "check alarm credential safety limit exceeded"
+                "check alarm request failed; response withheld"
             );
         }
 
         #[tokio::test]
         async fn check_alarm_limit_screens_observed_status_against_credentials() {
-            use crate::testing::{Product, Response, Server, with_product_loopback};
-            use crate::{Config, ConfigOptions, RequestContext};
-
-            let body = vec![b'x'; 64];
-            let server = Server::start(vec![Response::Http {
-                status: "404 Not Found".into(),
-                headers: vec![("Content-Length".into(), body.len().to_string())],
-                body,
-            }]);
-            let options = ConfigOptions::default()
-                .with_region("hcm-3".into())
-                .with_static_token(Secret::new("ordinary-token"));
-            let client = crate::monitor::Client::new(
-                &Config::new(with_product_loopback(Product::Monitor, options, &server)).unwrap(),
-            );
-            let read = Read {
-                id: "monitor.ListCheckAlarmHistory",
-                route: "test",
-                limit: 16,
-                family: Family::CheckAlarm,
-            };
-            let mut evidence = Evidence::new();
-            for i in 0..257 {
-                evidence.add_secret(&canary(i));
-            }
-            evidence.add_secret(&Secret::new("404"));
-            let (ctx, _) = RequestContext::new();
-            let error = client
-                .read_status(&ctx, &read, &[], &[], &mut evidence, false)
-                .await
-                .unwrap_err();
-            assert_eq!(error.api_error().unwrap().status(), None);
+            let (failure, requests, exhausted) =
+                read_at_credential_limit(255, Secret::new("404"), oversized("404 Not Found")).await;
+            assert_eq!(requests, 1);
+            assert!(!exhausted);
+            let api = failure.error().api_error().unwrap();
+            assert_eq!(api.observed_status(), Some(404));
+            assert_eq!(api.status(), None);
         }
 
         #[tokio::test]
         async fn check_alarm_limit_distinguishes_overflow_and_truncated_body() {
-            use crate::testing::{Product, Response, Server, with_product_loopback};
-            use crate::{Config, ConfigOptions, RequestContext};
-
             for (response, expected) in [
-                (
-                    Response::Http {
-                        status: "200 OK".into(),
-                        headers: vec![("Content-Length".into(), "64".into())],
-                        body: vec![b'x'; 64],
-                    },
-                    Some(200),
-                ),
+                (oversized("200 OK"), Some(200)),
                 (
                     Response::RawClose(
                         b"HTTP/1.1 200 OK\r\nContent-Length: 12\r\nConnection: close\r\n\r\n{}"
@@ -697,50 +679,24 @@ mod tests {
                     None,
                 ),
             ] {
-                let server = Server::start(vec![response]);
-                let options = ConfigOptions::default()
-                    .with_region("hcm-3".into())
-                    .with_static_token(Secret::new("ordinary-token"));
-                let client = crate::monitor::Client::new(
-                    &Config::new(with_product_loopback(Product::Monitor, options, &server))
-                        .unwrap(),
-                );
-                let read = Read {
-                    id: "monitor.ListCheckAlarmHistory",
-                    route: "test",
-                    limit: 16,
-                    family: Family::CheckAlarm,
-                };
-                let mut evidence = Evidence::new();
-                for i in 0..257 {
-                    evidence.add_secret(&canary(i));
-                }
-                let (ctx, _) = RequestContext::new();
-                let error = client
-                    .read_status(&ctx, &read, &[], &[], &mut evidence, false)
-                    .await
-                    .unwrap_err();
-                assert_eq!(error.api_error().unwrap().status(), expected);
+                let (failure, requests, exhausted) =
+                    read_at_credential_limit(255, canary(255), response).await;
+                assert_eq!(requests, 1);
+                assert!(!exhausted);
+                assert_eq!(failure.error().api_error().unwrap().status(), expected);
+                assert_eq!(failure.error().is_body_too_large(), expected.is_some());
             }
         }
 
-        #[test]
-        fn check_alarm_failure_refuses_excess_credentials() {
-            let read = Read {
-                id: "monitor.ListCheckAlarmHistory",
-                route: "",
-                limit: 1,
-                family: Family::CheckAlarm,
-            };
-            let mut evidence = Evidence::new();
-            for i in 0..257 {
-                evidence.add_secret(&canary(i));
-            }
-            let error = read.failure(Error::new(ErrorClass::Api), &evidence);
-            assert_eq!(
-                error.api_error().unwrap().message(),
-                "check alarm credential safety limit exceeded"
-            );
+        #[tokio::test]
+        async fn check_alarm_refuses_the_257th_credential_before_dispatch() {
+            let (failure, requests, exhausted) =
+                read_at_credential_limit(256, canary(256), oversized("404 Not Found")).await;
+            assert_eq!(requests, 0);
+            assert!(exhausted);
+            assert_eq!(failure.error().class(), ErrorClass::InvalidInput);
+            assert!(failure.error().api_error().is_none());
+            assert_eq!(failure.write_dispatch(), WriteDispatch::NotAWrite);
         }
     }
 }

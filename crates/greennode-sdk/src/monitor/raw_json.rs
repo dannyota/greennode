@@ -1,6 +1,7 @@
-use crate::wire::product::evidence::{Evidence, OutputMatcher};
-use crate::wire::product::response::Screen;
-use crate::wire::strict_json::validate;
+use crate::wire::product::evidence::Evidence;
+use crate::wire::product::response::{BodyMatcher, Screen};
+use serde_json::value::RawValue;
+use std::collections::HashSet;
 
 pub(crate) fn string(bytes: &[u8], index: &mut usize) -> Option<String> {
     let start = *index;
@@ -34,37 +35,35 @@ pub(crate) fn number(bytes: &[u8], index: &mut usize) -> Option<usize> {
 }
 
 pub(crate) fn redact(raw: &str, evidence: &Evidence) -> Option<String> {
-    validate(raw.as_bytes(), &[], raw.len()).ok()?;
+    let matcher = BodyMatcher::new(evidence.credentials(), raw.len());
+    if !matcher.budget().charge(raw.len().saturating_mul(4)) {
+        return None;
+    }
+    serde_json::from_str::<&RawValue>(raw).ok()?;
     let mut walker = Walker {
         raw,
         index: 0,
-        matcher: evidence.output_matcher(raw.len()),
+        matcher: &matcher,
         edits: Vec::new(),
     };
-    walker.value(true)?;
-    walker.space();
-    if walker.index != raw.len() {
-        return None;
-    }
-    walker.edits.sort_by_key(|edit| (edit.0, edit.1));
+    walker.value(true, 0)?;
     let mut output = String::new();
     let mut previous = 0;
     for (start, end, replace) in walker.edits {
-        if start < previous {
-            if replace {
-                return None;
-            }
-            previous = previous.max(end);
-            continue;
-        }
         output.push_str(raw.get(previous..start)?);
         if replace {
+            if !matcher.budget().charge("\"<redacted>\"".len()) {
+                return None;
+            }
             output.push_str("\"<redacted>\"");
         }
         previous = end;
     }
     output.push_str(raw.get(previous..)?);
-    Some(output)
+    matcher
+        .scan(output.as_bytes(), false)
+        .is_clean()
+        .then_some(output)
 }
 
 fn reflected(screen: Screen) -> Option<bool> {
@@ -78,7 +77,7 @@ fn reflected(screen: Screen) -> Option<bool> {
 struct Walker<'a> {
     raw: &'a str,
     index: usize,
-    matcher: OutputMatcher<'a>,
+    matcher: &'a BodyMatcher<'a>,
     edits: Vec<(usize, usize, bool)>,
 }
 
@@ -94,19 +93,19 @@ impl Walker<'_> {
         }
     }
 
-    fn value(&mut self, screen: bool) -> Option<()> {
+    fn value(&mut self, screen: bool, depth: usize) -> Option<()> {
         self.space();
         let start = self.index;
         let matched = match *self.raw.as_bytes().get(self.index)? {
-            b'{' => return self.object(screen),
-            b'[' => return self.array(screen),
+            b'{' if depth < 128 => return self.object(screen, depth + 1),
+            b'[' if depth < 128 => return self.array(screen, depth + 1),
             b'"' => {
                 let text = string(self.raw.as_bytes(), &mut self.index)?;
-                screen && reflected(self.matcher.text(&text))?
+                screen && reflected(self.matcher.scan(text.as_bytes(), false))?
             }
             b'-' | b'0'..=b'9' => {
                 number(self.raw.as_bytes(), &mut self.index)?;
-                screen && reflected(self.matcher.number(self.raw.get(start..self.index)?))?
+                screen && reflected(self.screen_number(self.raw.get(start..self.index)?))?
             }
             b't' | b'f' | b'n' => {
                 while self
@@ -117,20 +116,37 @@ impl Walker<'_> {
                 {
                     self.index += 1;
                 }
-                screen && reflected(self.matcher.text(self.raw.get(start..self.index)?))?
+                screen
+                    && reflected(
+                        self.matcher
+                            .scan(self.raw.get(start..self.index)?.as_bytes(), false),
+                    )?
             }
             _ => return None,
         };
         if matched {
-            if reflected(self.matcher.text("<redacted>"))? {
-                return None;
-            }
             self.edits.push((start, self.index, true));
         }
         Some(())
     }
 
-    fn array(&mut self, screen: bool) -> Option<()> {
+    fn screen_number(&self, text: &str) -> Screen {
+        let raw = self.matcher.scan(text.as_bytes(), false);
+        if !raw.is_clean() {
+            return raw;
+        }
+        if !self.matcher.budget().charge(text.len()) {
+            return Screen::Indeterminate;
+        }
+        let Ok(number) = text.parse::<f64>() else {
+            return Screen::Indeterminate;
+        };
+        crate::output_number::rendered_screen(number, |spelling| {
+            self.matcher.scan(spelling.as_bytes(), false)
+        })
+    }
+
+    fn array(&mut self, screen: bool, depth: usize) -> Option<()> {
         self.index += 1;
         self.space();
         if self.raw.as_bytes().get(self.index) == Some(&b']') {
@@ -138,7 +154,7 @@ impl Walker<'_> {
             return Some(());
         }
         loop {
-            self.value(screen)?;
+            self.value(screen, depth)?;
             self.space();
             match self.raw.as_bytes().get(self.index)? {
                 b',' => self.index += 1,
@@ -151,10 +167,11 @@ impl Walker<'_> {
         }
     }
 
-    fn object(&mut self, screen: bool) -> Option<()> {
+    fn object(&mut self, screen: bool, depth: usize) -> Option<()> {
         self.index += 1;
-        let initial = self.index;
-        let mut last_kept_end = None;
+        let mut last_kept_end = self.index;
+        let mut after_last_kept = self.edits.len();
+        let mut keys = HashSet::new();
         self.space();
         if self.raw.as_bytes().get(self.index) == Some(&b'}') {
             self.index += 1;
@@ -164,16 +181,20 @@ impl Walker<'_> {
             self.space();
             let key_start = self.index;
             let key = string(self.raw.as_bytes(), &mut self.index)?;
-            let drop = screen && reflected(self.matcher.text(&key))?;
+            let drop = screen && reflected(self.matcher.scan(key.as_bytes(), false))?;
+            if !keys.insert(key) {
+                return None;
+            }
             self.space();
             if self.raw.as_bytes().get(self.index) != Some(&b':') {
                 return None;
             }
             self.index += 1;
-            self.value(screen && !drop)?;
+            self.value(screen && !drop, depth)?;
             let value_end = self.index;
             if !drop {
-                last_kept_end = Some(value_end);
+                last_kept_end = value_end;
+                after_last_kept = self.edits.len();
             }
             self.space();
             match self.raw.as_bytes().get(self.index)? {
@@ -185,8 +206,8 @@ impl Walker<'_> {
                 }
                 b'}' => {
                     if drop {
-                        self.edits
-                            .push((last_kept_end.unwrap_or(initial), value_end, false));
+                        self.edits.truncate(after_last_kept);
+                        self.edits.push((last_kept_end, value_end, false));
                     }
                     self.index += 1;
                     return Some(());
