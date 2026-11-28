@@ -148,6 +148,9 @@ async fn create_inventory_envelope_shape_errors_are_usage_in_both_modes() {
         ("string", r#""inventory""#, 2, "InvalidUsage"),
         ("number", "42", 2, "InvalidUsage"),
         ("null", "null", 2, "InvalidUsage"),
+        ("empty body", "", 1, "RequestFailed"),
+        ("whitespace-only body", " \t\r\n", 1, "RequestFailed"),
+        ("truncated JSON", r#"{"listData":["#, 1, "InvalidResponse"),
         (
             "missing listData",
             r#"{"page":1,"pageSize":10000,"totalPage":1,"totalItem":0}"#,

@@ -399,7 +399,17 @@ impl Client {
                     return Ok(Envelope::default());
                 }
                 let text = go_json(body);
-                let envelope_error = |error: Error| {
+                let raw = serde_json::from_str::<&RawValue>(&text).map_err(|_| {
+                    Box::new(if matches!(read.style, ReadStyle::Console) {
+                        read.invalid(evidence)
+                    } else {
+                        read.decode_error(evidence)
+                    })
+                })?;
+                strict_json::validate(raw.get().as_bytes(), &[], raw.get().len())
+                    .map_err(|_| Box::new(read.invalid(evidence)))?;
+                let fields = serde_json::from_str::<Option<_>>(raw.get()).map_err(|_| {
+                    let error = read.invalid(evidence);
                     let error = if evidence.guards_reads()
                         && evidence.go_peer_body_screen(body).is_clean()
                     {
@@ -408,18 +418,7 @@ impl Client {
                         error
                     };
                     Box::new(error)
-                };
-                let raw = serde_json::from_str::<&RawValue>(&text).map_err(|_| {
-                    envelope_error(if matches!(read.style, ReadStyle::Console) {
-                        read.invalid(evidence)
-                    } else {
-                        read.decode_error(evidence)
-                    })
                 })?;
-                strict_json::validate(raw.get().as_bytes(), &[], raw.get().len())
-                    .map_err(|_| Box::new(read.invalid(evidence)))?;
-                let fields = serde_json::from_str::<Option<_>>(raw.get())
-                    .map_err(|_| envelope_error(read.invalid(evidence)))?;
                 Ok(Envelope {
                     fields: fields.unwrap_or_default(),
                     original: Bytes::copy_from_slice(body),
