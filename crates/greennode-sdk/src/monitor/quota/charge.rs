@@ -1,6 +1,8 @@
 use super::scrub::{Scrubber, escaped_len};
+use crate::monitor::raw_json::{self, Projection, Role, Token};
 use crate::wire::product::evidence::Evidence;
 use crate::wire::strict_json::validate;
+use std::{collections::HashMap, ops::Range};
 
 pub(super) fn go_secrets<'a>(
     evidence: &'a Evidence,
@@ -36,106 +38,67 @@ pub(super) fn charged_len(body: &ValidBody<'_>, secrets: &[&str]) -> Result<usiz
 }
 
 pub(super) fn charged_len_with(body: &ValidBody<'_>, scrubber: &mut Scrubber) -> Result<usize, ()> {
-    let mut cursor = Cursor {
-        bytes: body.0.as_bytes(),
-        at: 0,
-        scrubber,
-    };
-    let size = cursor.value().ok_or(())?;
-    cursor.skip_space();
-    (cursor.at == cursor.bytes.len()).then_some(size).ok_or(())
+    raw_json::walk(body.0, &mut Charge(scrubber)).ok_or(())
 }
 
-struct Cursor<'a> {
-    bytes: &'a [u8],
-    at: usize,
-    scrubber: &'a mut Scrubber,
-}
+struct Charge<'a>(&'a mut Scrubber);
 
-impl Cursor<'_> {
-    fn skip_space(&mut self) {
-        while self.bytes.get(self.at).is_some_and(u8::is_ascii_whitespace) {
-            self.at += 1;
-        }
+impl Projection for Charge<'_> {
+    type Item = usize;
+    type Array = (usize, usize);
+    type Object = HashMap<String, usize>;
+    type Key = String;
+
+    fn scalar(&mut self, token: Token<'_>, _: Range<usize>, _: &Role) -> Option<usize> {
+        Some(match token {
+            Token::Text(text) => string_charge(&self.0.scrub(&text)),
+            Token::Number(text) | Token::Literal(text) => text.len(),
+        })
     }
 
-    fn eat(&mut self, byte: u8) -> bool {
-        self.skip_space();
-        let found = self.bytes.get(self.at) == Some(&byte);
-        self.at += usize::from(found);
-        found
+    fn push(&mut self, (size, count): &mut Self::Array, item: usize) {
+        *size += item;
+        *count += 1;
     }
 
-    fn value(&mut self) -> Option<usize> {
-        self.skip_space();
-        match *self.bytes.get(self.at)? {
-            b'"' => {
-                let text = self.string()?;
-                Some(string_charge(&self.scrubber.scrub(&text)))
-            }
-            b'{' => self.object(),
-            b'[' => self.array(),
-            b't' | b'n' => self.literal(4),
-            b'f' => self.literal(5),
-            _ => crate::monitor::raw_json::number(self.bytes, &mut self.at),
-        }
+    fn finish_array(&mut self, (size, count): Self::Array) -> usize {
+        2 + size + count.saturating_sub(1)
     }
 
-    fn literal(&mut self, length: usize) -> Option<usize> {
-        self.at += length;
-        (self.at <= self.bytes.len()).then_some(length)
+    fn object(&mut self, _: usize) -> Self::Object {
+        HashMap::new()
     }
 
-    fn array(&mut self) -> Option<usize> {
-        self.at += 1;
-        let (mut total, mut count) = (0, 0usize);
-        if !self.eat(b']') {
-            loop {
-                total += self.value()?;
-                count += 1;
-                if self.eat(b']') {
-                    break;
-                }
-                if !self.eat(b',') {
-                    return None;
-                }
-            }
-        }
-        Some(2 + total + count.saturating_sub(1))
+    fn key(&mut self, key: String, _: usize, _: &Role) -> Option<(String, Role)> {
+        Some((
+            self.0.scrub(&key),
+            Role {
+                kept: true,
+                identifier: false,
+            },
+        ))
     }
 
-    fn object(&mut self) -> Option<usize> {
-        self.at += 1;
-        let mut kept: std::collections::HashMap<String, usize> = Default::default();
-        if !self.eat(b'}') {
-            loop {
-                self.skip_space();
-                let text = self.string()?;
-                let key = self.scrubber.scrub(&text);
-                if !self.eat(b':') {
-                    return None;
-                }
-                let size = self.value()?;
-                kept.entry(key)
-                    .and_modify(|stored| *stored = (*stored).max(size))
-                    .or_insert(size);
-                if self.eat(b'}') {
-                    break;
-                }
-                if !self.eat(b',') {
-                    return None;
-                }
-            }
-        }
-        let total: usize = kept
+    fn insert(
+        &mut self,
+        object: &mut Self::Object,
+        key: String,
+        size: usize,
+        _: usize,
+        _: Option<usize>,
+    ) {
+        object
+            .entry(key)
+            .and_modify(|stored| *stored = (*stored).max(size))
+            .or_insert(size);
+    }
+
+    fn finish_object(&mut self, object: Self::Object) -> usize {
+        let total: usize = object
             .iter()
             .map(|(key, size)| string_charge(key) + 1 + size)
             .sum();
-        Some(2 + total + kept.len().saturating_sub(1))
-    }
-
-    fn string(&mut self) -> Option<String> {
-        crate::monitor::raw_json::string(self.bytes, &mut self.at)
+        2 + total + object.len().saturating_sub(1)
     }
 }
 

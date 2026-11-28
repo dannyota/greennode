@@ -38,6 +38,23 @@ fn invalid_history_range_exits_two_without_request() {
 }
 
 #[test]
+fn invalid_history_location_exits_two_without_request() {
+    let server = Server::start(vec![response(fixture!("check_alarm_snapshot"))]);
+    let (status, _, _) = invoke(
+        &[
+            "list-check-alarm-history",
+            "--check-id",
+            "chk-1",
+            "--location-id",
+            "loc_1",
+        ],
+        &server,
+    );
+    assert_eq!(status, ExitCode::from(2));
+    assert_eq!(server.requests(), 0);
+}
+
+#[test]
 fn synthetic_usage_descriptions_keep_typed_values() {
     let usage = fixture!("remaining_synthetic_usage").replace(
         "\"api\": {\n      \"name\"",
@@ -198,9 +215,8 @@ fn remaining_reads_match_go() {
             let (status, stdout, stderr) = invoke(&args, &server);
             assert_eq!(status, ExitCode::SUCCESS, "{operation}/{format}");
             assert!(stderr.is_empty(), "{operation}/{format}");
-            let actual = String::from_utf8(stdout).unwrap();
-            if actual != golden {
-                mismatches.push((operation, format, actual, golden));
+            if stdout != golden.as_bytes() {
+                mismatches.push((operation, format));
             }
             assert_eq!(server.requests(), bodies.len());
             let routes: Vec<_> = server
@@ -214,7 +230,10 @@ fn remaining_reads_match_go() {
                     format!("{method} {path}")
                 })
                 .collect();
-            assert_eq!(routes, routes_for(operation));
+            assert!(
+                routes == routes_for(operation),
+                "{operation}/{format} request routes"
+            );
         }
     }
     assert!(mismatches.is_empty(), "{mismatches:#?}");

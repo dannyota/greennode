@@ -115,6 +115,28 @@ impl<T: WireField> WireField for ResponseField<T> {
     }
 }
 
+const GO_REDACTED: &str = "[redacted]";
+
+fn withholds_credential_key(text: &str) -> bool {
+    const KEY: &[u8] = b"clientsecret";
+    let normalized: Vec<u8> = text
+        .chars()
+        .filter_map(crate::go_text::credential_key_byte)
+        .collect();
+    normalized.windows(KEY.len()).any(|window| window == KEY)
+}
+
+fn redact_credential_key(text: &mut String) {
+    if withholds_credential_key(text) {
+        *text = GO_REDACTED.into();
+    }
+}
+
+fn redact_provider_text(text: &mut String, evidence: &Evidence) -> bool {
+    redact_credential_key(text);
+    text.redact(evidence)
+}
+
 #[cfg(test)]
 mod tests {
     use super::ResponseField;

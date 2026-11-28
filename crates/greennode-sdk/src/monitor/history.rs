@@ -153,12 +153,8 @@ impl Client {
     ) -> Result<ListCheckAlarmHistoryOutput, Failure<ListCheckAlarmHistoryOutput>> {
         crate::wire::product::exit::finish!(async {
             check_path_id(HISTORY.id, "CheckID", &input.check_id)?;
-            if !input.location_id.is_empty() && !PathIds::WithUnderscore.allows(&input.location_id)
-            {
-                return Err(failure(super::wire::input_error(format!(
-                    "vngcloud: invalid input: {} requires LocationID to match ^[A-Za-z0-9_-]+$",
-                    HISTORY.id
-                ))));
+            if !input.location_id.is_empty() {
+                check_path_id(HISTORY.id, "LocationID", &input.location_id)?;
             }
             self.check_alarm_history(ctx, input).await.map_err(failure)
         })
@@ -265,7 +261,10 @@ impl Client {
         {
             return Err(HISTORY.invalid(&evidence));
         }
-        if !names.iter_mut().all(|name| name.redact(&evidence)) {
+        if !names
+            .iter_mut()
+            .all(|name| super::redact_provider_text(name, &evidence))
+        {
             return Err(HISTORY.invalid(&evidence));
         }
         let names: Vec<Arc<str>> = names.into_iter().map(Arc::from).collect();
@@ -275,12 +274,12 @@ impl Client {
                 || evidence.id_reflects(&item.alarm_id)
                 || evidence.id_reflects(&item.location_id)
                 || !safe_time(item.timestamp, &evidence)
-                || !item.old_state.redact(&evidence)
-                || !item.new_state.redact(&evidence)
-                || !item
-                    .sub_alarms
-                    .iter_mut()
-                    .all(|sub| sub.state.redact(&evidence) && sub.current_values.redact(&evidence))
+                || !super::redact_provider_text(&mut item.old_state, &evidence)
+                || !super::redact_provider_text(&mut item.new_state, &evidence)
+                || !item.sub_alarms.iter_mut().all(|sub| {
+                    super::redact_provider_text(&mut sub.state, &evidence)
+                        && sub.current_values.redact(&evidence)
+                })
             {
                 return Err(HISTORY.invalid(&evidence));
             }
@@ -326,7 +325,7 @@ fn transition(
     evidence: &Evidence,
 ) -> Option<CheckAlarmTransition> {
     if row.alarm_id != **alarm_id
-        || !PathIds::WithUnderscore.allows(&row.id)
+        || !PathIds::Strict.allows(&row.id)
         || row.old_state.is_empty()
         || row.new_state.is_empty()
     {

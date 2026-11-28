@@ -328,6 +328,10 @@ fn log_document(
     })?;
     validate_exact_shape(raw.get().as_bytes(), &LOG, raw.get().len())
         .map_err(|_| decode_failure())?;
+    crate::model::wire::decode_lenient(|| {
+        serde_json::from_str::<Option<crate::monitor::QuoteCreateLogProjectOutput>>(raw.get())
+    })
+    .map_err(|_| decode_failure())?;
     let price = serde_json::from_str::<Option<Price>>(raw.get())
         .map_err(|_| decode_failure())?
         .and_then(|shape| shape.optimum)

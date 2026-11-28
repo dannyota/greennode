@@ -320,12 +320,7 @@ fn class_options(raw: &RawValue) -> Option<Vec<ClassOption>> {
             o.integer("maxApi")?,
             o.integer("step")?,
         );
-        if !PathIds::WithUnderscore.allows(&package_id)
-            || location <= 0
-            || min <= 0
-            || max < min
-            || step <= 0
-        {
+        if package_id.is_empty() || location <= 0 || min <= 0 || max < min || step <= 0 {
             return None;
         }
         options.push(ClassOption {
@@ -360,7 +355,7 @@ fn class_packages(raw: &RawValue) -> Option<Vec<SyntheticClassPackage>> {
             o.integer("api")?,
             o.integer("location")?,
         );
-        if !PathIds::WithUnderscore.allows(&id) || tier < 0 || api <= 0 || location <= 0 {
+        if id.is_empty() || tier < 0 || api <= 0 || location <= 0 {
             return None;
         }
         packages.push(SyntheticClassPackage {
@@ -387,7 +382,7 @@ fn v1_packages(raw: &RawValue) -> Option<Vec<SyntheticPackage>> {
             o.integer("api")?,
             o.integer("location")?,
         );
-        if !PathIds::WithUnderscore.allows(&id) || tier < 0 || api < 0 || location < 0 {
+        if id.is_empty() || tier < 0 || api < 0 || location < 0 {
             return None;
         }
         packages.push(SyntheticPackage {

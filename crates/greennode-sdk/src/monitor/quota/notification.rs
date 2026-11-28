@@ -210,8 +210,16 @@ pub(super) fn usage_descriptions(
 
 impl Screen for BTreeMap<String, UsageDescription> {
     fn screen(&mut self, evidence: &Evidence) -> bool {
-        self.retain(|key, _| !evidence.text_reflects(key));
-        self.values_mut()
-            .all(|description| description.screen(evidence))
+        for (mut key, mut description) in std::mem::take(self) {
+            crate::monitor::redact_credential_key(&mut key);
+            if evidence.text_reflects(&key) {
+                continue;
+            }
+            if !description.screen(evidence) {
+                return false;
+            }
+            self.entry(key).or_insert(description);
+        }
+        true
     }
 }

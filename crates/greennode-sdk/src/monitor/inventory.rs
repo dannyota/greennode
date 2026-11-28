@@ -1,6 +1,6 @@
 use super::wire::{Family, Read};
 use crate::model::wire::{Field, WireField, decode_guarded, decode_lenient};
-use crate::wire::product::{evidence::Evidence, options::PathIds};
+use crate::wire::product::evidence::Evidence;
 use crate::wire::strict_json::{Shape, ShapeField, validate_exact_shape};
 use crate::{Error, PagedList};
 use serde::{Deserialize, de::DeserializeOwned};
@@ -58,9 +58,6 @@ pub(super) fn output<T: DeserializeOwned>(
 pub(super) fn id(value: &mut String, evidence: &Evidence) -> bool {
     if value.is_empty() {
         return true;
-    }
-    if !PathIds::WithUnderscore.allows(value) {
-        return false;
     }
     if evidence.id_reflects(value) {
         *value = "<redacted>".into();

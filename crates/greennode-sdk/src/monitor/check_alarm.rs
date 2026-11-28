@@ -8,7 +8,6 @@ use super::Client;
 use super::quota::{QuotaTimestamp, integer};
 use super::response_times::{safe_time, serialize_time};
 use super::wire::{Family, Read, check_path_id, decode, failure};
-use crate::model::wire::WireField;
 use crate::wire::product::{evidence::Evidence, options::PathIds};
 use crate::wire::strict_json::{Shape, ShapeField};
 use crate::{Error, ErrorClass, Failure, RequestContext};
@@ -248,7 +247,10 @@ fn project_alarm(
 ) -> Result<CheckAlarm, Error> {
     let invalid = || read.invalid(evidence);
     let mut status = definition.status.status;
-    if !safe_id(&definition.id, evidence) || status.is_empty() || !status.redact(evidence) {
+    if !safe_id(&definition.id, evidence)
+        || status.is_empty()
+        || !super::redact_provider_text(&mut status, evidence)
+    {
         return Err(invalid());
     }
     let status_updated_at =
@@ -290,7 +292,7 @@ fn project_location(wire: Location, evidence: &Evidence) -> Option<CheckLocation
     } = metrics.next()?.dimensions;
     let mut state = wire.state;
     if !safe_id(&wire.id, evidence)
-        || !PathIds::WithUnderscore.allows(&location_id)
+        || !PathIds::Strict.allows(&location_id)
         || evidence.id_reflects(&location_id)
         || location_name.is_empty()
         || state.is_empty()
@@ -298,8 +300,8 @@ fn project_location(wire: Location, evidence: &Evidence) -> Option<CheckLocation
             metric.dimensions.location_id != location_id
                 || metric.dimensions.location_name != location_name
         })
-        || !location_name.redact(evidence)
-        || !state.redact(evidence)
+        || !super::redact_provider_text(&mut location_name, evidence)
+        || !super::redact_provider_text(&mut state, evidence)
     {
         return None;
     }

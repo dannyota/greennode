@@ -201,12 +201,7 @@ impl crate::wire::product::output::PublicOutput for AlarmFilter {
         scan: &crate::wire::product::output::FieldScan<'_>,
         identifier: bool,
     ) -> bool {
-        scan.field(
-            &self.0.as_deref().map(RawValue::get),
-            identifier,
-            "filter",
-            "Filter",
-        )
+        scan.field(&self.0, identifier, "filter", "Filter")
     }
 }
 
@@ -469,20 +464,26 @@ impl Client {
         crate::wire::product::exit::finish!(async {
             check_path_id(GET.id, "AlarmID", &input.alarm_id)?;
             let mut evidence = Evidence::new();
-            let raw = self
-                .read(ctx, &GET, &[&input.alarm_id], &[], &mut evidence)
-                .await
-                .map_err(failure)?;
-            let mut envelope: AlarmEnvelope =
-                output::<Option<AlarmEnvelope>>(&raw, &ENVELOPE, &GET, &evidence)
-                    .map_err(failure)?
-                    .unwrap_or_default();
-            if !envelope.data.redact(&evidence) {
-                return Err(failure(GET.invalid(&evidence)));
-            }
-            Ok(GetAlarmOutput {
-                alarm: envelope.data,
-            })
+            self.read_projected(
+                ctx,
+                &GET,
+                &[&input.alarm_id],
+                &[],
+                &mut evidence,
+                |raw, evidence| {
+                    let mut envelope =
+                        output::<Option<AlarmEnvelope>>(&raw, &ENVELOPE, &GET, evidence)?
+                            .unwrap_or_default();
+                    if !envelope.data.redact(evidence) {
+                        return Err(GET.invalid(evidence));
+                    }
+                    Ok(GetAlarmOutput {
+                        alarm: envelope.data,
+                    })
+                },
+            )
+            .await
+            .map_err(failure)
         })
     }
     /// Lists alerts of the requested kind.
@@ -505,24 +506,25 @@ impl Client {
                 ("page", page.as_str()),
                 ("size", size.as_str()),
             ];
-            let raw = self
-                .read(ctx, &LIST, &[], &query, &mut evidence)
-                .await
-                .map_err(failure)?;
-            let page: Page<Alarm> = output(&raw, &PAGE, &LIST, &evidence).map_err(failure)?;
-            let mut page = page.into_page(true, &LIST, &evidence).map_err(failure)?;
-            for item in &mut page.items {
-                item.kind.clone_from(&input.kind);
-                match input.kind.as_str() {
-                    "Log" => item.metric_mapping_id.clear(),
-                    "Metric" => item.log = None,
-                    _ => (),
+            self.read_projected(ctx, &LIST, &[], &query, &mut evidence, |raw, evidence| {
+                let page = output::<Option<Page<Alarm>>>(&raw, &PAGE, &LIST, evidence)?
+                    .unwrap_or_default();
+                let mut page = page.into_page(true, &LIST, evidence)?;
+                for item in &mut page.items {
+                    item.kind.clone_from(&input.kind);
+                    match input.kind.as_str() {
+                        "Log" => item.metric_mapping_id.clear(),
+                        "Metric" => item.log = None,
+                        _ => (),
+                    }
+                    if !item.redact(evidence) {
+                        return Err(LIST.invalid(evidence));
+                    }
                 }
-                if !item.redact(&evidence) {
-                    return Err(failure(LIST.invalid(&evidence)));
-                }
-            }
-            Ok(page)
+                Ok(page)
+            })
+            .await
+            .map_err(failure)
         })
     }
 }
@@ -541,9 +543,9 @@ mod tests {
         let mut evidence = Evidence::new();
         evidence.add_secret(&Secret::new("secret-token"));
         assert!(filter.redact(&evidence));
-        assert_eq!(
-            filter.0.unwrap().get(),
-            r#"{"z":1e5, "s":"<redacted>", "a":0.10}"#
+        assert!(
+            filter.0.unwrap().get() == r#"{"z":1e5, "s":"<redacted>", "a":0.10}"#,
+            "Log.Filter"
         );
     }
 
@@ -554,9 +556,10 @@ mod tests {
         let mut evidence = Evidence::new();
         evidence.add_secret(&Secret::new("12345"));
         assert!(filter.redact(&evidence));
-        assert_eq!(
-            filter.0.unwrap().get(),
-            r#"{"z":100000000000000000000000000000, "a":"<redacted>", "b":1e+30}"#
+        assert!(
+            filter.0.unwrap().get()
+                == r#"{"z":100000000000000000000000000000, "a":"<redacted>", "b":1e+30}"#,
+            "Log.Filter"
         );
     }
 

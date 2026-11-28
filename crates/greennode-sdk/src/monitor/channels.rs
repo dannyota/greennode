@@ -2,10 +2,11 @@ use super::Client;
 use super::inventory::{PAGE, Page, get_input, id, list_input, output, page_values, plain};
 use super::wire::{failure, requires_failure};
 use crate::model::wire::{Field, WireField, go_json, model};
-use crate::wire::product::evidence::Evidence;
+use crate::wire::product::{evidence::Evidence, identifier};
 use crate::wire::strict_json::{Shape, ShapeField, validate};
 use crate::{Error, ErrorClass, Failure, List, PagedList, RequestContext};
-use serde::{Deserialize, Deserializer, Serialize};
+use serde::ser::SerializeStruct;
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use std::fmt;
 
 const LIST: super::wire::Read = plain(
@@ -79,15 +80,18 @@ pub struct ChannelHeader {
     /// Header name.
     pub key: String,
     /// Header value. May contain channel credentials.
+    #[serde(serialize_with = "serialize_masked_header")]
     pub value: String,
 }
 
+fn serialize_masked_header<S: Serializer>(_: &str, serializer: S) -> Result<S::Ok, S::Error> {
+    serializer.serialize_str(REDACTED)
+}
+
 /// Account notification channel.
-#[derive(Clone, Default, Serialize)]
-#[serde(rename_all = "PascalCase")]
+#[derive(Clone, Default)]
 pub struct Channel {
     /// Channel identifier.
-    #[serde(rename = "ID")]
     pub id: String,
     /// Channel name.
     pub name: String,
@@ -98,14 +102,30 @@ pub struct Channel {
     /// Configured headers. Values may contain channel credentials.
     pub headers: Vec<ChannelHeader>,
     /// Identifier used by metric alarms.
-    #[serde(rename = "MetricMappingID")]
     pub metric_mapping_id: String,
     /// Provider creation timestamp text.
     pub created_date: String,
     /// Provider update timestamp text.
     pub updated_date: String,
-    #[serde(skip)]
     masked_address: String,
+}
+
+impl Serialize for Channel {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let mut channel = serializer.serialize_struct("Channel", 8)?;
+        channel.serialize_field("ID", &identifier::checked(&self.id))?;
+        channel.serialize_field("Name", &self.name)?;
+        channel.serialize_field("Address", self.display_address())?;
+        channel.serialize_field("Type", &self.r#type)?;
+        channel.serialize_field("Headers", &self.headers)?;
+        channel.serialize_field(
+            "MetricMappingID",
+            &identifier::checked(&self.metric_mapping_id),
+        )?;
+        channel.serialize_field("CreatedDate", &self.created_date)?;
+        channel.serialize_field("UpdatedDate", &self.updated_date)?;
+        channel.end()
+    }
 }
 
 impl fmt::Debug for Channel {
@@ -181,17 +201,21 @@ impl<'de> Deserialize<'de> for Channel {
 impl Channel {
     /// Returns this channel with addresses and headers masked for presentation.
     pub fn for_display(mut self) -> Self {
-        if !matches!(self.r#type.as_str(), "Email" | "SMS" | "Telegram") {
-            self.address = if self.masked_address.is_empty() {
-                REDACTED.into()
-            } else {
-                std::mem::take(&mut self.masked_address)
-            };
-        }
+        self.address = self.display_address().to_owned();
         for header in &mut self.headers {
             header.value = REDACTED.into();
         }
         self
+    }
+
+    fn display_address(&self) -> &str {
+        if matches!(self.r#type.as_str(), "Email" | "SMS" | "Telegram") {
+            &self.address
+        } else if self.masked_address.is_empty() {
+            REDACTED
+        } else {
+            &self.masked_address
+        }
     }
 }
 
@@ -228,6 +252,21 @@ fn mask_address(address: &str) -> Option<String> {
             .chars()
             .any(|ch| ch.is_control() || ch.is_whitespace())
     {
+        return None;
+    }
+    let (before_fragment, fragment) = address.split_once('#').unwrap_or((address, ""));
+    let (hierarchy, _) = before_fragment
+        .split_once('?')
+        .unwrap_or((before_fragment, ""));
+    if [hierarchy, fragment].iter().any(|part| {
+        let bytes = part.as_bytes();
+        bytes.iter().enumerate().any(|(at, byte)| {
+            *byte == b'%'
+                && !bytes
+                    .get(at + 1..at + 3)
+                    .is_some_and(|escape| escape.iter().all(u8::is_ascii_hexdigit))
+        })
+    }) {
         return None;
     }
     let parsed = url::Url::parse(address).ok()?;
@@ -374,6 +413,11 @@ impl Client {
 #[cfg(test)]
 mod tests {
     use super::{Channel, mask_address};
+
+    #[test]
+    fn masks_whole_webhook_with_invalid_percent_escape_in_path() {
+        assert!(super::mask_address("https://example.test/resource%2z").is_none());
+    }
 
     #[test]
     fn webhook_retains_explicit_host_and_default_port() {

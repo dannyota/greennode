@@ -28,7 +28,7 @@ trait Screen {
 
 impl Screen for String {
     fn screen(&mut self, evidence: &Evidence) -> bool {
-        self.redact(evidence)
+        super::redact_provider_text(self, evidence)
     }
 }
 

@@ -178,6 +178,48 @@ impl Client {
         ),
         Error,
     > {
+        self.read_status_projected(
+            ctx,
+            read,
+            (path, query),
+            evidence,
+            accept_not_found,
+            |raw, _| Ok(raw),
+        )
+        .await
+    }
+
+    pub(super) async fn read_projected<T>(
+        &self,
+        ctx: &RequestContext,
+        read: &Read,
+        path: &[&str],
+        query: &[(&str, &str)],
+        evidence: &mut Evidence,
+        project: impl FnOnce(Box<RawValue>, &Evidence) -> Result<T, Error>,
+    ) -> Result<T, Error> {
+        self.read_status_projected(ctx, read, (path, query), evidence, false, project)
+            .await
+            .map(|(_, value, _, _)| value)
+    }
+
+    async fn read_status_projected<T>(
+        &self,
+        ctx: &RequestContext,
+        read: &Read,
+        (path, query): (&[&str], &[(&str, &str)]),
+        evidence: &mut Evidence,
+        accept_not_found: bool,
+        project: impl FnOnce(Box<RawValue>, &Evidence) -> Result<T, Error>,
+    ) -> Result<
+        (
+            StatusCode,
+            T,
+            Option<crate::wire::product::absence::CleanAbsence>,
+            usize,
+        ),
+        Error,
+    > {
         let base = self
             .session
             .endpoints()
@@ -325,7 +367,8 @@ impl Client {
                         }
                     })
                 })?;
-                Ok((raw, body.trim_ascii().len()))
+                let value = project(raw, evidence).map_err(Box::new)?;
+                Ok((value, body.trim_ascii().len()))
             })
             .map_err(|error| *error)?;
         Ok((reply.status, raw, absence, value_len))

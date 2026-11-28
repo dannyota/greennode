@@ -130,7 +130,7 @@ async fn reflected_transition_id_is_redacted_without_losing_history() {
         .await
         .unwrap();
     assert_eq!(output.items.len(), 1);
-    assert_eq!(output.items[0].id, "<redacted>");
+    assert!(output.items[0].id == "<redacted>", "Items[0].ID");
     assert_eq!(output.items[0].new_state, "ALARM");
 }
 
@@ -145,7 +145,7 @@ async fn reflected_notification_package_id_is_redacted() {
         .await
         .unwrap();
     assert_eq!(output.items.len(), 2);
-    assert_eq!(output.items[0].id, "<redacted>");
+    assert!(output.items[0].id == "<redacted>", "Items[0].ID");
     assert_eq!(output.items[1].id, "emailplus");
 }
 
@@ -176,22 +176,17 @@ async fn alarm_history_reads_the_location_route_and_keeps_the_reported_window() 
 }
 
 #[tokio::test]
-async fn alarm_history_accepts_underscore_in_location_selector() {
-    let definition = DEFINITION.replace("loc-1", "loc_1");
-    let server = Server::start(vec![
-        response("200 OK", SNAPSHOT),
-        response("200 OK", &definition),
-        response("200 OK", HISTORY),
-    ]);
+async fn alarm_history_rejects_underscore_in_location_selector_before_dispatch() {
+    let server = Server::start(vec![response("200 OK", SNAPSHOT)]);
     let (ctx, _) = RequestContext::new();
     let mut input = history_input();
     input.location_id = "loc_1".into();
-    assert!(
-        client(&server)
-            .list_check_alarm_history(&ctx, input)
-            .await
-            .is_ok()
-    );
+    let failure = client(&server)
+        .list_check_alarm_history(&ctx, input)
+        .await
+        .unwrap_err();
+    assert_eq!(failure.error().class(), ErrorClass::InvalidInput);
+    assert_eq!(server.requests(), 0);
 }
 
 #[tokio::test]
@@ -270,8 +265,14 @@ async fn channel_lookup_walks_past_underreported_page_counts() {
         .await
         .unwrap();
     let shown = result.channel.for_display();
-    assert_eq!(shown.address, "https://example.test/<redacted>");
-    assert_eq!(shown.headers[0].value, "<redacted>");
+    assert!(
+        shown.address == "https://example.test/<redacted>",
+        "Channel.Address"
+    );
+    assert!(
+        shown.headers[0].value == "<redacted>",
+        "Channel.Headers.Value"
+    );
     assert_eq!(
         target(&server.heads()[1])
             .query_pairs()
@@ -582,3 +583,6 @@ async fn log_quote_never_skips_an_unorderable_first_matching_class() {
     assert_eq!(failure.error().class(), ErrorClass::InvalidInput);
     assert_eq!(server.requests(), 1);
 }
+
+#[path = "remaining/regressions.rs"]
+mod regressions;

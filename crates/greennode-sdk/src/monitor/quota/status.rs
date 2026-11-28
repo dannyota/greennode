@@ -520,7 +520,7 @@ pub(super) fn decode_quota(raw: &serde_json::value::RawValue) -> Option<DecodedQ
     let o = Object::of(raw)?;
     let id = o.text("id")?;
     let package_id = o.text("packageId")?;
-    if !PathIds::Strict.allows(&id) || !PathIds::WithUnderscore.allows(&package_id) {
+    if !PathIds::Strict.allows(&id) || package_id.is_empty() {
         return None;
     }
     let flag = |name| match o.integer(name)? {
@@ -606,7 +606,7 @@ pub(super) fn notification_packages(
     for item in array(raw)? {
         let o = Object::of(item)?;
         let id = o.text("id")?;
-        if !PathIds::WithUnderscore.allows(&id) {
+        if id.is_empty() {
             return None;
         }
         packages.push(NotificationPackage {
