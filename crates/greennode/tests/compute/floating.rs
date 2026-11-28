@@ -145,12 +145,16 @@ async fn create_inventory_envelope_shape_errors_are_usage_in_both_modes() {
     let reflected = format!("[\"{BEARER}\"]");
     let usage = serde_json::json!({"error": {
         "code": "InvalidUsage",
-        "message": "vngcloud: invalid input: compute.CreateServer: could not confirm no server has the requested name: incomplete inventory"
+        "message": "vngcloud: invalid input: compute.CreateServer: incomplete server inventory"
     }});
     let invalid = serde_json::json!({"error": {
         "code": "InvalidResponse",
         "message": "response failed validation; body withheld",
         "operation": "compute.ListServers"
+    }});
+    let page_walk = serde_json::json!({"error": {
+        "code": "InvalidUsage",
+        "message": "vngcloud: invalid input: compute.CreateServer: could not confirm no server has the requested name: incomplete inventory"
     }});
     let cases = [
         ("array", "[]", 2, usage.clone()),
@@ -183,7 +187,31 @@ async fn create_inventory_envelope_shape_errors_are_usage_in_both_modes() {
             "missing listData",
             r#"{"page":1,"pageSize":10000,"totalPage":1,"totalItem":0}"#,
             2,
+            usage.clone(),
+        ),
+        (
+            "wrong listData type",
+            r#"{"listData":{},"page":1,"pageSize":10000,"totalPage":1,"totalItem":0}"#,
+            2,
+            usage.clone(),
+        ),
+        (
+            "zero page size",
+            r#"{"listData":[],"page":1,"pageSize":0,"totalPage":1,"totalItem":0}"#,
+            2,
             usage,
+        ),
+        (
+            "wrong page",
+            r#"{"listData":[],"page":2,"pageSize":10000,"totalPage":1,"totalItem":0}"#,
+            2,
+            page_walk.clone(),
+        ),
+        (
+            "page exceeds page size",
+            r#"{"listData":[{"uuid":"server-a","name":"other-a"},{"uuid":"server-b","name":"other-b"}],"page":1,"pageSize":1,"totalPage":1,"totalItem":2}"#,
+            2,
+            page_walk,
         ),
         ("reflected array", reflected.as_str(), 1, invalid.clone()),
         (
@@ -193,8 +221,7 @@ async fn create_inventory_envelope_shape_errors_are_usage_in_both_modes() {
             invalid,
         ),
     ];
-    let mut results = Vec::new();
-    let mut expected = Vec::new();
+    let mut failed = Vec::new();
     for (mode, args) in [
         ("floating", CREATE),
         ("ordinary", &CREATE[..CREATE.len() - 1]),
@@ -202,14 +229,18 @@ async fn create_inventory_envelope_shape_errors_are_usage_in_both_modes() {
         for (kind, inventory, code, diagnostic) in &cases {
             let server = Server::start(vec![response("200 OK", inventory)]);
             let (exit, stdout, stderr) = invoke(&server, args, false).await;
-            let error: serde_json::Value = serde_json::from_slice(&stderr).unwrap();
-            results.push((mode, kind, exit, error));
-            expected.push((mode, kind, ExitCode::from(*code), diagnostic.clone()));
-            assert!(stdout.is_empty());
-            assert_eq!(server.requests(), 1);
+            let envelope_matches = serde_json::from_slice::<serde_json::Value>(&stderr)
+                .is_ok_and(|actual| &actual == diagnostic);
+            if exit != ExitCode::from(*code)
+                || !envelope_matches
+                || !stdout.is_empty()
+                || server.requests() != 1
+            {
+                failed.push((mode, kind));
+            }
         }
     }
-    assert_eq!(results, expected);
+    assert!(failed.is_empty(), "{failed:?}");
 }
 
 #[tokio::test]

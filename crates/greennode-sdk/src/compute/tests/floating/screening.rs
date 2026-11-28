@@ -164,69 +164,88 @@ async fn inventory_envelope_with_reflected_user_data_keeps_the_guard_refusal() {
     assert_eq!(server.heads().len(), 1);
 }
 
-struct LongRotating(AtomicUsize);
-impl CredentialsProvider for LongRotating {
-    fn token<'a>(
-        &'a self,
-        _: &'a RequestContext,
-    ) -> Pin<Box<dyn Future<Output = Result<Token, Error>> + Send + 'a>> {
-        Box::pin(async move {
-            let index = self.0.fetch_add(1, Ordering::SeqCst).min(255);
-            let mut state = index as u64 + 1;
-            let token: String = (0..1024)
-                .map(|_| {
-                    state ^= state << 13;
-                    state ^= state >> 7;
-                    state ^= state << 17;
-                    char::from(
-                        b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_"
-                            [(state % 64) as usize],
-                    )
-                })
-                .collect();
-            Ok(Token::new(Secret::new(token), None))
+fn kibibyte_bearer(index: usize) -> String {
+    let mut state = index as u64;
+    (0..1024)
+        .map(|_| {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            char::from(
+                b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_"
+                    [(state % 64) as usize],
+            )
         })
-    }
-    fn invalidate<'a>(
-        &'a self,
-        _: &'a RequestContext,
-        _: &'a Secret,
-    ) -> Pin<Box<dyn Future<Output = Result<(), Error>> + Send + 'a>> {
-        Box::pin(async { Ok(()) })
-    }
+        .collect()
 }
 
 #[tokio::test]
-async fn floating_accepts_the_full_raw_credential_byte_allowance() {
-    let mut input = floating_input();
-    input.no_wait = true;
-    input.security_group_ids = (0..64).map(|index| format!("sg-{index}")).collect();
-    let mut replies = vec![response(LIST)];
-    for pass in 0..2 {
-        if pass == 1 {
-            replies.push(response(QUOTE));
+async fn floating_create_accepts_256_distinct_bearers_and_refuses_the_257th() {
+    for limit in [256, 257] {
+        let mut input = floating_input();
+        input.no_wait = true;
+        input.security_group_ids = (0..64).map(|index| format!("sg-{index}")).collect();
+        let mut replies = vec![response(LIST)];
+        let mut expected = vec![ROUTES[0].to_owned()];
+        for pass in 0..2 {
+            if pass == 1 {
+                replies.push(response(QUOTE));
+                expected.push(ROUTES[3].into());
+            }
+            for id in &input.security_group_ids {
+                replies.push(response(&serde_json::json!({"data":{"id":id}}).to_string()));
+                replies.push(response(SAFE));
+                expected.push(format!("GET /v2/project-1/secgroups/{id} "));
+                expected.push(format!("GET /v2/project-1/secgroups/{id}/secGroupRules "));
+            }
         }
-        for id in &input.security_group_ids {
-            replies.push(response(&serde_json::json!({"data":{"id":id}}).to_string()));
-            replies.push(response(SAFE));
+        if limit == 256 {
+            replies.push(http("202 Accepted", ACK));
+            expected.push(ROUTES[6].into());
+        } else {
+            replies.truncate(256);
+            expected.truncate(256);
         }
+        let server = TestServer::start(replies);
+        let provider = Arc::new(Rotating {
+            calls: AtomicUsize::new(0),
+            limit,
+            spell: if limit == 256 {
+                kibibyte_bearer
+            } else {
+                short_bearer
+            },
+        });
+        let options = ConfigOptions::default()
+            .with_clock(Arc::new(crate::TestClock::new(
+                time::OffsetDateTime::UNIX_EPOCH,
+            )))
+            .with_credentials_provider(provider.clone());
+        let (ctx, _) = RequestContext::new();
+        let result = floating_client(&server, options)
+            .create_server(&ctx, input)
+            .await;
+        if limit == 256 {
+            assert_eq!(result.unwrap().server.uuid, "server-1");
+        } else {
+            let failure = result.unwrap_err();
+            assert_eq!(failure.write_dispatch(), crate::WriteDispatch::NotSent);
+            assert!(failure.error().has_class(ErrorClass::InvalidInput));
+            assert!(failure.partial().is_none());
+        }
+        let heads = server.heads();
+        assert_eq!(heads.len(), expected.len());
+        assert!(
+            heads
+                .iter()
+                .zip(&expected)
+                .all(|(head, route)| head.starts_with(route.as_bytes()))
+        );
+        assert_eq!(
+            provider.calls.load(Ordering::SeqCst),
+            if limit == 256 { expected.len() } else { 257 }
+        );
     }
-    replies.push(http("202 Accepted", ACK));
-    let server = TestServer::start(replies);
-    let provider = Arc::new(LongRotating(AtomicUsize::new(0)));
-    let options = ConfigOptions::default()
-        .with_clock(Arc::new(crate::TestClock::new(
-            time::OffsetDateTime::UNIX_EPOCH,
-        )))
-        .with_credentials_provider(provider.clone());
-    let (ctx, _) = RequestContext::new();
-    let output = floating_client(&server, options)
-        .create_server(&ctx, input)
-        .await
-        .unwrap();
-    assert_eq!(output.server.uuid, "server-1");
-    assert_eq!(server.heads().len(), 259);
-    assert_eq!(provider.0.load(Ordering::SeqCst), 259);
 }
 
 #[tokio::test]

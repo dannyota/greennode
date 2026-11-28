@@ -475,8 +475,10 @@ impl Client {
             decide(evidence, |_| ()).map_err(|error| not_sent(*error))?;
             let results = results.map_err(|error| not_sent(error.into_parts().0))?;
             let totals = (results.total_page, results.total_item, results.page_size);
+            let page_count = i64::try_from(results.items.len()).map_err(|_| invalid())?;
             if results.page != page
                 || results.total_page > 50
+                || page_count > results.page_size
                 || (results.items.is_empty()
                     && (results.total_item != 0 || page != 1 || results.total_page > 1))
                 || metadata.replace(totals).is_some_and(|old| old != totals)
@@ -499,7 +501,7 @@ impl Client {
                 }
             }
             let count = i64::try_from(ids.len()).map_err(|_| invalid())?;
-            if count > results.total_item {
+            if count > results.total_item || (results.total_page == 0 && count != 0) {
                 return Err(invalid());
             }
             if page >= results.total_page {

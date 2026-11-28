@@ -516,7 +516,7 @@ fn positive_or(value: i64, default: i64) -> i64 {
 
 fn incomplete_server_inventory<O>(evidence: &Evidence) -> Failure<O> {
     failure(evidence.screen_error(super::wire::invalid_input(
-        "compute.CreateServer: could not confirm no server has the requested name: incomplete inventory",
+        "compute.CreateServer: incomplete server inventory",
     )))
 }
 
@@ -589,19 +589,15 @@ fn parse_page<T: WireField, O>(
     }
     if guard
         && (items.is_none()
-            || page.is_none()
-            || page_size.is_none()
-            || total_page.is_none()
-            || total_item.is_none())
+            || page.is_none_or(|page| page < 1)
+            || page_size.is_none_or(|size| size < 1)
+            || total_page.is_none_or(|pages| pages < 0)
+            || total_item.is_none_or(|total| total < 0))
     {
         return Err(incomplete());
     }
-    if strict && !valid_page(items.as_deref(), page, page_size, total_page, total_item) {
-        return if guard {
-            Err(incomplete())
-        } else {
-            Err(failure(read.invalid(evidence)))
-        };
+    if strict && !guard && !valid_page(items.as_deref(), page, page_size, total_page, total_item) {
+        return Err(failure(read.invalid(evidence)));
     }
     Ok(PagedList {
         items: items.unwrap_or_default(),

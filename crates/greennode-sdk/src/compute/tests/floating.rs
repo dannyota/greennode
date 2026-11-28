@@ -180,20 +180,24 @@ async fn override_refuses_null_rule_documents() {
     routes(&server, 3);
 }
 
-struct Rotating(AtomicUsize, usize);
+struct Rotating {
+    calls: AtomicUsize,
+    limit: usize,
+    spell: fn(usize) -> String,
+}
+
+fn short_bearer(index: usize) -> String {
+    format!("toy-rotating-bearer-{index}")
+}
+
 impl CredentialsProvider for Rotating {
     fn token<'a>(
         &'a self,
         _: &'a RequestContext,
     ) -> Pin<Box<dyn Future<Output = Result<Token, Error>> + Send + 'a>> {
         Box::pin(async move {
-            Ok(Token::new(
-                Secret::new(format!(
-                    "toy-rotating-bearer-{}",
-                    (self.0.fetch_add(1, Ordering::SeqCst) + 1).min(self.1)
-                )),
-                None,
-            ))
+            let index = (self.calls.fetch_add(1, Ordering::SeqCst) + 1).min(self.limit);
+            Ok(Token::new(Secret::new((self.spell)(index)), None))
         })
     }
     fn invalidate<'a>(
@@ -208,7 +212,7 @@ impl CredentialsProvider for Rotating {
 #[tokio::test]
 async fn later_bearers_recheck_the_retained_quote_before_creating() {
     for reflected in 5..=7 {
-        let quote = QUOTE.replace("INSTANCE", &format!("toy-rotating-bearer-{reflected}"));
+        let quote = QUOTE.replace("INSTANCE", &short_bearer(reflected));
         let mut replies = vec![
             response(LIST),
             response(GROUP),
@@ -220,8 +224,11 @@ async fn later_bearers_recheck_the_retained_quote_before_creating() {
         replies.truncate(reflected - 1);
         let server = TestServer::start(replies);
         let (ctx, _) = RequestContext::new();
-        let options = ConfigOptions::default()
-            .with_credentials_provider(Arc::new(Rotating(AtomicUsize::new(0), usize::MAX)));
+        let options = ConfigOptions::default().with_credentials_provider(Arc::new(Rotating {
+            calls: AtomicUsize::new(0),
+            limit: usize::MAX,
+            spell: short_bearer,
+        }));
         let failure = floating_client(&server, options)
             .create_server(&ctx, floating_input())
             .await
@@ -410,67 +417,6 @@ async fn floating_login_guard_combines_ipv4_and_ipv6_ingress_ranges_per_family()
         assert!(heads[2].starts_with(ROUTES[2].as_bytes()));
         assert!(heads[3].starts_with(b"GET /v2/project-1/secgroups/sg-2 "));
         assert!(heads[4].starts_with(b"GET /v2/project-1/secgroups/sg-2/secGroupRules "));
-    }
-}
-
-#[tokio::test]
-async fn floating_create_accepts_256_distinct_bearers_and_refuses_the_257th() {
-    for limit in [256, 257] {
-        let mut input = floating_input();
-        input.no_wait = true;
-        input.security_group_ids = (0..64).map(|index| format!("sg-{index}")).collect();
-        let mut replies = vec![response(LIST)];
-        let mut expected = vec![ROUTES[0].to_owned()];
-        for pass in 0..2 {
-            if pass == 1 {
-                replies.push(response(QUOTE));
-                expected.push(ROUTES[3].into());
-            }
-            for id in &input.security_group_ids {
-                replies.push(response(&serde_json::json!({"data":{"id":id}}).to_string()));
-                replies.push(response(SAFE));
-                expected.push(format!("GET /v2/project-1/secgroups/{id} "));
-                expected.push(format!("GET /v2/project-1/secgroups/{id}/secGroupRules "));
-            }
-        }
-        if limit == 256 {
-            replies.push(http("202 Accepted", ACK));
-            expected.push(ROUTES[6].into());
-        } else {
-            replies.truncate(256);
-            expected.truncate(256);
-        }
-        let server = TestServer::start(replies);
-        let provider = Arc::new(Rotating(AtomicUsize::new(0), limit));
-        let options = ConfigOptions::default()
-            .with_clock(Arc::new(crate::TestClock::new(
-                time::OffsetDateTime::UNIX_EPOCH,
-            )))
-            .with_credentials_provider(provider.clone());
-        let (ctx, _) = RequestContext::new();
-        let result = floating_client(&server, options)
-            .create_server(&ctx, input)
-            .await;
-        if limit == 256 {
-            assert_eq!(result.unwrap().server.uuid, "server-1");
-        } else {
-            let failure = result.unwrap_err();
-            assert_eq!(failure.write_dispatch(), crate::WriteDispatch::NotSent);
-            assert!(failure.error().has_class(ErrorClass::InvalidInput));
-            assert!(failure.partial().is_none());
-        }
-        let heads = server.heads();
-        assert_eq!(heads.len(), expected.len());
-        assert!(
-            heads
-                .iter()
-                .zip(&expected)
-                .all(|(head, route)| head.starts_with(route.as_bytes()))
-        );
-        assert_eq!(
-            provider.0.load(Ordering::SeqCst),
-            if limit == 256 { expected.len() } else { 257 }
-        );
     }
 }
 
