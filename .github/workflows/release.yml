@@ -472,7 +472,7 @@ jobs:
           REPOSITORY: ${{ github.repository }}
         run: |
           body="$(gh api "repos/$REPOSITORY/releases/generate-notes" -f tag_name="$TAG" --jq .body)"
-          test -n "${body//[[:space:]]/}"
+          printf '%s' "$body" | grep -q '[^[:space:]]'
           compare="$(printf '%s\n' "$body" | grep -o "https://github.com/$REPOSITORY/compare/[^ ]*" || true)"
           {
             printf "## What's Changed\n"
@@ -480,7 +480,7 @@ jobs:
               printf '\nFirst release.\n'
             else
               response="$(gh api "repos/$REPOSITORY/compare/${compare##*/}")"
-              test -n "${response//[[:space:]]/}"
+              printf '%s' "$response" | jq -e 'type == "object"' > /dev/null
               printf '%s\n' "$response" | jq -r '
                 [.commits[] | select(.parents | length == 1)]
                 | .[]
