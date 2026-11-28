@@ -27,8 +27,14 @@ pub(crate) fn screened_discovery_stream<'a>(
     known: &SentCredentials,
     sent: &SentCredentials,
     check_syntax: bool,
+    budget: &response::ScanBudget,
 ) -> Option<Cow<'a, str>> {
-    if known.reflects(body) || sent.reflects(body) {
+    let known_matcher = response::BodyMatcher::shared(known, budget);
+    let sent_matcher = response::BodyMatcher::shared(sent, budget);
+    if known_matcher.raw(body)
+        || sent_matcher.raw(body)
+        || !budget.charge(body.len().saturating_mul(3))
+    {
         return None;
     }
     let normalized = crate::model::wire::go_json(body);
@@ -38,7 +44,7 @@ pub(crate) fn screened_discovery_stream<'a>(
     let mut evidence = evidence::Evidence::from_credentials(known);
     evidence.absorb(sent);
     evidence
-        .normalized_discovery_body_screen(body, &normalized, check_syntax)
+        .normalized_discovery_body_screen(body, &normalized, check_syntax, budget)
         .is_clean()
         .then_some(normalized)
 }

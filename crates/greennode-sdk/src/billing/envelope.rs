@@ -228,12 +228,11 @@ fn api_error(operation: &Operation, reply: &Response) -> Box<Error> {
         && reply.clean_receipt().is_some()
         && (message.starts_with("Budget not found") || message.starts_with("Threshold not found"))
     {
-        let secrets: Vec<_> = reply.credentials.values().iter().collect();
         let detail = ApiError::without_fallback(
             operation.id,
             api.observed_status(),
-            SafeText::new("NotFound", &secrets),
-            SafeText::new(api.message(), &secrets),
+            crate::wire::product::response::exact_safe_text("NotFound", &reply.credentials),
+            crate::wire::product::response::exact_safe_text(api.message(), &reply.credentials),
             api.retryable(),
         );
         Box::new(

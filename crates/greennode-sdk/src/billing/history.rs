@@ -294,25 +294,28 @@ impl Client {
                 total_item: metadata.total,
             }
         };
-        if [
-            output.page,
-            output.page_size,
-            output.total_page,
-            output.total_item,
-        ]
-        .into_iter()
-        .any(|value| reflects_integer(value, &credentials))
-        {
-            return Err(invalid());
-        }
-        let redactor = Redactor::new(&credentials);
-        for item in &mut output.items {
-            check_context()?;
-            if item.reflects_numbers(&credentials) {
+        let budget = crate::wire::product::response::ScanBudget::new(bytes);
+        crate::wire::product::response::with_budget(&budget, || {
+            if [
+                output.page,
+                output.page_size,
+                output.total_page,
+                output.total_item,
+            ]
+            .into_iter()
+            .any(|value| reflects_integer(value, &credentials))
+            {
                 return Err(invalid());
             }
-            item.redact(&redactor);
-        }
+            let redactor = Redactor::new(&credentials, bytes);
+            for item in &mut output.items {
+                check_context()?;
+                if item.reflects_numbers(&credentials) || !item.redact(&redactor) {
+                    return Err(invalid());
+                }
+            }
+            Ok(())
+        })?;
         check_context()?;
         Ok(output)
     }

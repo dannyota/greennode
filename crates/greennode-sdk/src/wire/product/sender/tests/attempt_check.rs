@@ -179,6 +179,8 @@ async fn guard_reflection_on_401_rejects_and_evicts_without_resending() {
         _: &[u8],
         _: &SentCredentials,
         _: &SentCredentials,
+        _: crate::wire::product::response::Screen,
+        _: &crate::wire::product::response::ScanBudget,
     ) -> Option<Box<crate::Error>> {
         Some(Box::new(crate::Error::new(crate::ErrorClass::Api)))
     }
@@ -225,4 +227,120 @@ async fn guard_reflection_on_401_rejects_and_evicts_without_resending() {
         );
         assert_eq!(server.requests(), 1);
     }
+}
+
+#[tokio::test]
+async fn capped_guard_and_outbound_body_allow_a_loopback_write() {
+    use crate::wire::product::{
+        evidence::Evidence,
+        response::{
+            Screen,
+            work_tests::{CAP, bulk, credential_limit_fixture},
+        },
+    };
+    let credentials = credential_limit_fixture();
+    let body = format!("{{\"payload\":\"{}\"}}", bulk(CAP - 14, true));
+    let mut guard = Evidence::from_credentials(&credentials);
+    assert_eq!(guard.go_peer_body_screen(body.as_bytes()), Screen::Clean);
+    assert!(guard.keep_guard_for_test("test.guard", body.as_bytes()));
+    guard
+        .keep_decoded_operands("test.guard", &bulk(CAP, false))
+        .unwrap();
+    guard.keep_cached_check(CAP, move |creds, budget| {
+        let matcher = crate::wire::product::response::BodyMatcher::shared(creds, budget);
+        matcher
+            .reflects(bulk(CAP, false).as_bytes(), false)
+            .then(|| Box::new(crate::Error::new(crate::ErrorClass::Api)))
+    });
+    let price = crate::wire::product::guard::Guarded::price(&mut guard, 10.0, 20.0).unwrap();
+    assert!(price.recheck(&guard).is_ok());
+    assert!(guard.recheck_read_proofs().is_ok());
+
+    let server = Server::start(vec![response("200 OK", &[])]);
+    let (ctx, clock, deadline) = ctx();
+    let check = |_: &SentCredentials| guard.recheck_read_proofs().err();
+    let mut outgoing = request(&format!("{}/ordinary?view=public", server.origin));
+    outgoing
+        .headers
+        .insert("x-note", http::HeaderValue::from_static("public heading"));
+    outgoing.body = bytes::Bytes::from(body);
+    let result = super::super::run(
+        Runtime {
+            configured_credentials: Some(&credentials),
+            client: &client(&server),
+            ctx: &ctx,
+            clock: &clock,
+            deadline,
+            sleeper: &Immediate::default(),
+            jitter: &mut || 0,
+        },
+        &write(AttemptCheck(&check)),
+        Auth::None,
+        &outgoing,
+        RouteInputs {
+            path: &["ordinary"],
+            query: &[("view", "public")],
+            ..Default::default()
+        },
+    )
+    .await;
+    assert!(result.is_ok());
+    assert_eq!(server.requests(), 1);
+    assert_eq!(server.bodies()[0].len(), CAP);
+}
+
+#[tokio::test]
+async fn capped_password_body_uses_the_same_index_for_both_views() {
+    use crate::wire::product::{
+        evidence::Evidence,
+        options::PasswordSlot,
+        response::work_tests::{CAP, bulk},
+    };
+    let password = Secret::new("local-password");
+    let mut evidence = Evidence::new();
+    evidence.add_secret(&Secret::new("unrelated-transport"));
+    evidence.add_operation_password(&password);
+    let server = Server::start(vec![response("200 OK", &[])]);
+    let (ctx, clock, deadline) = ctx();
+    let mut outgoing = request(&server.origin);
+    let pieces = [
+        "{\"password\":\"",
+        password.expose_secret(),
+        "\",\"payload\":\"",
+        "\"}",
+    ];
+    let fill = bulk(
+        CAP - pieces.iter().map(|piece| piece.len()).sum::<usize>(),
+        true,
+    );
+    outgoing.body = format!(
+        "{}{}{}{}{}",
+        pieces[0], pieces[1], pieces[2], fill, pieces[3]
+    )
+    .into();
+    let result = super::super::run(
+        Runtime {
+            configured_credentials: Some(evidence.credentials()),
+            client: &client(&server),
+            ctx: &ctx,
+            clock: &clock,
+            deadline,
+            sleeper: &Immediate::default(),
+            jitter: &mut || 0,
+        },
+        &Operation {
+            class: redirect::Classification::Write,
+            ..operation(Method::POST, redirect::Retry::Once)
+        },
+        Auth::None,
+        &outgoing,
+        RouteInputs {
+            password_slot: Some(PasswordSlot::IamUser(&password)),
+            ..Default::default()
+        },
+    )
+    .await;
+    assert!(result.is_ok());
+    assert_eq!(server.requests(), 1);
+    assert_eq!(server.bodies()[0].len(), CAP);
 }

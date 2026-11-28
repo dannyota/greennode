@@ -125,12 +125,11 @@ pub(crate) fn reflects(
     credentials: &crate::wire::product::sender::SentCredentials,
     include_sdk_json: bool,
 ) -> bool {
-    if credentials.values().is_empty() {
-        return !value.is_finite();
-    }
-    any_spelling(value, include_sdk_json, |text| {
-        crate::wire::product::response::reflects_bytes(text.as_bytes(), credentials)
-    })
+    let matcher = crate::wire::product::response::BodyMatcher::new(credentials, 0);
+    !matcher.budget().charge(1)
+        || any_spelling(value, include_sdk_json, |text| {
+            matcher.rendered_reflects(text, false)
+        })
 }
 
 pub(crate) fn any_spelling(

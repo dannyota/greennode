@@ -104,10 +104,42 @@ pub(crate) fn debug_reflects(
         .any(|alternate| render_debug(value, alternate).is_none_or(|text| reflects(&text)))
 }
 
+type RenderMeter = Box<dyn Fn(usize) -> bool>;
+
+thread_local! {
+    static RENDER_METER: std::cell::RefCell<Option<RenderMeter>> = const { std::cell::RefCell::new(None) };
+}
+
+struct RestoreMeter(Option<RenderMeter>);
+
+impl Drop for RestoreMeter {
+    fn drop(&mut self) {
+        RENDER_METER.with(|slot| *slot.borrow_mut() = self.0.take());
+    }
+}
+
+impl super::Error {
+    pub(crate) fn with_render_meter<T>(
+        meter: impl Fn(usize) -> bool + 'static,
+        render: impl FnOnce() -> T,
+    ) -> T {
+        let previous = RENDER_METER.with(|slot| slot.borrow_mut().replace(Box::new(meter)));
+        let _restore = RestoreMeter(previous);
+        render()
+    }
+}
+
+fn render_work(len: usize) -> bool {
+    RENDER_METER.with(|slot| slot.borrow().as_ref().is_none_or(|meter| meter(len)))
+}
+
 pub(crate) fn write_debug(
     formatter: &mut std::fmt::Formatter<'_>,
     fields: impl Fn(&mut std::fmt::Formatter<'_>) -> std::fmt::Result,
 ) -> std::fmt::Result {
+    if !render_work(0) {
+        return Err(std::fmt::Error);
+    }
     struct Neutral<F>(F);
     impl<F: Fn(&mut std::fmt::Formatter<'_>) -> std::fmt::Result> Debug for Neutral<F> {
         fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -126,7 +158,7 @@ fn render_debug(value: &(impl Debug + ?Sized), alternate: bool) -> Option<Zeroiz
     struct Buffer(Zeroizing<String>);
     impl Write for Buffer {
         fn write_str(&mut self, text: &str) -> fmt::Result {
-            if self.0.len().saturating_add(text.len()) > 64 << 20 {
+            if self.0.len().saturating_add(text.len()) > 64 << 20 || !render_work(text.len()) {
                 return Err(fmt::Error);
             }
             self.0.push_str(text);

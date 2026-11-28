@@ -101,6 +101,7 @@ fn operation(method: Method, retry: redirect::Retry) -> Operation<'static> {
         guard: None,
         pacing: None,
         project_discovery: None,
+        catalogue_stream: false,
         response_guard: None,
         attempt_check: None,
         method,

@@ -410,6 +410,7 @@ async fn send_route<T>(
                 id: operation.id,
                 accepted: operation.success,
             }),
+        catalogue_stream: options.catalogue_stream,
         response_guard: options.response_guard.map(|guard| (operation.id, guard)),
         attempt_check: Some(super::options::AttemptCheck(&attempt_check)),
         method: operation.method.clone(),
@@ -541,16 +542,6 @@ pub(crate) fn go_decode_failure(id: &'static str, sensitive: bool) -> crate::Err
         FailureText::Cause("response failed to decode")
     };
     request_failure(id, None, diagnostic, false, None).with_outer_detail(DecodeFailure)
-}
-
-pub(crate) fn unsafe_json_response(
-    body: &[u8],
-    known: &sender::SentCredentials,
-    sent: &sender::SentCredentials,
-) -> bool {
-    let mut evidence = Evidence::from_credentials(known);
-    evidence.absorb(sent);
-    evidence.peer_body_screen(body).clean().is_none()
 }
 
 fn encode_query(input: &str, output: &mut String) {

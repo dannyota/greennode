@@ -1,4 +1,4 @@
-use greennode_sdk::RequestContext;
+use greennode_sdk::ResponseOutputBudget;
 use std::{
     cell::Cell,
     io::{self, Write},
@@ -11,13 +11,15 @@ const WITHHELD: &[u8] =
     b"{\"error\":{\"code\":\"OutputWithheld\",\"message\":\"Command output withheld. Check the operation outcome before retrying.\"}}\n";
 
 pub(super) struct Budget {
+    work: ResponseOutputBudget,
     remaining: Cell<usize>,
     exhausted: Cell<bool>,
 }
 
 impl Budget {
-    pub(super) const fn new() -> Self {
+    pub(super) fn new() -> Self {
         Self {
+            work: ResponseOutputBudget::new(),
             remaining: Cell::new(OUTPUT_CAP - WRITE_SUCCEEDED.len()),
             exhausted: Cell::new(false),
         }
@@ -50,6 +52,10 @@ impl Write for Stream<'_> {
             self.budget.exhausted.set(true);
             return Err(io::Error::other("command output exceeds limit"));
         };
+        if !self.budget.work.add_chunk(bytes.len()) {
+            self.budget.exhausted.set(true);
+            return Err(io::Error::other("command output exceeds work allowance"));
+        }
         self.budget.remaining.set(remaining);
         self.bytes.extend_from_slice(bytes);
         Ok(bytes.len())
@@ -68,12 +74,16 @@ pub(super) fn publish(
     status: u8,
     write: bool,
 ) -> u8 {
+    let withheld_approved =
+        output.budget.work.add_chunk(WITHHELD.len()) && !output.budget.work.reflects(&[WITHHELD]);
     if output.budget.exhausted.get()
         || diagnostics.budget.exhausted.get()
-        || RequestContext::response_bytes_reflect(&output.bytes)
-        || RequestContext::response_bytes_reflect(&diagnostics.bytes)
+        || output
+            .budget
+            .work
+            .reflects(&[&output.bytes, &diagnostics.bytes])
     {
-        if !RequestContext::response_bytes_reflect(WITHHELD) {
+        if withheld_approved {
             let _ = stderr.write_all(WITHHELD);
         }
         return 1;
@@ -81,9 +91,11 @@ pub(super) fn publish(
     let output = stdout.write_all(&output.bytes);
     if output.is_err() && write && status == 0 {
         let original = diagnostics.bytes.len();
-        diagnostics.bytes.extend_from_slice(WRITE_SUCCEEDED);
-        if RequestContext::response_bytes_reflect(&diagnostics.bytes) {
-            diagnostics.bytes.truncate(original);
+        if diagnostics.budget.work.add_chunk(WRITE_SUCCEEDED.len()) {
+            diagnostics.bytes.extend_from_slice(WRITE_SUCCEEDED);
+            if diagnostics.budget.work.reflects(&[&diagnostics.bytes]) {
+                diagnostics.bytes.truncate(original);
+            }
         }
     }
     let diagnostics = stderr.write_all(&diagnostics.bytes);
@@ -100,6 +112,7 @@ mod tests {
     #[test]
     fn combined_output_limit_withholds_both_streams() {
         let budget = Budget {
+            work: ResponseOutputBudget::new(),
             remaining: Cell::new(12),
             exhausted: Cell::new(false),
         };
@@ -127,6 +140,7 @@ mod tests {
             }
         }
         let budget = Budget {
+            work: ResponseOutputBudget::new(),
             remaining: Cell::new(1),
             exhausted: Cell::new(false),
         };
@@ -139,5 +153,51 @@ mod tests {
             1
         );
         assert_eq!(stderr, WRITE_SUCCEEDED);
+    }
+
+    #[tokio::test]
+    async fn combined_cap_publishes_stdout_and_diagnostics_with_full_index() {
+        greennode_sdk::testing::matcher_fixture_scope(async {
+            struct Count {
+                byte: u8,
+                seen: usize,
+            }
+            impl Write for Count {
+                fn write(&mut self, chunk: &[u8]) -> io::Result<usize> {
+                    assert!(chunk.iter().all(|&byte| byte == self.byte));
+                    self.seen += chunk.len();
+                    Ok(chunk.len())
+                }
+                fn flush(&mut self) -> io::Result<()> {
+                    Ok(())
+                }
+            }
+            let budget = Budget::new();
+            let available = budget.remaining.get();
+            let (mut output, mut diagnostics) = (Stream::new(&budget), Stream::new(&budget));
+            let chunk = [b'!'; 64 << 10];
+            for _ in 0..(available - 1) / chunk.len() {
+                output.write_all(&chunk).unwrap();
+            }
+            output
+                .write_all(&chunk[..(available - 1) % chunk.len()])
+                .unwrap();
+            diagnostics.write_all(b"?").unwrap();
+            let mut stdout = Count {
+                byte: b'!',
+                seen: 0,
+            };
+            let mut stderr = Count {
+                byte: b'?',
+                seen: 0,
+            };
+            assert_eq!(
+                publish(&mut stdout, &mut stderr, output, diagnostics, 7, false),
+                7
+            );
+            assert_eq!(stdout.seen, available - 1);
+            assert_eq!(stderr.seen, 1);
+        })
+        .await;
     }
 }

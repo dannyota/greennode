@@ -1,4 +1,3 @@
-use std::sync::Arc;
 use std::task::Poll;
 
 use bytes::Bytes;
@@ -159,8 +158,14 @@ impl Client {
             .runtime(ctx, &mut jitter)
             .map_err(|e| not_sent(*e))?;
         let checks = evidence.cached_checks().to_vec();
-        let attempt =
-            move |credentials: &SentCredentials| checks.iter().find_map(|check| check(credentials));
+        let attempt = move |credentials: &SentCredentials| {
+            let budget = crate::wire::product::response::ScanBudget::new(
+                checks.iter().map(|check| check.input_bytes()).sum(),
+            );
+            checks
+                .iter()
+                .find_map(|check| check.run(credentials, &budget))
+        };
         let options = Options {
             attempt_check: Some(AttemptCheck(&attempt)),
             ..options
@@ -451,23 +456,34 @@ fn unsafe_cached<O>(op: &str) -> Failure<O> {
 
 fn keep_caller_check(caller: &super::GetCallerIdentityOutput, evidence: &mut Evidence) {
     let caller = caller.clone();
-    evidence.keep_cached_check(Arc::new(move |credentials| {
-        let mut probe = Evidence::new();
-        probe.absorb(credentials);
-        caller_reflected(&caller, &probe)
-            .then(|| Box::new(unsafe_cached_error("iam.GetCallerIdentity")))
-    }));
+    let account_id = caller.account_id.to_string();
+    let bytes =
+        caller.user_id.len() + account_id.len() + caller.user_type.len() + caller.username.len();
+    evidence.keep_cached_check(bytes, move |credentials, budget| {
+        let matcher = crate::wire::product::response::BodyMatcher::shared(credentials, budget);
+        (matcher.reflects(caller.user_id.as_bytes(), true)
+            || matcher.reflects(account_id.as_bytes(), true)
+            || matcher.reflects(caller.user_type.as_bytes(), false)
+            || matcher.reflects(caller.username.as_bytes(), false)
+            || crate::output_number::any_spelling(caller.account_id as f64, false, |text| {
+                !budget.credit(text.len()) || matcher.reflects(text.as_bytes(), false)
+            }))
+        .then(|| Box::new(unsafe_cached_error("iam.GetCallerIdentity")))
+    });
 }
 
 pub(super) fn keep_actions_check(names: &[String], evidence: &mut Evidence) {
     let names = names.to_vec();
-    evidence.keep_cached_check(Arc::new(move |credentials| {
-        let mut probe = Evidence::new();
-        probe.absorb(credentials);
-        serde_json::to_value(&names)
-            .map_or(true, |value| probe.output_reflects(&value))
-            .then(|| Box::new(unsafe_cached_error("iam.ListActions")))
-    }));
+    evidence.keep_cached_check(
+        names.iter().map(String::len).sum(),
+        move |credentials, budget| {
+            let matcher = crate::wire::product::response::BodyMatcher::shared(credentials, budget);
+            names
+                .iter()
+                .any(|name| matcher.reflects(name.as_bytes(), false))
+                .then(|| Box::new(unsafe_cached_error("iam.ListActions")))
+        },
+    );
 }
 
 #[expect(clippy::result_large_err, reason = "The SDK returns Failure by value")]

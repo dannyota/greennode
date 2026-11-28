@@ -14,10 +14,10 @@ use url::Url;
 
 mod credentials;
 mod response_body;
+mod screening;
 mod uri;
 use credentials::attempt_headers;
 use uri::redirect_target;
-use uri::uri_contains_credential;
 pub(super) use uri::uri_reflects_credential_forms;
 
 pub(crate) struct BearerToken {
@@ -84,12 +84,15 @@ pub(crate) type ResponseGuard = fn(
     &[u8],
     &SentCredentials,
     &SentCredentials,
+    Screen,
+    &super::response::ScanBudget,
 ) -> Option<Box<crate::Error>>;
 
 pub(crate) struct Operation<'a> {
     pub(crate) guard: Option<&'static str>,
     pub(crate) pacing: Option<&'a super::options::Pacing>,
     pub(crate) project_discovery: Option<ProjectDiscovery>,
+    pub(crate) catalogue_stream: bool,
     pub(crate) response_guard: Option<(&'static str, ResponseGuard)>,
     pub(crate) attempt_check: Option<super::options::AttemptCheck<'a>>,
     pub(crate) method: Method,
@@ -120,6 +123,7 @@ pub(crate) struct Response {
     pub(crate) headers: HeaderMap,
     body: zeroize::Zeroizing<Vec<u8>>,
     body_cap: usize,
+    pub(super) work: super::response::ScanBudget,
     pub(crate) credentials: SentCredentials,
     pub(crate) reflection: Screen,
     receipt_screen: Screen,
@@ -295,21 +299,6 @@ pub(super) struct RouteInputs<'a> {
     pub(super) receipt_policy: super::guard::ReceiptPolicy,
 }
 
-impl RouteInputs<'_> {
-    fn reflects(&self, credentials: &SentCredentials) -> bool {
-        self.path
-            .iter()
-            .any(|id| super::response::reflects_identifier(id, credentials))
-            || self.query.iter().any(|(key, value)| {
-                if self.identifier_query_keys.contains(key) {
-                    super::response::reflects_identifier(value, credentials)
-                } else {
-                    super::response::reflects_credential(value, credentials)
-                }
-            })
-    }
-}
-
 pub(super) async fn run(
     runtime: Runtime<'_>,
     op: &Operation<'_>,
@@ -333,8 +322,8 @@ pub(super) async fn run(
     credentials.extend(&evidence.sent);
     super::exit::record(&credentials, &evidence.sent, evidence.dispatch);
     match result {
-        Ok((reply, reflection, answered)) => Ok(Response::from_exchange(
-            reply,
+        Ok((reply, reflection, answered, budget)) => Ok(Response::from_exchange(
+            (reply, budget),
             reflection,
             credentials,
             op,
@@ -365,7 +354,7 @@ async fn run_inner(
     request: &Request,
     route_inputs: RouteInputs<'_>,
     evidence: &mut Evidence,
-) -> Result<(send::Reply, Screen, Url), Error> {
+) -> Result<(send::Reply, Screen, Url, super::response::ScanBudget), Error> {
     let sent = &mut evidence.sent;
     let reflection = &mut evidence.reflection;
     let Runtime {
@@ -399,7 +388,10 @@ async fn run_inner(
         })
         || (matches!(auth, Auth::None) && !request.credentials.is_empty())
         || (matches!(auth, Auth::Key) && request.credentials.is_empty())
-        || route_inputs.reflects(&reflection.transport_only())
+        || route_inputs.reflects_with(&super::response::BodyMatcher::new(
+            &reflection.transport_only(),
+            route_inputs.input_bytes(),
+        ))
     {
         return Err(Error::InvalidRequest);
     }
@@ -442,29 +434,13 @@ async fn run_inner(
         {
             return Err(Error::Provider(error));
         }
-        if request.headers.iter().any(|(name, value)| {
-            let fixed_json = (name == http::header::ACCEPT || name == http::header::CONTENT_TYPE)
-                && value.as_bytes() == b"application/json";
-            let fixed_html = matches!(auth, Auth::None)
-                && name == http::header::ACCEPT
-                && value.as_bytes() == b"text/html";
-            !(fixed_json || fixed_html)
-                && match std::str::from_utf8(value.as_bytes()) {
-                    Ok(text) => super::response::reflects_credential_forms(text, &credentials),
-                    Err(_) => credentials.reflects(value.as_bytes()),
-                }
-        }) || uri_contains_credential(&request.url, &outgoing_credentials)
-        {
-            return Err(Error::InvalidRequest);
-        }
-        let transport = credentials.transport_only();
-        if route_inputs.reflects(&transport)
-            || super::evidence::body_reflects(&request.body, &transport, route_inputs.password_slot)
-        {
-            return Err(Error::Provider(Box::new(crate::Error::new(
-                crate::ErrorClass::InvalidInput,
-            ))));
-        }
+        screening::outbound(
+            request,
+            route_inputs,
+            auth,
+            &credentials,
+            &outgoing_credentials,
+        )?;
         let mut url = request.url.clone();
         let mut visited = std::collections::HashSet::new();
         visited.insert(url.clone());
@@ -582,8 +558,17 @@ async fn run_inner(
                     }
                 }
             }
+            let reply_budget = super::response::ScanBudget::new(
+                result.as_ref().map_or(0, |reply| reply.body.len()),
+            );
             let body_reflection = result.as_ref().map_or(Screen::Indeterminate, |reply| {
-                op.screen_reply(matches!(auth, Auth::None), reply, reflection, sent)
+                op.screen_reply(
+                    matches!(auth, Auth::None),
+                    reply,
+                    reflection,
+                    sent,
+                    &reply_budget,
+                )
             });
             let refused = op.guard.filter(|_| {
                 op.project_discovery.is_none() && result.is_ok() && !body_reflection.is_clean()
@@ -591,7 +576,7 @@ async fn run_inner(
             let callback_refusal = if refused.is_none()
                 && let Ok(reply) = &result
             {
-                op.refuse_before_retry(reply, body_reflection, reflection, sent)
+                op.refuse_before_retry(reply, body_reflection, reflection, sent, &reply_budget)
             } else {
                 None
             };
@@ -687,8 +672,8 @@ async fn run_inner(
             return result
                 .map(|reply| {
                     let receipt_screen =
-                        op.receipt_screen(&reply, body_reflection, reflection, sent);
-                    (reply, receipt_screen, url)
+                        op.receipt_screen(&reply, body_reflection, reflection, sent, &reply_budget);
+                    (reply, receipt_screen, url, reply_budget)
                 })
                 .map_err(Error::Send);
         }

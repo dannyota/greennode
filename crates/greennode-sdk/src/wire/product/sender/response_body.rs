@@ -13,7 +13,7 @@ type Classifier = fn(
 
 impl Response {
     pub(super) fn from_exchange(
-        reply: crate::wire::send::Reply,
+        (reply, work): (crate::wire::send::Reply, response::ScanBudget),
         reflection: response::Screen,
         credentials: super::SentCredentials,
         op: &super::Operation<'_>,
@@ -25,12 +25,14 @@ impl Response {
         let (receipt_policy, receipt_screen) = if op.guard.is_some() {
             (ReceiptPolicy::Guard, reflection)
         } else if matches!(inputs.receipt_policy, ReceiptPolicy::Transport) {
-            let evidence = crate::wire::product::evidence::Evidence::from_credentials(
-                &credentials.transport_only(),
-            );
+            let transport = credentials.transport_only();
             (
                 ReceiptPolicy::Transport,
-                evidence.go_peer_body_screen(&reply.body),
+                super::super::evidence::Evidence::screen_peer_with(
+                    &response::BodyMatcher::shared(&transport, &work),
+                    &reply.body,
+                    true,
+                ),
             )
         } else {
             (inputs.receipt_policy, reflection)
@@ -40,6 +42,7 @@ impl Response {
             headers: reply.headers,
             body: zeroize::Zeroizing::new(reply.body),
             body_cap: op.cap,
+            work,
             credentials,
             reflection,
             receipt_screen,
@@ -55,6 +58,9 @@ impl Response {
     }
 
     pub(crate) fn clean_receipt(&self) -> Option<guard::CleanReceipt<'_>> {
+        if !self.work.charge(0) {
+            return None;
+        }
         let request = self.request.as_ref()?.direct()?;
         Some(guard::CleanReceipt::new(
             &self.body,
@@ -68,8 +74,8 @@ impl Response {
         &self,
         decode: impl FnOnce(&[u8]) -> Result<T, Box<crate::Error>>,
     ) -> Result<T, Box<crate::Error>> {
-        if self.project_output {
-            return decode(&self.body);
+        if self.project_output && self.work.charge(0) {
+            return response::with_budget(&self.work, || decode(&self.body));
         }
         let receipt = self.clean_receipt().ok_or_else(|| {
             let id = self
@@ -83,7 +89,7 @@ impl Response {
                 refusal
             })
         })?;
-        decode(receipt.body())
+        response::with_budget(&self.work, || decode(receipt.body()))
     }
 
     pub(crate) fn private_issuance(&self) -> Option<crate::Secret> {
@@ -91,7 +97,10 @@ impl Response {
         let guard::ReceiptPolicy::PrivateIssuance(field) = self.receipt_policy else {
             return None;
         };
-        if !self.status.is_success() || self.body.len() > self.body_cap {
+        if !self.status.is_success()
+            || self.body.len() > self.body_cap
+            || !self.work.charge(self.body.len().saturating_mul(4))
+        {
             return None;
         }
         self.request.as_ref()?.direct()?;
@@ -107,10 +116,8 @@ impl Response {
         let secret =
             crate::Secret::new(serde_json::from_str::<String>(values.get(field)?.get()).ok()?);
         if secret.expose_secret().is_empty()
-            || self
-                .credentials
-                .wire_credentials()
-                .text_reflects(secret.expose_secret())
+            || response::BodyMatcher::shared(&self.credentials.wire_credentials(), &self.work)
+                .reflects(secret.expose_secret().as_bytes(), false)
         {
             return None;
         }
@@ -193,17 +200,21 @@ impl Response {
                 shape: Shape::Any,
             },
         ]);
-        if self.body.len() > self.body_cap {
+        if self.body.len() > self.body_cap || !self.work.charge(self.body.len().saturating_mul(4)) {
             return None;
         }
         let text = crate::model::wire::go_json(&self.body);
         validate_folded_canonical_shape(text.as_bytes(), &FIELDS, text.len()).ok()?;
         let (code, message) = response::billing_envelope_fields(&text)?;
-        let code = response::sanitize_error_text(&code, &self.credentials);
+        let code = response::with_budget(&self.work, || {
+            response::sanitize_error_text(&code, &self.credentials)
+        });
         if code.as_str().is_empty() {
             return None;
         }
-        let message = response::sanitize_billing_refusal_message(message, &self.credentials);
+        let message = response::with_budget(&self.work, || {
+            response::sanitize_billing_refusal_message(message, &self.credentials)
+        });
         Some(Box::new(crate::Error::from_api(
             crate::ApiError::without_fallback(
                 operation,
@@ -226,14 +237,16 @@ impl Response {
         if success.contains(&self.status) {
             return Ok(());
         }
-        classify(
-            operation,
-            self.status,
-            Bytes::copy_from_slice(body),
-            success,
-            rules,
-            &self.credentials,
-        )
+        response::with_budget(&self.work, || {
+            classify(
+                operation,
+                self.status,
+                Bytes::copy_from_slice(body),
+                success,
+                rules,
+                &self.credentials,
+            )
+        })
         .map(drop)
         .map_err(|error| Box::new(error.with_clean_absence(self.clean_absence())))
     }
@@ -241,8 +254,11 @@ impl Response {
     fn transport_screen(&self) -> response::Screen {
         *self.transport_screen.get_or_init(|| {
             let credentials = self.credentials.wire_credentials();
-            crate::wire::product::evidence::Evidence::from_credentials(&credentials)
-                .go_peer_body_screen(&self.body)
+            super::super::evidence::Evidence::screen_peer_with(
+                &response::BodyMatcher::shared(&credentials, &self.work),
+                &self.body,
+                true,
+            )
         })
     }
 

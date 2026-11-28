@@ -1,6 +1,6 @@
 use super::{
     evidence::{Evidence, identifier_key},
-    response::{BodyMatcher, Screen},
+    response::{BodyMatcher, ScanBudget, Screen},
 };
 use serde_json::Value;
 use std::{cell::RefCell, collections::BTreeMap};
@@ -24,6 +24,15 @@ pub(super) struct Operands {
 impl Operands {
     pub(super) fn bytes(&self) -> usize {
         self.bytes
+    }
+
+    pub(super) fn input_bytes(&self) -> usize {
+        self.fields
+            .iter()
+            .map(|field| match field {
+                Operand::Text(value) | Operand::Identifier(value) => value.len(),
+            })
+            .sum()
     }
 
     pub(super) fn screen(&self, matcher: &BodyMatcher<'_>) -> Screen {
@@ -64,16 +73,30 @@ impl Operands {
 pub(crate) struct FieldScan<'a>(Scan<'a>);
 
 enum Scan<'a> {
-    Screen(BodyMatcher<'a>),
+    Screen(Box<BodyMatcher<'a>>),
     Record(RefCell<Operands>, usize),
 }
 
 impl<'a> FieldScan<'a> {
     pub(crate) fn new(evidence: &'a Evidence) -> Self {
-        Self(Scan::Screen(BodyMatcher::with_work(
+        Self(Scan::Screen(Box::new(BodyMatcher::new(
             evidence.credentials(),
-            1 << 30,
-        )))
+            0,
+        ))))
+    }
+
+    pub(super) fn shared(evidence: &'a Evidence, budget: &'a ScanBudget) -> Self {
+        Self(Scan::Screen(Box::new(BodyMatcher::shared(
+            evidence.credentials(),
+            budget,
+        ))))
+    }
+
+    fn charge(&self, units: usize) -> bool {
+        match &self.0 {
+            Scan::Screen(matcher) => matcher.budget().charge(units),
+            Scan::Record(_, _) => true,
+        }
     }
 
     pub(super) fn record(value: &impl PublicOutput, limit: usize) -> Option<Operands> {
@@ -94,10 +117,11 @@ impl<'a> FieldScan<'a> {
         wire: &str,
         output: &str,
     ) -> bool {
-        value.public_reflects(
-            self,
-            identifier || super::identifier::declared(wire, output),
-        )
+        !self.charge(1)
+            || value.public_reflects(
+                self,
+                identifier || super::identifier::declared(wire, output),
+            )
     }
 
     fn text(&self, text: &str, identifier: bool) -> bool {
@@ -106,7 +130,12 @@ impl<'a> FieldScan<'a> {
 
     fn check(&self, text: &str, identifier: bool) -> Screen {
         match &self.0 {
-            Scan::Screen(matcher) => matcher.scan(text.as_bytes(), identifier),
+            Scan::Screen(matcher) => {
+                if !matcher.budget().credit(text.len()) {
+                    return Screen::Indeterminate;
+                }
+                matcher.scan(text.as_bytes(), identifier)
+            }
             Scan::Record(operands, limit) => {
                 if operands.borrow_mut().record(text, identifier, *limit) {
                     Screen::Indeterminate
@@ -170,7 +199,7 @@ impl<T: PublicOutput + ?Sized> PublicOutput for &T {
 impl<T: PublicOutput> PublicOutput for Vec<T> {
     fn public_reflects(&self, scan: &FieldScan<'_>, identifier: bool) -> bool {
         self.iter()
-            .any(|value| value.public_reflects(scan, identifier))
+            .any(|value| !scan.charge(1) || value.public_reflects(scan, identifier))
     }
 }
 
@@ -258,9 +287,12 @@ impl<T: PublicOutput + ?Sized> PublicOutput for Box<T> {
 
 impl PublicOutput for serde_json::value::RawValue {
     fn public_reflects(&self, scan: &FieldScan<'_>, identifier: bool) -> bool {
-        !super::evidence::raw_output_with(self.get(), identifier, &|text, identifier| {
-            scan.check(text, identifier)
-        })
+        !super::evidence::raw_output_with(
+            self.get(),
+            identifier,
+            &|units| scan.charge(units),
+            &|text, identifier| scan.check(text, identifier),
+        )
         .is_clean()
     }
 }
@@ -272,13 +304,14 @@ mod tests {
 
     #[test]
     fn numeric_fields_screen_and_record_their_declared_type_spellings() {
-        use super::{BodyMatcher, Evidence, FieldScan, PublicOutput};
+        use super::{BodyMatcher, Evidence, FieldScan, PublicOutput, ScanBudget};
         use serde_json::value::RawValue;
 
         let check = |value: &dyn PublicOutput, marker: &str, reflected| {
             let mut evidence = Evidence::new();
             evidence.add_secret(&crate::Secret::new(marker));
-            let scan = FieldScan::new(&evidence);
+            let budget = ScanBudget::new(0);
+            let scan = FieldScan::shared(&evidence, &budget);
             assert_eq!(value.public_reflects(&scan, false), reflected);
             let operands = FieldScan::record(&value, 4096).unwrap();
             let matcher = BodyMatcher::with_work(evidence.credentials(), 4096);

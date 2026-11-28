@@ -53,9 +53,11 @@ identifier check for everything under a key whose last word (split at `_`, `-`
 or a lower-to-upper case change) is `id`, `ids`, `uuid` or `uuids` in any case;
 typed models declare their identifier fields by wire name so a rename keeps the
 role. Ordinary authenticated responses must be one JSON value, and opaque
-responses get a byte scan. Project discovery screens an error body as a stream
-of JSON values before any retry; one that starts as structured JSON and breaks
-is indeterminate, while plain text and HTML are text. The result is clean,
+responses get a byte scan. Price catalogue reads take Go's leading JSON value
+and screen the whole body as a stream of values, as Go's catalogue decoders
+accept trailing values. Project discovery screens an error body as a stream of
+JSON values before any retry; one that starts as structured JSON and breaks is
+indeterminate, while plain text and HTML are text. The result is clean,
 reflected or indeterminate, and only clean permits a decision; budget or depth
 exhaustion is indeterminate. A 404 proves absence only when its body screens
 clean: before a write an unclean 404 refuses with nothing sent, after acceptance
@@ -66,7 +68,9 @@ answered. Plain-text and HTML 404 bodies that screen clean are clean.
 Credentials are of three kinds. Transport credentials (bearers, client IDs and
 secrets, Basic and Cookie headers, CSRF values, one-time codes) make a guard
 read or a write acknowledgement that reflects them untrusted; an ordinary output
-read declared `Redact` returns its screened projection instead. Secrets an
+read declared `Redact` returns its screened projection instead. That projection
+is released only when every kept field and the rendered output each screen clean
+under the same budget, even if the whole body was indeterminate. Secrets an
 operation submitted (a certificate passphrase) are redacted in its output, as Go
 does. A newly issued secret is the only copy: from an otherwise unclean
 acknowledgement only the declared secret field is taken, checked against the

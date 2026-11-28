@@ -100,7 +100,7 @@ crate::wire::product::output::public_fields!(Payment {
 pub(super) trait HistoryRow: DeserializeOwned {
     fn id(&self) -> i64;
     fn reflects_numbers(&self, credentials: &SentCredentials) -> bool;
-    fn redact(&mut self, redactor: &Redactor);
+    fn redact(&mut self, redactor: &Redactor<'_>) -> bool;
 }
 
 #[derive(Default)]
@@ -221,15 +221,18 @@ impl HistoryRow for Transaction {
             || output_number::reflects(self.balance, credentials, true)
     }
 
-    fn redact(&mut self, redactor: &Redactor) {
+    fn redact(&mut self, redactor: &Redactor<'_>) -> bool {
         for text in [&mut self.r#type, &mut self.direction, &mut self.created_at]
             .into_iter()
             .chain(self.source_reference.as_mut())
             .chain(self.description.as_mut())
             .chain(self.user_service_reference.as_mut())
         {
-            redactor.redact(text);
+            if !redactor.redact(text) {
+                return false;
+            }
         }
+        true
     }
 }
 
@@ -279,7 +282,7 @@ impl HistoryRow for Payment {
             || output_number::reflects(self.amount, credentials, true)
     }
 
-    fn redact(&mut self, redactor: &Redactor) {
+    fn redact(&mut self, redactor: &Redactor<'_>) -> bool {
         for text in [
             &mut self.transaction_id,
             &mut self.gateway,
@@ -289,8 +292,11 @@ impl HistoryRow for Payment {
         .into_iter()
         .chain(self.description.as_mut())
         {
-            redactor.redact(text);
+            if !redactor.redact(text) {
+                return false;
+            }
         }
+        true
     }
 }
 

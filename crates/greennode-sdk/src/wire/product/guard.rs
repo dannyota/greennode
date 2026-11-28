@@ -1,7 +1,7 @@
 use super::{
     evidence::Evidence,
     operation::unsafe_guard_response,
-    response::{BodyMatcher, Clean},
+    response::{BodyMatcher, Clean, ScanBudget},
 };
 use crate::wire::strict_json::Shape;
 use crate::{Error, ErrorClass};
@@ -70,7 +70,9 @@ pub(super) struct DecisionPrice {
 
 impl DecisionPrice {
     fn reflects(self, matcher: &BodyMatcher<'_>) -> bool {
-        let reflects = |text: &str| matcher.reflects(text.as_bytes(), false);
+        let reflects = |text: &str| {
+            !matcher.budget().credit(text.len()) || matcher.reflects(text.as_bytes(), false)
+        };
         [self.quoted, self.cap].into_iter().any(|value| {
             crate::output_number::any_spelling(value, true, reflects)
                 || reflects(&format!("{value:.0}"))
@@ -127,11 +129,17 @@ impl Proof {
         true
     }
 
+    pub(super) fn input_bytes(&self) -> usize {
+        self.body.len()
+            + self
+                .operands
+                .as_deref()
+                .map_or(0, super::output::Operands::input_bytes)
+    }
+
     pub(super) fn check(&self, matcher: &BodyMatcher<'_>) -> Option<Box<Error>> {
         let screen = if self.not_found_stream {
             Evidence::screen_not_found_with(matcher, &self.body)
-        } else if self.body.is_empty() {
-            super::response::Screen::Clean
         } else {
             Evidence::screen_peer_with(matcher, &self.body, true)
         };
@@ -157,19 +165,30 @@ pub(super) fn check_proofs(
     proofs: &[Proof],
     credentials: &super::evidence::SentCredentials,
 ) -> Option<Box<Error>> {
+    check_proofs_with(
+        proofs,
+        credentials,
+        &ScanBudget::new(proofs.iter().map(Proof::input_bytes).sum()),
+    )
+}
+
+pub(super) fn check_proofs_with(
+    proofs: &[Proof],
+    credentials: &super::evidence::SentCredentials,
+    budget: &ScanBudget,
+) -> Option<Box<Error>> {
     let transport = credentials.transport_only();
     let guard = credentials.guard_credentials();
-    let mut remaining = 192 << 20;
+    let all = BodyMatcher::shared(credentials, budget);
+    let guard = BodyMatcher::shared(&guard, budget);
+    let transport = BodyMatcher::shared(&transport, budget);
     proofs.iter().find_map(|proof| {
-        let credentials = match proof.policy {
-            ReceiptPolicy::All => credentials,
+        let matcher = match proof.policy {
+            ReceiptPolicy::All => &all,
             ReceiptPolicy::Guard => &guard,
             ReceiptPolicy::Transport | ReceiptPolicy::PrivateIssuance(_) => &transport,
         };
-        let matcher = BodyMatcher::with_work(credentials, remaining);
-        let error = proof.check(&matcher);
-        remaining = matcher.remaining();
-        error
+        proof.check(matcher)
     })
 }
 
@@ -284,11 +303,13 @@ impl AcknowledgedId {
         if self.revoked.load(Ordering::Relaxed) {
             return Some(Box::new(unsafe_guard_response(self.proof.id)));
         }
-        let refusal = check_proofs(std::slice::from_ref(&self.proof), credentials).or_else(|| {
-            credentials
-                .id_reflects(&self.id)
-                .then(|| Box::new(unsafe_guard_response(self.proof.id)))
-        });
+        let budget = ScanBudget::new(self.proof.input_bytes() + self.id.len());
+        let refusal = check_proofs_with(std::slice::from_ref(&self.proof), credentials, &budget)
+            .or_else(|| {
+                BodyMatcher::shared(credentials, &budget)
+                    .reflects(self.id.as_bytes(), true)
+                    .then(|| Box::new(unsafe_guard_response(self.proof.id)))
+            });
         if refusal.is_some() {
             self.revoked.store(true, Ordering::Relaxed);
         }

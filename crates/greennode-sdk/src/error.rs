@@ -108,13 +108,21 @@ impl SafeText {
 
     #[allow(dead_code)]
     pub(crate) fn new(text: &str, credentials: &[&crate::Secret]) -> Self {
-        let cleaned: String = text.chars().filter(|c| {
+        Self::screened(text, |value| {
+            credentials
+                .iter()
+                .any(|credential| value.contains(credential.expose_secret()))
+        })
+    }
+
+    pub(crate) fn screened(text: &str, reflects: impl Fn(&str) -> bool) -> Self {
+        if reflects(text) {
+            return Self(String::new());
+        }
+        let cleaned = zeroize::Zeroizing::new(text.chars().filter(|c| {
             !c.is_control() && !matches!(*c, '\u{061c}' | '\u{200e}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{206f}')
-        }).collect();
-        if credentials.iter().any(|credential| {
-            text.contains(credential.expose_secret())
-                || cleaned.contains(credential.expose_secret())
-        }) {
+        }).collect::<String>());
+        if reflects(&cleaned) {
             return Self(String::new());
         }
         let end = cleaned
