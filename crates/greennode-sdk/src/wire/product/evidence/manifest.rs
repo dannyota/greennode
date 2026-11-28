@@ -208,12 +208,14 @@ impl SentCredentials {
         if credentials.incomplete_signin {
             return None;
         }
-        if !credentials.imported.is_empty() {
+        if credentials.imported.is_empty() || self.index_owner().same(&credentials.matcher.shared) {
+            self.extend(credentials);
+        } else {
             let manifest = SigninManifest::from_imported(credentials)?;
             self.import_manifest(&manifest).ok()?;
+            self.numeric_product_credential |= credentials.numeric_product_credential;
+            self.extend_owned(credentials);
         }
-        self.numeric_product_credential |= credentials.numeric_product_credential;
-        self.extend_owned(credentials);
         self.prepare_matcher()
     }
 

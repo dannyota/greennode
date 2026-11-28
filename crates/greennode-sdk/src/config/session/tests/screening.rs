@@ -336,3 +336,75 @@ async fn ssh_cleanup_reimports_builtin_auth_evidence_after_create_exits() {
     assert!(heads[1].starts_with(b"DELETE /v2/project-1/sshKeys/key-1 "));
     assert_eq!(login.requests(), 1);
 }
+
+#[tokio::test]
+async fn received_credential_refusal_in_cleanup_revokes_the_outer_approval() {
+    use crate::{
+        compute::{Client, CreateSshKeyInput},
+        wire::{
+            product::{evidence::SentCredentials, exit},
+            test_server::Server,
+        },
+    };
+    use std::time::Duration;
+    let second =
+        serde_json::json!({"access_token": "a".repeat(4096), "expires_in": 120}).to_string();
+    let login = Server::start(vec![
+        response(
+            "200 OK",
+            None,
+            r#"{"access_token":"synthetic-login-token","expires_in":120}"#,
+        ),
+        response("200 OK", None, &second),
+    ]);
+    let product = Server::start(vec![
+        response(
+            "201 Created",
+            None,
+            r#"{"data":{"id":"key-1","privateKey":"synthetic-issued-key"}}"#,
+        ),
+        response("204 No Content", None, ""),
+    ]);
+    let clock = Arc::new(crate::TestClock::new(time::OffsetDateTime::UNIX_EPOCH));
+    let mut config = Config::new(
+        options()
+            .with_clock(clock.clone())
+            .with_service_account(service())
+            .with_project_id("project-1".into())
+            .with_endpoint_overrides(EndpointOverrides {
+                vserver: Some(product.origin.clone()),
+                ..Default::default()
+            }),
+    )
+    .unwrap();
+    let session = Arc::get_mut(&mut config.session).unwrap();
+    let Auth::ServiceAccount(source) = &mut session.auth else {
+        panic!("wrong auth kind")
+    };
+    source.set_test_endpoint(login.origin.clone(), login.root_der.clone());
+    session.set_test_product_root(product.root_der.clone());
+    RequestContext::with_response_screening(async {
+        let mut issued = Client::new(&config)
+            .create_ssh_key(
+                &RequestContext::new().0,
+                CreateSshKeyInput {
+                    name: "synthetic-key-name".into(),
+                },
+            )
+            .await
+            .unwrap();
+        let index = exit::current_index().unwrap();
+        let near_limit = SentCredentials::for_test(vec![Secret::new("Z".repeat(259_000))]);
+        assert!(index.admit(&near_limit, false).is_some());
+        let diagnostic = b"previously approved diagnostic";
+        assert!(!RequestContext::response_bytes_reflect(diagnostic));
+        clock.advance(Duration::from_secs(100));
+        let deleted = issued.discard_after_delivery_failure().await;
+        assert_eq!(login.requests(), 2);
+        assert!(RequestContext::response_bytes_reflect(diagnostic));
+        assert!(!crate::ResponseOutputBudget::new().close_admission());
+        assert!(!deleted);
+        assert_eq!(product.requests(), 1);
+    })
+    .await;
+}

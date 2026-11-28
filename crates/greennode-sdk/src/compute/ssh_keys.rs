@@ -90,7 +90,7 @@ impl CreateSshKeyOutput {
 
     /// Attempts to delete the newly issued key after private delivery fails.
     pub async fn discard_after_delivery_failure(&mut self) -> bool {
-        crate::wire::product::exit::fresh_scope(async {
+        crate::wire::product::exit::scope(async {
             let (ctx, _) = RequestContext::new();
             let ctx = ctx.child_with_deadline(
                 self.issuer.session.clock().monotonic_now() + Duration::from_secs(10),
