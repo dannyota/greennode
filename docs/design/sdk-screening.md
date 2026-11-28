@@ -41,8 +41,9 @@ source, capture, or debug event.
 The sender records every credential it sends, including the exact header values
 as sent, before the bytes leave, so a failure or a dropped future keeps them.
 Per-attempt credentials stay available only within the logical request,
-including across retries. Matching compiles the credentials once per set into
-one multi-pattern pass with a body-wide work and memory budget.
+including across retries. The [credential matcher](sdk-matcher.md) admits each
+credential before the send it guards, keeps one bounded index per logical
+operation and charges every scan to one work allowance per input.
 
 ## Screening a body
 

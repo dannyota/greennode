@@ -14,7 +14,7 @@ The SDK has configuration, both sign-in kinds with the token cache, the request 
 |-|-|
 |What should the product become?|[Architecture](docs/design/architecture.md)|
 |How are settings, profiles, and the vngcloud fallback resolved?|[Configuration design](docs/design/config.md)|
-|What is the SDK's public interface, and how may it send requests?|[SDK design](docs/design/sdk.md) and [request policies](docs/design/sdk-requests.md); [credential screening](docs/design/sdk-screening.md)|
+|What is the SDK's public interface, and how may it send requests?|[SDK design](docs/design/sdk.md) and [request policies](docs/design/sdk-requests.md); [credential screening](docs/design/sdk-screening.md) and [matcher](docs/design/sdk-matcher.md)|
 |How are commands declared, guarded, run, and printed?|[CLI design](docs/design/cli.md) and [CLI output](docs/design/cli-output.md)|
 |What must hold for credentials, requests, and writes?|[Security design](docs/design/security.md)|
 |How does a version reach crates.io?|[Release design](docs/design/release.md); [Mac recovery](docs/design/release-first.md)|
