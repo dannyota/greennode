@@ -14,7 +14,7 @@ use crate::wire::product::{
     redirect::{Classification, Retry},
     retry,
 };
-use crate::wire::strict_json::{Shape, validate_canonical_shape};
+use crate::wire::strict_json::{FieldNames, Shape, ShapeFailure, response_shape};
 use crate::{ApiError, Error, ErrorClass, Failure, RequestContext, WriteDispatch};
 
 #[derive(Clone, Copy)]
@@ -384,26 +384,40 @@ impl Client {
     }
 }
 
-pub(super) fn decode<T: DeserializeOwned>(
+pub(super) fn decode_typed<T: DeserializeOwned>(
     raw: &RawValue,
     shape: &Shape<'_>,
     read: &Read,
     evidence: &Evidence,
 ) -> Result<T, Error> {
-    let decoded = serde_json::from_str::<T>(raw.get()).map_err(|error| {
-        if matches!(read.family, Family::CheckAlarm)
-            && !error.to_string().starts_with("missing field")
-        {
-            read.request_failed(Some(200), false, evidence)
-        } else if read.id == crate::quote::request::monitor::LOG_QUOTE {
-            read.decode_failed(evidence)
-        } else {
-            read.invalid(evidence)
-        }
+    let failure = || match read.family {
+        Family::CheckAlarm => read.request_failed(Some(200), false, evidence),
+        _ => read.decode_failed(evidence),
+    };
+    decode_with(raw, shape, read, evidence, failure)
+}
+
+pub(super) fn decode_projected<T: DeserializeOwned>(
+    raw: &RawValue,
+    shape: &Shape<'_>,
+    read: &Read,
+    evidence: &Evidence,
+) -> Result<T, Error> {
+    decode_with(raw, shape, read, evidence, || read.invalid(evidence))
+}
+
+fn decode_with<T: DeserializeOwned>(
+    raw: &RawValue,
+    shape: &Shape<'_>,
+    read: &Read,
+    evidence: &Evidence,
+    decode_error: impl Fn() -> Error,
+) -> Result<T, Error> {
+    response_shape(raw, shape, FieldNames::Canonical).map_err(|failure| match failure {
+        ShapeFailure::Field => read.invalid(evidence),
+        ShapeFailure::Type => decode_error(),
     })?;
-    validate_canonical_shape(raw.get().as_bytes(), shape, raw.get().len())
-        .map_err(|_| read.invalid(evidence))?;
-    Ok(decoded)
+    serde_json::from_str(raw.get()).map_err(|_| decode_error())
 }
 
 pub(super) fn nullable_rows<'de, D, T>(decoder: D) -> Result<Option<Vec<T>>, D::Error>

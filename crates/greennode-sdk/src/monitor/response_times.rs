@@ -3,7 +3,7 @@ use std::collections::HashSet;
 use serde::{Deserialize, Serialize, Serializer};
 use time::{Duration, OffsetDateTime, UtcOffset, format_description::well_known::Rfc3339};
 
-use super::wire::{Family, Read, check_path_id, decode, failure};
+use super::wire::{Family, Read, check_path_id, decode_projected, failure};
 use super::{Client, ResponseField};
 use crate::model::wire::WireField;
 use crate::wire::product::{evidence::Evidence, options::PathIds};
@@ -197,7 +197,7 @@ impl Client {
                 .await
                 .map_err(failure)?;
             let snapshot: Snapshot =
-                decode(&raw, &SNAPSHOT, &CHECK, &evidence).map_err(failure)?;
+                decode_projected(&raw, &SNAPSHOT, &CHECK, &evidence).map_err(failure)?;
             let locations = snapshot
                 .locations
                 .iter()
@@ -258,7 +258,7 @@ impl Client {
             }
             check_limits(&raw, &evidence).map_err(failure)?;
             let groups =
-                decode(&raw, &Shape::Array(&GROUP), &STATISTICS, &evidence).map_err(failure)?;
+                decode_projected(&raw, &Shape::Array(&GROUP), &STATISTICS, &evidence).map_err(failure)?;
             let items = series(groups, locations, &window, &evidence).map_err(failure)?;
             Ok(ListCheckResponseTimesOutput {
                 items,

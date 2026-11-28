@@ -1,7 +1,7 @@
 use super::wire::{Family, Read};
 use crate::model::wire::{Field, WireField, decode_guarded, decode_lenient};
 use crate::wire::product::evidence::Evidence;
-use crate::wire::strict_json::{Shape, ShapeField, validate_exact_shape};
+use crate::wire::strict_json::{FieldNames, Shape, ShapeFailure, ShapeField, response_shape};
 use crate::{Error, PagedList};
 use serde::{Deserialize, de::DeserializeOwned};
 use serde_json::value::RawValue;
@@ -34,21 +34,22 @@ pub(super) fn output<T: DeserializeOwned>(
     {
         return Err(read.invalid(evidence));
     }
+    response_shape(raw, shape, FieldNames::Compatible).map_err(|failure| match failure {
+        ShapeFailure::Field => read.invalid(evidence),
+        ShapeFailure::Type => read.decode_failed(evidence),
+    })?;
     let decoded = if evidence.guards_reads() {
         decode_guarded(|| serde_json::from_str(raw.get()))
     } else {
         decode_lenient(|| serde_json::from_str(raw.get()))
     };
-    let value = decoded.map_err(|error: serde_json::Error| {
+    decoded.map_err(|error: serde_json::Error| {
         if error.to_string().starts_with("duplicate response field") {
             read.invalid(evidence)
         } else {
             read.decode_failed(evidence)
         }
-    })?;
-    validate_exact_shape(raw.get().as_bytes(), shape, raw.get().len())
-        .map_err(|_| read.invalid(evidence))?;
-    Ok(value)
+    })
 }
 
 pub(super) fn id(value: &mut String, evidence: &Evidence) -> bool {

@@ -3,7 +3,7 @@ use std::collections::HashSet;
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::value::RawValue;
 
-use super::wire::{Family, Read, decode, failure, input_error, path_id_failure};
+use super::wire::{Family, Read, decode_projected, failure, input_error, path_id_failure};
 use super::{Client, ResponseField};
 use crate::model::wire::{Field, WireField};
 use crate::wire::product::{evidence::Evidence, options::PathIds};
@@ -231,7 +231,7 @@ impl Client {
                 .await
                 .map_err(failure)?;
             let mut dashboard: Dashboard =
-                decode(&raw, &DASHBOARD, &GET, &evidence).map_err(failure)?;
+                decode_projected(&raw, &DASHBOARD, &GET, &evidence).map_err(failure)?;
             if dashboard.id != input.dashboard_id || !dashboard.redact(&evidence) {
                 return Err(failure(GET.invalid(&evidence)));
             }
@@ -248,7 +248,7 @@ fn page_output(
     evidence: &Evidence,
 ) -> Result<ListDashboardsOutput, Error> {
     let invalid = || LIST.invalid(evidence);
-    let mut wire: Page = decode(raw, &PAGE, &LIST, evidence)?;
+    let mut wire: Page = decode_projected(raw, &PAGE, &LIST, evidence)?;
     let (Some(total_item), Some(total_page)) = (wire.total_item.0, wire.total_page.0) else {
         return Err(invalid());
     };

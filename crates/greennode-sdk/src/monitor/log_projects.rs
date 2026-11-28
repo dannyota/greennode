@@ -435,7 +435,7 @@ impl Client {
         let read = super::wire::Read { id: op, ..CLASSES };
         let raw = self.read(ctx, &read, &[], &[], evidence).await?;
         if op == LOG_QUOTE {
-            return Ok(super::wire::decode::<Field<Vec<ClassWire>>>(
+            return Ok(super::wire::decode_typed::<Field<Vec<ClassWire>>>(
                 &raw,
                 &CLASS_GUARD,
                 &read,

@@ -1,6 +1,6 @@
-use super::check_alarm::{parse_timestamp, timestamp};
+use super::check_alarm::{AlarmTimestamp, parse_timestamp};
 use super::response_times::{milliseconds, safe_time, serialize_time};
-use super::wire::{Family, Read, check_path_id, decode, failure};
+use super::wire::{Family, Read, check_path_id, decode_typed, failure};
 use super::{Client, ResponseField};
 use crate::model::wire::{Field, WireField};
 use crate::wire::product::{evidence::Evidence, options::PathIds};
@@ -127,7 +127,7 @@ struct Transition {
     alarm_id: Option<String>,
     old_state: Option<String>,
     new_state: Option<String>,
-    timestamp: Option<String>,
+    timestamp: Option<AlarmTimestamp>,
     #[serde(default, deserialize_with = "super::wire::nullable_rows")]
     sub_alarms: Option<Vec<SubAlarm>>,
 }
@@ -247,7 +247,7 @@ impl Client {
                 )
                 .await?;
             remaining = remaining.saturating_sub(original_len);
-            let rows = decode::<Option<History>>(&raw, &HISTORY_SHAPE, &read, &evidence)?
+            let rows = decode_typed::<Option<History>>(&raw, &HISTORY_SHAPE, &read, &evidence)?
                 .and_then(|history| history.data)
                 .ok_or_else(|| read.invalid(&evidence))?;
             let alarm_id: Arc<str> = location.alarm_id.into();
@@ -366,7 +366,7 @@ fn transition(
         location_name: Arc::from(""),
         old_state,
         new_state,
-        timestamp: timestamp(&row.timestamp?, evidence)?,
+        timestamp: row.timestamp?.screened(evidence)?,
         sub_alarms,
     })
 }
@@ -377,24 +377,37 @@ fn shared_text<S: Serializer>(value: &str, serializer: S) -> Result<S::Ok, S::Er
 
 #[cfg(test)]
 mod tests {
-    use super::{history_endpoint, timestamp};
+    use super::{AlarmTimestamp, history_endpoint};
     use crate::wire::product::evidence::Evidence;
+
+    fn response_timestamp(value: &str) -> Option<time::OffsetDateTime> {
+        serde_json::from_str::<AlarmTimestamp>(&format!("\"{value}\""))
+            .ok()?
+            .screened(&Evidence::new())
+    }
 
     #[test]
     fn response_timestamps_follow_go_case_and_hour_rules() {
-        let evidence = Evidence::new();
-        assert!(timestamp("2000-01-01T0:00:00Z", &evidence).is_some());
-        assert!(timestamp("2000-01-01T00:00:00z", &evidence).is_none());
+        assert!(response_timestamp("2000-01-01T0:00:00Z").is_some());
+        assert!(response_timestamp("2000-01-01T00:00:00z").is_none());
+    }
+
+    #[test]
+    fn alarm_timestamp_accepts_go_offset_carry() {
+        let timestamp = response_timestamp("2000-01-01T00:00:00-00:60");
+        assert_eq!(
+            timestamp.map(|value| value.offset().whole_seconds()),
+            Some(-3600)
+        );
     }
 
     #[test]
     fn timestamp_requires_go_rfc3339_grammar() {
-        let evidence = Evidence::new();
         for value in ["2000-01-01 00:00:00Z", "2000-01-01T00:00:60Z"] {
             assert!(history_endpoint(value, || None).is_none());
-            assert!(timestamp(value, &evidence).is_none());
+            assert!(response_timestamp(value).is_none());
         }
         assert!(history_endpoint("2000-01-01T00:00:00Z", || None).is_some());
-        assert!(timestamp("2000-01-01T00:00:00Z", &evidence).is_some());
+        assert!(response_timestamp("2000-01-01T00:00:00Z").is_some());
     }
 }

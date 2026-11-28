@@ -2,12 +2,12 @@ use std::collections::HashSet;
 
 use serde::{Deserialize, Serialize};
 use serde_json::value::RawValue;
-use time::{OffsetDateTime, format_description::well_known::Rfc3339};
+use time::{OffsetDateTime, UtcOffset, format_description::well_known::Rfc3339};
 
 use super::Client;
 use super::quota::{QuotaTimestamp, integer};
 use super::response_times::{safe_time, serialize_time};
-use super::wire::{Family, Read, check_path_id, decode, failure};
+use super::wire::{Family, Read, check_path_id, decode_typed, failure};
 use crate::wire::product::{evidence::Evidence, options::PathIds};
 use crate::wire::strict_json::{Shape, ShapeField};
 use crate::{Error, ErrorClass, Failure, RequestContext};
@@ -118,7 +118,50 @@ struct Snapshot {
 
 #[derive(Deserialize)]
 struct CheckOptions {
-    test_frequency: Option<Box<RawValue>>,
+    test_frequency: Option<Frequency>,
+}
+
+struct Frequency(i64);
+
+impl<'de> Deserialize<'de> for Frequency {
+    fn deserialize<D: serde::Deserializer<'de>>(input: D) -> Result<Self, D::Error> {
+        let raw = <&RawValue>::deserialize(input)?;
+        integer(raw)
+            .filter(|value| *value > 0)
+            .map(Self)
+            .ok_or_else(|| serde::de::Error::custom("invalid check frequency"))
+    }
+}
+
+pub(super) struct AlarmTimestamp {
+    wire: String,
+    value: OffsetDateTime,
+}
+
+impl<'de> Deserialize<'de> for AlarmTimestamp {
+    fn deserialize<D: serde::Deserializer<'de>>(input: D) -> Result<Self, D::Error> {
+        let raw = <&RawValue>::deserialize(input)?;
+        let invalid = || serde::de::Error::custom("invalid alarm timestamp");
+        let wire = raw
+            .get()
+            .strip_prefix('"')
+            .and_then(|text| text.strip_suffix('"'))
+            .ok_or_else(invalid)?;
+        let value = parse_timestamp(wire).ok_or_else(invalid)?;
+        Ok(Self {
+            wire: wire.into(),
+            value,
+        })
+    }
+}
+
+impl AlarmTimestamp {
+    pub(super) fn screened(&self, evidence: &Evidence) -> Option<OffsetDateTime> {
+        (self.value != QuotaTimestamp::default().0
+            && !evidence.text_reflects(&self.wire)
+            && safe_time(self.value, evidence))
+        .then_some(self.value)
+    }
 }
 
 #[derive(Deserialize)]
@@ -137,7 +180,7 @@ struct Definition {
 #[derive(Deserialize)]
 struct Status {
     status: Option<String>,
-    status_updated_at: Option<String>,
+    status_updated_at: Option<AlarmTimestamp>,
 }
 
 #[derive(Default, Deserialize)]
@@ -146,9 +189,9 @@ struct Location {
     #[serde(default, deserialize_with = "super::wire::nullable_rows")]
     metrics: Option<Vec<Metric>>,
     state: Option<String>,
-    state_updated_timestamp: Option<String>,
-    updated_timestamp: Option<String>,
-    created_timestamp: Option<String>,
+    state_updated_timestamp: Option<AlarmTimestamp>,
+    updated_timestamp: Option<AlarmTimestamp>,
+    created_timestamp: Option<AlarmTimestamp>,
 }
 
 #[derive(Default, Deserialize)]
@@ -209,14 +252,12 @@ impl Client {
             ..DEFINITION
         };
         let raw = self.read(ctx, &uptime, &[check_id], &[], evidence).await?;
-        let snapshot = decode::<Option<Snapshot>>(&raw, &SNAPSHOT, &uptime, evidence)?
+        let snapshot = decode_typed::<Option<Snapshot>>(&raw, &SNAPSHOT, &uptime, evidence)?
             .ok_or_else(|| uptime.invalid(evidence))?;
         let frequency = snapshot
             .options
             .and_then(|options| options.test_frequency)
-            .as_deref()
-            .and_then(integer)
-            .filter(|value| *value > 0)
+            .map(|value| value.0)
             .ok_or_else(|| uptime.invalid(evidence))?;
         if snapshot.id.as_deref() != Some(check_id) || evidence.id_reflects(check_id) {
             return Err(uptime.invalid(evidence));
@@ -239,7 +280,7 @@ impl Client {
         let raw = self
             .read(ctx, &definition, &[&reference], &[], evidence)
             .await?;
-        let data = decode::<Option<Envelope>>(&raw, &ENVELOPE, &definition, evidence)?
+        let data = decode_typed::<Option<Envelope>>(&raw, &ENVELOPE, &definition, evidence)?
             .and_then(|envelope| envelope.data)
             .ok_or_else(|| definition.invalid(evidence))?;
         if !safe_id(&reference, evidence) || evidence.id_reflects(check_id) {
@@ -267,8 +308,7 @@ fn project_alarm(
     }
     let status_updated_at = wire_status
         .status_updated_at
-        .as_deref()
-        .and_then(|date| timestamp(date, evidence))
+        .and_then(|date| date.screened(evidence))
         .ok_or_else(invalid)?;
     let alarms = definition.alarms.ok_or_else(invalid)?;
     if alarms.len() > 64 {
@@ -328,9 +368,9 @@ fn project_location(wire: Location, evidence: &Evidence) -> Option<CheckLocation
         location_id,
         location_name,
         state,
-        state_updated_at: timestamp(&wire.state_updated_timestamp?, evidence)?,
-        updated_at: timestamp(&wire.updated_timestamp?, evidence)?,
-        created_at: timestamp(&wire.created_timestamp?, evidence)?,
+        state_updated_at: wire.state_updated_timestamp?.screened(evidence)?,
+        updated_at: wire.updated_timestamp?.screened(evidence)?,
+        created_at: wire.created_timestamp?.screened(evidence)?,
     })
 }
 
@@ -346,15 +386,33 @@ pub(super) fn parse_timestamp(text: &str) -> Option<OffsetDateTime> {
     if normalized.as_bytes().get(17..19) == Some(b"60") {
         return None;
     }
-    OffsetDateTime::parse(&normalized, &Rfc3339).ok()
+    OffsetDateTime::parse(&normalized, &Rfc3339)
+        .ok()
+        .or_else(|| with_offset_carry(&normalized))
 }
 
-pub(super) fn timestamp(text: &str, evidence: &Evidence) -> Option<OffsetDateTime> {
-    let value = parse_timestamp(text)?;
-    (value != QuotaTimestamp::default().0
-        && !evidence.text_reflects(text)
-        && safe_time(value, evidence))
-    .then_some(value)
+fn with_offset_carry(text: &str) -> Option<OffsetDateTime> {
+    let start = text.len().checked_sub(6)?;
+    let [sign, h1, h2, b':', m1, m2] = text.as_bytes().get(start..)? else {
+        return None;
+    };
+    let sign = match sign {
+        b'+' => 1,
+        b'-' => -1,
+        _ => return None,
+    };
+    let pair = |first: &u8, second: &u8| {
+        (first.is_ascii_digit() && second.is_ascii_digit())
+            .then(|| i32::from(first - b'0') * 10 + i32::from(second - b'0'))
+    };
+    let hour = pair(h1, h2)?;
+    let minute = pair(m1, m2)?;
+    if hour > 24 || minute > 60 {
+        return None;
+    }
+    let offset = UtcOffset::from_whole_seconds(sign * (hour * 3600 + minute * 60)).ok()?;
+    let local = OffsetDateTime::parse(&format!("{}Z", text.get(..start)?), &Rfc3339).ok()?;
+    Some(local.replace_offset(offset))
 }
 
 pub(super) fn safe_id(id: &str, evidence: &Evidence) -> bool {

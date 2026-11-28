@@ -4,6 +4,9 @@ mod quota;
 #[path = "monitor/notification.rs"]
 mod notification;
 
+#[path = "monitor/decode.rs"]
+mod decode;
+
 #[path = "monitor/next_reads.rs"]
 mod next_reads;
 
