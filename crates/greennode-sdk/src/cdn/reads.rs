@@ -269,7 +269,12 @@ impl Client {
                 .map_err(convert)?;
             let mut items = Vec::with_capacity(rows.len());
             for row in rows {
-                answer.evidence.add_secret(&Secret::new(row.private_key));
+                if !answer
+                    .evidence
+                    .add_issued_secret(&Secret::new(row.private_key))
+                {
+                    return Err(invalid());
+                }
                 let mut certificate = row.certificate;
                 certificate.certificate.clear();
                 certificate.ca_root.clear();
@@ -306,7 +311,12 @@ impl Client {
                 .as_deref()
                 .and_then(|data| lossy::from_slice(data.get().as_bytes()).ok())
                 .ok_or_else(|| read_failure(GET_CERTIFICATE.unexpected(200)))?;
-            answer.evidence.add_secret(&Secret::new(row.private_key));
+            if !answer
+                .evidence
+                .add_issued_secret(&Secret::new(row.private_key))
+            {
+                return Err(invalid());
+            }
             let mut certificate = row.certificate;
             certificate.redact(&answer.evidence);
             screened(
@@ -348,11 +358,13 @@ impl Client {
             for row in rows {
                 let mut metadata = row.metadata;
                 let token = Secret::new(row.token);
+                if !answer.evidence.add_issued_secret(&token) {
+                    return Err(invalid());
+                }
                 let mut tag = comparator.clone();
                 tag.update(token.expose_secret().as_bytes());
                 metadata.current =
                     !token.expose_secret().is_empty() && tag.verify_slice(&expected).is_ok();
-                answer.evidence.add_secret(&token);
                 items.push(metadata);
             }
             for metadata in &mut items {

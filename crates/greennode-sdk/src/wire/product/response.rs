@@ -76,7 +76,7 @@ use full_error::full_error;
 pub(crate) use budget::{ScanBudget, ScanWriter, active_budget, with_budget};
 use http::StatusCode;
 pub(crate) use marker::has_credential_marker;
-pub(crate) use matching::BodyMatcher;
+pub(crate) use matching::{BodyMatcher, PreparedSelection};
 use matching::{MatchContext, matches_credential_forms};
 use serde::de::{IgnoredAny, MapAccess, Visitor};
 use serde::{Deserialize, Deserializer};

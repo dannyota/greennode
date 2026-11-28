@@ -51,42 +51,54 @@ pub fn matcher_and_manifest_allocation_bound(
     start: impl FnOnce(),
     stop: impl FnOnce(),
 ) -> Option<(usize, usize)> {
-    use crate::wire::product::evidence::{SentCredentials, SigninManifest};
-    let mut handoff = SentCredentials::default();
+    use crate::wire::product::evidence::{
+        SentCredentials, SharedIndex, SigninManifest, Source as Role,
+    };
+    use crate::wire::product::response::BodyMatcher;
+
+    let mut raw = SentCredentials::default();
     for value in values.raw {
-        handoff.record(&crate::Secret::new(value.as_str()));
+        raw.record(&crate::Secret::new(value.as_str()));
     }
     for value in values.wire {
-        handoff.record_wire(&crate::Secret::new(value.as_str()));
+        raw.record_wire(&crate::Secret::new(value.as_str()));
+    }
+    let mut local = SentCredentials::default();
+    for value in values.local {
+        local.record_from(&crate::Secret::new(value.as_str()), Role::Redaction);
+    }
+    let mut derived = SentCredentials::default();
+    for value in values.derived {
+        derived.record_from(&crate::Secret::new(value.as_str()), Role::Derived);
     }
     start();
     let measured = (|| {
-        let manifest = SigninManifest::new(&handoff)?;
-        let mut state = seed;
-        let mut index = Box::new(
-            Index::with_entropy(|entropy| {
-                for byte in entropy {
-                    state ^= state << 13;
-                    state ^= state >> 7;
-                    state ^= state << 17;
-                    *byte = state as u8;
+        let manifest = SigninManifest::new(&raw)?;
+        let manifest_bound = manifest.bound();
+        let exercise = |rollback| {
+            let shared = SharedIndex::seeded_with(seed);
+            let mut evidence = SentCredentials::default();
+            shared.import(&manifest, &mut evidence)?;
+            evidence.extend(&local);
+            shared.admit(&evidence, false)?;
+            if rollback {
+                let before = shared.read(Index::bound)?;
+                shared.fail_reservation(|| {});
+                if shared.admit(&derived, false).is_some() || shared.read(Index::bound)? != before {
+                    return None;
                 }
-                Ok(())
-            })
-            .ok()?,
-        );
-        let local = values
-            .local
-            .iter()
-            .map(|value| Candidate::new(value, Source::Local));
-        let derived = values
-            .derived
-            .iter()
-            .map(|value| Candidate::new(value, Source::Derived));
-        index
-            .append_iter(manifest.candidates().chain(local).chain(derived))
-            .ok()?;
-        Some((index.bound(), manifest.bound()))
+            } else {
+                shared.admit(&derived, false)?;
+            }
+            let filtered = evidence.transport_only();
+            if BodyMatcher::new(&filtered, 8).reflects(b"!PUBLIC!", false) {
+                return None;
+            }
+            shared.read(Index::bound)
+        };
+        let matcher_bound = exercise(false)?;
+        exercise(true)?;
+        Some((matcher_bound, manifest_bound))
     })();
     stop();
     measured

@@ -78,6 +78,10 @@ impl SigninManifest {
         4096 * (self.bytes.len().div_ceil(4096) + (self.entries.len() * 16).div_ceil(4096) + 1)
     }
 
+    pub(super) fn contains_received_bearer(&self) -> bool {
+        self.records().any(|(_, roles)| roles.has(Source::Bearer))
+    }
+
     pub(super) fn records(&self) -> impl Iterator<Item = (&str, Sources)> + Clone {
         self.entries.iter().filter_map(|&[offset, len, roles, _]| {
             let start = offset as usize;
@@ -107,6 +111,51 @@ impl SigninManifest {
     }
 }
 
+#[derive(Clone, Default)]
+pub(super) struct ImportedRoots(
+    Option<Arc<Zeroizing<[u8; super::super::response::index::MAX_ROOTS]>>>,
+);
+
+impl ImportedRoots {
+    pub(super) fn is_empty(&self) -> bool {
+        self.0.is_none()
+    }
+
+    pub(super) fn iter(&self) -> impl Iterator<Item = (usize, Sources)> + '_ {
+        self.0
+            .iter()
+            .flat_map(|roles| roles.iter().copied().enumerate())
+            .filter_map(|(id, mask)| (mask != 0).then_some((id, Sources(mask))))
+    }
+
+    pub(super) fn filtered(&self, keep: impl Fn(Source) -> bool) -> Self {
+        let mut filtered = Self::default();
+        let mask = Source::ALL
+            .into_iter()
+            .filter(|source| keep(*source))
+            .fold(0, |mask, source| mask | source.bit());
+        for (id, sources) in self.iter() {
+            if sources.0 & mask != 0 {
+                filtered.record(id, Sources(sources.0 & mask));
+            }
+        }
+        filtered
+    }
+
+    fn record(&mut self, id: usize, roles: Sources) -> bool {
+        let root_roles = self.0.get_or_insert_with(|| {
+            Arc::new(Zeroizing::new(
+                [0; super::super::response::index::MAX_ROOTS],
+            ))
+        });
+        if root_roles[id] & roles.0 == roles.0 {
+            return false;
+        }
+        Arc::make_mut(root_roles)[id] |= roles.0;
+        true
+    }
+}
+
 impl SentCredentials {
     pub(crate) fn extend(&mut self, credentials: &Self) {
         self.incomplete_signin |= credentials.incomplete_signin;
@@ -118,7 +167,7 @@ impl SentCredentials {
             if !self.matcher.shared.same(&credentials.matcher.shared) {
                 self.incomplete_signin = true;
             } else {
-                for &(root, roles) in credentials.imported.iter() {
+                for (root, roles) in credentials.imported.iter() {
                     self.record_root(root, roles);
                 }
             }
@@ -134,7 +183,11 @@ impl SentCredentials {
     }
 
     pub(crate) fn len(&self) -> usize {
-        self.values.len() + self.imported.len()
+        if self.imported.is_empty() {
+            return self.values.len();
+        }
+        self.matcher_selection()
+            .map_or(usize::MAX, |(_, roots)| roots.count())
     }
 
     pub(crate) fn contains_exact(&self, text: &str, folded: bool) -> bool {
@@ -152,21 +205,14 @@ impl SentCredentials {
                 .read(|index| {
                     self.imported
                         .iter()
-                        .any(|(id, _)| index.root_is(*id, text.as_bytes(), folded))
+                        .any(|(id, _)| index.root_is(id, text.as_bytes(), folded))
                 })
                 .unwrap_or(!self.imported.is_empty())
     }
 
     pub(super) fn record_root(&mut self, id: usize, roles: Sources) {
-        let imported = Arc::make_mut(&mut self.imported);
-        if let Some((_, known)) = imported.iter_mut().find(|(root, _)| *root == id) {
-            if known.0 & roles.0 == roles.0 {
-                return;
-            }
-            known.0 |= roles.0;
-        } else {
-            imported.push((id, roles));
+        if self.imported.record(id, roles) {
+            self.matcher = self.matcher.new_selection();
         }
-        self.matcher = self.matcher.new_selection();
     }
 }

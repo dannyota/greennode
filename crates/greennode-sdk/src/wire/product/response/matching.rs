@@ -4,7 +4,7 @@ use zeroize::Zeroizing;
 use super::{
     Screen, SentCredentials,
     budget::ScanBudget,
-    index::{Selection, View},
+    index::{HistoryMatch, Selection, View},
     marker,
 };
 use crate::go_json::{
@@ -37,16 +37,21 @@ enum Work<'a> {
     Shared(&'a ScanBudget),
 }
 
+pub(crate) struct PreparedSelection {
+    shared: SharedIndex,
+    selection: Selection,
+}
+
 pub(crate) struct BodyMatcher<'a> {
-    credentials: &'a SentCredentials,
+    credentials: Option<&'a SentCredentials>,
     work: Work<'a>,
-    prepared: OnceCell<Option<(SharedIndex, Selection)>>,
+    prepared: OnceCell<Option<std::sync::Arc<PreparedSelection>>>,
 }
 
 impl<'a> BodyMatcher<'a> {
     pub(crate) fn new(credentials: &'a SentCredentials, len: usize) -> Self {
         Self {
-            credentials,
+            credentials: Some(credentials),
             work: Work::Owned(super::active_budget().unwrap_or_else(|| ScanBudget::new(len))),
             prepared: OnceCell::new(),
         }
@@ -54,9 +59,20 @@ impl<'a> BodyMatcher<'a> {
 
     pub(crate) fn shared(credentials: &'a SentCredentials, budget: &'a ScanBudget) -> Self {
         Self {
-            credentials,
+            credentials: Some(credentials),
             work: Work::Shared(budget),
             prepared: OnceCell::new(),
+        }
+    }
+
+    pub(in crate::wire::product) fn from_selection(
+        selection: std::sync::Arc<PreparedSelection>,
+        budget: &'a ScanBudget,
+    ) -> Self {
+        Self {
+            credentials: None,
+            work: Work::Shared(budget),
+            prepared: OnceCell::from(Some(selection)),
         }
     }
 
@@ -66,7 +82,7 @@ impl<'a> BodyMatcher<'a> {
         remaining: usize,
     ) -> Self {
         Self {
-            credentials,
+            credentials: Some(credentials),
             work: Work::Owned(ScanBudget::with_total(remaining)),
             prepared: OnceCell::new(),
         }
@@ -79,20 +95,27 @@ impl<'a> BodyMatcher<'a> {
         }
     }
 
-    fn with_view<T>(&self, f: impl FnOnce(&View<'_>) -> Option<T>) -> Option<T> {
+    pub(in crate::wire::product) fn selection(&self) -> Option<&std::sync::Arc<PreparedSelection>> {
         if !self.budget().charge(0) {
             return None;
         }
-        let (shared, selection) = self
-            .prepared
+        self.prepared
             .get_or_init(|| {
-                let (shared, selector) = self.credentials.matcher_selection()?;
+                let credentials = self.credentials?;
+                credentials.prepare_matcher()?;
+                let (shared, selector) = credentials.matcher_selection()?;
                 let selection = shared
                     .read(|index| self.budget().spend(|work| index.select(selector, work)))??;
-                Some((shared, selection))
+                Some(std::sync::Arc::new(PreparedSelection { shared, selection }))
             })
-            .as_ref()?;
-        shared.read(|index| f(&index.view(selection)))?
+            .as_ref()
+    }
+
+    fn with_view<T>(&self, f: impl FnOnce(&View<'_>) -> Option<T>) -> Option<T> {
+        let prepared = self.selection()?;
+        prepared
+            .shared
+            .read(|index| f(&index.view(&prepared.selection)))?
     }
 
     pub(crate) fn raw(&self, input: &[u8]) -> bool {
@@ -113,7 +136,7 @@ impl<'a> BodyMatcher<'a> {
         })
     }
 
-    pub(crate) fn history_spans(&self, text: &str) -> Option<Vec<Range<usize>>> {
+    pub(crate) fn history_spans(&self, text: &str) -> Option<HistoryMatch> {
         self.with_view(|view| self.budget().spend(|work| view.history_spans(text, work)))
     }
 

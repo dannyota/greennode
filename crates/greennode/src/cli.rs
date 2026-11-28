@@ -112,24 +112,25 @@ async fn run_registered(
         let mut diagnostics = screened_output::Stream::new(&budget);
         let stdout = invocation.stdout;
         let stderr = invocation.stderr;
-        let exit = (handler.execute)(
-            operation,
-            matches,
-            &mut Invocation {
-                args: invocation.args,
-                source: invocation.source,
-                config_options: invocation.config_options,
-                stdin: invocation.stdin,
-                stdout: &mut output,
-                stderr: &mut diagnostics,
-                stdin_terminal: invocation.stdin_terminal,
-                stdout_terminal: invocation.stdout_terminal,
-                stderr_terminal: invocation.stderr_terminal,
-                clock: invocation.clock,
-                context: invocation.context,
-            },
-        )
-        .await;
+        let exit = budget
+            .rendering((handler.execute)(
+                operation,
+                matches,
+                &mut Invocation {
+                    args: invocation.args,
+                    source: invocation.source,
+                    config_options: invocation.config_options,
+                    stdin: invocation.stdin,
+                    stdout: &mut output,
+                    stderr: &mut diagnostics,
+                    stdin_terminal: invocation.stdin_terminal,
+                    stdout_terminal: invocation.stdout_terminal,
+                    stderr_terminal: invocation.stderr_terminal,
+                    clock: invocation.clock,
+                    context: invocation.context,
+                },
+            ))
+            .await;
         ExitCode::from(screened_output::publish(
             stdout,
             stderr,

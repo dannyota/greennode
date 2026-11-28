@@ -223,10 +223,18 @@ fn unicode_spans_use_original_byte_offsets_and_go_escapes() {
     let view_selection = index.select(Selector::all(), &mut ample_work()).unwrap();
     let view = index.view(&view_selection);
     let text = "éTOY-HISTORY-S雪";
-    let spans = view.history_spans(text, &mut ample_work()).unwrap();
+    let super::index::HistoryMatch::Spans(spans) =
+        view.history_spans(text, &mut ample_work()).unwrap()
+    else {
+        panic!("expected spans")
+    };
     assert_eq!(spans, std::slice::from_ref(&(2..15)));
     let escaped = "éTOY\\u003C\\\"\\NPATH\\u2028雪";
-    let spans = view.history_spans(escaped, &mut ample_work()).unwrap();
+    let super::index::HistoryMatch::Spans(spans) =
+        view.history_spans(escaped, &mut ample_work()).unwrap()
+    else {
+        panic!("expected spans")
+    };
     assert_eq!(spans, std::slice::from_ref(&(2..escaped.len() - 3)));
 }
 

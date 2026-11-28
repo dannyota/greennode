@@ -307,6 +307,9 @@ async fn exchange_timed_at(
     if context.check(clock).is_some() {
         return Err(failed(status));
     }
+    if !crate::wire::product::exit::admit_received_bearer(&mut credentials, &token.access_token) {
+        return Err(Box::new(Error::new(ErrorClass::InvalidInput)));
+    }
     Ok(TimedToken {
         token,
         credentials,

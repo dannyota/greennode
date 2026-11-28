@@ -551,10 +551,35 @@ async fn screened_token_cache_failure_keeps_its_error_class() {
 }
 
 #[tokio::test]
+async fn oversized_received_bearer_revokes_approval_before_memory_cache() {
+    let (signin, _) = peers(false);
+    let body =
+        serde_json::json!({"accessToken": "a".repeat(262_145), "expiresIn": 3600}).to_string();
+    let token = Server::start(vec![response("200 OK", None, &body)]);
+    let mut source = source(&signin, &token, None, Duration::from_secs(5));
+    source.clock = Arc::new(crate::TestClock::new(time::OffsetDateTime::UNIX_EPOCH));
+    crate::wire::product::exit::scope(async {
+        assert!(!crate::wire::product::exit::bytes_reflect(b"ordinary"));
+        assert!(
+            source
+                .token(&RequestContext::new().0)
+                .await
+                .is_err_and(|error| error.class() == ErrorClass::InvalidInput)
+        );
+        assert!(crate::wire::product::exit::bytes_reflect(b"ordinary"));
+        assert!(source.state.lock().await.cached.is_none());
+    })
+    .await;
+    assert_eq!(signin.requests(), 2);
+    assert_eq!(token.requests(), 1);
+}
+
+#[tokio::test]
 async fn every_iam_stage_refuses_admission_before_dispatch() {
     for attempt in 1..=5 {
         let (signin, token) = peers(true);
-        let source = source(&signin, &token, None, Duration::from_secs(5));
+        let mut source = source(&signin, &token, None, Duration::from_secs(5));
+        source.clock = Arc::new(crate::TestClock::new(time::OffsetDateTime::UNIX_EPOCH));
         let (ctx, _) = RequestContext::new();
         let result = crate::wire::product::exit::admission_attempt_failure_scope(
             attempt,

@@ -237,10 +237,12 @@ impl Client {
                     WriteDispatch::MayHaveBeenSent,
                 ));
             }
-            evidence.add_secret(&secret_key);
-            let trimmed_key = secret_key.expose_secret().trim();
-            if !trimmed_key.is_empty() && trimmed_key.len() != secret_key.expose_secret().len() {
-                evidence.add_secret(&Secret::new(trimmed_key));
+            if !evidence.add_issued_with_trimmed(&secret_key) {
+                return Err(Failure::new(
+                    Error::new(ErrorClass::InvalidInput),
+                    None,
+                    WriteDispatch::MayHaveBeenSent,
+                ));
             }
             let lookup = if issued.field_only {
                 None

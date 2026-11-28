@@ -72,7 +72,7 @@ pub(super) fn is_not_found_status(status: StatusCode) -> bool {
 
 impl Response {
     pub(crate) fn clean_request(&self) -> Option<CleanRequest> {
-        if !self.work.charge(0) {
+        if !self.approval_current() || !self.work.charge(0) {
             return None;
         }
         self.reflection.clean()?;

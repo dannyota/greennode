@@ -40,26 +40,47 @@ impl RouteInputs<'_> {
     }
 }
 
+pub(super) fn validate_attempt(
+    op: &super::Operation<'_>,
+    request: &Request,
+    route_inputs: RouteInputs<'_>,
+    auth: Auth<'_>,
+    credentials: &SentCredentials,
+    outgoing: &SentCredentials,
+) -> Result<(), Error> {
+    let work = crate::wire::product::response::ScanBudget::new(input_bytes(request, route_inputs));
+    crate::wire::product::response::with_budget(&work, || {
+        if let Some(check) = op.attempt_check
+            && let Some(error) = (check.0)(credentials)
+        {
+            return Err(Error::Provider(error));
+        }
+        outbound(request, route_inputs, auth, credentials, outgoing, &work)
+    })
+}
+
+fn input_bytes(request: &Request, route_inputs: RouteInputs<'_>) -> usize {
+    request.body.len()
+        + route_inputs.input_bytes()
+        + request.url.as_str().len()
+        + request
+            .headers
+            .iter()
+            .map(|(name, value)| name.as_str().len() + value.as_bytes().len())
+            .sum::<usize>()
+}
+
 pub(super) fn outbound(
     request: &Request,
     route_inputs: RouteInputs<'_>,
     auth: Auth<'_>,
     credentials: &SentCredentials,
     outgoing_credentials: &SentCredentials,
+    budget: &crate::wire::product::response::ScanBudget,
 ) -> Result<(), Error> {
-    let budget = crate::wire::product::response::ScanBudget::new(
-        request.body.len()
-            + route_inputs.input_bytes()
-            + request.url.as_str().len()
-            + request
-                .headers
-                .iter()
-                .map(|(name, value)| name.as_str().len() + value.as_bytes().len())
-                .sum::<usize>(),
-    );
-    let header_matcher = crate::wire::product::response::BodyMatcher::shared(credentials, &budget);
+    let header_matcher = crate::wire::product::response::BodyMatcher::shared(credentials, budget);
     let uri_matcher =
-        crate::wire::product::response::BodyMatcher::shared(outgoing_credentials, &budget);
+        crate::wire::product::response::BodyMatcher::shared(outgoing_credentials, budget);
     if request.headers.iter().any(|(name, value)| {
         let fixed_json = (name == http::header::ACCEPT || name == http::header::CONTENT_TYPE)
             && value.as_bytes() == b"application/json";
@@ -80,7 +101,7 @@ pub(super) fn outbound(
         return Err(Error::InvalidRequest);
     }
     let transport = credentials.transport_only();
-    let matcher = crate::wire::product::response::BodyMatcher::shared(&transport, &budget);
+    let matcher = crate::wire::product::response::BodyMatcher::shared(&transport, budget);
     if route_inputs.reflects_with(&matcher)
         || request_roles::body_paths_reflect(&request.body, route_inputs.identifier_paths, &matcher)
         || crate::wire::product::evidence::body_reflects_with(

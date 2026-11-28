@@ -1,5 +1,6 @@
 use serde::Serialize;
-use serde_json::Value;
+use serde_json::{Value, value::RawValue};
+use std::collections::BTreeMap;
 
 use super::{evidence::Evidence, response::BodyMatcher};
 
@@ -56,32 +57,28 @@ pub(super) fn body_paths_reflect(
     if !matcher.budget().charge(bytes.len()) {
         return true;
     }
-    let Ok(value) = serde_json::from_slice::<Value>(bytes) else {
+    let Ok(value) = serde_json::from_slice::<&RawValue>(bytes) else {
         return true;
     };
-    paths.iter().any(|path| selected(&value, path, matcher))
+    paths.iter().any(|path| selected(value, path, matcher))
 }
 
-fn selected(value: &Value, path: &[&str], matcher: &BodyMatcher<'_>) -> bool {
-    if !matcher.budget().charge(1) {
+fn selected(value: &RawValue, path: &[&str], matcher: &BodyMatcher<'_>) -> bool {
+    let Some((head, tail)) = path.split_first() else {
+        return super::evidence::request_reflects(matcher, value.get().as_bytes(), true);
+    };
+    let raw = value.get();
+    if !matcher.budget().charge(raw.len()) {
         return true;
     }
-    if let Value::Array(items) = value {
-        return items.iter().any(|item| selected(item, path, matcher));
+    if raw.starts_with('[') {
+        return serde_json::from_str::<Vec<&RawValue>>(raw).map_or(true, |items| {
+            items.into_iter().any(|item| selected(item, path, matcher))
+        });
     }
-    if let Some((head, tail)) = path.split_first() {
-        return value
-            .get(head)
-            .is_none_or(|member| selected(member, tail, matcher));
-    }
-    match value {
-        Value::String(text) => matcher.reflects(text.as_bytes(), true),
-        Value::Number(number) => matcher.reflects(number.as_str().as_bytes(), true),
-        Value::Object(fields) => fields.iter().any(|(name, member)| {
-            matcher.reflects(name.as_bytes(), true) || selected(member, path, matcher)
-        }),
-        Value::Bool(value) => matcher.reflects(if *value { b"true" } else { b"false" }, true),
-        Value::Null => matcher.reflects(b"null", true),
-        Value::Array(_) => false,
-    }
+    serde_json::from_str::<BTreeMap<String, &RawValue>>(raw).map_or(true, |fields| {
+        fields
+            .get(*head)
+            .is_none_or(|member| selected(member, tail, matcher))
+    })
 }

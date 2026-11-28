@@ -232,20 +232,6 @@ pub(super) fn write_cell<W: Write>(w: &mut W, value: &Value) -> Result<(), Error
     Ok(())
 }
 
-pub(super) fn cell(value: &Value) -> Result<String, Error> {
-    match value {
-        Value::Null => Ok(String::new()),
-        Value::Bool(b) => Ok(b.to_string()),
-        Value::Number(n) => super::float::f64(*n, super::float::Style::Fixed),
-        Value::String(s) => Ok(escape(s)),
-        _ => {
-            let mut bytes = Vec::new();
-            compact(&mut bytes, value)?;
-            String::from_utf8(bytes).map_err(|_| Error::Invalid("invalid UTF-8".into()))
-        }
-    }
-}
-
 pub fn write_text<W: Write>(w: &mut W, value: &Value) -> Result<(), Error> {
     check_depth(value)?;
     for row in rows(value) {

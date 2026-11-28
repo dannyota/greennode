@@ -75,7 +75,7 @@ pub async fn matcher_fixture_scope<T>(future: impl Future<Output = T>) -> T {
                     write: None,
                 }),
                 async move {
-                    assert!(credentials.matcher_selection().is_some());
+                    assert!(credentials.prepare_matcher().is_some());
                     future.await
                 },
             ),
@@ -129,11 +129,28 @@ pub(crate) fn close_admission() -> bool {
 }
 
 pub(super) fn admit_local(value: &crate::Secret, source: super::evidence::Source, received: bool) {
-    if let Some(index) = current_index() {
-        let mut batch = SentCredentials::default();
-        batch.record_from(value, source);
-        let _ = index.admit(&batch, received);
+    let mut batch = SentCredentials::default();
+    batch.record_from(value, source);
+    let _ = admit_registered(&batch, received);
+}
+
+pub(super) fn admit_registered(batch: &SentCredentials, received: bool) -> bool {
+    let shared = current_index().unwrap_or_else(|| batch.shared_index());
+    shared.admit(batch, received).is_some()
+}
+
+pub(crate) fn admit_received_bearer(
+    credentials: &mut SentCredentials,
+    bearer: &crate::Secret,
+) -> bool {
+    let mut batch = SentCredentials::default();
+    batch.record_bearer(bearer);
+    if !admit_registered(&batch, true) {
+        return false;
     }
+    credentials.record_bearer(bearer);
+    record(&batch, &batch, WriteDispatch::NotAWrite);
+    true
 }
 
 pub(crate) fn authenticate_error(error: Error, configured: &SentCredentials) -> Error {
@@ -221,28 +238,45 @@ pub(crate) fn verify<T: Serialize + super::output::PublicOutput>(
         scope(async move {
             let result = future.await;
             let state = OBSERVED.with(|state| state.borrow().clone());
+            let dispatch = match &result {
+                Err(failure) if failure.write_dispatch() == WriteDispatch::MayHaveBeenSent => {
+                    WriteDispatch::MayHaveBeenSent
+                }
+                Err(failure) if state.write.is_none() => failure.write_dispatch(),
+                _ => state.write.unwrap_or(WriteDispatch::NotAWrite),
+            };
+            let refused = || {
+                Err(Box::new(Failure::new(
+                    Error::new(ErrorClass::InvalidInput),
+                    None,
+                    dispatch,
+                )))
+            };
+            let index = current_index();
             if admission_exhausted() {
                 if outer {
                     close_admission();
                 }
-                let dispatch = match &result {
-                    Err(failure) if failure.write_dispatch() == WriteDispatch::MayHaveBeenSent => {
-                        WriteDispatch::MayHaveBeenSent
-                    }
-                    Err(failure) if state.write.is_none() => failure.write_dispatch(),
-                    _ => state.write.unwrap_or(WriteDispatch::NotAWrite),
-                };
-                return Err(Box::new(Failure::new(
-                    Error::new(ErrorClass::InvalidInput),
-                    None,
-                    dispatch,
-                )));
+                return refused();
             }
-            let finish = |result| {
+            if !state.public.is_empty() && state.public.prepare_matcher().is_none() {
                 if outer {
                     close_admission();
                 }
-                result
+                return refused();
+            }
+            let generation = index
+                .as_ref()
+                .and_then(super::evidence::SharedIndex::generation);
+            let finish = |result| {
+                let approved = index.as_ref().is_some_and(|index| {
+                    if outer {
+                        index.close_at(generation)
+                    } else {
+                        generation.is_some_and(|generation| index.released(generation))
+                    }
+                });
+                if approved { result } else { refused() }
             };
             if state.public.is_empty() {
                 return finish(result.map_err(Box::new));

@@ -113,7 +113,11 @@ pub(super) async fn complete(
     if target.as_str() != location.expose_secret() {
         jar.sent.record_wire(&Secret::new(target.as_str()));
     }
-    if let Some((_, query)) = location.expose_secret().split_once('?') {
+    let original_query = location
+        .expose_secret()
+        .split_once('?')
+        .map(|(_, query)| query);
+    for query in original_query.into_iter().chain(target.query()) {
         for pair in query.split('&').filter(|pair| !pair.is_empty()) {
             let value = pair.split_once('=').map_or("", |(_, value)| value);
             jar.sent.record(&Secret::new(value));

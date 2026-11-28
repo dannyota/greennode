@@ -11,7 +11,7 @@ pub(crate) use matcher::SharedIndex;
 #[cfg(test)]
 use outbound::body_reflects;
 pub(super) use outbound::body_reflects_with;
-pub(super) use peer::raw_output_with;
+pub(super) use peer::{raw_output_with, request_reflects};
 
 use super::response::{self, BodyMatcher, ScanBudget, Screen};
 use crate::{Failure, Secret, WriteDispatch};
@@ -68,7 +68,7 @@ impl Sources {
 pub(crate) struct SentCredentials {
     values: Vec<Secret>,
     sources: Vec<Sources>,
-    imported: Arc<Vec<(usize, Sources)>>,
+    imported: manifest::ImportedRoots,
     numeric_product_credential: bool,
     incomplete_signin: bool,
     matcher: matcher::MatcherState,
@@ -169,20 +169,10 @@ impl SentCredentials {
                 (kept != 0).then(|| (value.clone(), Sources(kept)))
             })
             .unzip();
-        let imported = self
-            .imported
-            .iter()
-            .filter_map(|(id, sources)| {
-                let mask = sources
-                    .entries()
-                    .filter(|source| keep(None, *source))
-                    .fold(0, |mask, source| mask | source.bit());
-                (mask != 0).then_some((*id, Sources(mask)))
-            })
-            .collect();
+        let imported = self.imported.filtered(|source| keep(None, source));
         Self {
             values,
-            imported: Arc::new(imported),
+            imported,
             sources,
             numeric_product_credential: self.numeric_product_credential,
             incomplete_signin: self.incomplete_signin,
@@ -371,12 +361,6 @@ impl Evidence {
         super::exit::record_redaction(value, true);
     }
 
-    pub(crate) fn add_issued_secret(&mut self, value: &Secret) {
-        self.credentials.record_from(value, Source::Issued);
-        super::exit::admit_local(value, Source::Issued, true);
-        super::exit::record_redaction(value, false);
-    }
-
     pub(crate) fn add_operation_password(&mut self, value: &Secret) {
         self.credentials
             .record_from(value, Source::OperationPassword);
@@ -493,7 +477,7 @@ impl Evidence {
                 .iter()
                 .map(CachedCheck::input_bytes)
                 .sum::<usize>();
-        let budget = ScanBudget::new(length);
+        let budget = ScanBudget::for_decision(length);
         super::guard::check_proofs_with(&self.guards, credentials, &budget)
             .or_else(|| {
                 self.cached

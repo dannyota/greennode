@@ -168,6 +168,9 @@ pub(super) async fn exchange(input: Exchange<'_>) -> Result<TimedToken, LoginErr
             .saturating_duration_since(started_monotonic),
     )
     .map_err(|_| failure(status))?;
+    if !crate::wire::product::exit::admit_received_bearer(&mut credentials, &token.access_token) {
+        return Err(LoginError::admission());
+    }
     Ok(TimedToken {
         token,
         credentials,

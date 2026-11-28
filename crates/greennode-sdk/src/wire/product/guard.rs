@@ -168,7 +168,7 @@ pub(super) fn check_proofs(
     check_proofs_with(
         proofs,
         credentials,
-        &ScanBudget::new(proofs.iter().map(Proof::input_bytes).sum()),
+        &ScanBudget::for_decision(proofs.iter().map(Proof::input_bytes).sum()),
     )
 }
 
@@ -303,7 +303,7 @@ impl AcknowledgedId {
         if self.revoked.load(Ordering::Relaxed) {
             return Some(Box::new(unsafe_guard_response(self.proof.id)));
         }
-        let budget = ScanBudget::new(self.proof.input_bytes() + self.id.len());
+        let budget = ScanBudget::for_decision(self.proof.input_bytes() + self.id.len());
         let refusal = check_proofs_with(std::slice::from_ref(&self.proof), credentials, &budget)
             .or_else(|| {
                 BodyMatcher::shared(credentials, &budget)

@@ -19,6 +19,35 @@ impl SentCredentials {
 }
 
 impl super::Evidence {
+    pub(crate) fn add_issued_secret(&mut self, value: &crate::Secret) -> bool {
+        self.add_issued_values(&[value])
+    }
+
+    pub(crate) fn add_issued_with_trimmed(&mut self, value: &crate::Secret) -> bool {
+        let text = value.expose_secret();
+        let trimmed = text.trim();
+        if trimmed.len() != text.len() {
+            self.add_issued_values(&[value, &crate::Secret::new(trimmed)])
+        } else {
+            self.add_issued_secret(value)
+        }
+    }
+
+    fn add_issued_values(&mut self, values: &[&crate::Secret]) -> bool {
+        let mut batch = SentCredentials::default();
+        for value in values {
+            batch.record_from(value, Source::Issued);
+        }
+        if !super::super::exit::admit_registered(&batch, true) {
+            return false;
+        }
+        self.credentials.extend(&batch);
+        for value in values {
+            super::super::exit::record_redaction(value, false);
+        }
+        true
+    }
+
     pub(crate) fn keep_acknowledgement(
         &mut self,
         id: &super::super::guard::AcknowledgedId,

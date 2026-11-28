@@ -11,7 +11,7 @@ pub(super) struct MatcherState {
 
 struct CachedSelection {
     owner: Weak<Mutex<State>>,
-    selector: Option<Selector>,
+    selector: Selector,
 }
 
 #[derive(Default)]
@@ -26,6 +26,8 @@ struct State {
     #[cfg(test)]
     fail_attempt: Option<u64>,
     #[cfg(test)]
+    attempts: u64,
+    #[cfg(any(test, feature = "test-support"))]
     reservation: Option<Box<dyn FnOnce() + Send>>,
 }
 
@@ -57,8 +59,11 @@ impl SharedIndex {
         })))
     }
 
-    #[cfg(test)]
-    fn fail_reservation(&self, paused: impl FnOnce() + Send + 'static) {
+    #[cfg(any(test, feature = "test-support"))]
+    pub(in crate::wire::product) fn fail_reservation(
+        &self,
+        paused: impl FnOnce() + Send + 'static,
+    ) {
         self.0.lock().unwrap().reservation = Some(Box::new(paused));
     }
 
@@ -71,8 +76,11 @@ impl SharedIndex {
             return None;
         }
         #[cfg(test)]
-        if state.fail_attempt == state.generation.checked_add(1) {
-            state.reservation = Some(Box::new(|| {}));
+        {
+            state.attempts += 1;
+            if state.fail_attempt == Some(state.attempts) {
+                state.reservation = Some(Box::new(|| {}));
+            }
         }
         if state.install(credentials).is_none() {
             state.exhausted = true;
@@ -80,7 +88,6 @@ impl SharedIndex {
             state.generation = state.generation.saturating_add(1);
             return None;
         }
-        state.generation = state.generation.checked_add(1)?;
         Some(state.generation)
     }
 
@@ -88,11 +95,17 @@ impl SharedIndex {
         Arc::ptr_eq(&self.0, &other.0)
     }
 
-    fn import(&self, manifest: &SigninManifest, credentials: &mut SentCredentials) -> Option<()> {
+    pub(in crate::wire::product) fn import(
+        &self,
+        manifest: &SigninManifest,
+        credentials: &mut SentCredentials,
+    ) -> Option<()> {
         let mut state = self.0.lock().ok()?;
         if state.exhausted || state.closed {
             return None;
         }
+        credentials.matcher.shared = self.clone();
+        let before = state.index.as_ref().map(Index::admission_count);
         let result = (|| {
             if state.index.is_none() {
                 state.index = Some(Index::new().ok()?);
@@ -104,11 +117,41 @@ impl SharedIndex {
             }
             Some(())
         })();
-        state.generation = state.generation.checked_add(1)?;
         if result.is_none() {
             state.exhausted = true;
+            state.incomplete |= manifest.contains_received_bearer();
+            state.generation = state.generation.saturating_add(1);
+        } else {
+            state.advance_if_published(before)?;
         }
         result
+    }
+
+    pub(in crate::wire::product) fn generation(&self) -> Option<u64> {
+        let state = self.0.lock().ok()?;
+        (!state.incomplete).then_some(state.generation)
+    }
+
+    pub(in crate::wire::product) fn released(&self, generation: u64) -> bool {
+        self.0.lock().is_ok_and(|state| {
+            !state.exhausted && !state.incomplete && state.generation == generation
+        })
+    }
+
+    fn prepare(&self, credentials: &SentCredentials) -> Option<()> {
+        let mut state = self.0.lock().ok()?;
+        if state.incomplete {
+            return None;
+        }
+        if state.closed || state.exhausted {
+            return Some(());
+        }
+        if state.install(credentials).is_none() {
+            state.exhausted = true;
+            state.generation = state.generation.saturating_add(1);
+            return None;
+        }
+        Some(())
     }
 
     pub(crate) fn handoff<T>(&self, approval: u64, action: impl FnOnce() -> T) -> Option<T> {
@@ -144,6 +187,13 @@ impl SharedIndex {
         self.0.lock().map_or(true, |state| state.exhausted)
     }
 
+    pub(in crate::wire::product) fn close_at(&self, generation: Option<u64>) -> bool {
+        self.0.lock().is_ok_and(|mut state| {
+            state.closed = true;
+            !state.incomplete && !state.exhausted && generation == Some(state.generation)
+        })
+    }
+
     pub(crate) fn close(&self) -> bool {
         self.0.lock().is_ok_and(|mut state| {
             state.closed = true;
@@ -153,7 +203,15 @@ impl SharedIndex {
 }
 
 impl State {
-    fn install(&mut self, credentials: &SentCredentials) -> Option<&Index> {
+    fn advance_if_published(&mut self, before: Option<usize>) -> Option<()> {
+        if self.index.as_ref().map(Index::admission_count) != before {
+            self.generation = self.generation.checked_add(1)?;
+        }
+        Some(())
+    }
+
+    fn install(&mut self, credentials: &SentCredentials) -> Option<()> {
+        let before = self.index.as_ref().map(Index::admission_count);
         if self.index.is_none() {
             #[cfg(test)]
             if self.fail_seed {
@@ -179,7 +237,7 @@ impl State {
                     Candidate::new(value.expose_secret(), allowance)
                 })
             });
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         if let Some(reservation) = self.reservation.take() {
             index
                 .append_iter_before_publish(candidates, || {
@@ -187,10 +245,10 @@ impl State {
                     Err(crate::wire::product::response::index::AdmissionError::Allocation)
                 })
                 .ok()?;
-            return Some(index);
+            return self.advance_if_published(before);
         }
         index.append_iter(candidates).ok()?;
-        Some(index)
+        self.advance_if_published(before)
     }
 }
 
@@ -223,45 +281,48 @@ impl SentCredentials {
             .ok_or_else(|| Box::new(crate::Error::new(crate::ErrorClass::InvalidInput)))
     }
 
+    pub(in crate::wire::product) fn prepare_matcher(&self) -> Option<()> {
+        self.index_owner().prepare(self)
+    }
+
+    fn index_owner(&self) -> SharedIndex {
+        super::super::exit::current_index().unwrap_or_else(|| self.matcher.shared.clone())
+    }
+
     pub(in crate::wire::product) fn matcher_selection(&self) -> Option<(SharedIndex, Selector)> {
-        let shared =
-            super::super::exit::current_index().unwrap_or_else(|| self.matcher.shared.clone());
-        let cached = self.matcher.cached.get_or_init(|| CachedSelection {
-            owner: Arc::downgrade(&shared.0),
-            selector: self.select(&shared),
-        });
-        let selection = if cached.owner.as_ptr() == Arc::as_ptr(&shared.0) {
+        let shared = self.index_owner();
+        let cached = self.matcher.cached.get();
+        let selector = if let Some(cached) =
+            cached.filter(|cached| cached.owner.as_ptr() == Arc::as_ptr(&shared.0))
+        {
             cached.selector
         } else {
-            self.select(&shared)
-        }?;
-        Some((shared, selection))
+            let selector = self.select(&shared)?;
+            let _ = self.matcher.cached.set(CachedSelection {
+                owner: Arc::downgrade(&shared.0),
+                selector,
+            });
+            selector
+        };
+        Some((shared, selector))
     }
 
     fn select(&self, shared: &SharedIndex) -> Option<Selector> {
         if !self.imported.is_empty() && !shared.same(&self.matcher.shared) {
             return None;
         }
-        let mut state = shared.0.lock().ok()?;
-        if state.incomplete {
-            return None;
-        }
-        if !state.closed && !state.exhausted && state.install(self).is_none() {
-            state.exhausted = true;
-            state.generation = state.generation.saturating_add(1);
-            return None;
-        }
-        let index = state.index.as_ref()?;
-        let mut selector = Selector::default();
-        for &(id, _) in self.imported.iter() {
-            selector.insert(id);
-        }
-        for value in &self.values {
-            if !value.expose_secret().is_empty() {
-                selector.insert(index.root_id(value.expose_secret())?);
+        shared.read(|index| {
+            let mut selector = Selector::default();
+            for (id, _) in self.imported.iter() {
+                selector.insert(id);
             }
-        }
-        Some(selector)
+            for value in &self.values {
+                if !value.expose_secret().is_empty() {
+                    selector.insert(index.root_id(value.expose_secret())?);
+                }
+            }
+            Some(selector)
+        })?
     }
 }
 
@@ -301,7 +362,10 @@ impl SentCredentials {
 #[cfg(any(test, feature = "test-support"))]
 impl SharedIndex {
     pub(in crate::wire::product) fn seeded() -> Self {
-        let mut seed = 0x85c4_6db7_203a_ade7u64;
+        Self::seeded_with(0x85c4_6db7_203a_ade7)
+    }
+
+    pub(in crate::wire::product) fn seeded_with(mut seed: u64) -> Self {
         let index = Index::with_entropy(|bytes| {
             for byte in bytes {
                 seed ^= seed << 13;
@@ -323,6 +387,32 @@ impl SharedIndex {
 mod tests {
     use super::*;
     use crate::wire::product::response::{BodyMatcher, Screen};
+
+    #[test]
+    fn importing_the_configured_password_counts_one_root() {
+        let mut original = SentCredentials::default();
+        original.record(&crate::Secret::new("toy-password"));
+        let manifest = SigninManifest::new(&original).unwrap();
+        original.import_manifest(&manifest).unwrap();
+        assert_eq!(original.len(), 1);
+    }
+
+    #[test]
+    fn selecting_unpublished_credentials_leaves_the_index_unchanged() {
+        let mut known = SentCredentials::default();
+        known.record(&crate::Secret::new("known-value"));
+        let shared = known.shared_index();
+        let generation = shared.admit(&known, false).unwrap();
+        let mut pending = known.clone();
+        pending.record(&crate::Secret::new("pending-value"));
+        assert!(pending.matcher_selection().is_none());
+        assert!(shared.approved(generation));
+        assert!(
+            shared
+                .read(|index| index.root_id("pending-value").is_none())
+                .unwrap()
+        );
+    }
 
     #[test]
     fn exact_ledger_caps_accept_and_one_past_is_terminal() {
@@ -412,6 +502,7 @@ mod tests {
         evidence.add_operation_password(&password);
         evidence.add_secret(&transport);
         let original = evidence.credentials();
+        assert!(original.prepare_matcher().is_some());
         let guard = original.guard_credentials();
         let authorized = original.without_operation_password(&password);
         let original_index = original.matcher_selection().unwrap().0;

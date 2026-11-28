@@ -41,6 +41,7 @@ impl CancelHandle {
 
 #[doc(hidden)]
 #[allow(missing_docs)]
+#[derive(Clone)]
 pub struct ResponseOutputBudget(crate::wire::product::response::ScanBudget);
 
 #[allow(missing_docs)]
@@ -51,6 +52,14 @@ impl ResponseOutputBudget {
 
     pub fn add_chunk(&self, len: usize) -> bool {
         self.0.charge(1) && self.0.credit(len) && self.0.charge(len)
+    }
+
+    pub fn charge_render(&self, units: usize) -> bool {
+        self.0.charge(units)
+    }
+
+    pub fn credit_render_input(&self, len: usize) -> bool {
+        self.0.credit(len)
     }
 
     pub fn close_admission(&self) -> bool {

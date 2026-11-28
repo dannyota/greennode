@@ -18,6 +18,13 @@ pub(crate) struct Selector {
 }
 
 impl Selector {
+    pub(crate) fn count(&self) -> usize {
+        self.roots
+            .iter()
+            .map(|bits| bits.count_ones() as usize)
+            .sum()
+    }
+
     pub(crate) fn insert(&mut self, root: usize) {
         self.roots[root / 64] |= 1 << (root % 64);
     }
@@ -51,6 +58,11 @@ pub(crate) struct Selection {
     selector: Selector,
     minima: [usize; 2],
     empty: bool,
+}
+
+pub(crate) enum HistoryMatch {
+    Spans(Vec<Range<usize>>),
+    WholeField,
 }
 
 pub(crate) struct View<'a> {
@@ -229,10 +241,10 @@ impl View<'_> {
         }
     }
 
-    pub(crate) fn history_spans(&self, input: &str, work: &mut usize) -> Option<Vec<Range<usize>>> {
+    pub(crate) fn history_spans(&self, input: &str, work: &mut usize) -> Option<HistoryMatch> {
         let mut spans = Spans::default();
         if self.selection.empty {
-            return Some(spans.0);
+            return Some(HistoryMatch::Spans(spans.0));
         }
         let mut windows = Windows::<2>::new();
         for (count, (position, ch)) in input.char_indices().enumerate() {
@@ -270,17 +282,20 @@ impl View<'_> {
                         }
                     }
                     if end - start < SHORT_HISTORY_SPAN {
-                        return None;
+                        return Some(Visit::Stop);
                     }
                     spans.push(start..end, work)?;
                     Some(Visit::Anchor)
                 })?;
+                if result == Visit::Stop {
+                    return Some(HistoryMatch::WholeField);
+                }
                 if result == Visit::NoAnchor {
                     windows.remember(&anchor);
                 }
             }
         }
-        Some(spans.0)
+        Some(HistoryMatch::Spans(spans.0))
     }
 
     fn scalars(&self, root: &Root) -> impl Iterator<Item = char> + '_ {

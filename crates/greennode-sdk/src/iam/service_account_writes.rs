@@ -272,8 +272,14 @@ impl Client {
             let IssuedAccount { acknowledged, secret, .. } = self.write(ctx, Api::Accounts, &op, &[], Some(json!({"name": input.name, "description": input.description})), &mut evidence).await
                 .map_err(|failed| uncertain(failed, &evidence, "iam.CreateServiceAccount: create may have already reached the server; check with list-service-accounts and match exactly; a service account found that way has lost its client secret and should have its secret reset"))?;
             let secret = secret.filter(|secret| !evidence.text_reflects(secret.expose_secret()));
-            if let Some(secret) = &secret {
-                record_issued(&mut evidence, secret);
+            if let Some(secret) = &secret
+                && !record_issued(&mut evidence, secret)
+            {
+                return Err(Failure::new(
+                    Error::new(ErrorClass::InvalidInput),
+                    None,
+                    WriteDispatch::MayHaveBeenSent,
+                ));
             }
             let confirmation = match acknowledged.as_ref() {
                 Some(receipt)
@@ -481,8 +487,7 @@ impl Client {
                 .map_err(|failed| uncertain(failed, &evidence, "iam.ResetServiceAccountSecret: reset may have reached the server; no read shows whether the secret changed, so treat the previous secret as revoked"))?;
             let client_secret = secret.and_then(|secret| {
                 let usable = !evidence.text_reflects(secret.expose_secret());
-                record_issued(&mut evidence, &secret);
-                usable.then_some(secret)
+                (record_issued(&mut evidence, &secret) && usable).then_some(secret)
             }).ok_or_else(|| Failure::new(
                 outcome(WriteError::NoSecret, &format!("service account {} secret was probably rotated by this call but not returned; no file was written; run reset-service-account-secret again to get a usable value", safe_text(&evidence, id)), &evidence),
                 None,
@@ -566,12 +571,8 @@ fn secret_operation(
     }
 }
 
-fn record_issued(evidence: &mut Evidence, secret: &Secret) {
-    evidence.add_issued_secret(secret);
-    let trimmed = secret.expose_secret().trim();
-    if trimmed.len() != secret.expose_secret().len() {
-        evidence.add_issued_secret(&Secret::new(trimmed));
-    }
+fn record_issued(evidence: &mut Evidence, secret: &Secret) -> bool {
+    evidence.add_issued_with_trimmed(secret)
 }
 
 fn safe_text<'a>(evidence: &Evidence, text: &'a str) -> &'a str {

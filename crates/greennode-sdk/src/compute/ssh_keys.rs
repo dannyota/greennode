@@ -191,7 +191,9 @@ impl Client {
             if evidence.text_reflects(private_key.expose_secret()) {
                 return Err(sent(invalid_mutation_response(&CREATE, &evidence)));
             }
-            evidence.add_issued_secret(&private_key);
+            if !evidence.add_issued_secret(&private_key) {
+                return Err(sent(Error::new(ErrorClass::InvalidInput)));
+            }
             if !ssh_key.id.is_empty() && !PathIds::Strict.allows(&ssh_key.id) {
                 return Err(sent(invalid_mutation_response(&CREATE, &evidence)));
             }
@@ -279,7 +281,9 @@ impl Client {
             let (mut ssh_key, unexpected_private_key) =
                 decode_key(receipt.body(), &IMPORT, &evidence)
                     .map_err(|error| ambiguous(sent(*error), &IMPORT, &input.name, &evidence))?;
-            evidence.add_issued_secret(&unexpected_private_key);
+            if !evidence.add_issued_secret(&unexpected_private_key) {
+                return Err(sent(Error::new(ErrorClass::InvalidInput)));
+            }
             if ssh_key.id.is_empty() {
                 return Err(sent(api(
                     IMPORT.id,

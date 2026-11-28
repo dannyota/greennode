@@ -46,12 +46,17 @@ impl Response {
         } else {
             (inputs.receipt_policy, reflection)
         };
+        let approval = super::super::exit::current_index().and_then(|index| {
+            let generation = index.generation()?;
+            Some((index, generation))
+        });
         Self {
             status: reply.status,
             headers: reply.headers,
             body: zeroize::Zeroizing::new(reply.body),
             body_cap: op.cap,
             work,
+            approval,
             credentials,
             reflection,
             clean_peer,
@@ -67,8 +72,14 @@ impl Response {
         }
     }
 
+    pub(in crate::wire::product) fn approval_current(&self) -> bool {
+        self.approval
+            .as_ref()
+            .is_some_and(|(index, generation)| index.released(*generation))
+    }
+
     pub(crate) fn clean_receipt(&self) -> Option<guard::CleanReceipt<'_>> {
-        if !self.work.charge(0) {
+        if !self.approval_current() || !self.work.charge(0) {
             return None;
         }
         let request = self.request.as_ref()?.direct()?;
@@ -84,7 +95,7 @@ impl Response {
         &self,
         decode: impl FnOnce(&[u8]) -> Result<T, Box<crate::Error>>,
     ) -> Result<T, Box<crate::Error>> {
-        if self.project_output && self.work.charge(0) {
+        if self.project_output && self.approval_current() && self.work.charge(0) {
             return response::with_budget(&self.work, || decode(&self.body));
         }
         let receipt = self.clean_receipt().ok_or_else(|| {
@@ -107,7 +118,8 @@ impl Response {
         let guard::ReceiptPolicy::PrivateIssuance(field) = self.receipt_policy else {
             return None;
         };
-        if !self.status.is_success()
+        if !self.approval_current()
+            || !self.status.is_success()
             || self.body.len() > self.body_cap
             || !self.work.charge(self.body.len().saturating_mul(4))
         {

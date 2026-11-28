@@ -159,7 +159,7 @@ impl Client {
             .map_err(|e| not_sent(*e))?;
         let checks = evidence.cached_checks().to_vec();
         let attempt = move |credentials: &SentCredentials| {
-            let budget = crate::wire::product::response::ScanBudget::new(
+            let budget = crate::wire::product::response::ScanBudget::for_decision(
                 checks.iter().map(|check| check.input_bytes()).sum(),
             );
             checks

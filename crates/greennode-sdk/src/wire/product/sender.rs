@@ -124,6 +124,7 @@ pub(crate) struct Response {
     body: zeroize::Zeroizing<Vec<u8>>,
     body_cap: usize,
     pub(super) work: super::response::ScanBudget,
+    pub(super) approval: Option<(super::evidence::SharedIndex, u64)>,
     pub(crate) credentials: SentCredentials,
     pub(crate) reflection: Screen,
     clean_peer: bool,
@@ -491,12 +492,8 @@ async fn run_inner(
             };
             let attempt_request = send::admit(outgoing, &credentials, &outgoing_credentials, false)
                 .map_err(|_| Error::InvalidRequest)?;
-            if let Some(check) = op.attempt_check
-                && let Some(error) = (check.0)(&credentials)
-            {
-                return Err(Error::Provider(error));
-            }
-            screening::outbound(
+            screening::validate_attempt(
+                op,
                 request,
                 route_inputs,
                 auth,

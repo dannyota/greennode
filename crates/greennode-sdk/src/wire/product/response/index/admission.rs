@@ -35,7 +35,7 @@ impl Index {
         self.reserve_and_publish(candidates.iter().copied(), before_publish)
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub(crate) fn append_iter_before_publish<'a>(
         &mut self,
         candidates: impl Iterator<Item = Candidate<'a>> + Clone,

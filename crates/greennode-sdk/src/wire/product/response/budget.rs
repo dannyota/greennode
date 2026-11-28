@@ -30,6 +30,15 @@ impl ScanBudget {
         })))
     }
 
+    pub(crate) fn for_decision(bytes: usize) -> Self {
+        if let Some(budget) = active_budget() {
+            budget.credit(bytes);
+            budget
+        } else {
+            Self::new(bytes)
+        }
+    }
+
     pub(crate) fn credit(&self, bytes: usize) -> bool {
         let Ok(mut work) = self.0.lock() else {
             return false;

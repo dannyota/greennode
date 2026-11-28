@@ -1,13 +1,13 @@
 use super::{
     evidence::SentCredentials,
-    response::{BodyMatcher, ScanBudget, ScanWriter, Screen},
+    response::{BodyMatcher, PreparedSelection, ScanBudget, ScanWriter, Screen},
 };
 use serde::{Serialize, Serializer};
 use std::cell::RefCell;
 
 #[derive(Clone)]
 struct Scan {
-    credentials: SentCredentials,
+    selection: Option<std::sync::Arc<PreparedSelection>>,
     budget: ScanBudget,
 }
 
@@ -30,7 +30,9 @@ pub(super) fn checking<T>(
 ) -> T {
     let previous = ACTIVE.with(|slot| {
         slot.borrow_mut().replace(Scan {
-            credentials: credentials.clone(),
+            selection: BodyMatcher::shared(credentials, budget)
+                .selection()
+                .cloned(),
             budget: budget.clone(),
         })
     });
@@ -74,7 +76,10 @@ fn check_with<T: Serialize + ?Sized, E: serde::ser::Error>(
     };
     let mut buffer = ScanWriter::new(&state.budget);
     serde_json::to_writer(&mut buffer, value).map_err(E::custom)?;
-    let matcher = BodyMatcher::shared(&state.credentials, &state.budget);
+    let selection = state
+        .selection
+        .ok_or_else(|| E::custom("unsafe output field"))?;
+    let matcher = BodyMatcher::from_selection(selection, &state.budget);
     let reflects = !reflects(&matcher, buffer.bytes()).is_clean();
     if reflects {
         Err(E::custom("unsafe output field"))

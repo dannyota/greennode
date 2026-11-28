@@ -253,7 +253,11 @@ pub(super) fn retained_request_reflects(matcher: &BodyMatcher<'_>, body: &[u8]) 
     )
 }
 
-pub(super) fn request_reflects(matcher: &BodyMatcher<'_>, body: &[u8], identifier: bool) -> bool {
+pub(in crate::wire::product) fn request_reflects(
+    matcher: &BodyMatcher<'_>,
+    body: &[u8],
+    identifier: bool,
+) -> bool {
     !check_decoded(
         matcher,
         body,

@@ -1,80 +1,46 @@
 #![cfg(feature = "test-support")]
 
-use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;
 
 use greennode_sdk::testing::{
     MatcherValues, matcher_and_manifest_allocation_bound, matcher_index_allocation_bound,
 };
 
-struct CountingAllocator;
-
 #[global_allocator]
-static ALLOCATOR: CountingAllocator = CountingAllocator;
+static ALLOCATOR: dhat::Alloc = dhat::Alloc;
 
-#[derive(Clone, Copy, Default)]
-struct Sample {
-    live: usize,
-    peak: usize,
-    invalid: bool,
-}
-
-thread_local! {
-    static SAMPLE: Cell<Option<Sample>> = const { Cell::new(None) };
-}
-
-unsafe impl GlobalAlloc for CountingAllocator {
-    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
-        let allocation = unsafe { System.alloc(layout) };
-        if !allocation.is_null() {
-            let _ = SAMPLE.try_with(|sample| {
-                if let Some(mut measuring) = sample.get() {
-                    if let Some(live) = measuring.live.checked_add(layout.size()) {
-                        measuring.live = live;
-                        measuring.peak = measuring.peak.max(live);
-                    } else {
-                        measuring.invalid = true;
-                    }
-                    sample.set(Some(measuring));
-                }
-            });
-        }
-        allocation
-    }
-
-    unsafe fn dealloc(&self, allocation: *mut u8, layout: Layout) {
-        let _ = SAMPLE.try_with(|sample| {
-            if let Some(mut measuring) = sample.get() {
-                if let Some(live) = measuring.live.checked_sub(layout.size()) {
-                    measuring.live = live;
-                } else {
-                    measuring.invalid = true;
-                }
-                sample.set(Some(measuring));
-            }
-        });
-        unsafe { System.dealloc(allocation, layout) };
-    }
+fn profile<T>(run: impl FnOnce(&mut dyn FnMut(), &mut dyn FnMut()) -> T) -> (T, dhat::HeapStats) {
+    let profiler = Cell::new(None);
+    let stats = Cell::new(None);
+    let result = run(
+        &mut || {
+            profiler.set(Some(
+                dhat::Profiler::builder()
+                    .testing()
+                    .trim_backtraces(Some(4))
+                    .build(),
+            ))
+        },
+        &mut || {
+            stats.set(Some(dhat::HeapStats::get()));
+            drop(profiler.take());
+        },
+    );
+    (result, stats.into_inner().unwrap())
 }
 
 fn check_bound(name: &str, values: MatcherValues<'_>, limit: usize) {
-    let sample = Cell::new(None);
-    let bound = matcher_index_allocation_bound(
-        values,
-        0x4aaa_008f_143b_c02d,
-        || SAMPLE.set(Some(Sample::default())),
-        || sample.set(SAMPLE.take()),
-    )
-    .unwrap();
-    let measured = sample.into_inner().unwrap();
-    assert!(!measured.invalid, "{name}");
-    assert_eq!(measured.live, 0, "{name}");
+    let (bound, measured) = profile(|start, stop| {
+        matcher_index_allocation_bound(values, 0x4aaa_008f_143b_c02d, start, stop)
+    });
+    let bound = bound.unwrap();
+    assert_eq!(measured.curr_bytes, 0, "{name}");
     println!(
         "{name} measured peak {}, computed B {bound}, design limit {limit}",
-        measured.peak
+        measured.max_bytes
     );
     assert!(
-        measured.peak > 0 && measured.peak <= bound && bound <= limit,
+        measured.max_bytes > 0 && measured.max_bytes <= bound && bound <= limit,
         "{name}"
     );
 }
@@ -156,9 +122,9 @@ fn index_peak_fits_computed_layout_at_credential_limits() {
         },
         1_667_072,
     );
+    combined_matcher_and_manifest_peak_stays_within_the_design_bound();
 }
 
-#[test]
 fn combined_matcher_and_manifest_peak_stays_within_the_design_bound() {
     let mut serial = 0;
     let raw = multiline_set(262_144, 256, &mut serial);
@@ -167,26 +133,25 @@ fn combined_matcher_and_manifest_peak_stays_within_the_design_bound() {
         .map(|i| format!(" {i:04x}{} ", "X".repeat(1018)))
         .collect::<Vec<_>>();
     let derived = data_encoding::BASE64.encode(local.concat().as_bytes());
-    let sample = Cell::new(None);
-    let (matcher, manifest) = matcher_and_manifest_allocation_bound(
-        MatcherValues {
-            raw: &raw,
-            wire: &wire,
-            local: &local,
-            derived: &[derived],
-        },
-        0x4aaa_008f_143b_c02d,
-        || SAMPLE.set(Some(Sample::default())),
-        || sample.set(SAMPLE.take()),
-    )
-    .unwrap();
-    let measured = sample.into_inner().unwrap();
-    assert!(!measured.invalid);
-    assert_eq!(measured.live, 0);
+    let (bounds, measured) = profile(|start, stop| {
+        matcher_and_manifest_allocation_bound(
+            MatcherValues {
+                raw: &raw,
+                wire: &wire,
+                local: &local,
+                derived: &[derived],
+            },
+            0x4aaa_008f_143b_c02d,
+            start,
+            stop,
+        )
+    });
+    let (matcher, manifest) = bounds.unwrap();
+    assert_eq!(measured.curr_bytes, 0);
     assert!(manifest <= 1_335_296);
-    assert!(measured.peak <= matcher + manifest && matcher + manifest <= 6_402_048);
+    assert!(measured.max_bytes <= matcher + manifest && matcher + manifest <= 6_402_048);
     println!(
         "manifest plus matcher measured {}, B {matcher}, M {manifest}",
-        measured.peak
+        measured.max_bytes
     );
 }

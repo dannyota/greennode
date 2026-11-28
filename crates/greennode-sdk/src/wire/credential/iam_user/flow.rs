@@ -384,7 +384,7 @@ mod tests {
     #[tokio::test]
     async fn dropped_iam_sends_keep_attempt_credentials() {
         use crate::wire::product::exit::recorded_exactly;
-        let location = "/ap/auth/iam/google?session=totp%2fticket+ready";
+        let location = "/ap/auth/iam/google?session=totp%2ftick\tet+ready";
         for step in 0..5 {
             let (sent, received) = tokio::sync::oneshot::channel();
             let page = br#"<input name="_csrf" value="login-csrf">"#;
@@ -455,7 +455,10 @@ mod tests {
                 &[
                     location,
                     serialized.as_str(),
+                    "totp%2ftick\tet+ready",
                     "totp%2fticket+ready",
+                    "totp/tick\tet ready",
+                    "totp%2Ftick%09et+ready",
                     "totp/ticket ready",
                     "totp%2Fticket+ready",
                 ],

@@ -13,12 +13,13 @@ use packed::{Entry, Part, Root};
 use spelling::{Anchor, Lane};
 use storage::{Heads, Pages, pages};
 
-pub(crate) use scan::{Selection, Selector, View};
+pub(crate) use scan::{HistoryMatch, Selection, Selector, View};
 
 const SOURCE_BYTES: [usize; 4] = [262_144, 1_048_576, 131_072, 174_764];
 const SOURCE_VALUES: [usize; 4] = [256, 1024, 256, 1];
 const MAX_BYTES: usize = SOURCE_BYTES[0] + SOURCE_BYTES[1] + SOURCE_BYTES[2] + SOURCE_BYTES[3];
-const MAX_ROOTS: usize = SOURCE_VALUES[0] + SOURCE_VALUES[1] + SOURCE_VALUES[2] + SOURCE_VALUES[3];
+pub(in crate::wire::product) const MAX_ROOTS: usize =
+    SOURCE_VALUES[0] + SOURCE_VALUES[1] + SOURCE_VALUES[2] + SOURCE_VALUES[3];
 const MAX_PARTS: usize = SOURCE_VALUES[0]
     + SOURCE_VALUES[2]
     + (SOURCE_BYTES[0] + SOURCE_BYTES[2] + SOURCE_VALUES[0] + SOURCE_VALUES[2]) / 9
@@ -159,6 +160,10 @@ impl Index {
 
     pub(crate) fn bound(&self) -> usize {
         self.layout.bound()
+    }
+
+    pub(crate) fn admission_count(&self) -> usize {
+        self.layout.source_values.iter().sum()
     }
 
     pub(crate) fn root_is(&self, id: usize, input: &[u8], folded: bool) -> bool {

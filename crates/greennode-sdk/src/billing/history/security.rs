@@ -131,7 +131,7 @@ impl<'a> Redactor<'a> {
         if !matcher.budget().charge(text.len()) || response::has_credential_marker(text) {
             return fallback(text);
         }
-        let Some(spans) = matcher.history_spans(text) else {
+        let Some(response::index::HistoryMatch::Spans(spans)) = matcher.history_spans(text) else {
             return fallback(text);
         };
         if spans.is_empty() {
@@ -164,6 +164,18 @@ impl<'a> Redactor<'a> {
 mod encoded_redaction_tests {
     use super::*;
     use crate::Secret;
+
+    #[test]
+    fn short_history_reflection_does_not_consume_the_page_budget() {
+        let credentials = SentCredentials::for_test(vec![Secret::new("toy")]);
+        let redactor = Redactor::new(&credentials, 128);
+        let mut reflected = String::from("toy");
+        let mut clean = String::from("ordinary payment");
+        assert!(redactor.redact(&mut reflected));
+        assert!(reflected == REDACTED);
+        assert!(redactor.redact(&mut clean));
+        assert!(clean == "ordinary payment");
+    }
 
     #[test]
     fn history_withholds_encoded_credentials_outside_literal_spans() {

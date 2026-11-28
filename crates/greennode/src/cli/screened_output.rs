@@ -16,6 +16,31 @@ pub(super) struct Budget {
     exhausted: Cell<bool>,
 }
 
+tokio::task_local! {
+    static RENDER_BUDGET: ResponseOutputBudget;
+}
+
+pub(super) fn render_work(units: usize) -> Result<(), crate::cli::render::Error> {
+    if RENDER_BUDGET
+        .try_with(|budget| budget.charge_render(units))
+        .unwrap_or(true)
+    {
+        Ok(())
+    } else {
+        Err(crate::cli::render::Error::TableLimit)
+    }
+}
+
+pub(super) fn render_input(bytes: usize) -> Result<(), crate::cli::render::Error> {
+    if !RENDER_BUDGET
+        .try_with(|budget| budget.credit_render_input(bytes))
+        .unwrap_or(true)
+    {
+        return Err(crate::cli::render::Error::TableLimit);
+    }
+    render_work(bytes.saturating_add(1))
+}
+
 impl Budget {
     pub(super) fn new() -> Self {
         Self {
@@ -23,6 +48,15 @@ impl Budget {
             remaining: Cell::new(OUTPUT_CAP - WRITE_SUCCEEDED.len()),
             exhausted: Cell::new(false),
         }
+    }
+
+    pub(super) async fn rendering<T>(&self, render: impl std::future::Future<Output = T>) -> T {
+        RENDER_BUDGET.scope(self.work.clone(), render).await
+    }
+
+    #[cfg(test)]
+    fn with_render_scope<T>(&self, render: impl FnOnce() -> T) -> T {
+        RENDER_BUDGET.sync_scope(self.work.clone(), render)
     }
 }
 
@@ -220,5 +254,24 @@ mod tests {
         assert_eq!(code, 1);
         assert!(stdout.is_empty());
         assert!(stderr.is_empty());
+    }
+
+    #[test]
+    fn exhausted_render_budget_refuses_a_table_before_writing() {
+        let budget = Budget::new();
+        let value =
+            crate::cli::render::project(&serde_json::json!({"Items":[{"Name":"ordinary"}]}))
+                .unwrap();
+        let view = crate::cli::render::TableView {
+            columns: &["Name"],
+            show_empty_headers: true,
+        };
+        let mut stream = Stream::new(&budget);
+        assert!(!budget.work.charge_render(1 << 30));
+        let result = budget.with_render_scope(|| {
+            crate::cli::render::write_projected_table(&mut stream, &value, view)
+        });
+        assert!(matches!(result, Err(crate::cli::render::Error::TableLimit)));
+        assert!(stream.bytes.is_empty());
     }
 }

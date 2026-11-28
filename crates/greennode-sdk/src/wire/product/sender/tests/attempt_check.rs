@@ -596,3 +596,93 @@ async fn rotating_bearer_checks_every_registered_request_role() {
         assert_eq!(source.count.load(Ordering::SeqCst), 2, "{label}");
     }
 }
+
+#[tokio::test]
+async fn previous_response_receipt_is_revoked_by_new_admission() {
+    let server = Server::start(vec![response("200 OK", &[])]);
+    let (ctx, clock, deadline) = ctx();
+    crate::wire::product::exit::scope(async {
+        let reply = super::super::run(
+            Runtime {
+                configured_credentials: None,
+                client: &client(&server),
+                ctx: &ctx,
+                clock: &clock,
+                deadline,
+                sleeper: &Immediate::default(),
+                jitter: &mut || 0,
+            },
+            &operation(Method::GET, redirect::Retry::Once),
+            Auth::None,
+            &request(&server.origin),
+            RouteInputs {
+                descriptor: Some(("test", "")),
+                project_output: true,
+                ..RouteInputs::default()
+            },
+        )
+        .await
+        .unwrap();
+        assert!(reply.clean_receipt().is_some());
+        let mut batch = SentCredentials::default();
+        batch.record(&Secret::new("new-synthetic-credential"));
+        let index = crate::wire::product::exit::current_index().unwrap();
+        assert!(index.admit(&batch, false).is_some());
+        assert!(reply.clean_receipt().is_none());
+        assert!(reply.clean_request().is_none());
+        assert!(reply.decode_projection(|_| Ok(())).is_err());
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn write_checks_and_outbound_use_the_same_last_work_unit() {
+    use crate::wire::product::response::{ScanBudget, active_budget};
+    let credentials = SentCredentials::default();
+    let budget = ScanBudget::new(16);
+    let before = budget.remaining();
+    let sample = request("https://localhost/ordinary");
+    let inputs = RouteInputs {
+        path: &["ordinary"],
+        ..Default::default()
+    };
+    super::super::screening::outbound(
+        &sample,
+        inputs,
+        Auth::None,
+        &credentials,
+        &credentials,
+        &budget,
+    )
+    .unwrap();
+    let needed = before - budget.remaining();
+    assert!(needed > 0);
+    for short in [0, 1] {
+        let server = Server::start(vec![response("200 OK", &[])]);
+        let (ctx, clock, deadline) = ctx();
+        let outgoing = request(&format!("{}/ordinary", server.origin));
+        let check = |_: &SentCredentials| {
+            let decision = active_budget().unwrap();
+            assert!(decision.charge(decision.remaining() - needed + short));
+            None
+        };
+        let result = super::super::run(
+            Runtime {
+                configured_credentials: None,
+                client: &client(&server),
+                ctx: &ctx,
+                clock: &clock,
+                deadline,
+                sleeper: &Immediate::default(),
+                jitter: &mut || 0,
+            },
+            &write(AttemptCheck(&check)),
+            Auth::None,
+            &outgoing,
+            inputs,
+        )
+        .await;
+        assert_eq!(result.is_ok(), short == 0);
+        assert_eq!(server.requests(), 1 - short);
+    }
+}
