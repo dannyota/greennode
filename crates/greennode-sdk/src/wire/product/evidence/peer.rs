@@ -235,7 +235,7 @@ fn screen_tokens(
 }
 
 pub(super) fn request_identifier_key(key: &str) -> bool {
-    identifier_key(key) || matches!(key, "policyIdList" | "serverIdList")
+    super::super::request_roles::body_key(key)
 }
 
 pub(super) fn retained_request_reflects(matcher: &BodyMatcher<'_>, body: &[u8]) -> bool {

@@ -1,8 +1,13 @@
 use super::{Auth, Error, Request, RouteInputs, SentCredentials, uri};
+use crate::wire::product::request_roles;
 
 impl RouteInputs<'_> {
     pub(super) fn input_bytes(&self) -> usize {
-        self.path.iter().map(|part| part.len()).sum::<usize>()
+        self.path
+            .iter()
+            .chain(self.identifier_values)
+            .map(|part| part.len())
+            .sum::<usize>()
             + self
                 .query
                 .iter()
@@ -24,9 +29,13 @@ impl RouteInputs<'_> {
     ) -> bool {
         self.path
             .iter()
+            .chain(self.identifier_values)
             .any(|id| matcher.reflects(id.as_bytes(), true))
             || self.query.iter().any(|(key, value)| {
-                matcher.reflects(value.as_bytes(), self.identifier_query_keys.contains(key))
+                matcher.reflects(
+                    value.as_bytes(),
+                    self.identifier_query_keys.contains(key) || request_roles::query_key(key),
+                )
             })
     }
 }
@@ -59,7 +68,11 @@ pub(super) fn outbound(
             && value.as_bytes() == b"text/html";
         !(fixed_json || fixed_html)
             && match std::str::from_utf8(value.as_bytes()) {
-                Ok(text) => header_matcher.error_text_reflects(text),
+                Ok(text) => {
+                    header_matcher.error_text_reflects(text)
+                        || (request_roles::header_name(name.as_str())
+                            && header_matcher.reflects(text.as_bytes(), true))
+                }
                 Err(_) => header_matcher.raw(value.as_bytes()),
             }
     }) || uri::uri_contains_with_matcher(&request.url, &uri_matcher)
@@ -69,6 +82,7 @@ pub(super) fn outbound(
     let transport = credentials.transport_only();
     let matcher = crate::wire::product::response::BodyMatcher::shared(&transport, &budget);
     if route_inputs.reflects_with(&matcher)
+        || request_roles::body_paths_reflect(&request.body, route_inputs.identifier_paths, &matcher)
         || crate::wire::product::evidence::body_reflects_with(
             &request.body,
             &transport,

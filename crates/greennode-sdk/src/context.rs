@@ -53,6 +53,10 @@ impl ResponseOutputBudget {
         self.0.charge(1) && self.0.credit(len) && self.0.charge(len)
     }
 
+    pub fn close_admission(&self) -> bool {
+        crate::wire::product::exit::close_admission()
+    }
+
     pub fn reflects(&self, streams: &[&[u8]]) -> bool {
         crate::wire::product::exit::streams_reflect(streams, &self.0)
     }

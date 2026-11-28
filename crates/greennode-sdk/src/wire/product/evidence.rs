@@ -1,13 +1,18 @@
+mod manifest;
 mod matcher;
+mod outbound;
 mod peer;
 mod projection;
 mod roles;
 
-pub(super) use matcher::SharedIndex;
+pub(crate) use manifest::SigninManifest;
+pub(crate) use matcher::SharedIndex;
 
+#[cfg(test)]
+use outbound::body_reflects;
+pub(super) use outbound::body_reflects_with;
 pub(super) use peer::raw_output_with;
 
-use super::options::PasswordSlot;
 use super::response::{self, BodyMatcher, ScanBudget, Screen};
 use crate::{Failure, Secret, WriteDispatch};
 use serde_json::Value;
@@ -24,10 +29,46 @@ pub(in crate::wire::product) enum Source {
     Bearer,
 }
 
+#[derive(Clone, Copy)]
+struct Sources(u8);
+
+impl Source {
+    const ALL: [Self; 7] = [
+        Self::Redaction,
+        Self::Derived,
+        Self::Issued,
+        Self::OperationPassword,
+        Self::Wire,
+        Self::Credential,
+        Self::Bearer,
+    ];
+
+    fn bit(self) -> u8 {
+        1 << self as u8
+    }
+}
+
+impl Sources {
+    fn one(source: Source) -> Self {
+        Self(source.bit())
+    }
+
+    fn has(self, source: Source) -> bool {
+        self.0 & source.bit() != 0
+    }
+
+    fn entries(self) -> impl Iterator<Item = Source> + Clone {
+        Source::ALL
+            .into_iter()
+            .filter(move |source| self.has(*source))
+    }
+}
+
 #[derive(Clone, Default)]
 pub(crate) struct SentCredentials {
     values: Vec<Secret>,
-    sources: Vec<Source>,
+    sources: Vec<Sources>,
+    imported: Arc<Vec<(usize, Sources)>>,
     numeric_product_credential: bool,
     incomplete_signin: bool,
     matcher: matcher::MatcherState,
@@ -36,7 +77,7 @@ impl SentCredentials {
     #[cfg(test)]
     pub(crate) fn for_test(values: Vec<Secret>) -> Self {
         Self {
-            sources: vec![Source::Credential; values.len()],
+            sources: vec![Sources::one(Source::Credential); values.len()],
             values,
             ..Self::default()
         }
@@ -82,7 +123,7 @@ impl SentCredentials {
         self.values
             .iter()
             .zip(&self.sources)
-            .filter(|(_, source)| **source == Source::Bearer)
+            .filter(|(_, sources)| sources.has(Source::Bearer))
             .map(|(value, _)| value)
             .collect()
     }
@@ -97,33 +138,51 @@ impl SentCredentials {
             .zip(&mut self.sources)
             .find(|(value, _)| value.expose_secret() == secret.expose_secret())
         {
-            if source > *known_source {
-                *known_source = source;
+            if !known_source.has(source) {
+                known_source.0 |= source.bit();
                 self.matcher = self.matcher.new_selection();
             }
         } else {
             self.values.push(secret.clone());
-            self.sources.push(source);
+            self.sources.push(Sources::one(source));
             self.matcher = self.matcher.new_selection();
         }
     }
 
     fn without_operation_password(&self, password: &Secret) -> Self {
         self.filtered(|value, source| {
-            source != Source::OperationPassword || value.expose_secret() != password.expose_secret()
+            source != Source::OperationPassword
+                || value.is_some_and(|value| value.expose_secret() != password.expose_secret())
         })
     }
 
-    fn filtered(&self, keep: impl Fn(&Secret, Source) -> bool) -> Self {
+    fn filtered(&self, keep: impl Fn(Option<&Secret>, Source) -> bool) -> Self {
         let (values, sources) = self
             .values
             .iter()
-            .zip(self.sources.iter().copied())
-            .filter(|(value, source)| keep(value, *source))
-            .map(|(value, source)| (value.clone(), source))
+            .zip(&self.sources)
+            .filter_map(|(value, roles)| {
+                let kept = roles
+                    .entries()
+                    .filter(|source| keep(Some(value), *source))
+                    .fold(0, |mask, source| mask | source.bit());
+                (kept != 0).then(|| (value.clone(), Sources(kept)))
+            })
             .unzip();
+        let imported = self
+            .imported
+            .iter()
+            .filter_map(|(id, sources)| {
+                let mask = sources
+                    .entries()
+                    .filter(|source| keep(None, *source))
+                    .fold(0, |mask, source| mask | source.bit());
+                (mask != 0).then_some((*id, Sources(mask)))
+            })
+            .collect();
         Self {
             values,
+            imported: Arc::new(imported),
             sources,
             numeric_product_credential: self.numeric_product_credential,
             incomplete_signin: self.incomplete_signin,
@@ -151,17 +210,6 @@ impl SentCredentials {
         self.incomplete_signin = true;
     }
 
-    pub(crate) fn extend(&mut self, credentials: &Self) {
-        self.incomplete_signin |= credentials.incomplete_signin;
-        self.numeric_product_credential |= credentials.numeric_product_credential;
-        for (secret, source) in credentials
-            .values
-            .iter()
-            .zip(credentials.sources.iter().copied())
-        {
-            self.record_from(secret, source);
-        }
-    }
     pub(crate) fn values(&self) -> &[Secret] {
         &self.values
     }
@@ -183,77 +231,6 @@ impl std::fmt::Debug for SentCredentials {
         f.write_str("SentCredentials([redacted])")
     }
 }
-#[cfg(test)]
-fn body_reflects(
-    body: &[u8],
-    credentials: &SentCredentials,
-    password_slot: Option<PasswordSlot<'_>>,
-) -> bool {
-    body_reflects_with(
-        body,
-        credentials,
-        password_slot,
-        &BodyMatcher::new(credentials, body.len()),
-    )
-}
-
-pub(super) fn body_reflects_with(
-    body: &[u8],
-    credentials: &SentCredentials,
-    password_slot: Option<PasswordSlot<'_>>,
-    matcher: &BodyMatcher<'_>,
-) -> bool {
-    if let Some(slot) = password_slot {
-        return check_password_body(body, credentials, slot, matcher).unwrap_or(true);
-    }
-    matcher.reflects(body, false)
-        || (!body.is_empty() && peer::retained_request_reflects(matcher, body))
-}
-
-fn check_password_body(
-    body: &[u8],
-    credentials: &SentCredentials,
-    slot: PasswordSlot<'_>,
-    matcher: &BodyMatcher<'_>,
-) -> Option<bool> {
-    use serde_json::value::RawValue;
-    use std::collections::BTreeMap;
-    type Fields<'a> = BTreeMap<String, &'a RawValue>;
-
-    if !matcher.budget().charge(body.len().saturating_mul(3)) {
-        return None;
-    }
-    crate::wire::strict_json::validate(body, &[], body.len()).ok()?;
-    let mut fields: Fields<'_> = serde_json::from_slice(body).ok()?;
-    let mut user = Fields::new();
-    let (authorized_field, password, nested) = match slot {
-        PasswordSlot::DatabaseUser(password) => {
-            user = serde_json::from_str(fields.remove("user")?.get()).ok()?;
-            (user.remove("password")?, password, true)
-        }
-        PasswordSlot::IamUser(password) => (fields.remove("password")?, password, false),
-    };
-    let authorized_value =
-        zeroize::Zeroizing::new(serde_json::from_str::<String>(authorized_field.get()).ok()?);
-    if authorized_value.as_str() != password.expose_secret() {
-        return None;
-    }
-    let reflects = |text: &str| matcher.reflects(text.as_bytes(), false);
-    let other_credentials = credentials.without_operation_password(password);
-    let authorized = BodyMatcher::shared(&other_credentials, matcher.budget());
-    Some(
-        (nested && reflects("user"))
-            || reflects("password")
-            || authorized.reflects(authorized_field.get().as_bytes(), false)
-            || fields.into_iter().chain(user).any(|(name, value)| {
-                let bytes = value.get().as_bytes();
-                reflects(&name)
-                    || matcher.reflects(bytes, false)
-                    || peer::request_reflects(matcher, bytes, peer::request_identifier_key(&name))
-            }),
-    )
-}
-
 pub(super) fn retained_projection_reflects(
     matcher: &response::BodyMatcher<'_>,
     body: &[u8],
@@ -378,22 +355,38 @@ impl Evidence {
 
     pub(crate) fn add_redaction(&mut self, value: &Secret) {
         self.credentials.record_from(value, Source::Redaction);
+        super::exit::admit_local(value, Source::Redaction, false);
+        super::exit::record_redaction(value, false);
+    }
+
+    pub(crate) fn add_received_redaction(&mut self, value: &Secret) {
+        self.credentials.record_from(value, Source::Redaction);
+        super::exit::admit_local(value, Source::Redaction, true);
         super::exit::record_redaction(value, false);
     }
 
     pub(crate) fn add_derived_redaction(&mut self, value: &Secret) {
         self.credentials.record_from(value, Source::Derived);
+        super::exit::admit_local(value, Source::Derived, false);
         super::exit::record_redaction(value, true);
     }
 
     pub(crate) fn add_issued_secret(&mut self, value: &Secret) {
         self.credentials.record_from(value, Source::Issued);
+        super::exit::admit_local(value, Source::Issued, true);
         super::exit::record_redaction(value, false);
     }
 
     pub(crate) fn add_operation_password(&mut self, value: &Secret) {
         self.credentials
             .record_from(value, Source::OperationPassword);
+    }
+
+    pub(crate) fn absorb_manifest(
+        &mut self,
+        manifest: &SigninManifest,
+    ) -> Result<(), Box<crate::Error>> {
+        self.credentials.import_manifest(manifest)
     }
 
     pub(crate) fn absorb(&mut self, credentials: &SentCredentials) {
@@ -533,7 +526,7 @@ impl Evidence {
     }
 
     pub(crate) fn can_retain_partial(&self) -> bool {
-        !self.credentials.has_incomplete_signin()
+        !self.credentials.has_incomplete_signin() && !super::exit::incomplete_evidence()
     }
 
     pub(crate) fn with_partial<T>(

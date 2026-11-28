@@ -88,11 +88,21 @@ impl<const LIMIT: usize> Pages<LIMIT> {
         self.pages[offset / PAGE_SIZE].0[offset % PAGE_SIZE]
     }
 
-    pub(super) fn equals(&self, mut offset: usize, mut bytes: &[u8]) -> bool {
+    pub(super) fn equals(&self, offset: usize, bytes: &[u8]) -> bool {
+        self.equal(offset, bytes, false)
+    }
+
+    pub(super) fn equal(&self, mut offset: usize, mut bytes: &[u8], folded: bool) -> bool {
         while !bytes.is_empty() {
             let start = offset % PAGE_SIZE;
             let count = bytes.len().min(PAGE_SIZE - start);
-            if self.pages[offset / PAGE_SIZE].0[start..start + count] != bytes[..count] {
+            let stored = &self.pages[offset / PAGE_SIZE].0[start..start + count];
+            let value = &bytes[..count];
+            if !(if folded {
+                stored.eq_ignore_ascii_case(value)
+            } else {
+                stored == value
+            }) {
                 return false;
             }
             offset += count;

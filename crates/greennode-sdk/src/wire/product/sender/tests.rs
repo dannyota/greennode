@@ -42,6 +42,7 @@ struct Provider {
     count: AtomicUsize,
     rejected: Mutex<Vec<String>>,
     empty: bool,
+    later: Option<&'static str>,
 }
 impl CredentialsProvider for Provider {
     fn token<'a>(
@@ -56,7 +57,7 @@ impl CredentialsProvider for Provider {
                 } else if n == 0 {
                     "toy-first"
                 } else {
-                    "toy-next"
+                    self.later.unwrap_or("toy-next")
                 }),
                 None,
             ))

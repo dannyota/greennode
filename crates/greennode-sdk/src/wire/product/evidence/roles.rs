@@ -2,43 +2,19 @@ use super::{SentCredentials, Source};
 
 impl SentCredentials {
     pub(in crate::wire::product) fn transport_only(&self) -> Self {
-        if self
-            .sources
-            .iter()
-            .any(|source| matches!(source, Source::Issued | Source::Redaction | Source::Derived))
-        {
-            self.filtered(|_, source| {
-                !matches!(source, Source::Issued | Source::Redaction | Source::Derived)
-            })
-        } else {
-            self.clone()
-        }
+        self.filtered(|_, source| {
+            !matches!(source, Source::Issued | Source::Redaction | Source::Derived)
+        })
     }
 
     pub(in crate::wire::product) fn wire_credentials(&self) -> Self {
-        if self
-            .sources
-            .iter()
-            .all(|role| matches!(role, Source::Wire | Source::Credential | Source::Bearer))
-        {
-            self.clone()
-        } else {
-            self.filtered(|_, role| {
-                matches!(role, Source::Wire | Source::Credential | Source::Bearer)
-            })
-        }
+        self.filtered(|_, source| {
+            matches!(source, Source::Wire | Source::Credential | Source::Bearer)
+        })
     }
 
     pub(in crate::wire::product) fn guard_credentials(&self) -> Self {
-        if self
-            .sources
-            .iter()
-            .any(|source| matches!(source, Source::Redaction | Source::Derived))
-        {
-            self.filtered(|_, source| !matches!(source, Source::Redaction | Source::Derived))
-        } else {
-            self.clone()
-        }
+        self.filtered(|_, source| !matches!(source, Source::Redaction | Source::Derived))
     }
 }
 

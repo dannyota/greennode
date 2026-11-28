@@ -161,6 +161,14 @@ impl Index {
         self.layout.bound()
     }
 
+    pub(crate) fn root_is(&self, id: usize, input: &[u8], folded: bool) -> bool {
+        if id >= self.layout.roots {
+            return false;
+        }
+        let root = self.root(id);
+        root.len() == input.len() && self.bytes.equal(root.offset(), input, folded)
+    }
+
     fn root(&self, id: usize) -> Root {
         Root(self.roots.read(id * Root::SIZE))
     }

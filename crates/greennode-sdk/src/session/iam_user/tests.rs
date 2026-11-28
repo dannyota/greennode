@@ -115,8 +115,19 @@ async fn cold_signin_and_memory_cache() {
     let (signin, token) = peers(false);
     let source = source(&signin, &token, None, Duration::from_secs(5));
     let (ctx, _) = RequestContext::new();
-    assert!(source.token(&ctx).await.is_ok());
-    assert!(source.token(&ctx).await.is_ok());
+    let first = source
+        .token(&ctx)
+        .await
+        .unwrap()
+        .signin_credentials
+        .unwrap();
+    let second = source
+        .token(&ctx)
+        .await
+        .unwrap()
+        .signin_credentials
+        .unwrap();
+    assert!(Arc::ptr_eq(&first, &second));
     assert_eq!(signin.requests(), 2);
     assert_eq!(token.requests(), 1);
 }
@@ -139,8 +150,22 @@ async fn another_source_reuses_disk_cache() {
         Duration::from_secs(5),
     );
     let (ctx, _) = RequestContext::new();
-    assert!(first.token(&ctx).await.is_ok());
-    assert!(second.token(&ctx).await.is_ok());
+    assert!(
+        first
+            .token(&ctx)
+            .await
+            .unwrap()
+            .signin_credentials
+            .is_some()
+    );
+    assert!(
+        second
+            .token(&ctx)
+            .await
+            .unwrap()
+            .signin_credentials
+            .is_none()
+    );
     assert_eq!(signin.requests(), 2);
     assert_eq!(token.requests(), 1);
 }
@@ -523,4 +548,24 @@ async fn screened_token_cache_failure_keeps_its_error_class() {
     let error = source.token(&RequestContext::new().0).await.err().unwrap();
     assert_eq!(error.class(), ErrorClass::TokenCache);
     assert_eq!(signin.requests(), 3);
+}
+
+#[tokio::test]
+async fn every_iam_stage_refuses_admission_before_dispatch() {
+    for attempt in 1..=5 {
+        let (signin, token) = peers(true);
+        let source = source(&signin, &token, None, Duration::from_secs(5));
+        let (ctx, _) = RequestContext::new();
+        let result = crate::wire::product::exit::admission_attempt_failure_scope(
+            attempt,
+            source.token(&ctx),
+        )
+        .await;
+        assert!(
+            result.is_err_and(|error| error.class() == ErrorClass::InvalidInput),
+            "stage {attempt}"
+        );
+        assert_eq!(signin.requests(), attempt as usize - 1, "stage {attempt}");
+        assert_eq!(token.requests(), 0, "stage {attempt}");
+    }
 }

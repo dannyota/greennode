@@ -98,7 +98,7 @@ pub(crate) fn classify(
         success,
         rules,
         credentials,
-        |body| decode(body, !credentials.values().is_empty()),
+        |body| decode(body, !credentials.is_empty()),
     )
 }
 
@@ -151,7 +151,7 @@ fn classify_with_decoder(
     let code = safe(&code);
     let message = if sensitive
         || message.is_empty()
-        || (!credentials.values().is_empty() && unsafe_with(&message, &matcher))
+        || (!credentials.is_empty() && unsafe_with(&message, &matcher))
     {
         fallback_message
     } else {
@@ -251,7 +251,7 @@ pub(super) fn sanitize_billing_refusal_message(
     let message = Zeroizing::new(message);
     let matcher = BodyMatcher::new(credentials, message.len());
     if !matcher.budget().charge(message.len())
-        || (!credentials.values().is_empty() && !message.is_ascii())
+        || (!credentials.is_empty() && !message.is_ascii())
         || contains_address_marker(&message)
         || marker::has_credential_marker(&message)
     {

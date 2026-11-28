@@ -3,7 +3,9 @@
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;
 
-use greennode_sdk::testing::{MatcherValues, matcher_index_allocation_bound};
+use greennode_sdk::testing::{
+    MatcherValues, matcher_and_manifest_allocation_bound, matcher_index_allocation_bound,
+};
 
 struct CountingAllocator;
 
@@ -153,5 +155,38 @@ fn index_peak_fits_computed_layout_at_credential_limits() {
             derived: &[],
         },
         1_667_072,
+    );
+}
+
+#[test]
+fn combined_matcher_and_manifest_peak_stays_within_the_design_bound() {
+    let mut serial = 0;
+    let raw = multiline_set(262_144, 256, &mut serial);
+    let local = multiline_set(131_072, 256, &mut serial);
+    let wire = (0..1024)
+        .map(|i| format!(" {i:04x}{} ", "X".repeat(1018)))
+        .collect::<Vec<_>>();
+    let derived = data_encoding::BASE64.encode(local.concat().as_bytes());
+    let sample = Cell::new(None);
+    let (matcher, manifest) = matcher_and_manifest_allocation_bound(
+        MatcherValues {
+            raw: &raw,
+            wire: &wire,
+            local: &local,
+            derived: &[derived],
+        },
+        0x4aaa_008f_143b_c02d,
+        || SAMPLE.set(Some(Sample::default())),
+        || sample.set(SAMPLE.take()),
+    )
+    .unwrap();
+    let measured = sample.into_inner().unwrap();
+    assert!(!measured.invalid);
+    assert_eq!(measured.live, 0);
+    assert!(manifest <= 1_335_296);
+    assert!(measured.peak <= matcher + manifest && matcher + manifest <= 6_402_048);
+    println!(
+        "manifest plus matcher measured {}, B {matcher}, M {manifest}",
+        measured.peak
     );
 }

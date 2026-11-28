@@ -8,11 +8,11 @@ use crate::network::{Route, RouteTable};
 use crate::{Error, ErrorClass, Failure, RequestContext, WriteDispatch};
 
 use super::super::super::Client;
-use super::body::{IdentifierPath, RequestModel};
 use super::models::*;
 use super::wire::{
     BOUND, INTERVAL, NetworkWriteError, Request, Write, input, is_4xx, not_sent, prefix, sent,
 };
+use crate::wire::product::request_roles::{IdentifierPath, RequestModel};
 
 const ADD: Request = Request::new(
     "network.AddRoute",

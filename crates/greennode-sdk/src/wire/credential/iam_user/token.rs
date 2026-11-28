@@ -137,19 +137,24 @@ pub(super) async fn exchange(input: Exchange<'_>) -> Result<TimedToken, LoginErr
     };
     let started = input.clock.utc_now();
     let started_monotonic = input.clock.monotonic_now();
-    let response = send::with_sent_credentials(
-        &credentials,
-        send::once(
-            input.client.as_client(),
-            request,
-            1 << 20,
-            Encoding::Gzip,
-            input.clock,
-            input.deadline,
-        ),
+    let attempt = send::admit(request, &credentials, &credentials, true)
+        .map_err(|_| LoginError::admission())?;
+    let response = send::once(
+        input.client.as_client(),
+        attempt,
+        1 << 20,
+        Encoding::Gzip,
+        input.clock,
+        input.deadline,
     )
     .await
-    .map_err(|error| failure(error.observed().map(|head| head.status.as_u16())))?;
+    .map_err(|error| {
+        if matches!(error.kind(), send::Error::CredentialAdmission) {
+            LoginError::admission()
+        } else {
+            failure(error.observed().map(|head| head.status.as_u16()))
+        }
+    })?;
     let status = Some(response.status.as_u16());
     if response.status != http::StatusCode::OK {
         return Err(failure(status));

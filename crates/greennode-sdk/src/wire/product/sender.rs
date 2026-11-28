@@ -23,7 +23,7 @@ pub(super) use uri::uri_reflects_credential_forms;
 pub(crate) struct BearerToken {
     pub(crate) token: Token,
     pub(crate) obtained_at: Option<unauthorized::ObtainedAt>,
-    pub(crate) signin_credentials: Option<std::sync::Arc<SentCredentials>>,
+    pub(crate) signin_credentials: Option<std::sync::Arc<super::evidence::SigninManifest>>,
 }
 pub(crate) trait BearerSource: Send + Sync {
     fn refreshable(&self) -> bool {
@@ -126,6 +126,7 @@ pub(crate) struct Response {
     pub(super) work: super::response::ScanBudget,
     pub(crate) credentials: SentCredentials,
     pub(crate) reflection: Screen,
+    clean_peer: bool,
     receipt_screen: Screen,
     receipt_policy: super::guard::ReceiptPolicy,
     project_output: bool,
@@ -293,6 +294,8 @@ pub(super) struct RouteInputs<'a> {
     pub(super) query: &'a [(&'a str, &'a str)],
     pub(super) password_slot: Option<super::options::PasswordSlot<'a>>,
     pub(super) identifier_query_keys: &'a [&'a str],
+    pub(super) identifier_values: &'a [&'a str],
+    pub(super) identifier_paths: &'a [super::request_roles::IdentifierPath],
     pub(super) descriptor: Option<(&'static str, &'static str)>,
     pub(super) project_output: bool,
     pub(super) redact_output: bool,
@@ -306,38 +309,44 @@ pub(super) async fn run(
     request: &Request,
     route_inputs: RouteInputs<'_>,
 ) -> Result<Response, Failure> {
-    let dispatch = if matches!(op.class, redirect::Classification::Write) {
-        crate::WriteDispatch::NotSent
-    } else {
-        crate::WriteDispatch::NotAWrite
-    };
-    let mut evidence = Evidence {
-        status: None,
-        dispatch,
-        sent: SentCredentials::default(),
-        reflection: runtime.configured_credentials.cloned().unwrap_or_default(),
-    };
-    let result = run_inner(runtime, op, auth, request, route_inputs, &mut evidence).await;
-    let mut credentials = evidence.reflection;
-    credentials.extend(&evidence.sent);
-    super::exit::record(&credentials, &evidence.sent, evidence.dispatch);
-    match result {
-        Ok((reply, reflection, answered, budget)) => Ok(Response::from_exchange(
-            (reply, budget),
-            reflection,
-            credentials,
-            op,
-            &request.url,
-            &answered,
-            route_inputs,
-        )),
-        Err(error) => Err(Failure {
-            error,
-            status: evidence.status,
-            dispatch: evidence.dispatch,
-            credentials,
-        }),
-    }
+    let shared = runtime
+        .configured_credentials
+        .map_or_else(Default::default, SentCredentials::shared_index);
+    let exchange = Box::pin(async move {
+        let dispatch = if matches!(op.class, redirect::Classification::Write) {
+            crate::WriteDispatch::NotSent
+        } else {
+            crate::WriteDispatch::NotAWrite
+        };
+        let mut evidence = Evidence {
+            status: None,
+            dispatch,
+            sent: SentCredentials::default(),
+            reflection: runtime.configured_credentials.cloned().unwrap_or_default(),
+        };
+        let result = run_inner(runtime, op, auth, request, route_inputs, &mut evidence).await;
+        let mut credentials = evidence.reflection;
+        credentials.extend(&evidence.sent);
+        super::exit::record(&credentials, &evidence.sent, evidence.dispatch);
+        match result {
+            Ok((reply, reflection, answered, budget)) => Ok(Response::from_exchange(
+                (reply, budget, !matches!(auth, Auth::None)),
+                reflection,
+                credentials,
+                op,
+                &request.url,
+                &answered,
+                route_inputs,
+            )),
+            Err(error) => Err(Failure {
+                error,
+                status: evidence.status,
+                dispatch: evidence.dispatch,
+                credentials,
+            }),
+        }
+    });
+    super::exit::scope_with(shared, exchange).await
 }
 
 struct Evidence {
@@ -415,12 +424,16 @@ async fn run_inner(
             reflection.record_product_credential(&token.token.access_token);
             reflection.record_bearer(&token.token.access_token);
         }
-        if let Some(credentials) = bearer
-            .as_ref()
-            .and_then(|value| value.signin_credentials.as_deref())
+        if let Some(manifest) = bearer
+            .as_mut()
+            .and_then(|value| value.signin_credentials.take())
         {
-            reflection.extend(credentials);
-            sent.extend(credentials);
+            let mut admitted = SentCredentials::default();
+            admitted
+                .import_manifest(&manifest)
+                .map_err(Error::Provider)?;
+            reflection.extend(&admitted);
+            sent.extend(&admitted);
         }
         evidence.status = None;
         let (headers, header_credentials) = attempt_headers(request, bearer.as_ref())?;
@@ -429,18 +442,6 @@ async fn run_inner(
         reflection.extend(&header_credentials);
         let mut credentials = reflection.clone();
         credentials.extend(&outgoing_credentials);
-        if let Some(check) = op.attempt_check
-            && let Some(error) = (check.0)(&credentials)
-        {
-            return Err(Error::Provider(error));
-        }
-        screening::outbound(
-            request,
-            route_inputs,
-            auth,
-            &credentials,
-            &outgoing_credentials,
-        )?;
         let mut url = request.url.clone();
         let mut visited = std::collections::HashSet::new();
         visited.insert(url.clone());
@@ -488,22 +489,33 @@ async fn run_inner(
                 redirect = Some(decision);
                 false
             };
+            let attempt_request = send::admit(outgoing, &credentials, &outgoing_credentials, false)
+                .map_err(|_| Error::InvalidRequest)?;
+            if let Some(check) = op.attempt_check
+                && let Some(error) = (check.0)(&credentials)
+            {
+                return Err(Error::Provider(error));
+            }
+            screening::outbound(
+                request,
+                route_inputs,
+                auth,
+                &credentials,
+                &outgoing_credentials,
+            )?;
             let result = bounded(&ctx, clock, || {
                 sent.extend(&header_credentials);
                 if let Some(slot) = route_inputs.password_slot {
                     super::exit::observe_operation_password(slot);
                 }
-                send::with_sent_credentials(
-                    sent,
-                    send::once_with_evidence(
-                        client,
-                        outgoing,
-                        op.cap,
-                        op.encoding,
-                        clock,
-                        deadline,
-                        (&mut observed, read_body),
-                    ),
+                send::once_with_evidence(
+                    client,
+                    attempt_request,
+                    op.cap,
+                    op.encoding,
+                    clock,
+                    deadline,
+                    (&mut observed, read_body),
                 )
             })
             .await;

@@ -14,7 +14,7 @@ pub(in crate::wire::product) fn uri_reflects_credential_forms(
 ) -> bool {
     let matcher = BodyMatcher::new(credentials, url.as_str().len());
     !matcher.budget().charge(0)
-        || !credentials.values().is_empty()
+        || !credentials.is_empty()
             && (matcher.error_text_reflects(url.path())
                 || url
                     .query()
@@ -55,7 +55,7 @@ pub(super) fn redirect_target(
     let reflected = match auth {
         super::Auth::Bearer(_) => matcher.reflects(location.as_bytes(), false),
         _ => {
-            !credentials.values().is_empty()
+            !credentials.is_empty()
                 && (matcher.error_text_reflects(next.path())
                     || next
                         .query()

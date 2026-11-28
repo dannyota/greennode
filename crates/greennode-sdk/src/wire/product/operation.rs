@@ -439,6 +439,8 @@ async fn send_route<T>(
             query,
             password_slot: options.password_slot,
             identifier_query_keys: options.identifier_query_keys,
+            identifier_values: options.identifier_values,
+            identifier_paths: options.identifier_paths,
             descriptor: Some((operation.id, operation.template)),
             project_output: matches!(operation.class, redirect::Classification::Read)
                 && operation.reflection != Reflection::Guard,

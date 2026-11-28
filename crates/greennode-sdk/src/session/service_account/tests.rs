@@ -74,8 +74,17 @@ async fn disk_cache_is_reused_by_another_source() {
     let first = source(&server, clock.clone(), Some(dir.0.join("cache")));
     let second = source(&server, clock, Some(dir.0.join("cache")));
     let (ctx, _) = RequestContext::new();
-    assert!(first.token(&ctx).await.is_ok());
-    let task = tokio::spawn(async move { second.token(&ctx).await.is_ok() });
+    let fresh = first.token(&ctx).await.unwrap().signin_credentials.unwrap();
+    let cached = first.token(&ctx).await.unwrap().signin_credentials.unwrap();
+    assert!(Arc::ptr_eq(&fresh, &cached));
+    let task = tokio::spawn(async move {
+        second
+            .token(&ctx)
+            .await
+            .unwrap()
+            .signin_credentials
+            .is_none()
+    });
     assert!(task.await.unwrap());
     assert_eq!(server.requests(), 1);
     let entries = std::fs::read_dir(dir.0.join("cache/service-account-v1"))
@@ -655,4 +664,19 @@ async fn debug_and_errors_redact_secrets() {
     let error = source.token(&ctx).await.err().unwrap();
     let text = format!("{error:?} {error}");
     assert!(!text.contains("canary-token") && !text.contains("canary-secret"));
+}
+
+#[tokio::test]
+async fn service_account_admission_failure_never_requests_a_token() {
+    let server = server(1);
+    let account = source(
+        &server,
+        Arc::new(crate::TestClock::new(time::OffsetDateTime::UNIX_EPOCH)),
+        None,
+    );
+    let (ctx, _) = RequestContext::new();
+    let token =
+        crate::wire::product::exit::admission_attempt_failure_scope(1, account.token(&ctx)).await;
+    assert!(token.is_err_and(|error| error.class() == ErrorClass::InvalidInput));
+    assert_eq!(server.requests(), 0);
 }

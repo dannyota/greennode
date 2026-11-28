@@ -74,6 +74,8 @@ impl std::fmt::Debug for AttemptCheck<'_> {
 pub(crate) struct Options<'a> {
     pub(crate) path_ids: PathIds,
     pub(crate) identifier_query_keys: &'a [&'a str],
+    pub(crate) identifier_values: &'a [&'a str],
+    pub(crate) identifier_paths: &'a [super::request_roles::IdentifierPath],
     pub(crate) pacing: Option<&'a Pacing>,
     pub(crate) project_discovery: bool,
     pub(crate) catalogue_stream: bool,
@@ -88,6 +90,8 @@ impl Options<'_> {
     pub(crate) const DEFAULT: Self = Self {
         path_ids: PathIds::Strict,
         identifier_query_keys: &[],
+        identifier_values: &[],
+        identifier_paths: &[],
         pacing: None,
         project_discovery: false,
         catalogue_stream: false,

@@ -607,7 +607,7 @@ impl Client {
                 operation.id,
                 operation.success,
                 (true, false, operation.retry),
-                evidence.credentials().values().is_empty(),
+                evidence.credentials().is_empty(),
             )
             .map_err(|error| {
                 let mut error = screen(error.with_clean_absence(reply.clean_absence()));

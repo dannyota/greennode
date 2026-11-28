@@ -400,7 +400,7 @@ fn decode_web_detail(
             Ok((state, model, user_uuids))
         })?;
     for uuid in user_uuids {
-        evidence.add_redaction(&uuid);
+        evidence.add_received_redaction(&uuid);
     }
     model.status = super::Field::Value(state.status);
     Ok(WebDetail {

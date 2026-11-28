@@ -35,6 +35,15 @@ impl Index {
         self.reserve_and_publish(candidates.iter().copied(), before_publish)
     }
 
+    #[cfg(test)]
+    pub(crate) fn append_iter_before_publish<'a>(
+        &mut self,
+        candidates: impl Iterator<Item = Candidate<'a>> + Clone,
+        before_publish: impl FnOnce() -> Result<(), AdmissionError>,
+    ) -> Result<(), AdmissionError> {
+        self.reserve_and_publish(candidates, before_publish)
+    }
+
     fn reserve_and_publish<'a>(
         &mut self,
         candidates: impl Iterator<Item = Candidate<'a>> + Clone,

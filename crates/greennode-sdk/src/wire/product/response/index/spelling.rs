@@ -140,6 +140,7 @@ pub(super) const fn base64_len(len: usize) -> usize {
 }
 
 pub(super) fn parts(value: &str) -> impl Iterator<Item = (usize, &str)> {
+    let mut previous = None;
     std::iter::once((0, value)).chain(
         value
             .split_inclusive('\n')
@@ -149,7 +150,13 @@ pub(super) fn parts(value: &str) -> impl Iterator<Item = (usize, &str)> {
                 *offset += line.len();
                 Some((start, trimmed.trim_end()))
             })
-            .filter(move |&(_, trimmed)| trimmed.len() >= 8 && trimmed != value),
+            .filter(move |&(_, trimmed)| {
+                if trimmed.len() < 8 || trimmed == value || previous == Some(trimmed) {
+                    return false;
+                }
+                previous = Some(trimmed);
+                true
+            }),
     )
 }
 

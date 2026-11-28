@@ -112,7 +112,12 @@ pub(super) fn classify_failure(operation: &Operation, failure: sender::Failure) 
             return *error;
         }
         SenderError::InvalidRequest => return Error::new(ErrorClass::InvalidInput),
-        SenderError::Send(error) if matches!(error.kind(), send::Error::InvalidRequest) => {
+        SenderError::Send(error)
+            if matches!(
+                error.kind(),
+                send::Error::InvalidRequest | send::Error::CredentialAdmission
+            ) =>
+        {
             return Error::new(ErrorClass::InvalidInput);
         }
         SenderError::Context(ContextEnd::Cancelled)

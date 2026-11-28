@@ -8,6 +8,7 @@ pub(crate) mod operation;
 pub(crate) mod options;
 pub(crate) mod output;
 pub(crate) mod redirect;
+pub(crate) mod request_roles;
 pub(crate) mod response;
 pub(crate) mod retry;
 pub(crate) mod sender;

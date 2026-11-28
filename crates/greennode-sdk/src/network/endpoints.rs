@@ -5,8 +5,8 @@ use serde::Serialize;
 use crate::endpoint::{Base, vnetwork_regional_gateway};
 use crate::model::wire::{Field, go_json};
 use crate::wire::product::{
-    evidence::{Evidence, SentCredentials},
-    options::{AttemptCheck, Options, PathIds},
+    evidence::Evidence,
+    options::{Options, PathIds},
 };
 use crate::{Error, ErrorClass, Failure, List, PagedList, RequestContext};
 
@@ -230,7 +230,7 @@ impl Client {
             };
             let encoded = serde_json::to_string(&params)
                 .map_err(|_| failure(Error::new(ErrorClass::InvalidInput)))?;
-            let check = |credentials: &SentCredentials| Filter::check(&params.search, credentials);
+            let identifiers = Filter::identifiers(&params.search);
             let body = self
                 .inventory(
                     ctx,
@@ -240,7 +240,7 @@ impl Client {
                         path: &[&zone, &project],
                         query: &[("params", &encoded)],
                         options: Options {
-                            attempt_check: Some(AttemptCheck(&check)),
+                            identifier_values: &identifiers,
                             ..Options::DEFAULT
                         },
                     },
@@ -295,10 +295,6 @@ impl Client {
             } else {
                 &[]
             };
-            let check = |credentials: &SentCredentials| {
-                (project.user_id > 0 && credentials.id_reflects(&user_id))
-                    .then(|| Box::new(Error::new(ErrorClass::InvalidInput)))
-            };
             let body = self
                 .inventory(
                     ctx,
@@ -308,9 +304,7 @@ impl Client {
                         path: &[&project.id],
                         query: &[("resourceUuid", &input.endpoint_id)],
                         options: Options {
-                            identifier_query_keys: &["resourceUuid"],
                             headers,
-                            attempt_check: Some(AttemptCheck(&check)),
                             ..Options::DEFAULT
                         },
                     },

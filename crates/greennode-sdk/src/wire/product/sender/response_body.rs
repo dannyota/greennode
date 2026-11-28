@@ -13,7 +13,7 @@ type Classifier = fn(
 
 impl Response {
     pub(super) fn from_exchange(
-        (reply, work): (crate::wire::send::Reply, response::ScanBudget),
+        (reply, work, authenticated): (crate::wire::send::Reply, response::ScanBudget, bool),
         reflection: response::Screen,
         credentials: super::SentCredentials,
         op: &super::Operation<'_>,
@@ -22,17 +22,26 @@ impl Response {
         inputs: super::RouteInputs<'_>,
     ) -> Self {
         use guard::ReceiptPolicy;
+        let clean_peer = authenticated
+            && op.project_discovery.is_none()
+            && !op.catalogue_stream
+            && !absence::is_not_found_status(reply.status)
+            && reflection.is_clean();
         let (receipt_policy, receipt_screen) = if op.guard.is_some() {
             (ReceiptPolicy::Guard, reflection)
         } else if matches!(inputs.receipt_policy, ReceiptPolicy::Transport) {
             let transport = credentials.transport_only();
             (
                 ReceiptPolicy::Transport,
-                super::super::evidence::Evidence::screen_peer_with(
-                    &response::BodyMatcher::shared(&transport, &work),
-                    &reply.body,
-                    true,
-                ),
+                if clean_peer {
+                    reflection
+                } else {
+                    super::super::evidence::Evidence::screen_peer_with(
+                        &response::BodyMatcher::shared(&transport, &work),
+                        &reply.body,
+                        true,
+                    )
+                },
             )
         } else {
             (inputs.receipt_policy, reflection)
@@ -45,6 +54,7 @@ impl Response {
             work,
             credentials,
             reflection,
+            clean_peer,
             receipt_screen,
             receipt_policy,
             project_output: inputs.project_output
@@ -252,6 +262,13 @@ impl Response {
     }
 
     fn transport_screen(&self) -> response::Screen {
+        if self.clean_peer {
+            return if self.work.charge(0) {
+                response::Screen::Clean
+            } else {
+                response::Screen::Indeterminate
+            };
+        }
         *self.transport_screen.get_or_init(|| {
             let credentials = self.credentials.wire_credentials();
             super::super::evidence::Evidence::screen_peer_with(

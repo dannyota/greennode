@@ -74,6 +74,9 @@ pub(super) fn publish(
     status: u8,
     write: bool,
 ) -> u8 {
+    if !output.budget.work.close_admission() {
+        return 1;
+    }
     let withheld_approved =
         output.budget.work.add_chunk(WITHHELD.len()) && !output.budget.work.reflects(&[WITHHELD]);
     if output.budget.exhausted.get()
@@ -199,5 +202,23 @@ mod tests {
             assert_eq!(stderr.seen, 1);
         })
         .await;
+    }
+
+    #[tokio::test]
+    async fn received_refusal_discards_previously_buffered_output_and_fallback() {
+        let budget = Budget::new();
+        let (mut output, mut diagnostics) = (Stream::new(&budget), Stream::new(&budget));
+        output.write_all(b"previously approved result").unwrap();
+        diagnostics
+            .write_all(b"previously approved diagnostic")
+            .unwrap();
+        let (mut stdout, mut stderr) = (Vec::new(), Vec::new());
+        let code = greennode_sdk::testing::received_refusal_fixture(async {
+            publish(&mut stdout, &mut stderr, output, diagnostics, 0, true)
+        })
+        .await;
+        assert_eq!(code, 1);
+        assert!(stdout.is_empty());
+        assert!(stderr.is_empty());
     }
 }

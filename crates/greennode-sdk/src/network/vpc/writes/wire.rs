@@ -221,7 +221,7 @@ impl<'a> Write<'a> {
         self.send_body(request, ids, body, &[]).await
     }
 
-    pub(super) async fn send_model<O, M: super::body::RequestModel>(
+    pub(super) async fn send_model<O, M: crate::wire::product::request_roles::RequestModel>(
         &mut self,
         request: Request,
         ids: &[&str],
@@ -238,15 +238,17 @@ impl<'a> Write<'a> {
         request: Request,
         ids: &[&str],
         body: Option<Value>,
-        identifiers: &[super::body::IdentifierPath],
+        identifiers: &[crate::wire::product::request_roles::IdentifierPath],
     ) -> Result<Response, Failure<O>> {
         let check = |evidence: &Evidence| {
             if ids.iter().any(|id| evidence.id_reflects(id))
                 || body.as_ref().is_some_and(|value| {
                     evidence.output_reflects(value)
-                        || identifiers
-                            .iter()
-                            .any(|path| super::body::reflects_identifier(value, path, evidence))
+                        || identifiers.iter().any(|path| {
+                            crate::wire::product::request_roles::reflects_path(
+                                value, path, evidence,
+                            )
+                        })
                 })
             {
                 Err(input(
@@ -313,6 +315,7 @@ impl<'a> Write<'a> {
         };
         let options = Options {
             attempt_check: Some(AttemptCheck(&attempt)),
+            identifier_paths: identifiers,
             ..Options::DEFAULT
         };
         let result = operation::execute_raw(

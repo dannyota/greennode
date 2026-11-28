@@ -2,7 +2,6 @@ use super::*;
 use crate::wire::product::options::PathIds;
 use crate::{ErrorClass, Failure, Secret, WriteDispatch};
 use serde_json::{Value, json};
-use std::sync::Arc;
 
 #[derive(Default, serde::Deserialize)]
 pub(super) struct Json(Value);
@@ -208,7 +207,7 @@ impl sender::BearerSource for EvidenceSource {
             Ok(sender::BearerToken {
                 token: crate::Token::new(Secret::new(*token), None),
                 obtained_at: None,
-                signin_credentials: Some(Arc::new(signin)),
+                signin_credentials: crate::wire::product::evidence::SigninManifest::new(&signin),
             })
         })
     }
