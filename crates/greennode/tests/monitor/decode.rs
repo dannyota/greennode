@@ -424,3 +424,42 @@ fn typed_wire_objects_refuse_positional_arrays_during_decoding() {
         Some(structure("ListCheckAlarmHistory", REQUEST_FAILED)),
     );
 }
+
+#[test]
+fn synthetic_quota_timestamp_envelope_and_detail_dispatch_match_go() {
+    let command = "get-synthetic-quota";
+    for (stamp, count) in [
+        ("2000-01-01 00:00:00Z", 1),
+        ("2000-01-01T00:00:00-00:60", 2),
+    ] {
+        let mut body: serde_json::Value =
+            serde_json::from_str(fixture!("quota_synthetic")).unwrap();
+        body["startTime"] = stamp.into();
+        let server = Server::start(vec![
+            response(&body.to_string()),
+            response(fixture!("quota_quota_detail")),
+        ]);
+        let (exit, stdout, stderr) = invoke(&[command, "--output", "json"], &server);
+        assert_eq!(server.requests(), count, "synthetic quota detail dispatch");
+        if count == 1 {
+            let expected = json!({"error":structure("GetSyntheticQuota", QUOTA_STRUCTURE)});
+            let error = serde_json::from_slice::<serde_json::Value>(&stderr);
+            assert!(
+                exit == ExitCode::from(1)
+                    && stdout.is_empty()
+                    && error.is_ok_and(|error| error == expected),
+                "invalid synthetic quota timestamp"
+            );
+        } else {
+            assert!(
+                exit == ExitCode::SUCCESS && stderr.is_empty(),
+                "valid synthetic quota timestamp"
+            );
+            let data: serde_json::Value = serde_json::from_slice(&stdout).unwrap();
+            assert!(
+                data["Quota"]["StartTime"] == "2000-01-01T00:00:00-01:00",
+                "synthetic quota start time"
+            );
+        }
+    }
+}

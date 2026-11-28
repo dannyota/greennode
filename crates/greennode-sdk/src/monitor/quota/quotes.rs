@@ -1,8 +1,8 @@
 use std::collections::HashSet;
 
+use crate::monitor::timestamp::{Layout, parse_timestamp};
 use http::StatusCode;
 use serde_json::{Value, json};
-use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 
 use super::super::{
     Client, ResponseField,
@@ -331,8 +331,7 @@ impl Client {
         ctx: &RequestContext,
         input: RenewSyntheticQuotaInput,
     ) -> Result<QuotaQuote, Error> {
-        let expiry = OffsetDateTime::parse(&input.expected_end_time, &Rfc3339)
-            .ok()
+        let expiry = parse_timestamp(&input.expected_end_time, Layout::Rfc3339)
             .filter(|time| *time != QuotaTimestamp::default().0)
             .ok_or_else(|| usage(RENEW, "ExpectedEndTime must be RFC 3339"))?;
         let mut reader = Reader::new(self, ctx, RENEW);

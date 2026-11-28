@@ -2,11 +2,12 @@ use std::collections::HashSet;
 
 use serde::{Deserialize, Serialize};
 use serde_json::value::RawValue;
-use time::{OffsetDateTime, UtcOffset, format_description::well_known::Rfc3339};
+use time::OffsetDateTime;
 
 use super::Client;
 use super::quota::{QuotaTimestamp, integer};
 use super::response_times::{safe_time, serialize_time};
+use super::timestamp::{Layout, parse_timestamp};
 use super::wire::{Family, Read, check_path_id, decode_typed, failure};
 use crate::wire::product::{evidence::Evidence, options::PathIds};
 use crate::wire::strict_json::{Shape, ShapeField};
@@ -147,7 +148,7 @@ impl<'de> Deserialize<'de> for AlarmTimestamp {
             .strip_prefix('"')
             .and_then(|text| text.strip_suffix('"'))
             .ok_or_else(invalid)?;
-        let value = parse_timestamp(wire).ok_or_else(invalid)?;
+        let value = parse_timestamp(wire, Layout::Rfc3339).ok_or_else(invalid)?;
         Ok(Self {
             wire: wire.into(),
             value,
@@ -372,47 +373,6 @@ fn project_location(wire: Location, evidence: &Evidence) -> Option<CheckLocation
         updated_at: wire.updated_timestamp?.screened(evidence)?,
         created_at: wire.created_timestamp?.screened(evidence)?,
     })
-}
-
-pub(super) fn parse_timestamp(text: &str) -> Option<OffsetDateTime> {
-    let bytes = text.as_bytes();
-    if bytes.get(10) != Some(&b'T') || text.ends_with('z') {
-        return None;
-    }
-    let mut normalized = text.replace(',', ".");
-    if bytes.get(11).is_some_and(u8::is_ascii_digit) && bytes.get(12) == Some(&b':') {
-        normalized.insert(11, '0');
-    }
-    if normalized.as_bytes().get(17..19) == Some(b"60") {
-        return None;
-    }
-    OffsetDateTime::parse(&normalized, &Rfc3339)
-        .ok()
-        .or_else(|| with_offset_carry(&normalized))
-}
-
-fn with_offset_carry(text: &str) -> Option<OffsetDateTime> {
-    let start = text.len().checked_sub(6)?;
-    let [sign, h1, h2, b':', m1, m2] = text.as_bytes().get(start..)? else {
-        return None;
-    };
-    let sign = match sign {
-        b'+' => 1,
-        b'-' => -1,
-        _ => return None,
-    };
-    let pair = |first: &u8, second: &u8| {
-        (first.is_ascii_digit() && second.is_ascii_digit())
-            .then(|| i32::from(first - b'0') * 10 + i32::from(second - b'0'))
-    };
-    let hour = pair(h1, h2)?;
-    let minute = pair(m1, m2)?;
-    if hour > 24 || minute > 60 {
-        return None;
-    }
-    let offset = UtcOffset::from_whole_seconds(sign * (hour * 3600 + minute * 60)).ok()?;
-    let local = OffsetDateTime::parse(&format!("{}Z", text.get(..start)?), &Rfc3339).ok()?;
-    Some(local.replace_offset(offset))
 }
 
 pub(super) fn safe_id(id: &str, evidence: &Evidence) -> bool {

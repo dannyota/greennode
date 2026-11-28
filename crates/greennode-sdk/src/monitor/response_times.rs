@@ -3,6 +3,7 @@ use std::collections::HashSet;
 use serde::{Deserialize, Serialize, Serializer};
 use time::{Duration, OffsetDateTime, UtcOffset, format_description::well_known::Rfc3339};
 
+use super::timestamp::{Layout, parse_timestamp};
 use super::wire::{Family, Read, check_path_id, decode_projected, failure};
 use super::{Client, ResponseField};
 use crate::model::wire::WireField;
@@ -362,19 +363,7 @@ pub(super) fn safe_time(time: OffsetDateTime, evidence: &Evidence) -> bool {
 }
 
 fn parse_time(text: &str) -> Option<OffsetDateTime> {
-    let seconds = text.get(17..19)?.parse::<u8>().ok()?;
-    if seconds > 59
-        || text.contains(',')
-        || !text
-            .as_bytes()
-            .get(10)
-            .is_some_and(|byte| matches!(byte, b'T' | b't'))
-    {
-        return None;
-    }
-    let time = OffsetDateTime::parse(text, &Rfc3339)
-        .ok()?
-        .checked_to_offset(UtcOffset::UTC)?;
+    let time = parse_timestamp(text, Layout::ResponseTime)?.checked_to_offset(UtcOffset::UTC)?;
     (1..=9999).contains(&time.year()).then_some(time)
 }
 

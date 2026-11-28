@@ -1,5 +1,6 @@
-use super::check_alarm::{AlarmTimestamp, parse_timestamp};
+use super::check_alarm::AlarmTimestamp;
 use super::response_times::{milliseconds, safe_time, serialize_time};
+use super::timestamp::{Layout, parse_timestamp};
 use super::wire::{Family, Read, check_path_id, decode_typed, failure};
 use super::{Client, ResponseField};
 use crate::model::wire::{Field, WireField};
@@ -318,10 +319,7 @@ fn history_endpoint(
     if raw.is_empty() {
         return default();
     }
-    if raw.contains(['t', 'z']) {
-        return None;
-    }
-    parse_timestamp(raw)
+    parse_timestamp(raw, Layout::Rfc3339)
 }
 
 fn transition(

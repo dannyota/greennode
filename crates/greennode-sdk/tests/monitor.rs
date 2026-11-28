@@ -12,6 +12,9 @@ mod next_reads;
 #[path = "monitor/remaining.rs"]
 mod remaining;
 
+#[path = "monitor/timestamps.rs"]
+mod timestamps;
+
 #[path = "monitor/synthetic_quotes.rs"]
 mod synthetic_quotes;
 
