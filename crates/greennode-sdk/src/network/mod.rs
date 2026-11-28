@@ -69,6 +69,7 @@ pub use server_reads::*;
 pub use virtual_ip_writes::*;
 
 pub use vpc::*;
+pub(crate) use vpc::{exposure_invalid, read_security_group_exposure};
 
 use std::sync::{Arc, OnceLock};
 

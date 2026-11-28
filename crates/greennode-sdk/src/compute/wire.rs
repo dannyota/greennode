@@ -8,7 +8,7 @@ use crate::model::wire::{Field, WireField, go_json};
 use crate::wire::product::{
     evidence::Evidence,
     operation::{self, GuardOperation, Operation, RouteAuth},
-    options::{Options, PathIds},
+    options::{AttemptCheck, Options, PathIds},
     redirect::{Classification, Retry},
     retry,
 };
@@ -21,6 +21,7 @@ use super::{Client, failure};
 pub(super) enum ReadStyle {
     Plain,
     Server,
+    CreateInventory,
     Console,
 }
 
@@ -47,7 +48,7 @@ impl Read {
 
     pub(super) fn invalid(&self, evidence: &Evidence) -> Error {
         match self.style {
-            ReadStyle::Server => api(
+            ReadStyle::Server | ReadStyle::CreateInventory => api(
                 self.id,
                 Some(200),
                 "InvalidResponse",
@@ -131,6 +132,9 @@ pub(super) fn api(
     )))
 }
 
+#[derive(Debug)]
+pub(super) struct EnvelopeDecode;
+
 #[derive(Default)]
 pub(super) struct Envelope {
     fields: BTreeMap<String, Box<RawValue>>,
@@ -145,6 +149,23 @@ pub(super) struct Envelope {
 impl Envelope {
     pub(super) fn reflects(&self, evidence: &Evidence) -> bool {
         !self.original.is_empty() && !evidence.go_peer_body_screen(&self.original).is_clean()
+    }
+
+    pub(super) fn guard_reflects(&self, evidence: &Evidence) -> bool {
+        self.reflects(evidence)
+    }
+
+    pub(super) fn has_field(&self, name: &str) -> bool {
+        self.fields.contains_key(name)
+    }
+
+    pub(super) fn has_multiple_fields(&self, names: &[&str]) -> bool {
+        self.fields
+            .keys()
+            .filter(|key| names.iter().any(|name| field_matches(key, name)))
+            .take(2)
+            .count()
+            > 1
     }
 
     pub(super) fn field<T: WireField, O>(
@@ -199,7 +220,7 @@ impl Client {
         query: &[(&str, &str)],
         evidence: &mut Evidence,
     ) -> Result<Envelope, Failure<O>> {
-        self.read_with_policy(ctx, read, ids, query, evidence, false)
+        self.read_with_policy(ctx, read, ids, query, evidence, (false, None))
             .await
     }
 
@@ -211,7 +232,33 @@ impl Client {
         query: &[(&str, &str)],
         evidence: &mut Evidence,
     ) -> Result<Envelope, Failure<O>> {
-        self.read_with_policy(ctx, guard.0, ids, query, evidence, true)
+        self.read_with_policy(ctx, guard.0, ids, query, evidence, (true, None))
+            .await
+    }
+
+    pub(super) async fn read_with_attempt<O>(
+        &self,
+        ctx: &RequestContext,
+        read: &Read,
+        ids: &[&str],
+        query: &[(&str, &str)],
+        evidence: &mut Evidence,
+        attempt_check: Option<AttemptCheck<'_>>,
+    ) -> Result<Envelope, Failure<O>> {
+        self.read_with_policy(ctx, read, ids, query, evidence, (false, attempt_check))
+            .await
+    }
+
+    pub(super) async fn read_guard_with_attempt<O>(
+        &self,
+        ctx: &RequestContext,
+        guard: GuardRead<'_>,
+        ids: &[&str],
+        query: &[(&str, &str)],
+        evidence: &mut Evidence,
+        attempt_check: Option<AttemptCheck<'_>>,
+    ) -> Result<Envelope, Failure<O>> {
+        self.read_with_policy(ctx, guard.0, ids, query, evidence, (true, attempt_check))
             .await
     }
 
@@ -222,7 +269,7 @@ impl Client {
         ids: &[&str],
         query: &[(&str, &str)],
         evidence: &mut Evidence,
-        guard: bool,
+        (guard, attempt_check): (bool, Option<AttemptCheck<'_>>),
     ) -> Result<Envelope, Failure<O>> {
         let session = &self.session;
         let mut jitter = || session.retry_jitter();
@@ -290,7 +337,10 @@ impl Client {
             runtime,
             base,
             operation,
-            &Options::DEFAULT,
+            &Options {
+                attempt_check,
+                ..Options::DEFAULT
+            },
             &path,
             query,
             RouteAuth::Bearer(session.bearer_source()),
@@ -310,7 +360,7 @@ impl Client {
                         "console log response exceeds 8 MiB",
                         evidence,
                     ),
-                    ReadStyle::Server => api(
+                    ReadStyle::Server | ReadStyle::CreateInventory => api(
                         read.id,
                         status,
                         "InvalidResponse",
@@ -350,18 +400,30 @@ impl Client {
                     return Ok(Envelope::default());
                 }
                 let text = go_json(body);
-                let syntax_error = || {
-                    Box::new(if matches!(read.style, ReadStyle::Console) {
-                        read.invalid(evidence)
-                    } else {
-                        read.decode_error(evidence)
-                    })
-                };
-                let raw = serde_json::from_str::<&RawValue>(&text).map_err(|_| syntax_error())?;
+                let raw = serde_json::from_str::<&RawValue>(&text).map_err(|_| {
+                    Box::new(
+                        if read.style == ReadStyle::Console
+                            || (read.style == ReadStyle::CreateInventory && body.is_empty())
+                        {
+                            read.invalid(evidence)
+                        } else {
+                            read.decode_error(evidence)
+                        },
+                    )
+                })?;
                 strict_json::validate(raw.get().as_bytes(), &[], raw.get().len())
                     .map_err(|_| Box::new(read.invalid(evidence)))?;
-                let fields = serde_json::from_str::<Option<_>>(raw.get())
-                    .map_err(|_| Box::new(read.invalid(evidence)))?;
+                let fields = serde_json::from_str::<Option<_>>(raw.get()).map_err(|_| {
+                    let error = read.invalid(evidence);
+                    let error = if evidence.guards_reads()
+                        && evidence.go_peer_body_screen(body).is_clean()
+                    {
+                        error.with_outer_detail(EnvelopeDecode)
+                    } else {
+                        error
+                    };
+                    Box::new(error)
+                })?;
                 Ok(Envelope {
                     fields: fields.unwrap_or_default(),
                     original: Bytes::copy_from_slice(body),

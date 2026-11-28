@@ -95,6 +95,11 @@ read after a write's dispatch is a guard read. A guard read answered from a
 redirected URL proves nothing, unlike Go, which follows same-origin redirects:
 its decision is refused or left unconfirmed.
 
+A value Go screens in its serialized form, such as the floating IP quote Go
+marshals before its order, is retained as those Go-compatible bytes in Go's
+field order and number spelling, and rechecked against the credentials of every
+later attempt.
+
 ## Exits
 
 Output spellings apply only to kept values. A withheld status makes

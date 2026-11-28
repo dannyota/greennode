@@ -1,16 +1,21 @@
 use crate::model::wire::WireField;
-use crate::wire::product::evidence::Evidence;
+use crate::wire::product::{evidence::Evidence, options::AttemptCheck};
 use crate::{
     DEFAULT_PAGE, DEFAULT_PAGE_SIZE, Error, ErrorClass, Failure, List, PagedList, RequestContext,
     Secret,
 };
 
 use super::models::Policy;
-use super::wire::{Envelope, Read, ReadStyle, api};
+use super::wire::{Envelope, EnvelopeDecode, Read, ReadStyle, api};
 use super::*;
 
 pub(super) const LIST_SERVERS: Read =
     Read::new("compute.ListServers", "v2/{}/servers", ReadStyle::Server);
+const CREATE_INVENTORY: Read = Read::new(
+    LIST_SERVERS.id,
+    LIST_SERVERS.template,
+    ReadStyle::CreateInventory,
+);
 pub(super) const GET_SERVER: Read =
     Read::new("compute.GetServer", "v2/{}/servers/{}", ReadStyle::Server);
 const CONSOLE: Read = Read::new(
@@ -74,18 +79,48 @@ impl Client {
         size: i64,
         evidence: &mut Evidence,
     ) -> Result<PagedList<Server>, Failure<O>> {
+        self.server_page_with_attempt(ctx, page, size, evidence, None, false)
+            .await
+    }
+
+    pub(super) async fn server_page_with_attempt<O>(
+        &self,
+        ctx: &RequestContext,
+        page: i64,
+        size: i64,
+        evidence: &mut Evidence,
+        attempt_check: Option<AttemptCheck<'_>>,
+        reject_reflection: bool,
+    ) -> Result<PagedList<Server>, Failure<O>> {
         let ctx = self.server_deadline(ctx);
         let [page, size] = page_query(page, size);
+        let read = if reject_reflection {
+            &CREATE_INVENTORY
+        } else {
+            &LIST_SERVERS
+        };
         let envelope = self
-            .read(
+            .read_with_attempt(
                 &ctx,
-                &LIST_SERVERS,
+                read,
                 &[],
                 &[("page", &page), ("size", &size)],
                 evidence,
+                attempt_check,
             )
-            .await?;
-        parse_page(envelope, &LIST_SERVERS, evidence, true)
+            .await
+            .map_err(|error: Failure<O>| {
+                if reject_reflection && error.error().internal_detail::<EnvelopeDecode>().is_some()
+                {
+                    incomplete_server_inventory(evidence)
+                } else {
+                    error
+                }
+            })?;
+        if reject_reflection && envelope.guard_reflects(evidence) {
+            return Err(failure(read.invalid(evidence)));
+        }
+        parse_page(envelope, read, evidence, true, reject_reflection)
     }
 
     /// Reads the server identified by the input.
@@ -128,6 +163,20 @@ impl Client {
             .map_err(|error| failure(*error))
     }
 
+    pub(super) async fn server_guard_with_attempt<O>(
+        &self,
+        ctx: &RequestContext,
+        id: &str,
+        evidence: &mut Evidence,
+        attempt_check: Option<AttemptCheck<'_>>,
+    ) -> Result<crate::wire::product::guard::Guarded<Server>, Failure<O>> {
+        let value = self
+            .server_detail_with_attempt(ctx, id, evidence, true, attempt_check)
+            .await?;
+        crate::wire::product::guard::Guarded::latest(value, evidence)
+            .map_err(|error| failure(*error))
+    }
+
     async fn server_detail_with_policy<O>(
         &self,
         ctx: &RequestContext,
@@ -135,19 +184,33 @@ impl Client {
         evidence: &mut Evidence,
         reject_reflection: bool,
     ) -> Result<Server, Failure<O>> {
+        self.server_detail_with_attempt(ctx, id, evidence, reject_reflection, None)
+            .await
+    }
+
+    pub(super) async fn server_detail_with_attempt<O>(
+        &self,
+        ctx: &RequestContext,
+        id: &str,
+        evidence: &mut Evidence,
+        reject_reflection: bool,
+        attempt_check: Option<AttemptCheck<'_>>,
+    ) -> Result<Server, Failure<O>> {
         GET_SERVER.path("ServerID", id).map_err(failure)?;
         let ctx = self.server_deadline(ctx);
         let envelope = if reject_reflection {
-            self.read_guard(
+            self.read_guard_with_attempt(
                 &ctx,
                 super::wire::GuardRead(&GET_SERVER),
                 &[id],
                 &[],
                 evidence,
+                attempt_check,
             )
             .await?
         } else {
-            self.read(&ctx, &GET_SERVER, &[id], &[], evidence).await?
+            self.read_with_attempt(&ctx, &GET_SERVER, &[id], &[], evidence, attempt_check)
+                .await?
         };
         let server: Server = envelope.field("data", &GET_SERVER, evidence)?;
         if server.uuid != id {
@@ -196,7 +259,7 @@ impl Client {
                     &mut evidence,
                 )
                 .await?;
-            let page = parse_page(envelope, &LIST_KEYS, &evidence, false)?;
+            let page = parse_page(envelope, &LIST_KEYS, &evidence, false, false)?;
             retain_page(page, &LIST_KEYS, &evidence)
         })
     }
@@ -277,7 +340,7 @@ impl Client {
         if reject_reflection && envelope.reflects(evidence) {
             return Err(failure(group_read_error(LIST_GROUPS.id, evidence)));
         }
-        parse_page(envelope, &LIST_GROUPS, evidence, true)
+        parse_page(envelope, &LIST_GROUPS, evidence, true, false)
     }
 
     /// Reads the server group identified by the input.
@@ -419,7 +482,7 @@ impl Client {
                     &mut evidence,
                 )
                 .await?;
-            let page = parse_page(envelope, &LIST_USER_IMAGES, &evidence, false)?;
+            let page = parse_page(envelope, &LIST_USER_IMAGES, &evidence, false, false)?;
             retain_page(page, &LIST_USER_IMAGES, &evidence)
         })
     }
@@ -451,6 +514,12 @@ fn positive_or(value: i64, default: i64) -> i64 {
     if value > 0 { value } else { default }
 }
 
+fn incomplete_server_inventory<O>(evidence: &Evidence) -> Failure<O> {
+    failure(evidence.screen_error(super::wire::invalid_input(
+        "compute.CreateServer: incomplete server inventory",
+    )))
+}
+
 #[expect(
     clippy::result_large_err,
     reason = "The public API returns Failure by value"
@@ -460,13 +529,74 @@ fn parse_page<T: WireField, O>(
     read: &Read,
     evidence: &Evidence,
     strict: bool,
+    guard: bool,
 ) -> Result<PagedList<T>, Failure<O>> {
-    let items: Option<Vec<T>> = envelope.field("listData", read, evidence)?;
-    let page: Option<i64> = envelope.field("page", read, evidence)?;
-    let page_size: Option<i64> = envelope.field("pageSize", read, evidence)?;
-    let total_page: Option<i64> = envelope.field("totalPage", read, evidence)?;
-    let total_item: Option<i64> = envelope.field("totalItem", read, evidence)?;
-    if strict && !valid_page(items.as_deref(), page, page_size, total_page, total_item) {
+    let incomplete = || incomplete_server_inventory(evidence);
+    if guard
+        && envelope.has_multiple_fields(&[
+            "listData",
+            "data",
+            "items",
+            "content",
+            "results",
+            "projects",
+            "regions",
+            "zones",
+            "quotas",
+            "quotaUsed",
+            "volumeTypes",
+            "volumeTypeZones",
+        ])
+    {
+        return Err(incomplete());
+    }
+    let decode_error = |error: Failure<O>| {
+        if guard
+            && error
+                .error()
+                .detail::<crate::wire::product::operation::RefusedGuard>()
+                .is_none()
+        {
+            incomplete()
+        } else {
+            error
+        }
+    };
+    let items: Option<Vec<T>> = envelope
+        .field("listData", read, evidence)
+        .map_err(decode_error)?;
+    let metadata = |name| {
+        envelope
+            .field::<Option<i64>, O>(name, read, evidence)
+            .map_err(decode_error)
+    };
+    let page = metadata("page")?;
+    let page_size = metadata("pageSize")?;
+    let total_page = metadata("totalPage")?;
+    let total_item = metadata("totalItem")?;
+    if guard {
+        for (alias, canonical) in [
+            ("size", page_size),
+            ("totalPages", total_page),
+            ("totalItems", total_item),
+            ("total", total_item),
+        ] {
+            let value = metadata(alias)?;
+            if envelope.has_field(alias) && (value.is_none() || value != canonical) {
+                return Err(incomplete());
+            }
+        }
+    }
+    if guard
+        && (items.is_none()
+            || page.is_none_or(|page| page < 1)
+            || page_size.is_none_or(|size| size < 1)
+            || total_page.is_none_or(|pages| pages < 0)
+            || total_item.is_none_or(|total| total < 0))
+    {
+        return Err(incomplete());
+    }
+    if strict && !guard && !valid_page(items.as_deref(), page, page_size, total_page, total_item) {
         return Err(failure(read.invalid(evidence)));
     }
     Ok(PagedList {
