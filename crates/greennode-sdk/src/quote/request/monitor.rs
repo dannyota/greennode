@@ -55,6 +55,8 @@ impl BearerSource for ScopedBearer<'_> {
     }
 }
 
+pub(crate) const LOG_QUOTE: &str = "monitor.QuoteCreateLogProject";
+
 #[derive(Default, serde::Deserialize)]
 #[serde(transparent)]
 struct MonitorDocument(Option<Box<RawValue>>);
@@ -67,6 +69,11 @@ impl Output for MonitorDocument {
 
     fn decode_response(op: &Operation, response: &sender::Response) -> Result<Self, Box<Error>> {
         check_response(op, response)?;
+        if op.id == LOG_QUOTE {
+            return response.decode_projection(|body| {
+                log_document(op, response.status, body).map(|raw| Self(Some(raw)))
+            });
+        }
         response.decode_projection(|body| {
             if body.is_empty() {
                 return Err(Box::new(invalid(op.id)));
@@ -156,7 +163,9 @@ pub(super) async fn exchange(
 fn failure_error(op: &'static str, failure: Error, evidence: &Evidence) -> Error {
     let api = failure.api_error();
     let status = api.and_then(ApiError::observed_status);
-    let result = if failure.is_body_too_large() {
+    let result = if failure.is_body_too_large() && op == LOG_QUOTE {
+        Error::bare_body_limit()
+    } else if failure.is_body_too_large() {
         error(
             op,
             status,
@@ -165,6 +174,8 @@ fn failure_error(op: &'static str, failure: Error, evidence: &Evidence) -> Error
             false,
         )
         .with_body_too_large()
+    } else if op == LOG_QUOTE {
+        failure
     } else if operation::is_active_transport_failure(&failure) {
         crate::monitor::response_read_failure(
             failure,
@@ -232,4 +243,110 @@ fn credential_conflict(op: &'static str) -> Error {
         "quota response had invalid structure",
         false,
     )
+}
+
+fn log_document(
+    op: &Operation,
+    status: http::StatusCode,
+    body: &[u8],
+) -> Result<Box<RawValue>, Box<Error>> {
+    use crate::model::wire::Field;
+    use crate::wire::strict_json::validate_exact_shape;
+    use serde::Deserialize;
+    const PROPERTIES: Shape<'static> = Shape::Object(&[
+        ShapeField {
+            name: "name",
+            shape: Shape::Any,
+        },
+        ShapeField {
+            name: "description",
+            shape: Shape::Any,
+        },
+        ShapeField {
+            name: "optimumPrice",
+            shape: Shape::Any,
+        },
+        ShapeField {
+            name: "originalPrice",
+            shape: Shape::Any,
+        },
+        ShapeField {
+            name: "discountPrice",
+            shape: Shape::Any,
+        },
+        ShapeField {
+            name: "discountPercent",
+            shape: Shape::Any,
+        },
+    ]);
+    const LOG: Shape<'static> = Shape::Object(&[
+        ShapeField {
+            name: "optimumPrice",
+            shape: Shape::Any,
+        },
+        ShapeField {
+            name: "originalPrice",
+            shape: Shape::Any,
+        },
+        ShapeField {
+            name: "discountPrice",
+            shape: Shape::Any,
+        },
+        ShapeField {
+            name: "discountPercent",
+            shape: Shape::Any,
+        },
+        ShapeField {
+            name: "propertiesPrice",
+            shape: Shape::Array(&PROPERTIES),
+        },
+    ]);
+    #[derive(Default, Deserialize)]
+    #[serde(default)]
+    struct Price {
+        #[serde(rename = "optimumPrice")]
+        optimum: Option<Field<f64>>,
+    }
+    let decode_failure = || {
+        Box::new(error(
+            op.id,
+            None,
+            "",
+            "response failed to decode; body withheld",
+            false,
+        ))
+    };
+    let text = go_json(body);
+    let raw: Box<RawValue> = serde_json::from_str(&text).map_err(|_| {
+        Box::new(error(
+            op.id,
+            None,
+            "",
+            &format!("{}: request failed: response failed to decode", op.id),
+            false,
+        ))
+    })?;
+    validate_exact_shape(raw.get().as_bytes(), &LOG, raw.get().len())
+        .map_err(|_| decode_failure())?;
+    let price = serde_json::from_str::<Option<Price>>(raw.get())
+        .map_err(|_| decode_failure())?
+        .and_then(|shape| shape.optimum)
+        .map(|field| field.0);
+    match price {
+        None => Err(Box::new(error(
+            op.id,
+            Some(status.as_u16()),
+            "",
+            "quote response had no price",
+            false,
+        ))),
+        Some(value) if value < 0.0 => Err(Box::new(error(
+            op.id,
+            Some(status.as_u16()),
+            "InvalidResponse",
+            "quote response had an invalid create price",
+            false,
+        ))),
+        Some(_) => Ok(raw),
+    }
 }

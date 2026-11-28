@@ -196,6 +196,12 @@ impl<T: PublicOutput + ?Sized> PublicOutput for &T {
     }
 }
 
+impl<T: PublicOutput + ?Sized> PublicOutput for std::sync::Arc<T> {
+    fn public_reflects(&self, scan: &FieldScan<'_>, identifier: bool) -> bool {
+        self.as_ref().public_reflects(scan, identifier)
+    }
+}
+
 impl<T: PublicOutput> PublicOutput for Vec<T> {
     fn public_reflects(&self, scan: &FieldScan<'_>, identifier: bool) -> bool {
         self.iter()

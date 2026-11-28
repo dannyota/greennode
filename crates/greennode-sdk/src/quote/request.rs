@@ -276,6 +276,8 @@ async fn exchange_validated_with_attempt(
     attempt_check: Option<AttemptCheck<'_>>,
 ) -> Result<(Box<RawValue>, usize), Box<Error>> {
     let direct = pacing.is_none();
+    let monitor_log =
+        matches!(req.product, Product::Monitor { .. }) && req.operation == monitor::LOG_QUOTE;
     let vnetwork = matches!(req.product, Product::Vnetwork(_));
     let pricing_quote =
         direct && req.operation == "pricing.GetQuote" && matches!(req.product, Product::Portal);
@@ -319,7 +321,7 @@ async fn exchange_validated_with_attempt(
         success: &[StatusCode::OK],
         cap: if vnetwork {
             4 << 20
-        } else if direct {
+        } else if direct && !monitor_log {
             1 << 20
         } else {
             8 << 20

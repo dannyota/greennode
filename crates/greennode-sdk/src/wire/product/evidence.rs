@@ -281,6 +281,12 @@ pub(crate) struct Evidence {
     unproved_read: bool,
 }
 
+impl std::fmt::Debug for Evidence {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Evidence([redacted])")
+    }
+}
+
 pub(crate) struct GuardReads(Arc<std::sync::atomic::AtomicUsize>);
 
 impl Drop for GuardReads {
@@ -671,12 +677,6 @@ pub(crate) fn identifier_key(key: &str) -> bool {
         .any(|word| suffix.eq_ignore_ascii_case(word))
 }
 
-impl std::fmt::Debug for Evidence {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("Evidence([redacted])")
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -688,6 +688,15 @@ mod tests {
             evidence.add_secret(&crate::Secret::new(*secret));
         }
         evidence
+    }
+
+    #[test]
+    fn numeric_output_matching_shares_one_work_budget() {
+        let credentials = SentCredentials::for_test(vec![crate::Secret::new("ordinary-token")]);
+        let matcher = response::BodyMatcher::with_work(&credentials, 4096);
+        let body = br#"{"amount":12345}"#;
+        assert_eq!(peer::output_with_matcher(&matcher, body), Screen::Clean);
+        assert!((0..4096).any(|_| peer::output_with_matcher(&matcher, body) == Screen::Indeterminate));
     }
 
     #[test]
@@ -845,6 +854,16 @@ mod tests {
         assert!(evidence.reflects_fixed_two(49.999));
         assert!(!evidence.output_reflects(&json!({"amount": 49.999})));
         assert!(!evidence.reflects_fixed_two(51.0));
+    }
+
+    #[test]
+    fn numeric_screening_detects_encoded_credentials_without_refusing_zero() {
+        let evidence = evidence(&["abc"]);
+        assert!(evidence.output_reflects(&json!(616263)));
+        assert!(evidence.reflects_fixed_two(616263.0));
+        let ordinary = super::tests::evidence(&["toy30token"]);
+        assert!(!ordinary.output_reflects(&json!(0)));
+        assert!(!ordinary.reflects_fixed_two(0.0));
     }
 
     #[test]

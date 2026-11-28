@@ -8,6 +8,7 @@ use crate::wire::product::evidence::Evidence;
 
 thread_local! {
     static LENIENT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static GUARDED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 pub(crate) fn lenient_decoding() -> bool {
@@ -22,6 +23,21 @@ pub(crate) fn decode_lenient<T>(decode: impl FnOnce() -> T) -> T {
         }
     }
     let _restore = Restore(LENIENT.with(|flag| flag.replace(true)));
+    decode()
+}
+
+pub(crate) fn guarded_decoding() -> bool {
+    GUARDED.with(std::cell::Cell::get)
+}
+
+pub(crate) fn decode_guarded<T>(decode: impl FnOnce() -> T) -> T {
+    struct Restore(bool);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            GUARDED.with(|flag| flag.set(self.0));
+        }
+    }
+    let _restore = Restore(GUARDED.with(|flag| flag.replace(true)));
     decode()
 }
 
@@ -422,7 +438,8 @@ macro_rules! model {
                         let mut result = $model::default();
                         let mut seen = std::collections::HashSet::new();
                         let mut matched = std::collections::HashSet::new();
-                        let ignore_case_variants = false $(|| $ignore)? || $crate::model::wire::lenient_decoding();
+                        let ignore_case_variants = !$crate::model::wire::guarded_decoding()
+                            && (false $(|| $ignore)? || $crate::model::wire::lenient_decoding());
                         while let Some(key) = map.next_key::<String>()? {
                             if !seen.insert(key.clone()) {
                                 return Err(serde::de::Error::custom("duplicate response field"));
@@ -527,7 +544,7 @@ pub(crate) fn exact_integer(raw: &str) -> Option<i64> {
 
 #[cfg(test)]
 mod lenient_tests {
-    use super::{decode_lenient, lenient_decoding};
+    use super::{decode_guarded, decode_lenient, guarded_decoding, lenient_decoding};
 
     model! {
         struct Probe {
@@ -537,6 +554,18 @@ mod lenient_tests {
 
     fn lone() -> Result<Probe, serde_json::Error> {
         serde_json::from_str(r#"{"NAME":"x"}"#)
+    }
+
+    #[test]
+    fn guarded_decoding_overrides_and_restores_leniency() {
+        decode_lenient(|| {
+            assert!(lone().is_ok());
+            assert!(decode_guarded(lone).is_err());
+            assert!(lone().is_ok());
+        });
+        let result = std::panic::catch_unwind(|| decode_guarded(|| panic!("probe")));
+        assert!(result.is_err());
+        assert!(!guarded_decoding());
     }
 
     #[test]

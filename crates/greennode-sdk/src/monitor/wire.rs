@@ -19,6 +19,7 @@ use crate::{ApiError, Error, ErrorClass, Failure, RequestContext, WriteDispatch}
 
 #[derive(Clone, Copy)]
 pub(super) enum Family {
+    Plain { strict: bool },
     Dashboard,
     CheckAlarm,
     Quota { no_redirect: bool },
@@ -48,13 +49,14 @@ impl Read {
     fn no_redirect(&self) -> bool {
         match self.family {
             Family::Dashboard => true,
-            Family::CheckAlarm => false,
+            Family::Plain { .. } | Family::CheckAlarm => false,
             Family::Quota { no_redirect } => no_redirect,
         }
     }
 
     pub(super) fn invalid(&self, evidence: &Evidence) -> Error {
         let message = match self.family {
+            Family::Plain { .. } => "response failed to decode; body withheld",
             Family::Dashboard => "vMonitor response withheld",
             Family::Quota { .. } => "quota response had invalid structure",
             Family::CheckAlarm => "check alarm response rejected; body withheld",
@@ -79,7 +81,31 @@ impl Read {
         )))
     }
 
+    fn credential_limit(&self, evidence: &Evidence, status: Option<u16>) -> Option<Error> {
+        (matches!(self.family, Family::CheckAlarm) && evidence.credentials().values().len() > 256)
+            .then(|| {
+                self.error(
+                    status,
+                    if status.is_some_and(|status| status >= 400) {
+                        ""
+                    } else {
+                        "InvalidResponse"
+                    },
+                    "check alarm credential safety limit exceeded",
+                    false,
+                    evidence,
+                )
+            })
+    }
+
     fn failure(&self, error: Error, evidence: &Evidence) -> Error {
+        let api_status = error.api_error().and_then(ApiError::observed_status);
+        if let Some(limit) = self.credential_limit(evidence, api_status) {
+            return limit;
+        }
+        if matches!(self.family, Family::Plain { .. }) {
+            return evidence.screen_error(error);
+        }
         let api = error.api_error();
         let status = api.and_then(ApiError::observed_status);
         if error.is_body_too_large() {
@@ -108,6 +134,7 @@ impl Read {
 
     fn overflow(&self, status: Option<u16>, evidence: &Evidence) -> Error {
         let (code, message) = match self.family {
+            Family::Plain { .. } => ("", "transport: response body exceeds limit"),
             Family::Dashboard => ("", "vMonitor response withheld"),
             Family::Quota { .. } => ("ResponseTooLarge", "quota response exceeded size limit"),
             Family::CheckAlarm => (
@@ -121,6 +148,7 @@ impl Read {
 
     fn request_failed(&self, status: Option<u16>, retryable: bool, evidence: &Evidence) -> Error {
         let (code, message) = match self.family {
+            Family::Plain { .. } => ("", "response failed to decode; body withheld"),
             Family::Dashboard => ("", "vMonitor response withheld"),
             Family::CheckAlarm | Family::Quota { .. } => (
                 if status.is_some_and(|status| status >= 400) {
@@ -149,7 +177,7 @@ impl Client {
     ) -> Result<Box<RawValue>, Error> {
         self.read_status(ctx, read, path, query, evidence, false)
             .await
-            .map(|(_, raw, _)| raw)
+            .map(|(_, raw, _, _)| raw)
     }
 
     pub(super) async fn read_status(
@@ -165,6 +193,7 @@ impl Client {
             StatusCode,
             Box<RawValue>,
             Option<crate::wire::product::absence::CleanAbsence>,
+            usize,
         ),
         Error,
     > {
@@ -203,13 +232,13 @@ impl Client {
             keep_status: false,
             raw_body: false,
             overflow_overrides_status: false,
-            sensitive: true,
+            sensitive: !matches!(read.family, Family::Plain { .. }),
             reflection: crate::wire::product::operation::Reflection::Redact,
             no_redirect: read.no_redirect(),
             report_redirect: read.no_redirect(),
             retry_config: retry::Config::default(),
         };
-        let reply = match execute_raw(
+        let result = execute_raw(
             runtime,
             base,
             &operation,
@@ -228,13 +257,30 @@ impl Client {
             Bytes::new(),
             evidence,
         )
-        .await
-        {
+        .await;
+        let reply = match result {
             Ok(reply) => reply,
             Err(failure) => return Err(read.failure(failure.into_parts().0, evidence)),
         };
         let absence = reply.clean_absence();
+        if let Some(limit) = read.credential_limit(evidence, Some(reply.status.as_u16())) {
+            return Err(limit);
+        }
         if !operation.success.contains(&reply.status) {
+            if matches!(read.family, Family::Plain { .. }) {
+                return Err(reply
+                    .classify(
+                        read.id,
+                        operation.success,
+                        (true, false, operation.retry),
+                        false,
+                    )
+                    .err()
+                    .map_or_else(
+                        || read.invalid(evidence),
+                        |error| evidence.screen_error(*error),
+                    ));
+            }
             let retryable = matches!(reply.status.as_u16(), 429 | 502 | 503 | 504);
             return Err(read
                 .request_failed(Some(reply.status.as_u16()), retryable, evidence)
@@ -248,6 +294,9 @@ impl Client {
                 false,
                 evidence,
             ));
+        }
+        if reply.empty_body() && matches!(read.family, Family::CheckAlarm) {
+            return Err(read.invalid(evidence));
         }
         if reply.empty_body() && matches!(read.family, Family::Quota { .. }) {
             let status = reply.status.as_u16();
@@ -266,11 +315,23 @@ impl Client {
                 )
                 .with_clean_absence(absence));
         }
-        let raw = reply
+        let (raw, value_len) = reply
             .decode_projection(|body| {
-                let text = go_json(body);
-                serde_json::from_str(&text).map_err(|_| {
+                let text =
+                    if body.is_empty() && matches!(read.family, Family::Plain { strict: false }) {
+                        std::borrow::Cow::Borrowed("null")
+                    } else {
+                        go_json(body)
+                    };
+                let raw = serde_json::from_str(&text).map_err(|_| {
                     Box::new(match read.family {
+                        Family::Plain { .. } => read.error(
+                            None,
+                            "",
+                            &format!("{}: request failed: response failed to decode", read.id),
+                            false,
+                            evidence,
+                        ),
                         Family::Dashboard => read.invalid(evidence),
                         Family::Quota { .. } if absence.is_some() => read
                             .error(
@@ -285,10 +346,11 @@ impl Client {
                             read.request_failed(Some(reply.status.as_u16()), false, evidence)
                         }
                     })
-                })
+                })?;
+                Ok((raw, body.trim_ascii().len()))
             })
             .map_err(|error| *error)?;
-        Ok((reply.status, raw, absence))
+        Ok((reply.status, raw, absence, value_len))
     }
 }
 
@@ -525,5 +587,160 @@ mod tests {
                 "quota response withheld"
             )
         );
+    }
+
+    mod remaining {
+        use super::super::{Family, Read};
+        use crate::wire::product::evidence::Evidence;
+        use crate::{Error, ErrorClass, Secret};
+
+        fn canary(index: usize) -> Secret {
+            Secret::new(format!("bearer-{index:04}-{}", "x".repeat(103)))
+        }
+
+        #[tokio::test]
+        async fn check_alarm_failed_request_retains_safe_status_at_credential_limit() {
+            use crate::testing::{Product, Response, Server, with_product_loopback};
+            use crate::{Config, ConfigOptions, RequestContext};
+
+            let body = vec![b'x'; 64];
+            let server = Server::start(vec![Response::Http {
+                status: "404 Not Found".into(),
+                headers: vec![("Content-Length".into(), body.len().to_string())],
+                body,
+            }]);
+            let options = ConfigOptions::default()
+                .with_region("hcm-3".into())
+                .with_static_token(Secret::new("ordinary-token"));
+            let client = crate::monitor::Client::new(
+                &Config::new(with_product_loopback(Product::Monitor, options, &server)).unwrap(),
+            );
+            let read = Read {
+                id: "monitor.ListCheckAlarmHistory",
+                route: "test",
+                limit: 16,
+                family: Family::CheckAlarm,
+            };
+            let mut evidence = Evidence::new();
+            for i in 0..257 {
+                evidence.add_secret(&canary(i));
+            }
+            let (ctx, _) = RequestContext::new();
+            let error = client
+                .read_status(&ctx, &read, &[], &[], &mut evidence, false)
+                .await
+                .unwrap_err();
+            let api = error.api_error().unwrap();
+            assert_eq!(api.status(), Some(404));
+            assert_eq!(api.code(), "NotFound");
+            assert_eq!(
+                api.message(),
+                "check alarm credential safety limit exceeded"
+            );
+        }
+
+        #[tokio::test]
+        async fn check_alarm_limit_screens_observed_status_against_credentials() {
+            use crate::testing::{Product, Response, Server, with_product_loopback};
+            use crate::{Config, ConfigOptions, RequestContext};
+
+            let body = vec![b'x'; 64];
+            let server = Server::start(vec![Response::Http {
+                status: "404 Not Found".into(),
+                headers: vec![("Content-Length".into(), body.len().to_string())],
+                body,
+            }]);
+            let options = ConfigOptions::default()
+                .with_region("hcm-3".into())
+                .with_static_token(Secret::new("ordinary-token"));
+            let client = crate::monitor::Client::new(
+                &Config::new(with_product_loopback(Product::Monitor, options, &server)).unwrap(),
+            );
+            let read = Read {
+                id: "monitor.ListCheckAlarmHistory",
+                route: "test",
+                limit: 16,
+                family: Family::CheckAlarm,
+            };
+            let mut evidence = Evidence::new();
+            for i in 0..257 {
+                evidence.add_secret(&canary(i));
+            }
+            evidence.add_secret(&Secret::new("404"));
+            let (ctx, _) = RequestContext::new();
+            let error = client
+                .read_status(&ctx, &read, &[], &[], &mut evidence, false)
+                .await
+                .unwrap_err();
+            assert_eq!(error.api_error().unwrap().status(), None);
+        }
+
+        #[tokio::test]
+        async fn check_alarm_limit_distinguishes_overflow_and_truncated_body() {
+            use crate::testing::{Product, Response, Server, with_product_loopback};
+            use crate::{Config, ConfigOptions, RequestContext};
+
+            for (response, expected) in [
+                (
+                    Response::Http {
+                        status: "200 OK".into(),
+                        headers: vec![("Content-Length".into(), "64".into())],
+                        body: vec![b'x'; 64],
+                    },
+                    Some(200),
+                ),
+                (
+                    Response::RawClose(
+                        b"HTTP/1.1 200 OK\r\nContent-Length: 12\r\nConnection: close\r\n\r\n{}"
+                            .to_vec(),
+                    ),
+                    None,
+                ),
+            ] {
+                let server = Server::start(vec![response]);
+                let options = ConfigOptions::default()
+                    .with_region("hcm-3".into())
+                    .with_static_token(Secret::new("ordinary-token"));
+                let client = crate::monitor::Client::new(
+                    &Config::new(with_product_loopback(Product::Monitor, options, &server))
+                        .unwrap(),
+                );
+                let read = Read {
+                    id: "monitor.ListCheckAlarmHistory",
+                    route: "test",
+                    limit: 16,
+                    family: Family::CheckAlarm,
+                };
+                let mut evidence = Evidence::new();
+                for i in 0..257 {
+                    evidence.add_secret(&canary(i));
+                }
+                let (ctx, _) = RequestContext::new();
+                let error = client
+                    .read_status(&ctx, &read, &[], &[], &mut evidence, false)
+                    .await
+                    .unwrap_err();
+                assert_eq!(error.api_error().unwrap().status(), expected);
+            }
+        }
+
+        #[test]
+        fn check_alarm_failure_refuses_excess_credentials() {
+            let read = Read {
+                id: "monitor.ListCheckAlarmHistory",
+                route: "",
+                limit: 1,
+                family: Family::CheckAlarm,
+            };
+            let mut evidence = Evidence::new();
+            for i in 0..257 {
+                evidence.add_secret(&canary(i));
+            }
+            let error = read.failure(Error::new(ErrorClass::Api), &evidence);
+            assert_eq!(
+                error.api_error().unwrap().message(),
+                "check alarm credential safety limit exceeded"
+            );
+        }
     }
 }

@@ -148,3 +148,19 @@ pub(crate) fn any_spelling(
             format(&shortest, json_scientific(value), style).is_none_or(|text| reflects(&text))
         })
 }
+
+#[cfg(test)]
+mod tests {
+    use super::reflects;
+    use crate::Secret;
+    use crate::wire::product::sender::SentCredentials;
+
+    #[test]
+    fn screens_encoded_credentials_in_rendered_numbers() {
+        let credentials = SentCredentials::for_test(vec![Secret::new("abc")]);
+        assert!(reflects(616263.0, &credentials, false));
+        assert!(!reflects(717273.0, &credentials, false));
+        let ordinary = SentCredentials::for_test(vec![Secret::new("toy30token")]);
+        assert!(!reflects(0.0, &ordinary, true));
+    }
+}
