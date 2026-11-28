@@ -530,27 +530,43 @@ fn parse_page<T: WireField, O>(
     {
         return Err(incomplete());
     }
-    let items: Option<Vec<T>> = envelope.field("listData", read, evidence)?;
+    let decode_error = |error: Failure<O>| {
+        if guard
+            && error
+                .error()
+                .detail::<crate::wire::product::operation::RefusedGuard>()
+                .is_none()
+        {
+            incomplete()
+        } else {
+            error
+        }
+    };
+    let items: Option<Vec<T>> = envelope
+        .field("listData", read, evidence)
+        .map_err(decode_error)?;
     let metadata = |name| {
         envelope
             .field::<Option<i64>, O>(name, read, evidence)
-            .map_err(|error| {
-                if guard
-                    && error
-                        .error()
-                        .detail::<crate::wire::product::operation::RefusedGuard>()
-                        .is_none()
-                {
-                    incomplete()
-                } else {
-                    error
-                }
-            })
+            .map_err(decode_error)
     };
     let page = metadata("page")?;
     let page_size = metadata("pageSize")?;
     let total_page = metadata("totalPage")?;
     let total_item = metadata("totalItem")?;
+    if guard {
+        for (alias, canonical) in [
+            ("size", page_size),
+            ("totalPages", total_page),
+            ("totalItems", total_item),
+            ("total", total_item),
+        ] {
+            let value = metadata(alias)?;
+            if envelope.has_field(alias) && (value.is_none() || value != canonical) {
+                return Err(incomplete());
+            }
+        }
+    }
     if guard
         && (items.is_none()
             || page.is_none()

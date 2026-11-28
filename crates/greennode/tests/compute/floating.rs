@@ -107,19 +107,36 @@ fn assert_floating_routes(server: &Server) {
 
 #[tokio::test]
 async fn create_inventory_errors_are_usage_and_list_ignores_extra_alias() {
+    for args in [CREATE, &CREATE[..CREATE.len() - 1]] {
+        for inventory in [
+            r#"{"listData":[],"page":1,"pageSize":"bad","totalPage":1,"totalItem":0}"#,
+            r#"{"listData":{},"page":1,"pageSize":10000,"totalPage":1,"totalItem":0}"#,
+            r#"{"listData":[],"page":1,"pageSize":10000,"totalPage":1,"totalItem":0,"totalItems":1}"#,
+            r#"{"listData":[],"items":[],"page":1,"pageSize":10000,"totalPage":1,"totalItem":0}"#,
+        ] {
+            let server = Server::start(vec![response("200 OK", inventory)]);
+            let (exit, stdout, _) = invoke(&server, args, false).await;
+            assert_eq!(exit, ExitCode::from(2));
+            assert!(stdout.is_empty());
+        }
+    }
     for inventory in [
-        r#"{"listData":[],"page":1,"pageSize":"bad","totalPage":1,"totalItem":0}"#,
         r#"{"listData":[],"items":[],"page":1,"pageSize":10000,"totalPage":1,"totalItem":0}"#,
+        r#"{"listData":[],"page":1,"pageSize":10000,"totalPage":1,"totalItem":0,"totalItems":1}"#,
     ] {
         let server = Server::start(vec![response("200 OK", inventory)]);
-        let (exit, stdout, _) = invoke(&server, CREATE, false).await;
-        assert_eq!(exit, ExitCode::from(2));
-        assert!(stdout.is_empty());
+        let (exit, _, _) =
+            invoke(&server, &["list-servers", "--project-id", "proj-1"], false).await;
+        assert_eq!(exit, ExitCode::SUCCESS);
     }
-    let inventory =
-        r#"{"listData":[],"items":[],"page":1,"pageSize":10000,"totalPage":1,"totalItem":0}"#;
-    let server = Server::start(vec![response("200 OK", inventory)]);
-    let (exit, _, _) = invoke(&server, &["list-servers", "--project-id", "proj-1"], false).await;
+    let agreeing_aliases = r#"{"listData":[],"page":1,"pageSize":10000,"size":10000,"totalPage":1,"totalPages":1,"totalItem":0,"totalItems":0,"total":0}"#;
+    let server = Server::start(vec![
+        response("200 OK", agreeing_aliases),
+        response("200 OK", QUOTE),
+        response("202 Accepted", ACK),
+    ]);
+    let args = [&CREATE[..CREATE.len() - 1], &["--no-wait"]].concat();
+    let (exit, _, _) = invoke(&server, &args, false).await;
     assert_eq!(exit, ExitCode::SUCCESS);
 }
 

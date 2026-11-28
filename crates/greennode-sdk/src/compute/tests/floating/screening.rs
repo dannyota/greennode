@@ -451,3 +451,86 @@ async fn regression_local_inventory_errors_screen_credentials() {
         );
     }
 }
+
+#[tokio::test]
+async fn combined_price_refuses_a_server_receipt_reflecting_the_ip_quote_bearer() {
+    for (unknown, expected) in [
+        ("late-quote-bearer", "InvalidResponse"),
+        ("unrelated-quote-value", "PriceAboveMax"),
+    ] {
+        let server_quote =
+            QUOTE.replacen('{', &format!(r#"{{"unknownQuoteField":"{unknown}","#), 1);
+        let server = TestServer::start(vec![
+            response(LIST),
+            response(GROUP),
+            response(SAFE),
+            response(&server_quote),
+            response(QUOTE),
+        ]);
+        let (ctx, _) = RequestContext::new();
+        let options = ConfigOptions::default().with_credentials_provider(Arc::new(Switch {
+            calls: AtomicUsize::new(0),
+            at: 4,
+            token: "late-quote-bearer",
+        }));
+        let failure = floating_client_in_region(&server, options, "han-2")
+            .create_server(&ctx, floating_input())
+            .await
+            .unwrap_err();
+        assert_eq!(failure.error().api_error().unwrap().code(), expected);
+        assert_eq!(failure.write_dispatch(), crate::WriteDispatch::NotSent);
+        assert_eq!(server.heads().len(), 5);
+    }
+}
+
+#[test]
+fn address_screen_charges_sparse_interfaces_to_the_shared_allowance() {
+    use crate::compute::floating::address_settled;
+    use crate::model::server::NetworkInterface;
+    use crate::wire::product::{
+        evidence::Evidence,
+        response::{ScanBudget, with_budget},
+    };
+
+    let mut interfaces = vec![NetworkInterface::default(); 66_000];
+    interfaces.push(NetworkInterface {
+        floating_ip: "192.0.2.11".into(),
+        floating_ipid: "ip-1".into(),
+        ..NetworkInterface::default()
+    });
+    let server = Server {
+        status: "ACTIVE".into(),
+        public_ip: "192.0.2.11".into(),
+        internal_interfaces: Some(interfaces),
+        ..Server::default()
+    };
+    let mut evidence = Evidence::new();
+    evidence.add_bearer(&Secret::new("unrelated-test-bearer"));
+    let budget = ScanBudget::new(0);
+    assert!(!with_budget(&budget, || address_settled(
+        &server, &evidence
+    )));
+    assert!(!budget.charge(1));
+    assert!(address_settled(&server, &evidence));
+}
+
+#[test]
+fn retained_server_credits_bounded_serialization_to_the_shared_allowance() {
+    use crate::compute::floating::can_return_server;
+    use crate::wire::product::{
+        evidence::Evidence,
+        response::{ScanBudget, with_budget},
+    };
+
+    let server = Server {
+        name: "x".repeat(64 << 10),
+        ..Server::default()
+    };
+    let mut evidence = Evidence::new();
+    evidence.add_bearer(&Secret::new("unrelated-test-bearer"));
+    let budget = ScanBudget::new(0);
+    assert!(with_budget(&budget, || can_return_server(
+        &server, &evidence
+    )));
+    assert!(budget.charge(1));
+}

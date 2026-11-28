@@ -6,10 +6,11 @@ use serde::Deserialize;
 use serde_json::value::RawValue;
 use sha2::{Digest, Sha256};
 
-use crate::network::{exposure_invalid, exposure_reflects, read_security_group_exposure};
+use crate::network::{exposure_invalid, read_security_group_exposure};
 use crate::wire::product::{
     evidence::Evidence,
     options::{AttemptCheck, PathIds},
+    response::{BodyMatcher, ScanBudget, active_budget},
 };
 use crate::wire::strict_json::{self, field_matches};
 use crate::{Error, RequestContext};
@@ -297,29 +298,41 @@ fn open_login(reason: &str, evidence: &Evidence) -> Box<Error> {
 }
 
 pub(super) fn address_settled(server: &Server, evidence: &Evidence) -> bool {
-    if !server.status.eq_ignore_ascii_case("ACTIVE")
-        || server.public_ip.is_empty()
-        || evidence.text_reflects(&server.public_ip)
+    if !server.status.eq_ignore_ascii_case("ACTIVE") || server.public_ip.is_empty() {
+        return false;
+    }
+    let interfaces = server.internal_interfaces.as_deref().unwrap_or_default();
+    let budget = active_budget().unwrap_or_else(|| ScanBudget::new(interfaces.len()));
+    let matcher = BodyMatcher::shared(evidence.credentials(), &budget);
+    if !budget.credit(server.public_ip.len())
+        || matcher.reflects(server.public_ip.as_bytes(), false)
     {
         return false;
     }
     let mut id = None;
-    for nic in server.internal_interfaces.as_deref().unwrap_or_default() {
-        if nic.floating_ip.is_empty() && nic.floating_ipid.is_empty() {
+    for nic in interfaces {
+        if !budget.charge(1) {
+            return false;
+        }
+        let address = nic.floating_ip.as_str();
+        let candidate = nic.floating_ipid.as_str();
+        if address.is_empty() && candidate.is_empty() {
             continue;
         }
-        if !PathIds::Strict.allows(&nic.floating_ipid)
-            || evidence.id_reflects(&nic.floating_ipid)
-            || evidence.text_reflects(&nic.floating_ip)
-            || !nic
-                .floating_ip
+        let bytes = address.len() + candidate.len();
+        if !budget.credit(bytes)
+            || !budget.charge(bytes)
+            || !PathIds::Strict.allows(candidate)
+            || matcher.reflects(candidate.as_bytes(), true)
+            || matcher.reflects(address.as_bytes(), false)
+            || !address
                 .parse::<IpAddr>()
                 .is_ok_and(|ip| ip.to_canonical().to_string() == server.public_ip)
-            || id.is_some_and(|previous| previous != nic.floating_ipid)
+            || id.is_some_and(|previous| previous != candidate)
         {
             return false;
         }
-        id = Some(nic.floating_ipid.as_str());
+        id = Some(candidate);
     }
     id.is_some()
 }
@@ -327,6 +340,5 @@ pub(super) fn address_settled(server: &Server, evidence: &Evidence) -> bool {
 pub(super) const ADDRESS_WAIT: Duration = Duration::from_secs(120);
 
 pub(super) fn can_return_server(server: &Server, evidence: &Evidence) -> bool {
-    evidence.can_retain_partial()
-        && serde_json::to_string(server).is_ok_and(|text| !exposure_reflects(&text, evidence))
+    evidence.can_retain_partial() && !evidence.serialized_output_reflects(server)
 }

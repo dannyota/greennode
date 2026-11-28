@@ -151,6 +151,10 @@ impl Envelope {
         self.reflects(evidence)
     }
 
+    pub(super) fn has_field(&self, name: &str) -> bool {
+        self.fields.contains_key(name)
+    }
+
     pub(super) fn has_multiple_fields(&self, names: &[&str]) -> bool {
         self.fields
             .keys()

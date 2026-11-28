@@ -153,6 +153,7 @@ impl Client {
         attempt_check: Option<AttemptCheck<'_>>,
     ) -> Result<GetQuoteOutput, Box<Error>> {
         let ctx = self.server_deadline(ctx);
+        let checkpoint = evidence.guard_checkpoint();
         let mut server = self
             .server_quote_with_attempt(
                 &ctx,
@@ -188,6 +189,11 @@ impl Client {
                     attempt_check,
                 )
                 .await?;
+            if evidence.guards_reads() {
+                crate::wire::product::guard::Guarded::from_checkpoint((), evidence, checkpoint)
+                    .and_then(|quotes| quotes.into_checked(evidence))
+                    .map_err(|_| component_error())?;
+            }
             validate_component(&ip, evidence)?;
             combine_quote(&mut server, ip);
             validate_component(&server, evidence)?;

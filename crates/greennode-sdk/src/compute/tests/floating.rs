@@ -7,6 +7,7 @@ use std::{
         Arc,
         atomic::{AtomicUsize, Ordering},
     },
+    time::Duration,
 };
 
 const GROUP: &str = r#"{"data":{"id":"sg-1","name":"firewall"}}"#;
@@ -34,9 +35,13 @@ fn floating_input() -> CreateServerInput {
 }
 
 fn floating_client(server: &TestServer, options: ConfigOptions) -> Client {
+    floating_client_in_region(server, options, "hcm-3")
+}
+
+fn floating_client_in_region(server: &TestServer, options: ConfigOptions, region: &str) -> Client {
     let config = Config::new(
         options
-            .with_region("hcm-3".into())
+            .with_region(region.into())
             .with_project_id("project-1".into())
             .with_endpoint_overrides(EndpointOverrides {
                 vserver: Some(format!("{}/", server.origin)),
@@ -469,10 +474,47 @@ async fn floating_create_accepts_256_distinct_bearers_and_refuses_the_257th() {
     }
 }
 
+struct AddressClock {
+    clock: crate::TestClock,
+    start: tokio::time::Instant,
+}
+
+impl crate::Clock for AddressClock {
+    fn utc_now(&self) -> time::OffsetDateTime {
+        self.clock.utc_now()
+    }
+
+    fn monotonic_now(&self) -> tokio::time::Instant {
+        self.clock.monotonic_now()
+    }
+
+    fn sleep_until(
+        &self,
+        deadline: tokio::time::Instant,
+    ) -> Pin<Box<dyn Future<Output = ()> + Send + '_>> {
+        let now = self.monotonic_now();
+        if deadline.saturating_duration_since(now) == Duration::from_secs(5) {
+            let seconds = if now.duration_since(self.start) == Duration::from_secs(110) {
+                10
+            } else {
+                5
+            };
+            self.clock.advance(Duration::from_secs(seconds));
+        }
+        self.clock.sleep_until(deadline)
+    }
+}
+
 #[tokio::test]
-async fn floating_address_wait_bounds_an_in_flight_request_to_two_minutes() {
-    let (started, read_started) = tokio::sync::oneshot::channel();
-    let server = TestServer::start(vec![
+async fn floating_address_wait_stops_at_two_minutes_across_successful_reads() {
+    use crate::Clock;
+
+    let unsettled = |name: &str| {
+        response(&format!(
+            r#"{{"data":{{"uuid":"server-1","status":"ACTIVE","name":"{name}"}}}}"#
+        ))
+    };
+    let mut replies = vec![
         response(LIST),
         response(GROUP),
         response(SAFE),
@@ -480,26 +522,36 @@ async fn floating_address_wait_bounds_an_in_flight_request_to_two_minutes() {
         response(GROUP),
         response(SAFE),
         http("202 Accepted", ACK),
-        response(r#"{"data":{"uuid":"server-1","status":"ACTIVE"}}"#),
-        Response::StallBeforeHead(started),
-    ]);
+        unsettled("initial"),
+    ];
+    replies.extend(
+        (0..=110)
+            .step_by(5)
+            .map(|second| unsettled(&format!("poll-{second}"))),
+    );
+    replies.push(response(r#"{"data":{"uuid":"server-1","status":"ACTIVE","internalInterfaces":[{"floatingIp":"192.0.2.11","floatingIpId":"ip-1"}]}}"#));
+    let server = TestServer::start(replies);
+    let clock = crate::TestClock::new(time::OffsetDateTime::UNIX_EPOCH);
+    let start = clock.monotonic_now();
+    let clock = Arc::new(AddressClock { clock, start });
     let (ctx, _) = RequestContext::new();
-    let client = floating_client(&server, key_options());
-    let order = client.create_server(&ctx, floating_input());
-    let advance = async {
-        read_started.await.unwrap();
-        tokio::time::pause();
-        tokio::time::advance(std::time::Duration::from_secs(120)).await;
-    };
-    let (result, ()) = tokio::join!(order, advance);
-    let failure = result.unwrap_err();
+    let failed = floating_client(&server, key_options().with_clock(clock.clone()))
+        .create_server(&ctx, floating_input())
+        .await
+        .err();
+    let failure = failed.expect("the floating phase must stop before the settled reply");
+    assert_eq!(
+        clock.monotonic_now().duration_since(start),
+        Duration::from_secs(120)
+    );
     assert!(failure.error().has_identity(ErrorClass::NotSettled));
     assert!(failure.error().has_identity(ErrorClass::DeadlineExceeded));
     let partial = failure.partial().unwrap();
     assert_eq!(partial.server.uuid, "server-1");
+    assert_eq!(partial.server.name, "poll-110");
     assert!(partial.server.public_ip.is_empty());
     assert_eq!(partial.monthly_price, 20.0);
-    routes(&server, 9);
+    routes(&server, 31);
 }
 
 #[tokio::test]

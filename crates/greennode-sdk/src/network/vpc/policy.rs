@@ -411,7 +411,7 @@ impl<'de> serde::de::DeserializeSeed<'de> for BoundedRules {
     }
 }
 
-pub(crate) fn exposure_reflects(raw: &str, evidence: &Evidence) -> bool {
+fn exposure_reflects(raw: &str, evidence: &Evidence) -> bool {
     !evidence.go_peer_body_screen(raw.as_bytes()).is_clean()
 }
 
