@@ -471,6 +471,54 @@ async fn key_metadata_checks_go_serialized_field_names_before_classifying() {
 }
 
 #[tokio::test]
+async fn key_code_html_escaping_is_screened_before_acceptance() {
+    let server = Server::start(vec![
+        response(REGIONS),
+        response(r#"{"success":true,"code":"<widget>","datas":[{"secretKey":"u003cwidget"}]}"#),
+        response(
+            r#"{"success":true,"code":"<widget>","datas":[{"secretKey":"toy-unrelated-key"}]}"#,
+        ),
+    ]);
+    let (ctx, _) = RequestContext::new();
+    let client = client(&server);
+    let failure = client
+        .list_s3_keys(&ctx, ListS3KeysInput::new("project-1"))
+        .await
+        .unwrap_err();
+    assert!(
+        failure
+            .error()
+            .api_error()
+            .is_some_and(|api| api.code() == "InvalidResponse")
+    );
+    assert!(
+        client
+            .list_s3_keys(&ctx, ListS3KeysInput::new("project-1"))
+            .await
+            .is_ok()
+    );
+}
+
+#[tokio::test]
+async fn compacted_key_code_is_screened_before_classifying() {
+    let server = Server::start(vec![
+        response(REGIONS),
+        response(r#"{"success":false,"code":[14 , 27],"datas":[{"secretKey":"14,27"}]}"#),
+    ]);
+    let (ctx, _) = RequestContext::new();
+    let failure = client(&server)
+        .list_s3_keys(&ctx, ListS3KeysInput::new("project-1"))
+        .await
+        .unwrap_err();
+    assert!(
+        failure
+            .error()
+            .api_error()
+            .is_some_and(|api| api.code() == "InvalidResponse")
+    );
+}
+
+#[tokio::test]
 async fn key_read_uses_a_non_null_container_when_the_other_is_null() {
     let server = Server::start(vec![
         response(REGIONS),

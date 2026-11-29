@@ -306,10 +306,10 @@ impl Envelope {
     pub(super) fn screen_key_metadata(&self, evidence: &Evidence) -> bool {
         let code = self.code.as_deref();
         let message = self.error_msg.as_deref().unwrap_or_default();
-        !evidence.text_reflects(code.map_or("null", RawValue::get))
-            && !code
-                .and_then(parse_code)
-                .is_some_and(|text| evidence.text_reflects(&text))
+        !code.is_some_and(|raw| {
+            evidence.text_reflects(raw.get())
+                || parse_code(raw).is_some_and(|text| evidence.text_reflects(&text))
+        }) && !go_marshal_reflects(&code, evidence)
             && !evidence.text_reflects(message)
             && !go_marshal_reflects(&message, evidence)
     }
@@ -347,14 +347,16 @@ impl Envelope {
 
 pub(super) fn go_marshal_reflects(value: &impl Serialize, evidence: &Evidence) -> bool {
     let budget = active_budget().unwrap_or_else(|| ScanBudget::new(0));
-    let mut writer = ScanWriter::new(&budget);
-    value
-        .serialize(&mut serde_json::Serializer::with_formatter(
-            &mut writer,
-            GoMarshal,
-        ))
-        .is_err()
-        || with_budget(&budget, || evidence.peer_bytes_reflect(writer.bytes()))
+    with_budget(&budget, || {
+        let mut writer = ScanWriter::new(&budget);
+        value
+            .serialize(&mut serde_json::Serializer::with_formatter(
+                &mut writer,
+                GoMarshal,
+            ))
+            .is_err()
+            || evidence.peer_bytes_reflect(writer.bytes())
+    })
 }
 
 type Fields = std::collections::BTreeMap<String, Box<RawValue>>;
