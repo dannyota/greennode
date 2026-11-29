@@ -24,8 +24,13 @@ struct Input {
     project_id: String,
     user_key: String,
     account: String,
-    secret_file: String,
-    destination: OnceCell<secret_file::Destination>,
+    delivery: OnceCell<CreateDelivery>,
+}
+
+struct CreateDelivery {
+    path: String,
+    account: String,
+    destination: secret_file::Destination,
 }
 
 macro_rules! string_field {
@@ -87,25 +92,22 @@ const PRINCIPAL_INPUT: InputDescriptor<Input> =
     write_input(&[region!(), PROJECT_FIELD, ACCOUNT_FIELD]);
 const CREATE_INPUT: InputDescriptor<Input> = InputDescriptor {
     guard: Some(check_create),
-    ..write_input(&[
-        region!(),
-        PROJECT_FIELD,
-        string_field!("", OPTIONAL_ACCOUNT, account, Requirement::Optional),
-        string_field!(
-            "SecretFile",
-            SECRET_FILE,
-            secret_file,
-            Requirement::Nonzero(|input| !input.secret_file.is_empty())
-        ),
-    ])
+    ..write_input(&[region!(), PROJECT_FIELD])
 };
 
 fn check_create(input: &Input, matches: &ArgMatches) -> Result<(), InputError> {
-    let path = secret_file::Destination::check(Path::new(&input.secret_file))?;
+    let path = matches
+        .get_one::<String>(SECRET_FILE.name)
+        .cloned()
+        .unwrap_or_default();
+    let destination = secret_file::Destination::check(Path::new(&path))?;
+    let account = matches
+        .get_one::<String>(OPTIONAL_ACCOUNT.name)
+        .cloned()
+        .unwrap_or_default();
     if matches.value_source(OPTIONAL_ACCOUNT.name) == Some(clap::parser::ValueSource::CommandLine)
-        && (input.account.is_empty()
-            || !input
-                .account
+        && (account.is_empty()
+            || !account
                 .bytes()
                 .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-'))
     {
@@ -114,8 +116,12 @@ fn check_create(input: &Input, matches: &ArgMatches) -> Result<(), InputError> {
         ));
     }
     input
-        .destination
-        .set(path)
+        .delivery
+        .set(CreateDelivery {
+            path,
+            account,
+            destination,
+        })
         .map_err(|_| InputError("--secret-file destination already checked"))
 }
 
@@ -311,17 +317,18 @@ fn create<'a>(
 ) -> FutureResult<'a, ExecutionResult> {
     Box::pin(async move {
         let client = Client::new(config);
-        let destination = input
-            .destination
+        let delivery = input
+            .delivery
             .get()
             .ok_or_else(|| secret_file::failure("secret file destination unavailable"))?;
+        let destination = &delivery.destination;
         let mut sdk = CreateS3KeyInput::new(&input.project_id);
         sdk.region.clone_from(&input.region);
         let mut output = match client.create_s3_key(ctx, sdk).await {
             Ok(output) => output,
             Err(failure) => {
                 if let Some(secret) = issued_s3_key_secret(&failure) {
-                    let message = if !input.account.is_empty() {
+                    let message = if !delivery.account.is_empty() {
                         "S3 key creation is unconfirmed. Attachment could not be confirmed and no secret file was written. Reconcile with list-s3-keys."
                     } else if destination.write(secret).is_ok() {
                         "S3 key creation is unconfirmed. The secret was saved to --secret-file. The file cannot be used as AWS credentials. Reconcile with list-s3-keys."
@@ -359,8 +366,8 @@ fn create<'a>(
                 .into());
             }
         };
-        if !input.account.is_empty()
-            && let Err(failure) = output.attach_for_delivery(ctx, &input.account).await
+        if !delivery.account.is_empty()
+            && let Err(failure) = output.attach_for_delivery(ctx, &delivery.account).await
         {
             let (error, _, dispatch) = failure.into_parts();
             return Err(OperationFailure {
@@ -401,8 +408,8 @@ fn create<'a>(
             created_date: &output.key().created_date,
             status: output.key().status,
             secret_key: output.secret_key(),
-            path: output.redact_reflections(&input.secret_file),
-            account: output.redact_reflections(&input.account),
+            path: output.redact_reflections(&delivery.path),
+            account: output.redact_reflections(&delivery.account),
         })))
     })
 }

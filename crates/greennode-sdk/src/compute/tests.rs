@@ -2,11 +2,13 @@ mod actions;
 mod floating;
 mod groups;
 mod paid;
+mod receipts;
 mod ssh_keys;
 
 use super::*;
 use crate::wire::test_server::{Response, Server as TestServer};
 use crate::{ConfigOptions, EndpointOverrides, ErrorClass, RequestContext, Secret};
+use receipts::receipt_client;
 
 const CANARY: &str = "toy-secret";
 
@@ -650,50 +652,4 @@ async fn user_image_page_redacts_a_short_encoding_in_a_projected_id() {
     assert_eq!(page.items.len(), 1);
     assert_eq!(page.items[0].uuid, "image-1");
     assert!(page.items[0].project_id == "<redacted>");
-}
-
-struct ReceiptBearer(std::sync::atomic::AtomicUsize, usize);
-
-impl crate::CredentialsProvider for ReceiptBearer {
-    fn token<'a>(
-        &'a self,
-        _: &'a RequestContext,
-    ) -> std::pin::Pin<
-        Box<dyn std::future::Future<Output = Result<crate::Token, crate::Error>> + Send + 'a>,
-    > {
-        let token = if self.0.fetch_add(1, std::sync::atomic::Ordering::Relaxed) >= self.1 {
-            "later-receipt-bearer"
-        } else {
-            "initial-receipt-bearer"
-        };
-        Box::pin(async move { Ok(crate::Token::new(Secret::new(token), None)) })
-    }
-
-    fn invalidate<'a>(
-        &'a self,
-        _: &'a RequestContext,
-        _: &'a Secret,
-    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), crate::Error>> + Send + 'a>>
-    {
-        Box::pin(async { Ok(()) })
-    }
-}
-
-fn receipt_client(server: &TestServer, rotates_at: usize) -> Client {
-    let config = Config::new(
-        ConfigOptions::default()
-            .with_region("hcm-3".into())
-            .with_project_id("project-1".into())
-            .with_credentials_provider(std::sync::Arc::new(ReceiptBearer(0.into(), rotates_at)))
-            .with_endpoint_overrides(EndpointOverrides {
-                vserver: Some(format!("{}/", server.origin)),
-                portal: Some(format!("{}/portal/", server.origin)),
-                ..Default::default()
-            }),
-    )
-    .unwrap();
-    config
-        .session()
-        .set_test_product_root(server.root_der.clone());
-    Client::new(&config)
 }

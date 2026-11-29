@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::collections::HashMap;
 
 use serde::{Deserialize, Serialize};
 use serde_json::value::RawValue;
@@ -261,6 +261,15 @@ impl Client {
                 &TYPE_SHAPE,
             )
             .await?;
+        if conflicting_identities(
+            types
+                .iter()
+                .map(|row| (row.id, row.name.as_str(), row.title.as_str())),
+        ) {
+            return Err(invalid_input(&format!(
+                "{op}: conflicting project type identity"
+            )));
+        }
         for row in &mut types {
             row.offers.clear();
             row.storage_policy = row
@@ -293,6 +302,15 @@ impl Client {
                 &PURCHASE_SHAPE,
             )
             .await?;
+        if conflicting_identities(
+            purchases
+                .iter()
+                .map(|row| (row.id, row.name.as_str(), row.title.as_str())),
+        ) {
+            return Err(invalid_input(&format!(
+                "{op}: conflicting purchase type identity"
+            )));
+        }
         let mut settings = Vec::new();
         for key in CONFIG_KEYS {
             let rows: Vec<Configuration> = self
@@ -389,6 +407,15 @@ const PURCHASE_SHAPE: Shape<'static> = Shape::Array(&Shape::Object(&[
 ]));
 const CONFIG_SHAPE: Shape<'static> = Shape::Array(&Shape::Object(&[field("key"), field("value")]));
 
+fn conflicting_identities<'a>(rows: impl IntoIterator<Item = (i64, &'a str, &'a str)>) -> bool {
+    let mut identities = HashMap::new();
+    rows.into_iter().any(|(id, name, title)| {
+        identities
+            .insert(id, (name, title))
+            .is_some_and(|previous| previous != (name, title))
+    })
+}
+
 fn build_catalog(
     op: &'static str,
     types: Vec<ProjectType>,
@@ -425,30 +452,7 @@ fn build_catalog(
             ));
         }
     };
-    let mut type_ids = HashSet::new();
-    let mut type_names = HashSet::new();
-    let mut purchase_ids = HashSet::new();
-    if types.iter().any(|row| {
-        row.id <= 0
-            || row.name.is_empty()
-            || !type_ids.insert(row.id)
-            || !type_names.insert(&row.name)
-    }) || purchases
-        .iter()
-        .any(|row| row.id <= 0 || row.name.is_empty() || !purchase_ids.insert(row.id))
-    {
-        return Err(error(op, "", "invalid project catalog identity", evidence));
-    }
     let mut checked_types = types.clone();
-    let mut checked_purchases: Vec<_> = purchases
-        .iter()
-        .map(|row| Purchase {
-            id: row.id,
-            name: row.name.clone(),
-            title: row.title.clone(),
-            status: row.status,
-        })
-        .collect();
     if checked_types.iter().any(|row| {
         evidence.text_reflects(&row.name)
             || row
@@ -456,7 +460,6 @@ fn build_catalog(
                 .iter()
                 .any(|resource| evidence.text_reflects(&resource.price_key))
     }) || !checked_types.redact(evidence)
-        || !checked_purchases.redact(evidence)
     {
         return Err(error(
             op,

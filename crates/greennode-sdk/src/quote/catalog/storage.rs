@@ -1,5 +1,6 @@
 use super::{
-    Catalog, REGIONS, array, exact, fields::zero_rows, unique, unpaged, value, wire_field,
+    Catalog, REGIONS, array, catalogue_operands, exact, fields::zero_rows, unique, unpaged, value,
+    wire_field,
 };
 use crate::go_text::go_upper;
 use crate::quote::request::{Product, Request, api, invalid};
@@ -9,7 +10,7 @@ use serde::Deserialize;
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
 
-#[derive(Clone, Deserialize, serde::Serialize)]
+#[derive(Clone, Debug, Deserialize, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct StorageRegion {
     pub(crate) region_id: String,
@@ -101,7 +102,7 @@ pub(crate) fn storage_refusal_class(code: Option<u64>) -> Option<ErrorClass> {
     }
 }
 
-#[derive(Clone, Default, Deserialize, serde::Serialize)]
+#[derive(Clone, Debug, Default, Deserialize, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 #[allow(dead_code, reason = "Shared fields for service ports")]
 pub(crate) struct StorageResource {
@@ -119,7 +120,7 @@ pub(crate) struct StorageResource {
     pub(crate) period: Option<i64>,
 }
 
-#[derive(Clone, Deserialize, serde::Serialize)]
+#[derive(Clone, Debug, Deserialize, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct StorageType {
     pub(crate) id: i64,
@@ -134,7 +135,7 @@ pub(crate) struct StorageType {
     pub(crate) billable_resources: Vec<StorageResource>,
 }
 
-#[derive(Clone, Deserialize, serde::Serialize)]
+#[derive(Clone, Debug, Deserialize, serde::Serialize)]
 pub(crate) struct StoragePurchase {
     pub(crate) id: i64,
     pub(crate) name: String,
@@ -159,10 +160,15 @@ impl StorageCatalog {
         if !(self.min_quota..=self.max_quota).contains(&quota) {
             return None;
         }
-        let kind = self
-            .types
-            .iter()
-            .find(|kind| kind.name == name && kind.status == 1 && kind.allow_period.contains(&1))?;
+        let mut matching = self.types.iter().filter(|kind| kind.name == name);
+        let kind = matching.next()?;
+        if matching.next().is_some()
+            || kind.id <= 0
+            || kind.status != 1
+            || !kind.allow_period.contains(&1)
+        {
+            return None;
+        }
         let purchase = monthly(&self.purchases).ok().flatten()?;
         storage_price_key(kind, purchase.id)?;
         Some((purchase.id, kind.id))
@@ -223,6 +229,7 @@ impl Catalog<'_> {
             }
         }
         self.rows(rows.len())?;
+        self.retain_operands(REGIONS, &rows)?;
         Ok(rows)
     }
 
@@ -320,12 +327,14 @@ impl Catalog<'_> {
             }
         }
         self.rows(types.len())?;
+        self.retain_operands(op, &types)?;
         let raw = self
             .storage_read(op, "internal/v1/billing/purchase_types", Some(id), &[])
             .await?;
         let purchases: Vec<StoragePurchase> =
             array(op, &raw, None, &["id", "name", "title", "status"])?;
         self.rows(purchases.len())?;
+        self.retain_operands(op, &purchases)?;
         let mut ids = HashSet::new();
         let mut names = HashSet::new();
         if types.iter().any(|row| {
@@ -373,6 +382,7 @@ impl Catalog<'_> {
             "false" => false,
             _ => return Err(invalid(op, 200)),
         };
+        self.retain_operands(op, &iam_checkout)?;
         Ok(StorageCatalog {
             types,
             purchases,
@@ -421,10 +431,37 @@ impl Catalog<'_> {
         key: &str,
     ) -> Result<i64, Box<Error>> {
         let value = self.configuration(op, id, key).await?;
-        value
+        let number = value
             .parse::<i64>()
             .ok()
             .filter(|number| *number > 0 && value.bytes().all(|byte| byte.is_ascii_digit()))
-            .ok_or_else(|| invalid(op, 200))
+            .ok_or_else(|| invalid(op, 200))?;
+        self.retain_operands(op, &number)?;
+        Ok(number)
     }
 }
+
+catalogue_operands!(StorageRegion {
+    region_id: true,
+    region_name: false
+});
+catalogue_operands!(StorageResource {
+    id: true,
+    price_key: false,
+    purchase_type_id: true,
+    project_type_id: true,
+    period: false
+});
+catalogue_operands!(StorageType {
+    id: true,
+    name: false,
+    status: false,
+    allow_period: false,
+    billable_resources: false
+});
+catalogue_operands!(StoragePurchase {
+    id: true,
+    name: false,
+    title: false,
+    status: false
+});

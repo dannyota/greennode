@@ -258,10 +258,11 @@ fn unconfirmed_s3_key_delivers_only_the_raw_secret_when_no_attachment_is_request
         }
         assert_eq!(exit, ExitCode::from(1));
         assert!(stdout.is_empty());
-        assert_eq!(
-            stderr,
-            format!("{{\"error\":{{\"code\":\"NotSettled\",\"message\":\"{message}\"}}}}\n")
-                .as_bytes()
+        assert!(
+            stderr
+                == format!("{{\"error\":{{\"code\":\"NotSettled\",\"message\":\"{message}\"}}}}\n")
+                    .as_bytes(),
+            "unexpected private-delivery diagnostic"
         );
         assert!(
             !stderr
@@ -282,4 +283,70 @@ fn unconfirmed_s3_key_delivers_only_the_raw_secret_when_no_attachment_is_request
         }
         assert_eq!(server.requests(), 2);
     }
+}
+
+#[test]
+fn key_creation_rejects_file_and_attachment_operands_from_json() {
+    let path = std::env::temp_dir().join(format!("storage-json-key-{}", std::process::id()));
+    let path = path.to_str().unwrap();
+    for (input, flag) in [
+        (serde_json::json!({"SecretFile":path}).to_string(), false),
+        (r#"{"":"sa-1"}"#.into(), true),
+        (r#"{"ServiceAccountID":"sa-1"}"#.into(), true),
+    ] {
+        let server = Server::start(vec![response(WRITE_REGIONS), response(KEY), response(OK)]);
+        let mut args = vec![
+            "--project-id",
+            "proj-s1",
+            "storage",
+            "create-s3-key",
+            "--cli-input-json",
+            &input,
+        ];
+        if flag {
+            args.extend(["--secret-file", path]);
+        }
+        let (exit, _, stderr) = run(&args, &server);
+        let wrote = std::path::Path::new(path).exists();
+        if wrote {
+            std::fs::remove_file(path).unwrap();
+        }
+        assert!(!wrote, "JSON operands authorized a credential file");
+        assert_eq!(exit, ExitCode::from(2));
+        assert!(
+            std::str::from_utf8(&stderr)
+                .unwrap()
+                .contains("--cli-input-json: unknown field")
+        );
+        assert_eq!(server.requests(), 0);
+    }
+}
+
+#[test]
+fn refused_key_create_withholds_an_ambiguous_secret_from_stderr() {
+    let path = std::env::temp_dir().join(format!("storage-refused-key-{}", std::process::id()));
+    let marker = "toy-ambiguous-credential";
+    let body = format!(
+        r#"{{"success":false,"code":112,"errorMsg":"{marker}","data":{{"SecretKey":"{marker}"}}}}"#
+    );
+    let server = Server::start(vec![response(WRITE_REGIONS), response(&body)]);
+    let (exit, stdout, stderr) = run(
+        &[
+            "--project-id",
+            "proj-s1",
+            "storage",
+            "create-s3-key",
+            "--secret-file",
+            path.to_str().unwrap(),
+        ],
+        &server,
+    );
+    assert_eq!(exit, ExitCode::from(1));
+    assert!(stdout.is_empty());
+    assert!(!path.exists());
+    assert!(
+        !std::str::from_utf8(&stderr).unwrap().contains(marker),
+        "issued value appeared on stderr"
+    );
+    assert_eq!(server.requests(), 2);
 }

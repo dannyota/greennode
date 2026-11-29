@@ -5,10 +5,10 @@ use super::catalog::{QUOTE, monthly};
 use super::reads::read_failure;
 use super::wire::invalid_input;
 use crate::model::pricing::{
-    DiscoveryFailure, DiscoveryMetadata, DiscoveryPrice, discovery_notes, note,
+    DiscoveryFailure, DiscoveryMetadata, DiscoveryPrice, PricingNote, discovery_notes, note,
 };
 use crate::quote::catalog::storage::storage_price_key;
-use crate::quote::catalog::{self, Catalog, storage_region, storage_region_name};
+use crate::quote::catalog::{self, Catalog, storage_region_name};
 use crate::quote::input;
 use crate::quote::request::{self, Product, Request, decode};
 use crate::{ApiError, Error, ErrorClass, Failure, RequestContext, WriteDispatch};
@@ -132,11 +132,21 @@ impl Client {
                     "storage.ListStoragePrices requires safe inputs",
                 )));
             }
-            let regions = discovery
-                .storage_regions()
-                .await
-                .map_err(|error| read_failure(*error))?;
-            let region = storage_region(&regions, &name).ok_or_else(|| {
+            let region = match self
+                .cached_region(&name, &mut discovery.evidence)
+                .map_err(|error| read_failure(*error))?
+            {
+                Some(region) => Some(region),
+                None => {
+                    let regions = discovery
+                        .storage_regions()
+                        .await
+                        .map_err(|error| read_failure(*error))?;
+                    self.cache_regions(&name, regions, &discovery.evidence)
+                        .ok_or_else(|| read_failure(*request::invalid(catalog::REGIONS, 200)))?
+                }
+            }
+            .ok_or_else(|| {
                 read_failure(*invalid_input(
                     "storage.ListStoragePrices: unknown vStorage region",
                 ))
@@ -150,22 +160,27 @@ impl Client {
             let purchase = monthly(OP, &catalog).map_err(|error| read_failure(*error))?;
             let mut notes = discovery_notes();
             notes.retain(|note| !matches!(note.scope.as_str(), "compute" | "network"));
-            notes.push(note(
+            discovery
+                .rows_with_bytes(0, name.len())
+                .map_err(|error| read_failure(*error))?;
+            price_note(
+                &mut discovery,
+                &mut notes,
                 "excluded-purchase",
                 name,
                 "PAYG, egress, and request charges are excluded from monthly quota quotes.",
-                "",
-                "observed",
-            ));
+            )
+            .map_err(|error| read_failure(*error))?;
             for row in &catalog.purchases {
                 if purchase.is_none_or(|purchase| row.id != purchase.id) {
-                    notes.push(note(
+                    price_note(
+                        &mut discovery,
+                        &mut notes,
                         "excluded-purchase",
                         name,
                         "Non-monthly and unknown purchase types, including PAYG, are not quoted.",
-                        "",
-                        "observed",
-                    ));
+                    )
+                    .map_err(|error| read_failure(*error))?;
                 }
             }
             let mut run = Run {
@@ -194,7 +209,10 @@ impl Client {
                         continue;
                     }
                     let Some(price_key) = storage_price_key(kind, purchase.id) else {
-                        run.record(format!("{name}/{}", kind.name), *request::invalid(OP, 200))?;
+                        run.record(
+                            FailureKey::Offering(name, &kind.name),
+                            *request::invalid(OP, 200),
+                        )?;
                         continue;
                     };
                     let quota = if input.quota_gb == 0 {
@@ -203,18 +221,31 @@ impl Client {
                         input.quota_gb
                     };
                     let applicable = (catalog.min_quota..=catalog.max_quota).contains(&quota);
+                    let row_bytes = [
+                        name.len(),
+                        kind.name.len(),
+                        purchase.title.len(),
+                        price_key.len(),
+                        std::mem::size_of_val(kind.allow_period.as_slice()),
+                        QUOTE.len(),
+                        "inapplicable".len(),
+                        std::mem::size_of::<StoragePrice>(),
+                    ]
+                    .into_iter()
+                    .fold(0, usize::saturating_add);
+                    if let Err(error) = run.catalog.rows_with_bytes(1, row_bytes) {
+                        run.record(FailureKey::Literal("rows"), *error)?;
+                        return run.finish();
+                    }
                     if !applicable {
-                        run.output.metadata.notes.push(note(
+                        price_note(
+                            &mut run.catalog,
+                            &mut run.output.metadata.notes,
                             "inapplicable",
                             &kind.name,
                             "The requested quota is outside the offering's bounds.",
-                            "",
-                            "observed",
-                        ));
-                    }
-                    if let Err(error) = run.catalog.rows(1) {
-                        run.record("rows".into(), *error)?;
-                        return run.finish();
+                        )
+                        .map_err(|error| read_failure(*error))?;
                     }
                     run.output.items.push(StoragePrice {
                         region: name.clone(),
@@ -247,6 +278,33 @@ impl Client {
     }
 }
 
+fn price_note(
+    catalog: &mut Catalog<'_>,
+    notes: &mut Vec<PricingNote>,
+    topic: &str,
+    scope: &str,
+    text: &str,
+) -> Result<(), Box<Error>> {
+    let bytes = [
+        std::mem::size_of::<PricingNote>(),
+        topic.len(),
+        scope.len(),
+        text.len(),
+        "observed".len(),
+    ]
+    .into_iter()
+    .fold(0, usize::saturating_add);
+    catalog.rows_with_bytes(0, bytes)?;
+    notes.push(note(topic, scope, text, "", "observed"));
+    Ok(())
+}
+
+enum FailureKey<'a> {
+    Literal(&'a str),
+    Offering(&'a str, &'a str),
+    Row(usize),
+}
+
 struct Run<'a> {
     catalog: Catalog<'a>,
     output: ListStoragePricesOutput,
@@ -267,7 +325,7 @@ impl Run<'_> {
             .filter(|row| row.price.status == "unknown")
             .count();
         if let Err(error) = self.catalog.preflight(needed) {
-            return self.record("quotes".into(), *error);
+            return self.record(FailureKey::Literal("quotes"), *error);
         }
         for index in 0..self.output.items.len() {
             let Some(row) = self
@@ -305,16 +363,17 @@ impl Run<'_> {
                 }
                 Err(error) => {
                     row.price.status = "failed".into();
-                    let key = format!("{}/{}", row.region, row.type_name);
-                    let fatal = matches!(
-                        error.class(),
-                        ErrorClass::Cancelled
-                            | ErrorClass::DeadlineExceeded
-                            | ErrorClass::NoCredentials
-                            | ErrorClass::Auth
-                            | ErrorClass::InvalidConfig
-                    );
-                    self.record(key, *error)?;
+                    let fatal = [
+                        ErrorClass::Cancelled,
+                        ErrorClass::DeadlineExceeded,
+                        ErrorClass::NoCredentials,
+                        ErrorClass::Auth,
+                        ErrorClass::RateLimited,
+                        ErrorClass::InvalidConfig,
+                    ]
+                    .into_iter()
+                    .any(|class| error.has_identity(class));
+                    self.record(FailureKey::Row(index), *error)?;
                     if fatal {
                         break;
                     }
@@ -326,7 +385,7 @@ impl Run<'_> {
 
     fn record(
         &mut self,
-        key: String,
+        key: FailureKey<'_>,
         error: Error,
     ) -> Result<(), Failure<ListStoragePricesOutput>> {
         if !self.allow_partial {
@@ -340,9 +399,39 @@ impl Run<'_> {
                 ApiError::fallback_code(api.observed_response_status())
             }
         });
+        let location = match key {
+            FailureKey::Literal(key) => (key, None),
+            FailureKey::Offering(region, kind) => (region, Some(kind)),
+            FailureKey::Row(index) => {
+                let row = self
+                    .output
+                    .items
+                    .get(index)
+                    .ok_or_else(|| read_failure(*request::invalid(OP, 200)))?;
+                (row.region.as_str(), Some(row.type_name.as_str()))
+            }
+        };
+        let operation = api.map_or(OP, crate::ApiError::operation);
+        let bytes = [
+            std::mem::size_of::<DiscoveryFailure>(),
+            std::mem::size_of::<Error>(),
+            location.0.len(),
+            location.1.map_or(0, |kind| kind.len().saturating_add(1)),
+            operation.len(),
+            code.len(),
+        ]
+        .into_iter()
+        .fold(0, usize::saturating_add);
+        self.catalog
+            .rows_with_bytes(0, bytes)
+            .map_err(|error| read_failure(*error))?;
+        let key = location.1.map_or_else(
+            || location.0.to_owned(),
+            |kind| format!("{}/{kind}", location.0),
+        );
         self.output.metadata.complete = false;
         self.output.metadata.failures.push(DiscoveryFailure {
-            operation: api.map_or(OP, crate::ApiError::operation).into(),
+            operation: operation.into(),
             item_key: key,
             code: code.into(),
             status: i64::from(api.and_then(crate::ApiError::status).unwrap_or_default()),
@@ -409,3 +498,79 @@ crate::error::debug_record!(ListStoragePricesInput {
     max_requests,
     allow_partial
 });
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::testing::{Product, Response, Server, with_product_loopback};
+    use crate::{Config, ConfigOptions, Secret};
+
+    #[tokio::test]
+    async fn repeated_region_metadata_is_charged_before_output_allocation() {
+        let fixture = |name: &str| {
+            std::fs::read_to_string(
+                std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                    .join("tests/fixtures/storage")
+                    .join(format!("{name}.json")),
+            )
+            .unwrap()
+        };
+        let reply = |body: &str| Response::Http {
+            status: "200 OK".into(),
+            headers: vec![("Content-Length".into(), body.len().to_string())],
+            body: body.as_bytes().to_vec(),
+        };
+        let name = "z".repeat(1024);
+        let regions = format!(
+            r#"{{"success":true,"datas":[{{"regionId":"region-id-2","regionName":"{name}"}}]}}"#
+        );
+        let mut purchases: serde_json::Value =
+            serde_json::from_str(&fixture("project_purchase_types")).unwrap();
+        let entries = purchases["datas"].as_array_mut().unwrap();
+        for id in 100..132 {
+            entries.push(serde_json::json!({"id":id,"name":"Other","title":"Other","status":1}));
+        }
+        let mut replies = vec![
+            reply(&regions),
+            reply(&fixture("project_types")),
+            reply(&purchases.to_string()),
+        ];
+        replies.extend(
+            [
+                "vos_billing_normal_min_quota",
+                "vos_billing_normal_max_quota",
+                "max_project_per_user_per_region",
+                "enable_iam_checkout",
+            ]
+            .map(|key| reply(&fixture(&format!("project_configuration_{key}")))),
+        );
+        replies.push(reply(&fixture("project_quote_gold")));
+        let server = Server::start(replies);
+        let options = ConfigOptions::default()
+            .with_region("hcm-3".into())
+            .with_static_token(Secret::new("toy-token"));
+        let config =
+            Config::new(with_product_loopback(Product::Storage, options, &server)).unwrap();
+        config
+            .session()
+            .test_retained_byte_limit
+            .set(16 << 10)
+            .unwrap();
+        let (ctx, _) = RequestContext::new();
+        let result = Client::new(&config)
+            .list_storage_prices(
+                &ctx,
+                ListStoragePricesInput {
+                    region: "region-id-2".into(),
+                    type_name: "Gold".into(),
+                    ..Default::default()
+                },
+            )
+            .await;
+        let Err(failure) = result else {
+            panic!("expanded metadata exceeded the retained limit");
+        };
+        assert!(failure.error().has_identity(ErrorClass::EstimateLimit));
+        assert_eq!(server.requests(), 7);
+    }
+}

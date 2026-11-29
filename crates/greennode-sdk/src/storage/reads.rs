@@ -210,16 +210,8 @@ impl Client {
         let usable = |row: &StorageRegion, evidence: &Evidence| {
             !evidence.id_reflects(&row.region_id) && !evidence.text_reflects(&row.region_name)
         };
-        let cached = self
-            .regions
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .clone();
-        if let Some(catalog) = cached.as_ref()
-            && let Some(row) = catalog.rows.get(&name)
-        {
-            catalog.proof.retain(evidence)?;
-            return Ok(row.clone());
+        if let Some(row) = self.cached_region(&name, evidence)? {
+            return Ok(row);
         }
         let request = Read {
             catalog_guard: Some(op),
@@ -251,45 +243,81 @@ impl Client {
                 evidence,
             )
         };
-        let mut catalog = HashMap::new();
+        let mut regions = Vec::with_capacity(rows.len());
         for region in rows {
             let row = StorageRegion {
                 region_id: region.id,
                 region_name: region.name,
             };
-            let id = go_upper(&row.region_id);
-            let name = go_upper(&row.region_name);
-            if id.is_empty() || name.is_empty() {
+            if row.region_id.is_empty() || row.region_name.is_empty() {
                 return Err(invalid_input_with_evidence(
                     &format!("{op}: invalid vStorage region catalog"),
                     evidence,
                 ));
             }
-            if !PathIds::Strict.allows(&row.region_id)
-                || row.region_id.len() > 128
-                || !usable(&row, evidence)
-            {
+            if !usable(&row, evidence) {
                 return Err(invalid_identity());
             }
-            if name != id && catalog.insert(name, row.clone()).is_some() {
-                return Err(invalid_identity());
-            }
-            if catalog.insert(id, row).is_some() {
-                return Err(invalid_identity());
-            }
+            regions.push(row);
         }
-        let selected = catalog.get(&name).cloned();
-        let proof = Guarded::latest_direct((), evidence, REGIONS.id)?;
-        *self
-            .regions
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(Arc::new(RegionCatalog {
-            rows: catalog,
-            proof,
-        }));
+        let selected = self
+            .cache_regions(&name, regions, evidence)
+            .ok_or_else(invalid_identity)?;
         selected.ok_or_else(|| {
             invalid_input_with_evidence(&format!("{op}: unknown vStorage region"), evidence)
         })
+    }
+    pub(super) fn cached_region(
+        &self,
+        name: &str,
+        evidence: &mut Evidence,
+    ) -> Result<Option<StorageRegion>, Box<Error>> {
+        let cached = self
+            .regions
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
+        let Some((catalog, row)) = cached
+            .as_ref()
+            .and_then(|catalog| catalog.rows.get(name).map(|row| (catalog, row)))
+        else {
+            return Ok(None);
+        };
+        catalog.proof.retain(evidence)?;
+        Ok(Some(row.clone()))
+    }
+
+    pub(super) fn cache_regions(
+        &self,
+        name: &str,
+        regions: Vec<StorageRegion>,
+        evidence: &Evidence,
+    ) -> Option<Option<StorageRegion>> {
+        let mut rows = HashMap::new();
+        for row in regions {
+            let id = go_upper(&row.region_id);
+            let name = go_upper(&row.region_name);
+            if !PathIds::Strict.allows(&row.region_id)
+                || row.region_id.len() > 128
+                || name.is_empty()
+            {
+                return None;
+            }
+            if name != id && rows.insert(name, row.clone()).is_some() {
+                return None;
+            }
+            if rows.insert(id, row).is_some() {
+                return None;
+            }
+        }
+        let selected = rows.get(name).cloned();
+        let proof = Guarded::latest_direct((), evidence, REGIONS.id).ok()?;
+        *self
+            .regions
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) =
+            Some(Arc::new(RegionCatalog { rows, proof }));
+        Some(selected)
     }
 }
 

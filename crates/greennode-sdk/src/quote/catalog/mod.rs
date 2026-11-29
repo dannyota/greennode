@@ -145,6 +145,15 @@ impl<'a> Catalog<'a> {
             .map_or(Ok(()), |end| Err(Box::new(end.into())))
     }
 
+    pub(crate) fn retain_operands(
+        &mut self,
+        operation: &'static str,
+        value: &impl crate::wire::product::output::PublicOutput,
+    ) -> Result<(), Box<Error>> {
+        self.evidence.keep_decoded_operands(operation, value)?;
+        self.evidence.recheck_read_proofs()
+    }
+
     pub(crate) async fn project(&mut self) -> Result<String, Box<Error>> {
         self.session
             .require_project_id_with_limits(&self.ctx, &mut self.evidence, &mut self.budget)
@@ -266,11 +275,24 @@ impl<'a> Catalog<'a> {
             return Err(request::invalid(validation_op, 200));
         }
         self.rows(zones.len())?;
+        self.retain_operands(ZONES, &zones)?;
         Ok(zones)
     }
 }
 
-#[derive(Clone, serde::Deserialize, serde::Serialize)]
+macro_rules! catalogue_operands {
+    ($name:ident { $($field:ident: $identifier:literal),+ $(,)? }) => {
+        impl crate::wire::product::output::PublicOutput for $name {
+            fn public_reflects(&self, scan: &crate::wire::product::output::FieldScan<'_>, identifier: bool) -> bool {
+                $(scan.field(&self.$field, identifier || $identifier, "", "") ||)+ false
+            }
+        }
+    };
+}
+
+pub(crate) use catalogue_operands;
+
+#[derive(Clone, Debug, serde::Deserialize, serde::Serialize)]
 #[allow(dead_code, reason = "Shared fields for service ports")]
 pub(crate) struct Zone {
     #[serde(default, rename = "uuid", deserialize_with = "wire_field")]
@@ -280,6 +302,12 @@ pub(crate) struct Zone {
     #[serde(rename = "isEnabled")]
     pub(crate) enabled: Option<bool>,
 }
+
+catalogue_operands!(Zone {
+    id: true,
+    name: false,
+    enabled: false
+});
 
 pub(crate) fn value(op: &'static str, raw: &RawValue) -> Result<Value, Box<Error>> {
     fn token(raw: &RawValue) -> Result<Value, serde_json::Error> {

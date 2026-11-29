@@ -84,23 +84,27 @@ impl Client {
                     &mut evidence,
                 )
                 .await
-                .map_err(|failure| change_error(failure, CREATE, KEY_UNKNOWN, &evidence))?;
+                .map_err(|failure| change_error(failure, operation, KEY_UNKNOWN, &evidence))?;
+            let metadata = answer.data.as_deref().map(decode_created).transpose();
+            let Ok(key) = metadata else {
+                let issued = answer.issued.filter(|_| answer.success == Some(true));
+                return Err(unconfirmed_key(issued, &evidence));
+            };
+            if key.as_ref().is_some_and(|key| key_reflects(key, &evidence)) {
+                let issued = answer.issued.filter(|_| answer.success == Some(true));
+                return Err(unconfirmed_key(issued, &evidence));
+            }
             answer.accepted(CREATE, &evidence, None).map_err(convert)?;
-            let (Some(raw), Some(acknowledged)) = (answer.data.as_deref(), answer.acknowledged)
-            else {
+            let (Some(mut key), Some(acknowledged)) = (key, answer.acknowledged) else {
                 return Err(unconfirmed_key(answer.issued, &evidence));
             };
-            let Ok(mut key) = decode_created(raw) else {
-                return Err(unconfirmed_key(answer.issued, &evidence));
-            };
-            key.project_id = input.project_id;
             if key.access_key.is_empty()
-                || key_reflects(&key, &evidence)
+                || evidence.id_reflects(&input.project_id)
                 || evidence.keep_acknowledgement(&acknowledged).is_err()
-                || acknowledged.recheck(&evidence).is_err()
             {
                 return Err(unconfirmed_key(answer.issued, &evidence));
             }
+            key.project_id = input.project_id;
             let secret = answer
                 .issued
                 .filter(crate::wire::product::exit::private_safe)
@@ -279,7 +283,7 @@ impl Client {
         };
         let result = change.send(self, ctx, target, Some(&body), evidence).await;
         let answer = if change.op == ATTACH || change.op == DETACH {
-            result.map_err(|failure| change_error(failure, change.op, ATTACH_UNKNOWN, evidence))?
+            result.map_err(|failure| change_error(failure, change, ATTACH_UNKNOWN, evidence))?
         } else {
             result?
         };
@@ -430,7 +434,7 @@ fn convert<T>(failure: Failure<()>) -> Failure<T> {
 
 fn change_error<T>(
     failure: Failure<()>,
-    op: &'static str,
+    change: Change,
     tip: &str,
     evidence: &Evidence,
 ) -> Failure<T> {
@@ -444,9 +448,8 @@ fn change_error<T>(
                 && api.observed_response_status().is_none_or(|status| {
                     status >= 500
                         || ((200..300).contains(&status)
-                            && status != 200
-                            && status != 201
-                            && status != 204)
+                            && StatusCode::from_u16(status)
+                                .is_ok_and(|status| !change.success.contains(&status)))
                         || api.code() == "EmptyResponse"
                 })
         })
@@ -456,7 +459,7 @@ fn change_error<T>(
             } else {
                 api.message()
             };
-            let uncertainty = if op != CREATE && !message.contains("may have happened") {
+            let uncertainty = if change.op != CREATE && !message.contains("may have happened") {
                 "; the change may have happened"
             } else {
                 ""

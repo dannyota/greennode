@@ -81,7 +81,10 @@ async fn delete_project_sends_once_after_empty_bucket_check_and_confirms_absence
     let heads = server.heads();
     assert!(heads[2].starts_with(b"GET /internal/v1/ceph/projects/project-1?limit=1000 "));
     assert!(heads[3].starts_with(b"DELETE /internal/v1/projects/project-1?region_id=region-id-2 "));
-    assert_eq!(server.bodies()[3], b"{}");
+    assert!(
+        server.bodies()[3] == b"{}",
+        "unexpected project DELETE body"
+    );
     assert_eq!(server.requests(), 5);
 }
 
@@ -424,7 +427,14 @@ async fn storage_project_confirmation_rechecks_acknowledgement_before_resend() {
 async fn key_cleanup_requires_a_clean_absence_response() {
     let gone = r#"{"success":false,"code":114}"#;
     for (reply, deleted) in [
-        (status_response("500 Internal Server Error", gone), false),
+        (status_response("500 Internal Server Error", gone), true),
+        (
+            status_response(
+                "500 Internal Server Error",
+                r#"{"success":false,"code":114,"message":"toy-storage-token"}"#,
+            ),
+            false,
+        ),
         (response(gone), true),
     ] {
         let server = Server::start(vec![response(REGIONS), response(CREATED_KEY), reply]);
@@ -435,5 +445,174 @@ async fn key_cleanup_requires_a_clean_absence_response() {
             .unwrap();
         assert_eq!(issued.discard_after_delivery_failure().await, deleted);
         assert_eq!(server.requests(), 3);
+    }
+}
+
+#[tokio::test]
+async fn rejected_key_create_withholds_the_ambiguous_issued_value() {
+    let marker = "toy-ambiguous-credential";
+    let body = format!(
+        r#"{{"success":false,"code":112,"errorMsg":"{marker}","data":{{"SecretKey":"{marker}"}}}}"#
+    );
+    let server = Server::start(vec![response(REGIONS), response(&body)]);
+    let (ctx, _) = RequestContext::new();
+    let failure = client(&server)
+        .create_s3_key(&ctx, CreateS3KeyInput::new("project-1"))
+        .await
+        .unwrap_err();
+    assert!(
+        failure
+            .error()
+            .api_error()
+            .is_none_or(|api| !api.message().contains(marker)),
+        "issued value appeared in SDK diagnostics"
+    );
+    assert!(failure.partial().is_none());
+    assert!(greennode_sdk::storage::issued_s3_key_secret(&failure).is_none());
+}
+
+#[tokio::test]
+async fn key_create_screens_the_peer_project_id_before_replacing_it() {
+    let body = CREATED_KEY.replace(
+        "\"accessKey\":",
+        "\"projectId\":\"toy-issued-secret\",\"accessKey\":",
+    );
+    let server = Server::start(vec![response(REGIONS), response(&body)]);
+    let (ctx, _) = RequestContext::new();
+    let result = client(&server)
+        .create_s3_key(&ctx, CreateS3KeyInput::new("project-1"))
+        .await;
+    let Err(failure) = result else {
+        panic!("reflected project ID was accepted");
+    };
+    assert_eq!(failure.error().class(), ErrorClass::NotSettled);
+    assert!(failure.partial().is_none());
+}
+
+#[tokio::test]
+async fn unexpected_key_success_has_operation_specific_recovery() {
+    let (ctx, _) = RequestContext::new();
+    let create = Server::start(vec![
+        response(REGIONS),
+        status_response("204 No Content", ""),
+    ]);
+    let failure = client(&create)
+        .create_s3_key(&ctx, CreateS3KeyInput::new("project-1"))
+        .await
+        .unwrap_err();
+    assert!(
+        failure
+            .error()
+            .detail::<greennode_sdk::RecoveryAdvice>()
+            .is_some()
+    );
+    let attach = Server::start(vec![
+        response(REGIONS),
+        status_response("201 Created", ACCEPTED),
+    ]);
+    let failure = client(&attach)
+        .attach_s3_key(&ctx, AttachS3KeyInput::new("project-1", "key-1", "sa-1"))
+        .await
+        .unwrap_err();
+    assert!(
+        failure
+            .error()
+            .detail::<greennode_sdk::RecoveryAdvice>()
+            .is_some()
+    );
+}
+
+#[tokio::test]
+async fn storage_prices_stop_on_rate_limits_and_wrapped_auth_errors() {
+    use greennode_sdk::storage::ListStoragePricesInput;
+    for first in [
+        response(r#"{"success":false,"code":429}"#),
+        response(r#"{"success":false,"code":401}"#),
+    ] {
+        let mut replies = catalog_replies(&[GOLD_QUOTE, ARCHIVE_QUOTE]);
+        replies[7] = first;
+        let server = Server::start(replies);
+        let (ctx, _) = RequestContext::new();
+        let result = client(&server)
+            .list_storage_prices(
+                &ctx,
+                ListStoragePricesInput {
+                    allow_partial: true,
+                    ..Default::default()
+                },
+            )
+            .await;
+        assert!(result.is_err());
+        assert_eq!(server.requests(), 8);
+    }
+}
+
+#[tokio::test]
+async fn storage_prices_reuse_a_management_region_receipt() {
+    use greennode_sdk::storage::ListStoragePricesInput;
+    let mut replies = vec![response(REGIONS), response(PROJECTS)];
+    replies.extend(catalog_replies(&[GOLD_QUOTE]).into_iter().skip(1));
+    let server = Server::start(replies);
+    let client = client(&server);
+    let (ctx, _) = RequestContext::new();
+    client
+        .list_projects(&ctx, ListProjectsInput::default())
+        .await
+        .unwrap();
+    let output = client
+        .list_storage_prices(
+            &ctx,
+            ListStoragePricesInput {
+                max_requests: 7,
+                type_name: "Gold".into(),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(output.metadata.requests, 7);
+    assert_eq!(server.requests(), 9);
+
+    let mut replies = catalog_replies(&[GOLD_QUOTE]);
+    replies.push(response(PROJECTS));
+    let server = Server::start(replies);
+    let client = super::client(&server);
+    let output = client
+        .list_storage_prices(
+            &ctx,
+            ListStoragePricesInput {
+                max_requests: 8,
+                type_name: "Gold".into(),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(output.metadata.requests, 8);
+    client
+        .list_projects(&ctx, ListProjectsInput::default())
+        .await
+        .unwrap();
+    assert_eq!(server.requests(), 9);
+}
+
+#[tokio::test]
+async fn conflicting_project_catalogue_identity_fails_before_config_reads() {
+    for (at, fixture) in [(1, PROJECT_TYPES), (2, PURCHASE_TYPES)] {
+        let mut value: serde_json::Value = serde_json::from_str(fixture).unwrap();
+        let rows = value["datas"].as_array_mut().unwrap();
+        let mut conflicting = rows[0].clone();
+        conflicting["title"] = "Conflicting title".into();
+        rows.push(conflicting);
+        let mut replies = catalog_replies(&[GOLD_QUOTE]);
+        replies[at] = response(&value.to_string());
+        let server = Server::start(replies);
+        let (ctx, _) = RequestContext::new();
+        let failure = client(&server)
+            .quote_create_project(&ctx, CreateProjectInput::new("Gold", 30))
+            .await
+            .unwrap_err();
+        assert_eq!(failure.error().class(), ErrorClass::InvalidInput);
+        assert_eq!(server.requests(), at + 1);
     }
 }

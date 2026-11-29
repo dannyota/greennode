@@ -1,10 +1,12 @@
-use super::{Catalog, ENCRYPTIONS, PARENTS, TYPES, array, exact, unique, wire_field};
+use super::{
+    Catalog, ENCRYPTIONS, PARENTS, TYPES, array, catalogue_operands, exact, unique, wire_field,
+};
 use crate::{Error, quote::request::invalid, wire::product::options::PathIds};
 use serde::Deserialize;
 use serde_json::Value;
 use std::collections::HashMap;
 
-#[derive(Clone, Default, Deserialize, serde::Serialize)]
+#[derive(Clone, Debug, Default, Deserialize, serde::Serialize)]
 #[serde(default, rename_all = "camelCase")]
 #[allow(dead_code, reason = "Shared volume-zone fields for service ports")]
 pub(crate) struct ParentZone {
@@ -31,7 +33,7 @@ pub(crate) struct ParentZone {
     pub(crate) volume_count: i64,
 }
 
-#[derive(Clone, Deserialize, serde::Serialize)]
+#[derive(Clone, Debug, Deserialize, serde::Serialize)]
 #[serde(default)]
 #[derive(Default)]
 #[allow(dead_code, reason = "Shared fields for service ports")]
@@ -45,7 +47,7 @@ pub(crate) struct VolumeParent {
     pub(crate) zone: Option<ParentZone>,
 }
 
-#[derive(Clone, Default, Deserialize, serde::Serialize, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, Deserialize, serde::Serialize, PartialEq, Eq)]
 #[serde(default, rename_all = "camelCase")]
 pub(crate) struct VolumeType {
     #[serde(deserialize_with = "wire_field")]
@@ -79,7 +81,7 @@ impl VolumeType {
     }
 }
 
-#[derive(Clone, Default, Deserialize, serde::Serialize)]
+#[derive(Clone, Debug, Default, Deserialize, serde::Serialize)]
 #[serde(default, rename_all = "camelCase")]
 #[allow(dead_code, reason = "Shared fields for service ports")]
 pub(crate) struct Encryption {
@@ -149,6 +151,7 @@ impl Catalog<'_> {
             }
         }
         self.rows(rows.len())?;
+        self.retain_operands(PARENTS, &rows)?;
         Ok(rows)
     }
 
@@ -198,6 +201,7 @@ impl Catalog<'_> {
             return Err(invalid(validation_op, 200));
         }
         self.rows(rows.len())?;
+        self.retain_operands(TYPES, &rows)?;
         Ok(rows)
     }
 
@@ -254,6 +258,27 @@ impl Catalog<'_> {
             return Err(invalid(validation_op, 200));
         }
         self.rows(rows.len())?;
+        self.retain_operands(ENCRYPTIONS, &rows)?;
         Ok(rows)
     }
 }
+
+catalogue_operands!(ParentZone {
+    uuid: true,
+    is_enabled: false
+});
+catalogue_operands!(VolumeParent {
+    id: true,
+    zone: false
+});
+catalogue_operands!(VolumeType {
+    id: true,
+    volume_type_id: true,
+    iops: false,
+    min_size: false,
+    max_size: false,
+    throughput: false,
+    zone_id: true,
+    volume_type_zone_id: true
+});
+catalogue_operands!(Encryption { key: true });

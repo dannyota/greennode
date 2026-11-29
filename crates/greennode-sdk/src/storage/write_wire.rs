@@ -198,6 +198,14 @@ impl Change {
                 )
                 .err()
                 .map_or_else(|| Error::new(ErrorClass::Api), |error| *error);
+            let failure = if self.op == DELETE_KEY.op
+                && reply.clean_receipt().is_some()
+                && failure.api_error().is_some_and(|api| api.code() == "114")
+            {
+                failure.with_outer_detail(KeyAlreadyGone)
+            } else {
+                failure
+            };
             let failure = if self.sensitive {
                 let code = sanitize_error_text(
                     failure.api_error().map_or("", ApiError::code),
