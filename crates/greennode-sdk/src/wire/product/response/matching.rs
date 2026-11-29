@@ -373,7 +373,7 @@ fn json_unescape(input: &[u8]) -> Option<Zeroizing<Vec<u8>>> {
     Some(output)
 }
 
-fn percent_decode(input: &[u8]) -> Option<Zeroizing<Vec<u8>>> {
+pub(crate) fn percent_decode(input: &[u8]) -> Option<Zeroizing<Vec<u8>>> {
     let mut index = input.iter().position(|&byte| byte == b'%')?;
     let mut output = None;
     let mut copied = 0;

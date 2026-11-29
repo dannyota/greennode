@@ -118,6 +118,7 @@ async fn send_with_short_bearer(
             clock: &clock,
             deadline,
             sleeper: &Immediate::default(),
+            discovery: None,
             jitter: &mut || 0,
         },
         &operation(Method::GET, redirect::Retry::Repeatable),

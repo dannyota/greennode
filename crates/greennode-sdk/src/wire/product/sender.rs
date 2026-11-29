@@ -11,7 +11,6 @@ use http::{HeaderMap, Method};
 use std::{future::Future, pin::Pin};
 use tokio::time::Instant;
 use url::Url;
-
 mod credentials;
 mod response_body;
 mod screening;
@@ -20,7 +19,6 @@ mod uri;
 use credentials::attempt_headers;
 use uri::redirect_target;
 pub(super) use uri::uri_reflects_credential_forms;
-
 pub(crate) struct BearerToken {
     pub(crate) token: Token,
     pub(crate) obtained_at: Option<unauthorized::ObtainedAt>,
@@ -288,6 +286,7 @@ pub(crate) struct Runtime<'a> {
     pub(crate) clock: &'a dyn Clock,
     pub(crate) deadline: Instant,
     pub(crate) sleeper: &'a dyn Sleeper,
+    pub(crate) discovery: Option<&'a crate::discovery::Discovery>,
     pub(crate) jitter: &'a mut (dyn FnMut() -> u64 + Send),
 }
 
@@ -366,6 +365,7 @@ async fn run_inner(
         clock,
         deadline,
         sleeper,
+        discovery,
         jitter,
         configured_credentials: _,
     } = runtime;
@@ -500,6 +500,7 @@ async fn run_inner(
                 auth,
                 &credentials,
                 &outgoing_credentials,
+                (discovery, &url, &headers),
             )?;
             let result = bounded(&ctx, clock, || {
                 sent.extend(&header_credentials);

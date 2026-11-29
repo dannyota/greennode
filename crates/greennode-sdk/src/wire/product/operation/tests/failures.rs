@@ -222,6 +222,7 @@ async fn run(
             clock,
             deadline: clock.monotonic_now() + Duration::from_secs(5),
             sleeper: &Immediate,
+            discovery: None,
             jitter: &mut || 0,
         },
         base,

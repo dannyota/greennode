@@ -86,10 +86,13 @@ pub(super) struct Proof {
     id: &'static str,
     body: Bytes,
     not_found_stream: bool,
+    discovery_stream: bool,
     request: Option<super::absence::CleanRequest>,
     policy: ReceiptPolicy,
     price: Option<DecisionPrice>,
     operands: Option<std::sync::Arc<super::output::Operands>>,
+    #[cfg(test)]
+    checks: std::sync::Arc<std::sync::atomic::AtomicUsize>,
 }
 
 impl Proof {
@@ -98,15 +101,32 @@ impl Proof {
             id,
             body: Bytes::from_owner(zeroize::Zeroizing::new(body.to_vec())),
             not_found_stream: clean.not_found_stream,
+            discovery_stream: false,
             request: None,
             policy: ReceiptPolicy::Guard,
             price: None,
             operands: None,
+            #[cfg(test)]
+            checks: std::sync::Arc::default(),
         }
     }
 
     pub(super) fn catalogue(&self) -> bool {
         matches!(self.policy, ReceiptPolicy::Catalogue)
+    }
+
+    pub(super) fn discovery_stream(&mut self) {
+        self.discovery_stream = true;
+    }
+
+    pub(super) fn same_receipt(&self, other: &Self) -> bool {
+        self.body.as_ptr() == other.body.as_ptr()
+            && self.body.len() == other.body.len()
+            && match (&self.operands, &other.operands) {
+                (Some(left), Some(right)) => std::sync::Arc::ptr_eq(left, right),
+                (None, None) => true,
+                _ => false,
+            }
     }
 
     pub(super) fn retained_bytes(&self) -> usize {
@@ -142,9 +162,12 @@ impl Proof {
     }
 
     pub(super) fn check(&self, matcher: &BodyMatcher<'_>) -> Option<Box<Error>> {
+        #[cfg(test)]
+        self.checks
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         let screen = if self.not_found_stream {
             Evidence::screen_not_found_with(matcher, &self.body)
-        } else if self.catalogue() {
+        } else if self.catalogue() || self.discovery_stream {
             Evidence::screen_discovery_with(matcher, &self.body, true)
         } else {
             Evidence::screen_peer_with(matcher, &self.body, true)
@@ -491,6 +514,38 @@ impl<T> Guarded<T> {
             value,
             proofs: self.proofs,
         })
+    }
+
+    #[cfg(test)]
+    pub(crate) fn checks(&self) -> usize {
+        self.proofs
+            .iter()
+            .map(|proof| proof.checks.load(std::sync::atomic::Ordering::SeqCst))
+            .sum()
+    }
+
+    pub(crate) fn retained_in(&self, evidence: &Evidence) -> bool {
+        self.proofs.iter().all(|proof| {
+            evidence
+                .guards_after(0)
+                .iter()
+                .any(|candidate| proof.same_receipt(candidate))
+        })
+    }
+
+    pub(crate) fn input_bytes(&self) -> usize {
+        self.proofs.iter().map(Proof::input_bytes).sum()
+    }
+
+    pub(crate) fn recheck_with(
+        &self,
+        credentials: &super::evidence::SentCredentials,
+        budget: &ScanBudget,
+    ) -> Result<&T, Box<Error>> {
+        match check_proofs_with(&self.proofs, credentials, budget) {
+            Some(error) => Err(error),
+            None => Ok(&self.value),
+        }
     }
 
     pub(crate) fn recheck(&self, evidence: &Evidence) -> Result<&T, Box<Error>> {

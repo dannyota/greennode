@@ -12,6 +12,7 @@ pub(crate) use matcher::SharedIndex;
 #[cfg(test)]
 use outbound::body_reflects;
 pub(super) use outbound::body_reflects_with;
+pub(crate) use peer::screen_tokens;
 pub(super) use peer::{raw_output_with, request_reflects};
 
 use super::response::{self, BodyMatcher, ScanBudget, Screen};

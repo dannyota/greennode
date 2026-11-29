@@ -9,6 +9,7 @@ macro_rules! run {
                 clock: $clock,
                 deadline: $deadline,
                 sleeper: $sleeper,
+                discovery: None,
                 jitter: $jitter,
             },
             $op,

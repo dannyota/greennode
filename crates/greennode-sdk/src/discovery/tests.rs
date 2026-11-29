@@ -114,6 +114,7 @@ async fn call_at_source(
                 clock,
                 deadline,
                 sleeper: &Sleeper,
+                discovery: None,
                 jitter: &mut || 0,
             },
             &base,
@@ -216,6 +217,7 @@ async fn paced_discovery_rejects_plain_text_on_a_nonaccepted_201() {
             clock: &SystemClock,
             deadline: SystemClock.monotonic_now() + Duration::from_secs(60),
             sleeper: &Sleeper,
+            discovery: None,
             jitter: &mut || 0,
         },
         &base,
@@ -223,6 +225,7 @@ async fn paced_discovery_rejects_plain_text_on_a_nonaccepted_201() {
         "han-1",
         &mut Evidence::new(),
         Some(&mut limit),
+        false,
     )
     .await
     .unwrap_err();
@@ -254,6 +257,7 @@ async fn discovery_adds_bearer_to_caller_evidence() {
                 clock: &SystemClock,
                 deadline: SystemClock.monotonic_now() + Duration::from_secs(60),
                 sleeper: &Sleeper,
+                discovery: None,
                 jitter: &mut || 0,
             },
             &base,
@@ -265,6 +269,48 @@ async fn discovery_adds_bearer_to_caller_evidence() {
         .await
         .unwrap();
     assert!(evidence.output_reflects(&serde_json::json!("toy-token")));
+}
+
+#[tokio::test]
+async fn discovery_receipt_survives_selection_and_cache() {
+    let server = Server::start(vec![response(
+        "200 OK",
+        br#"{"projects":[{"projectId":"one"},{"projectId":"two","region":"other","name":"later-bearer"}]}"#,
+    )]);
+    let clients = sender::Clients {
+        pooled: PooledClient::new(HeadLimit::Api, Trust::test(server.root_der.clone())).unwrap(),
+        one_send: OneSendClient::new(HeadLimit::Api, Trust::test(server.root_der.clone())).unwrap(),
+    };
+    let base = crate::endpoint::Base::parse(&server.origin).unwrap();
+    let (ctx, _) = RequestContext::new();
+    let discovery = Discovery::default();
+    for _ in 0..2 {
+        let mut evidence = Evidence::new();
+        discovery
+            .require_with_evidence(
+                Runtime {
+                    configured_credentials: None,
+                    client: &clients,
+                    ctx: &ctx,
+                    clock: &SystemClock,
+                    deadline: SystemClock.monotonic_now() + Duration::from_secs(60),
+                    sleeper: &Sleeper,
+                    discovery: None,
+                    jitter: &mut || 0,
+                },
+                &base,
+                &Source,
+                "han-1",
+                ProjectRead::Id,
+                &mut evidence,
+            )
+            .await
+            .unwrap();
+        evidence.add_bearer(&Secret::new("later-bearer"));
+        let error = evidence.recheck_read_proofs().unwrap_err();
+        assert!(!format!("{error:?} {error}").contains("later-bearer"));
+    }
+    assert_eq!(server.requests(), 1);
 }
 
 #[tokio::test]
@@ -485,6 +531,8 @@ async fn runtime_deadline_crossed_before_publish_leaves_cache_empty() {
     let advanced = clock.clone();
     let discovery = Discovery {
         selected: Mutex::new(None),
+        proof: std::sync::RwLock::new(None),
+        configured: false,
         before_publish: Some(Box::new(move || advanced.advance(Duration::from_secs(1)))),
     };
     let (ctx, _) = RequestContext::new();
@@ -534,3 +582,5 @@ async fn discovery_plain_text_404_keeps_http_refusal() {
     assert_eq!(api.status(), Some(404));
     assert_eq!(server.requests(), 1);
 }
+
+mod receipts;

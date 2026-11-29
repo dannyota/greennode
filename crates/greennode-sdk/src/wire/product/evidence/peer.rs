@@ -132,7 +132,7 @@ fn discovery_value_screen(matcher: &BodyMatcher<'_>, bytes: &[u8]) -> Screen {
     )
 }
 
-fn screen_tokens(
+pub(crate) fn screen_tokens(
     bytes: &[u8],
     root_identifier: bool,
     depth_limit: usize,

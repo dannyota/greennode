@@ -386,6 +386,64 @@ async fn endpoint_tags_refuses_a_rotated_credential_in_the_resource_query() {
 }
 
 #[tokio::test]
+async fn endpoint_tags_rechecks_metadata_receipt_after_bearer_rotation() {
+    for configured in [false, true] {
+        let project = Server::start(vec![response(
+            "200 OK",
+            r#"{"projects":[{"projectId":"proj-1","region":"hcm-3","userId":918},{"projectId":"other","region":"other","name":"new-toy-bearer"}]}"#,
+        )]);
+        let endpoint = Server::start(vec![response("200 OK", r#"{"data":[]}"#)]);
+        let mut options = rotated_options(1);
+        if configured {
+            options = options.with_project_id("proj-1".into());
+        }
+        let options = with_product_loopback(Product::Vserver, options, &project);
+        let options = with_product_loopback(Product::Vnetwork, options, &endpoint);
+        let client = Client::new(&Config::new(options).unwrap());
+        let result = client
+            .list_endpoint_tags(
+                &RequestContext::new().0,
+                ListEndpointTagsInput::new("enp-clean"),
+            )
+            .await;
+        let failure = result.err().unwrap();
+        assert!(!format!("{failure:?} {}", failure.error()).contains(LATER));
+        assert_eq!(project.requests(), 1);
+        assert_eq!(endpoint.requests(), 0);
+    }
+}
+
+#[tokio::test]
+async fn endpoint_tags_rechecks_later_metadata_after_cached_selection() {
+    let project = Server::start(vec![
+        response(
+            "200 OK",
+            r#"{"projects":[{"projectId":"proj-1","region":"hcm-3"}]}"#,
+        ),
+        response(
+            "200 OK",
+            r#"{"projects":[{"projectId":"proj-1","region":"hcm-3","userId":918},{"projectId":"other","region":"other","name":"new-toy-bearer"}]}"#,
+        ),
+    ]);
+    let endpoint = Server::start(vec![response("200 OK", r#"{"data":[]}"#)]);
+    let options = with_product_loopback(Product::Vserver, rotated_options(2), &project);
+    let options = with_product_loopback(Product::Vnetwork, options, &endpoint);
+    let config = Config::new(options).unwrap();
+    let ctx = RequestContext::new().0;
+    assert_eq!(
+        config.session().require_project_id(&ctx).await.unwrap(),
+        "proj-1"
+    );
+    let result = Client::new(&config)
+        .list_endpoint_tags(&ctx, ListEndpointTagsInput::new("enp-clean"))
+        .await;
+    let failure = result.err().unwrap();
+    assert!(!format!("{failure:?} {}", failure.error()).contains(LATER));
+    assert_eq!(project.requests(), 2);
+    assert_eq!(endpoint.requests(), 0);
+}
+
+#[tokio::test]
 async fn endpoint_tags_refuses_a_rotated_credential_in_the_portal_user_header() {
     let project = Server::start(vec![response(
         "200 OK",

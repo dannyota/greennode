@@ -1,6 +1,25 @@
 use super::*;
 
 #[tokio::test]
+async fn route_tables_accept_a_discovered_project_with_underscore() {
+    let server = Server::start(vec![
+        response("200 OK", r#"{"projects":[{"projectId":"project_1"}]}"#),
+        response(
+            "200 OK",
+            r#"{"listData":[],"page":1,"pageSize":10,"totalPage":0,"totalItem":0}"#,
+        ),
+    ]);
+    let config = Config::new(with_product_loopback(Product::Vserver, options(), &server)).unwrap();
+    let output = Client::new(&config)
+        .list_route_tables(&RequestContext::new().0, ListRouteTablesInput::default())
+        .await
+        .unwrap();
+    assert!(output.items.is_empty());
+    assert_eq!(server.requests(), 2);
+    assert!(server.heads()[1].starts_with(b"GET /v2/project_1/route-table?"));
+}
+
+#[tokio::test]
 async fn direct_vpc_and_endpoint_404s_keep_the_bound_proof() {
     let ctx = RequestContext::new().0;
     let server = Server::start(vec![response(

@@ -21,6 +21,7 @@ async fn discarded_acknowledgement_cannot_reuse_a_stale_clean_screen() {
                     clock: &clock,
                     deadline,
                     sleeper: &Immediate::default(),
+                    discovery: None,
                     jitter: &mut || 0,
                 },
                 &Operation {

@@ -1,3 +1,4 @@
+use crate::wire::product::guard::Guarded;
 use crate::wire::product::{
     DiscoveryDocument,
     evidence::Evidence,
@@ -32,19 +33,88 @@ pub(crate) trait InventoryLimits: Send {
 #[derive(Default)]
 pub(crate) struct Discovery {
     selected: Mutex<Option<Project>>,
+    proof: std::sync::RwLock<Option<(std::sync::Arc<str>, Guarded<()>)>>,
+    configured: bool,
     #[cfg(test)]
     before_publish: Option<Box<dyn Fn() + Send + Sync>>,
 }
 
 impl Discovery {
+    pub(crate) fn proof_retained(&self, evidence: &Evidence) -> bool {
+        self.proof
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .as_ref()
+            .is_some_and(|(_, proof)| proof.retained_in(evidence))
+    }
+
+    pub(crate) fn project_guard(
+        &self,
+        inputs: &[&[u8]],
+        url: &url::Url,
+        body: &[u8],
+        credentials: &SentCredentials,
+        budget: &crate::wire::product::response::ScanBudget,
+    ) -> Option<Box<Error>> {
+        let cached = self
+            .proof
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
+        let (id, proof) = cached?;
+        let invalid = || Box::new(operation::unsafe_guard_response(LIST_PROJECTS));
+        let mut found = false;
+        for input in inputs {
+            match contains_id(input, &id, budget) {
+                Some(true) => {
+                    found = true;
+                    break;
+                }
+                Some(false) => {}
+                None => return Some(invalid()),
+            }
+        }
+        if !found {
+            for (input, query) in [(Some(url.path()), false), (url.query(), true)] {
+                let Some(input) = input else {
+                    continue;
+                };
+                match decoded_url_contains(input.as_bytes(), &id, budget, query) {
+                    Some(true) => {
+                        found = true;
+                        break;
+                    }
+                    Some(false) => {}
+                    None => return Some(invalid()),
+                }
+            }
+        }
+        if !found {
+            match json_contains(body, &id, budget) {
+                Some(value) => found = value,
+                None => return Some(invalid()),
+            }
+        }
+        if found {
+            if !budget.credit(proof.input_bytes()) {
+                return Some(invalid());
+            }
+            return proof.recheck_with(credentials, budget).err();
+        }
+        None
+    }
+
     pub(crate) fn new(project_id: Option<String>, region: &str) -> Self {
         let selected = project_id.filter(|id| !id.is_empty()).map(|id| Project {
             id,
             region: region.to_owned(),
             ..Default::default()
         });
+        let configured = selected.is_some();
         Self {
             selected: Mutex::new(selected),
+            proof: std::sync::RwLock::new(None),
+            configured,
             #[cfg(test)]
             before_publish: None,
         }
@@ -124,6 +194,18 @@ impl Discovery {
         let ctx = runtime.ctx.child_with_deadline(runtime.deadline);
         let clock = runtime.clock;
         let mut state = self.lock(&ctx, clock).await?;
+        if let Some((_, proof)) = self
+            .proof
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .as_ref()
+        {
+            if proof.retained_in(evidence) {
+                proof.recheck(evidence)?;
+            } else {
+                proof.retain(evidence)?;
+            }
+        }
         if matches!(read, ProjectRead::Id)
             && let Some(project) = &*state
         {
@@ -132,8 +214,12 @@ impl Discovery {
         if let Some(limits) = limits.as_deref_mut() {
             limits.reserve()?;
         }
+        let canonical = evidence.guards_reads();
+        let guard_scope = evidence.guard_reads();
         let projects =
-            read_projects_with_evidence(runtime, base, source, region, evidence, limits).await?;
+            read_projects_with_evidence(runtime, base, source, region, evidence, limits, canonical)
+                .await?;
+        drop(guard_scope);
         let selected = select(projects, region, state.as_ref())?;
         if evidence.id_reflects(&selected.id) {
             return Err(invalid_response(StatusCode::OK));
@@ -144,6 +230,14 @@ impl Discovery {
         }
         if let Some(end) = ctx.check(clock) {
             return Err(Box::new(end.into()));
+        }
+        if !self.configured && state.is_none() {
+            let proof = Guarded::latest_direct((), evidence, LIST_PROJECTS)?;
+            *self
+                .proof
+                .write()
+                .unwrap_or_else(std::sync::PoisonError::into_inner) =
+                Some((std::sync::Arc::from(selected.id.as_str()), proof));
         }
         *state = Some(selected.clone());
         Ok(selected)
@@ -156,7 +250,16 @@ pub(crate) async fn read_projects(
     source: &dyn BearerSource,
     region: &str,
 ) -> Result<Vec<Project>, Box<Error>> {
-    read_projects_with_evidence(runtime, base, source, region, &mut Evidence::new(), None).await
+    read_projects_with_evidence(
+        runtime,
+        base,
+        source,
+        region,
+        &mut Evidence::new(),
+        None,
+        false,
+    )
+    .await
 }
 
 async fn read_projects_with_evidence(
@@ -166,6 +269,7 @@ async fn read_projects_with_evidence(
     region: &str,
     evidence: &mut Evidence,
     limits: Option<&mut dyn InventoryLimits>,
+    canonical: bool,
 ) -> Result<Vec<Project>, Box<Error>> {
     let op = projects_operation();
     let ctx = runtime.ctx;
@@ -196,7 +300,7 @@ async fn read_projects_with_evidence(
         limits.check_bytes(document.raw_len)?;
     }
     let raw = document.raw.ok_or_else(|| invalid_response(status))?;
-    if evidence.guards_reads()
+    if canonical
         && crate::wire::strict_json::FieldNames::Canonical
             .has_case_variant(raw.get().as_bytes(), &Inventory::SCHEMA)
     {
@@ -237,6 +341,10 @@ async fn read_projects_with_evidence(
     {
         return Err(invalid_response(StatusCode::OK));
     }
+    if evidence.guards_reads() {
+        evidence.keep_decoded_operands(LIST_PROJECTS, &projects)?;
+        evidence.recheck_read_proofs()?;
+    }
     let rows = projects.len();
     projects.retain_mut(|project| {
         if project.region.is_empty() {
@@ -256,6 +364,119 @@ async fn read_projects_with_evidence(
         limits.account(rows, document.raw_len)?;
     }
     Ok(projects)
+}
+
+fn decoded_url_contains(
+    input: &[u8],
+    id: &str,
+    budget: &crate::wire::product::response::ScanBudget,
+    query: bool,
+) -> Option<bool> {
+    if input.len() < id.len() {
+        return Some(false);
+    }
+    if !budget.charge(input.len().saturating_mul(2)) {
+        return None;
+    }
+    let plus = query && input.contains(&b'+');
+    if !input.contains(&b'%') && !plus {
+        return Some(false);
+    }
+    if !budget.charge(input.len().saturating_mul(3)) {
+        return None;
+    }
+    let form = plus.then(|| {
+        let mut bytes = zeroize::Zeroizing::new(input.to_vec());
+        for byte in bytes.iter_mut() {
+            if *byte == b'+' {
+                *byte = b' ';
+            }
+        }
+        bytes
+    });
+    let prepared = form.as_deref().map_or(input, |bytes| bytes.as_slice());
+    match crate::wire::product::response::percent_decode(prepared) {
+        Some(decoded) => contains_id(&decoded, id, budget),
+        None if plus => contains_id(prepared, id, budget),
+        None => Some(false),
+    }
+}
+
+fn json_contains(
+    body: &[u8],
+    id: &str,
+    budget: &crate::wire::product::response::ScanBudget,
+) -> Option<bool> {
+    use crate::wire::product::response::Screen;
+    if body.len() < id.len() {
+        return Some(false);
+    }
+    if !budget.charge(body.len()) {
+        return None;
+    }
+    if !body.contains(&b'\\') {
+        return Some(false);
+    }
+    if !budget.charge(body.len().saturating_mul(2)) {
+        return None;
+    }
+    let raw = match serde_json::from_slice::<&serde_json::value::RawValue>(body) {
+        Ok(raw) => raw,
+        Err(_) => return Some(false),
+    };
+    let result = crate::wire::product::evidence::screen_tokens(
+        raw.get().as_bytes(),
+        false,
+        128,
+        |_| false,
+        &|units| budget.charge(units),
+        &|text, _, _| match contains_id(text.as_bytes(), id, budget) {
+            Some(true) => Screen::Reflected,
+            Some(false) => Screen::Clean,
+            None => Screen::Indeterminate,
+        },
+    );
+    if result.is_clean() {
+        Some(false)
+    } else if matches!(result, Screen::Indeterminate) {
+        None
+    } else {
+        Some(true)
+    }
+}
+
+fn contains_id(
+    mut input: &[u8],
+    id: &str,
+    budget: &crate::wire::product::response::ScanBudget,
+) -> Option<bool> {
+    if input.len() < id.len() {
+        return budget.charge(input.len()).then_some(false);
+    }
+    while !input.is_empty() {
+        let (valid, skip) = match std::str::from_utf8(input) {
+            Ok(_) => (input.len(), 0),
+            Err(error) => (
+                error.valid_up_to(),
+                error
+                    .error_len()
+                    .unwrap_or(input.len() - error.valid_up_to()),
+            ),
+        };
+        if !budget.charge(
+            valid
+                .saturating_add(skip)
+                .saturating_add(id.len())
+                .saturating_mul(4),
+        ) {
+            return None;
+        }
+        if std::str::from_utf8(&input[..valid]).ok()?.contains(id) {
+            return Some(true);
+        }
+        input = &input[valid + skip..];
+    }
+    Some(false)
 }
 
 const LIST_PROJECTS: &str = "project.ListProjects";
