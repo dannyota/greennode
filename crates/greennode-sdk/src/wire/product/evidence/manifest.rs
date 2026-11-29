@@ -204,6 +204,28 @@ impl SentCredentials {
         self.extend_owned(credentials);
     }
 
+    pub(crate) fn detached(&self) -> Self {
+        let mut detached = Self {
+            numeric_product_credential: self.numeric_product_credential,
+            incomplete_signin: self.incomplete_signin,
+            ..Self::default()
+        };
+        detached.extend_owned(self);
+        if !self.imported.is_empty() {
+            if let Some(manifest) = SigninManifest::from_imported(self) {
+                for (value, roles) in manifest.records() {
+                    let secret = crate::Secret::new(value);
+                    for source in roles.entries() {
+                        detached.record_from(&secret, source);
+                    }
+                }
+            } else {
+                detached.incomplete_signin = true;
+            }
+        }
+        detached
+    }
+
     pub(super) fn import_retained(&mut self, credentials: &Self) -> Option<()> {
         if credentials.incomplete_signin {
             return None;

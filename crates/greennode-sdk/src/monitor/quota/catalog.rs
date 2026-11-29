@@ -52,6 +52,7 @@ output! {
 
 output! {
     /// A monthly unit package within one class.
+    #[derive(PartialEq)]
     struct SyntheticClassPackage {
         /// Unit package identifier.
         id: String => "ID",
@@ -72,6 +73,7 @@ output! {
 
 output! {
     /// A class option and its evidenced billing periods.
+    #[derive(PartialEq)]
     struct SyntheticClassOption {
         /// Class package identifier.
         package_id: String => "PackageID",
@@ -209,6 +211,7 @@ impl Client {
     }
 }
 
+#[derive(PartialEq)]
 pub(super) struct Class {
     id: String,
     name: String,
@@ -219,11 +222,43 @@ pub(super) struct Class {
     packages: Vec<SyntheticClassPackage>,
 }
 
+#[derive(PartialEq)]
 struct ClassOption {
     output: SyntheticClassOption,
     status: String,
 }
 
+crate::error::debug_record!(Class unit);
+crate::error::debug_record!(ClassOption unit);
+
+impl crate::wire::product::output::PublicOutput for Class {
+    fn public_reflects(
+        &self,
+        scan: &crate::wire::product::output::FieldScan<'_>,
+        id: bool,
+    ) -> bool {
+        scan.field(&self.id, id, "id", "id")
+            || scan.field(&self.name, id, "name", "name")
+            || scan.field(&self.status, id, "status", "status")
+            || scan.field(&self.description, id, "description", "description")
+            || scan.field(&self.priority, id, "priority", "priority")
+            || scan.field(&self.options, id, "options", "options")
+            || scan.field(&self.packages, id, "packages", "packages")
+    }
+}
+
+impl crate::wire::product::output::PublicOutput for ClassOption {
+    fn public_reflects(
+        &self,
+        scan: &crate::wire::product::output::FieldScan<'_>,
+        id: bool,
+    ) -> bool {
+        scan.field(&self.output, id, "output", "output")
+            || scan.field(&self.status, id, "status", "status")
+    }
+}
+
+#[derive(PartialEq)]
 pub(super) struct Settings {
     periods: Vec<i64>,
     maximum: i64,
@@ -242,8 +277,22 @@ impl Settings {
 }
 
 pub(super) async fn read_classes(reader: &mut Reader<'_>) -> Result<Vec<Class>, Error> {
+    let _guard = reader.evidence.guard_reads();
     let raw = reader.get(CLASSES, &[]).await?;
-    reader.decode(classes(&raw))
+    let classes = reader.decode(classes(&raw))?;
+    reader
+        .evidence
+        .keep_decoded_operands(reader.read.id, &classes)
+        .map_err(|error| *error)?;
+    let checked = crate::wire::product::guard::Guarded::latest_direct(
+        classes,
+        &reader.evidence,
+        reader.read.id,
+    )
+    .map_err(|error| *error)?;
+    checked
+        .into_checked(&reader.evidence)
+        .map_err(|error| *error)
 }
 
 pub(super) async fn read_settings(reader: &mut Reader<'_>) -> Result<Settings, Error> {
@@ -479,7 +528,10 @@ impl Offer<'_> {
     }
 }
 
+#[derive(PartialEq)]
 pub(super) struct QuoteOffer {
+    class: Class,
+    settings: Settings,
     pub(super) location: i64,
     pub(super) list_price: f64,
 }
@@ -508,12 +560,13 @@ pub(super) async fn quote_offer(
     if reflected(reader) {
         return Err(reader.invalid());
     }
-    let Some(class) = classes
+    let Some(class_index) = classes
         .iter()
-        .find(|class| class.id == class_id && class.status == ACTIVE)
+        .position(|class| class.id == class_id && class.status == ACTIVE)
     else {
         return Ok(Err(OfferIssue::Class));
     };
+    let class = &classes[class_index];
     let Some(package) = class
         .packages
         .iter()
@@ -534,7 +587,8 @@ pub(super) async fn quote_offer(
     if !list_price.is_finite() {
         return Err(reader.invalid());
     }
-    let settings = read_settings(reader).await?;
+    let mut settings = read_settings(reader).await?;
+    settings.periods.sort_unstable();
     if !settings_offer_one_free_month(&settings) {
         return Ok(Err(OfferIssue::Period));
     }
@@ -542,6 +596,8 @@ pub(super) async fn quote_offer(
         return Err(reader.invalid());
     }
     Ok(Ok(QuoteOffer {
+        class: classes.remove(class_index),
+        settings,
         location,
         list_price,
     }))

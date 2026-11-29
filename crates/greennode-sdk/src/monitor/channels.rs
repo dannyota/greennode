@@ -21,6 +21,76 @@ const TYPE_LIST: Shape<'static> = Shape::Object(&[ShapeField {
     name: "lstData",
     shape: Shape::Array(&Shape::Any),
 }]);
+const NOTIFICATION_TYPE: Shape<'static> = Shape::Object(&[
+    ShapeField {
+        name: "id",
+        shape: Shape::Any,
+    },
+    ShapeField {
+        name: "name",
+        shape: Shape::Any,
+    },
+    ShapeField {
+        name: "description",
+        shape: Shape::Any,
+    },
+]);
+const GUARD_CHANNEL: Shape<'static> = Shape::Object(&[
+    ShapeField {
+        name: "id",
+        shape: Shape::Any,
+    },
+    ShapeField {
+        name: "name",
+        shape: Shape::Any,
+    },
+    ShapeField {
+        name: "address",
+        shape: Shape::Any,
+    },
+    ShapeField {
+        name: "header",
+        shape: Shape::Any,
+    },
+    ShapeField {
+        name: "typeNotification",
+        shape: NOTIFICATION_TYPE,
+    },
+    ShapeField {
+        name: "metricMappingId",
+        shape: Shape::Any,
+    },
+    ShapeField {
+        name: "createdDate",
+        shape: Shape::Any,
+    },
+    ShapeField {
+        name: "updatedDate",
+        shape: Shape::Any,
+    },
+]);
+const GUARD_PAGE: Shape<'static> = Shape::Object(&[
+    ShapeField {
+        name: "lstData",
+        shape: Shape::Array(&GUARD_CHANNEL),
+    },
+    ShapeField {
+        name: "page",
+        shape: Shape::Any,
+    },
+    ShapeField {
+        name: "pageSize",
+        shape: Shape::Any,
+    },
+    ShapeField {
+        name: "totalPage",
+        shape: Shape::Any,
+    },
+    ShapeField {
+        name: "totalItem",
+        shape: Shape::Any,
+    },
+]);
 const REDACTED: &str = "<redacted>";
 
 get_input!(
@@ -107,7 +177,8 @@ pub struct Channel {
     pub created_date: String,
     /// Provider update timestamp text.
     pub updated_date: String,
-    masked_address: String,
+    pub(super) masked_address: String,
+    pub(super) raw_header: String,
 }
 
 impl Serialize for Channel {
@@ -145,7 +216,7 @@ impl fmt::Debug for ChannelHeader {
 }
 
 crate::wire::product::output::public_fields!(custom_debug ChannelHeader { key, value });
-crate::wire::product::output::public_fields!(custom_debug Channel { id, name, address, r#type, headers, metric_mapping_id, created_date, updated_date; masked_address });
+crate::wire::product::output::public_fields!(custom_debug Channel { id, name, address, r#type, headers, metric_mapping_id, created_date, updated_date; masked_address, raw_header });
 
 model! { @ true; struct ChannelWire {
     id: String => "id", "ID";
@@ -194,7 +265,26 @@ impl<'de> Deserialize<'de> for Channel {
             created_date: wire.created,
             updated_date: wire.updated,
             masked_address: String::new(),
+            raw_header: wire.header,
         })
+    }
+}
+
+pub(super) fn decoded_headers(raw: &str) -> Vec<ChannelHeader> {
+    let header = go_json(raw.as_bytes());
+    if validate(header.as_bytes(), &[], header.len()).is_ok() {
+        serde_json::from_str::<Option<Vec<HeaderWire>>>(&header)
+            .ok()
+            .flatten()
+            .unwrap_or_default()
+            .into_iter()
+            .map(|header| ChannelHeader {
+                key: header.key,
+                value: header.value,
+            })
+            .collect()
+    } else {
+        Vec::new()
     }
 }
 
@@ -202,6 +292,7 @@ impl Channel {
     /// Returns this channel with addresses and headers masked for presentation.
     pub fn for_display(mut self) -> Self {
         self.address = self.display_address().to_owned();
+        self.raw_header.clear();
         for header in &mut self.headers {
             header.value = REDACTED.into();
         }
@@ -395,6 +486,85 @@ impl Client {
             ))
         }; monitor)
     }
+    pub(super) async fn find_channel(
+        &self,
+        ctx: &RequestContext,
+        id: &str,
+        evidence: &mut Evidence,
+        (operation, privacy): (&'static str, &mut Evidence),
+    ) -> Result<Channel, Error> {
+        let mut seen = 0_i64;
+        for page in 1..=1000 {
+            let list = self
+                .channel_page_guard(
+                    ctx,
+                    &ListChannelsInput {
+                        page,
+                        ..Default::default()
+                    },
+                    evidence,
+                    (operation, privacy),
+                )
+                .await?;
+            if evidence.id_reflects(id) {
+                return Err(LIST.invalid(evidence));
+            }
+            let count = i64::try_from(list.items.len()).unwrap_or(i64::MAX);
+            if let Some(channel) = list.items.into_iter().find(|channel| channel.id == id) {
+                return Ok(channel);
+            }
+            seen = seen.saturating_add(count);
+            if count == 0 || seen >= list.total_item {
+                break;
+            }
+        }
+        let message = format!("vngcloud: not found: channel {id}");
+        let message =
+            crate::wire::product::response::sanitize_error_text(&message, evidence.credentials());
+        Err(Error::new(ErrorClass::NotFound).with_outer_detail(message.as_str().to_owned()))
+    }
+
+    async fn channel_page_guard(
+        &self,
+        ctx: &RequestContext,
+        input: &ListChannelsInput,
+        evidence: &mut Evidence,
+        (operation, privacy): (&'static str, &mut Evidence),
+    ) -> Result<ListChannelsOutput, Error> {
+        let (page, size) = page_values(input.page, input.size, 1, 10000);
+        let query = [
+            ("type", input.r#type.as_str()),
+            ("field", ""),
+            ("searchtext", ""),
+            ("page", page.as_str()),
+            ("size", size.as_str()),
+        ];
+        let result = crate::wire::product::guard::Guarded::read_preflight(
+            evidence,
+            async |evidence| {
+                self.read_projected(ctx, &LIST, &[], &query, evidence, |raw, evidence| {
+                    let wire: Option<Page<Channel>> =
+                        super::wire::decode_typed(&raw, &GUARD_PAGE, &LIST, evidence)?;
+                    let wire = wire.unwrap_or_default();
+                    for Field(channel) in wire.items.iter().flatten() {
+                        super::channel_writes::admit_channel_response(
+                            channel, operation, evidence, privacy,
+                        )?;
+                    }
+                    wire.into_page(false, &LIST, evidence)
+                })
+                .await
+            },
+            |error| *error,
+        )
+        .await?;
+        let page = result.into_checked(evidence).map_err(|error| *error)?;
+        evidence
+            .keep_decoded_operands(LIST.id, &page)
+            .map_err(|error| *error)?;
+        Ok(page)
+    }
+
     async fn channel_page(
         &self,
         ctx: &RequestContext,

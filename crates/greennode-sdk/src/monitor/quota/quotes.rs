@@ -218,6 +218,9 @@ impl Client {
             }
         }
         let package = selected.ok_or_else(|| usage(OP, "no matching package"))?;
+        if package.id.contains(crate::monitor::GO_REDACTED) {
+            return Err(reader.invalid());
+        }
         let list_price = reader.decode(package.price)?;
         let body = json!({"redirectUrl": "", "packageId": package.id, "quantity": 1});
         finish_quote(

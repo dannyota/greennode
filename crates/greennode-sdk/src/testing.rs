@@ -266,3 +266,8 @@ pub fn with_billing_loopback(
 
 #[cfg(feature = "test-support")]
 pub use crate::wire::product::exit::{matcher_fixture_scope, received_refusal_fixture};
+
+pub fn incomplete_monitor_quota_evidence() -> crate::Error {
+    crate::Error::new(crate::ErrorClass::NotSettled)
+        .with_outer_detail(crate::monitor::ErrorDetail::QuotaEvidenceIncomplete)
+}

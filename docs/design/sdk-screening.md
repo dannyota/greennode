@@ -41,9 +41,11 @@ source, capture, or debug event.
 The sender records every credential it sends, including the exact header values
 as sent, before the bytes leave, so a failure or a dropped future keeps them.
 Per-attempt credentials stay available only within the logical request,
-including across retries. The [credential matcher](sdk-matcher.md) admits each
-credential before the send it guards, keeps one bounded index per logical
-operation and charges every scan to one work allowance per input.
+including across retries; the monitor quota ledger below and the sign-in
+manifest are the only places admitted evidence carries across calls. The
+[credential matcher](sdk-matcher.md) admits each credential before the send it
+guards, keeps one bounded index per logical operation and charges every scan to
+one work allowance per input.
 
 ## Screening a body
 
@@ -100,6 +102,48 @@ A value Go screens in its serialized form, such as the floating IP quote Go
 marshals before its order, is retained as those Go-compatible bytes in Go's
 field order and number spelling, and rechecked against the credentials of every
 later attempt.
+
+## Monitor writes
+
+A monitor client and its clones keep one pending attempt per quota kind (email,
+SMS and synthetic) under a shared gate, for the client's life or until it
+settles. An entry keeps the exact intent and pre-write state, the observed
+dispatch and status, the receipt-bound order reference, the payment state and
+the admitted credential evidence, which later calls import and re-screen. A
+possibly sent write stays pending after cancellation, an uncertain reply,
+pending payment or `NoWait`; a refusal before dispatch or a definitive refusal
+opens no entry, and only a guard read that proves the outcome clears one.
+Settlement waits at most 30 seconds for an auto-renew setting, 60 for deletion
+and 120 for orders, within the caller's context. A call that finds a pending
+entry reconciles it first: a create under the pending attempt's own bound, and
+renew, recover or ensure under the 120-second order bound. Go keeps the same
+ledger (`monitor/quotas_write.go:129-173,324-350`,
+`quotas_lifecycle.go:395-415`).
+
+A channel create or update with a caller-supplied OTP sends its OTP validation
+first. A failed validation or a missing code stops the channel change, which
+reports `NotSent` even if validation reached the service; the validation receipt
+is kept and rechecked until the channel change is sent. `send-channel-otp` is
+itself the write (`monitor/otp.go:62-102`, `channels_write.go:169-200,348-376`).
+
+The synthetic class read chooses the package route and quote terms of the
+requests after it, so it is a guard read: its receipt and decoded rows are kept
+and rechecked before each package read and the price request, for the public
+catalogue too (`monitor/quotas_catalog.go:69,117-126`,
+`quotas_synthetic_create.go:164,271`).
+
+Before any request that can reflect them, the caller's channel address, header
+and header values, OTP reference and code, and a check's URL, headers, query
+values and body are admitted as local redaction values, with their decoded URL
+parts, Bearer and Basic forms and the values of the first embedded JSON value.
+Values recovered from a guard or confirmation response and a returned OTP code
+are admitted as response-derived evidence before anything from that response is
+validated, used or released; a value that cannot be admitted ends the operation
+at once, with nothing sent before the write and the write possibly sent after it
+(`monitor/privacy.go:36-121`, `privacy_check_fields.go:9-83`). These values are
+withheld from errors, diagnostics and debug events; a check's typed output still
+prints its configured URL, headers, query and body as the baseline does, per the
+[security design](security.md), unless a value is a credential greennode sent.
 
 ## Exits
 

@@ -285,7 +285,7 @@ async fn exchange_validated_with_attempt(
 ) -> Result<(Box<RawValue>, usize), Box<Error>> {
     let direct = pacing.is_none();
     let monitor_log =
-        matches!(req.product, Product::Monitor { .. }) && req.operation == monitor::LOG_QUOTE;
+        matches!(req.product, Product::Monitor { .. }) && monitor::is_log_price(req.operation);
     let vnetwork = matches!(req.product, Product::Vnetwork(_));
     let pricing_quote =
         direct && req.operation == "pricing.GetQuote" && matches!(req.product, Product::Portal);
@@ -313,7 +313,7 @@ async fn exchange_validated_with_attempt(
         attempt_check,
         response_guard: (!direct && !vnetwork).then_some(guard_catalogue),
         catalogue_stream: !direct && !vnetwork,
-        recheck_guard_reads: !direct,
+        recheck_guards: !direct,
         receipt_policy: if guard_catalogue_receipt {
             ReceiptPolicy::Catalogue
         } else {

@@ -55,6 +55,10 @@ impl BearerSource for ScopedBearer<'_> {
     }
 }
 
+pub(crate) fn is_log_price(operation: &str) -> bool {
+    matches!(operation, LOG_QUOTE | "monitor.CreateLogProject")
+}
+
 pub(crate) const LOG_QUOTE: &str = "monitor.QuoteCreateLogProject";
 
 #[derive(Default, serde::Deserialize)]
@@ -69,7 +73,7 @@ impl Output for MonitorDocument {
 
     fn decode_response(op: &Operation, response: &sender::Response) -> Result<Self, Box<Error>> {
         check_response(op, response)?;
-        if op.id == LOG_QUOTE {
+        if is_log_price(op.id) {
             return response.decode_projection(|body| {
                 log_document(op, response.status, body).map(|raw| Self(Some(raw)))
             });
@@ -142,7 +146,10 @@ pub(super) async fn exchange(
         runtime,
         base,
         operation,
-        &Options::DEFAULT,
+        &Options {
+            recheck_guards: true,
+            ..Options::DEFAULT
+        },
         req.path,
         req.query,
         &source,
@@ -163,7 +170,7 @@ pub(super) async fn exchange(
 fn failure_error(op: &'static str, failure: Error, evidence: &Evidence) -> Error {
     let api = failure.api_error();
     let status = api.and_then(ApiError::observed_status);
-    let result = if failure.is_body_too_large() && op == LOG_QUOTE {
+    let result = if failure.is_body_too_large() && is_log_price(op) {
         Error::bare_body_limit()
     } else if failure.is_body_too_large() {
         error(
@@ -174,7 +181,7 @@ fn failure_error(op: &'static str, failure: Error, evidence: &Evidence) -> Error
             false,
         )
         .with_body_too_large()
-    } else if op == LOG_QUOTE {
+    } else if is_log_price(op) {
         failure
     } else if operation::is_active_transport_failure(&failure) {
         crate::monitor::response_read_failure(

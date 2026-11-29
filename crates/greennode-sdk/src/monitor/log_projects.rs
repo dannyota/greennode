@@ -38,6 +38,58 @@ const PAGE: Shape<'static> = Shape::Object(&[
         shape: Shape::Any,
     },
 ]);
+const GUARDED_PAGE: Shape<'static> = Shape::Object(&[
+    ShapeField {
+        name: "content",
+        shape: Shape::Array(&PROJECT_GUARD),
+    },
+    ShapeField {
+        name: "currentPage",
+        shape: Shape::Any,
+    },
+    ShapeField {
+        name: "pageSize",
+        shape: Shape::Any,
+    },
+    ShapeField {
+        name: "totalPages",
+        shape: Shape::Any,
+    },
+    ShapeField {
+        name: "totalElements",
+        shape: Shape::Any,
+    },
+]);
+const PROJECT_GUARD: Shape<'static> = Shape::Object(&[
+    ShapeField {
+        name: "id",
+        shape: Shape::Any,
+    },
+    ShapeField {
+        name: "name",
+        shape: Shape::Any,
+    },
+    ShapeField {
+        name: "description",
+        shape: Shape::Any,
+    },
+    ShapeField {
+        name: "status",
+        shape: Shape::Any,
+    },
+    ShapeField {
+        name: "billingStatus",
+        shape: Shape::Any,
+    },
+    ShapeField {
+        name: "projectType",
+        shape: Shape::Any,
+    },
+    ShapeField {
+        name: "createdAt",
+        shape: Shape::Any,
+    },
+]);
 const RETENTION_GUARD: Shape<'static> = Shape::Object(&[
     ShapeField {
         name: "amount",
@@ -434,7 +486,7 @@ impl Client {
     ) -> Result<Vec<ClassWire>, Error> {
         let read = super::wire::Read { id: op, ..CLASSES };
         let raw = self.read(ctx, &read, &[], &[], evidence).await?;
-        if op == LOG_QUOTE {
+        if op == LOG_QUOTE || evidence.guards_reads() {
             return Ok(super::wire::decode_typed::<Field<Vec<ClassWire>>>(
                 &raw,
                 &CLASS_GUARD,
@@ -468,14 +520,29 @@ impl Client {
                 &evidence,
             ));
         }
-        let classes = self.log_classes(ctx, LOG_QUOTE, &mut evidence).await?;
+        let terms = self
+            .prepare_log_order(ctx, LOG_QUOTE, &input, &mut evidence)
+            .await?;
+        self.price_log_order(ctx, LOG_QUOTE, &terms, &mut evidence)
+            .await
+    }
+
+    pub(super) async fn prepare_log_order(
+        &self,
+        ctx: &RequestContext,
+        op: &'static str,
+        input: &CreateLogProjectInput,
+        evidence: &mut Evidence,
+    ) -> Result<LogOrder, Error> {
+        let read = super::wire::Read { id: op, ..QUOTE };
+        let classes = self.log_classes(ctx, op, evidence).await?;
         let name = if input.class.is_empty() {
             "Basic"
         } else {
             &input.class
         };
         if evidence.text_reflects(name) {
-            return Err(QUOTE.invalid(&evidence));
+            return Err(read.invalid(evidence));
         }
         let quoted = crate::go_text::go_quote(name);
         let class = classes
@@ -484,8 +551,8 @@ impl Client {
             .filter(|class| class.status == "ACTIVE" && !class.config.items.is_empty())
             .ok_or_else(|| {
                 quote_input(
-                    format!("{LOG_QUOTE} class {quoted} is not an orderable class"),
-                    &evidence,
+                    format!("{op} class {quoted} is not an orderable class"),
+                    evidence,
                 )
             })?;
         let options = &class.config.items;
@@ -493,10 +560,10 @@ impl Client {
             let [only] = options.as_slice() else {
                 return Err(quote_input(
                     format!(
-                        "{LOG_QUOTE} class {quoted} has {} retention options, RetentionDays must name one",
+                        "{op} class {quoted} has {} retention options, RetentionDays must name one",
                         options.len()
                     ),
-                    &evidence,
+                    evidence,
                 ));
             };
             only
@@ -507,17 +574,17 @@ impl Client {
                 .ok_or_else(|| {
                     quote_input(
                         format!(
-                            "{LOG_QUOTE} class {quoted} has no {}-day retention option",
+                            "{op} class {quoted} has no {}-day retention option",
                             input.retention_days
                         ),
-                        &evidence,
+                        evidence,
                     )
                 })?
         };
         let (ResponseField::Value(days), ResponseField::Value(minimum)) =
             (retention.amount, retention.min_size)
         else {
-            return Err(QUOTE.invalid(&evidence));
+            return Err(read.invalid(evidence));
         };
         let quantity = if input.gb_per_day == 0 {
             minimum
@@ -525,18 +592,34 @@ impl Client {
             input.gb_per_day
         }
         .checked_mul(days)
-        .ok_or_else(|| quote_input(format!("{LOG_QUOTE} quantity overflows"), &evidence))?;
+        .ok_or_else(|| quote_input(format!("{op} quantity overflows"), evidence))?;
         let ids = [retention.package_id.as_str()];
         if ids.iter().any(|id| evidence.id_reflects(id)) {
-            return Err(QUOTE.invalid(&evidence));
+            return Err(read.invalid(evidence));
         }
         let body = json!({"redirectUrl":"https://vmonitor.console.vngcloud.vn/quota-usages/log","packageId":retention.package_id,"quantity":quantity,"buyWith":{},"monthPeriod":1,"projectName":input.name,"projectDescription":input.description,"pay":true});
+        Ok(LogOrder {
+            body,
+            class_id: class.id.clone(),
+            package_id: retention.package_id.clone(),
+        })
+    }
+
+    pub(super) async fn price_log_order(
+        &self,
+        ctx: &RequestContext,
+        op: &'static str,
+        terms: &LogOrder,
+        evidence: &mut Evidence,
+    ) -> Result<QuoteCreateLogProjectOutput, Error> {
+        let read = super::wire::Read { id: op, ..QUOTE };
+        let ids = [terms.class_id.as_str(), terms.package_id.as_str()];
         let raw = request::exchange(
             &self.session,
             ctx,
-            &mut evidence,
+            evidence,
             Request {
-                operation: LOG_QUOTE,
+                operation: op,
                 template: QUOTE.route,
                 product: Product::Monitor {
                     identifiers: &ids,
@@ -544,16 +627,68 @@ impl Client {
                 },
                 path: &[],
                 query: &[],
-                body: Some(&body),
+                body: Some(&terms.body),
             },
             None,
         )
         .await
         .map_err(|error| *error)?;
-        let mut quote: QuoteCreateLogProjectOutput = output(&raw, &Shape::Any, &QUOTE, &evidence)?;
-        if ids.iter().any(|id| evidence.id_reflects(id)) || !quote.redact(&evidence) {
-            return Err(QUOTE.invalid(&evidence));
+        let mut quote: QuoteCreateLogProjectOutput = output(&raw, &Shape::Any, &read, evidence)?;
+        if ids.iter().any(|id| evidence.id_reflects(id)) || !quote.redact(evidence) {
+            return Err(read.invalid(evidence));
         }
         Ok(quote)
     }
+    pub(super) async fn log_project_page_guard(
+        &self,
+        ctx: &RequestContext,
+        mutation: &super::mutation::Mutation,
+        name: &str,
+        page: i64,
+        evidence: &mut Evidence,
+    ) -> Result<PagedList<LogProject>, Error> {
+        let read = super::wire::Read {
+            id: mutation.id,
+            ..LIST
+        };
+        let page = page.to_string();
+        let query = [("page", page.as_str()), ("size", "100"), ("query", name)];
+        let raw = self.read(ctx, &read, &[], &query, evidence).await?;
+        let wire: ProjectPage = super::wire::decode_typed(&raw, &GUARDED_PAGE, &read, evidence)?;
+        let ProjectPage {
+            items: Some(items),
+            page: Some(page),
+            size: Some(page_size),
+            total: Some(total_item),
+            pages: Some(total_page),
+        } = wire
+        else {
+            return Err(super::settlement::name_failure(mutation, evidence));
+        };
+        if items
+            .iter()
+            .any(|project| !super::log_project_writes::safe_project_guard(project, evidence))
+        {
+            return Err(mutation.invalid(200, evidence));
+        }
+        let values = PagedList {
+            items,
+            page,
+            page_size,
+            total_item,
+            total_page,
+        };
+        evidence
+            .keep_decoded_operands(read.id, &values)
+            .map_err(|error| *error)?;
+        let guarded = crate::wire::product::guard::Guarded::latest(values, evidence)
+            .map_err(|error| *error)?;
+        guarded.into_checked(evidence).map_err(|error| *error)
+    }
+}
+
+pub(super) struct LogOrder {
+    pub(super) body: serde_json::Value,
+    pub(super) class_id: String,
+    pub(super) package_id: String,
 }

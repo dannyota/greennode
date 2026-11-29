@@ -164,7 +164,7 @@ async fn quota_catalog_refuses_reflected_catalog_ids_before_projection() {
         "InvalidResponse"
     );
     assert!(failure.partial().is_none());
-    assert_eq!(server.requests(), 5);
+    assert_eq!(server.requests(), 1);
 }
 
 #[tokio::test]
@@ -182,7 +182,7 @@ async fn synthetic_catalog_rejects_hex_credential_in_class_id_before_request() {
             .await
             .is_err()
     );
-    assert_eq!(server.requests(), 3);
+    assert_eq!(server.requests(), 1);
 }
 
 #[tokio::test]
@@ -273,18 +273,23 @@ async fn catalog_budget_counts_escaped_bodies_once() {
 async fn catalog_budget_is_charged_after_credential_redaction() {
     let payload = "<".repeat(750_000);
     let classes = CLASSES.replace("Coming soon.", &payload);
-    let packages = PACKAGES.replace("free10", &payload);
+    let packages = PACKAGES.replace("free10", &">".repeat(750_000));
     let server = Server::start(
         [classes.as_str(), packages.as_str(), SETTINGS, UNITS, "[]"]
             .map(|body| response("200 OK", body))
             .into(),
     );
     let (ctx, _) = RequestContext::new();
-    let output = client_with_token(&server, "<<")
+    let output = client_with_token(&server, ">>")
         .list_synthetic_packages(&ctx, ListSyntheticPackagesInput)
         .await
         .unwrap();
-    assert_eq!(output.items[1].description, "<redacted>");
+    assert!(
+        output
+            .packages
+            .iter()
+            .any(|package| package.id == "v1_1" && package.name == "<redacted>")
+    );
     assert_eq!(server.requests(), 5);
 }
 
@@ -292,7 +297,7 @@ async fn catalog_budget_is_charged_after_credential_redaction() {
 async fn catalog_budget_charges_the_substring_scrubbed_length() {
     for (side, too_large) in [(340_000, false), (350_000, true)] {
         let padded = format!("{0}ABCDEFGH{0}", "<".repeat(side));
-        let classes = CLASSES.replace("Coming soon.", &padded);
+        let classes = CLASSES.replace("Coming soon.", &"<".repeat(2 * side));
         let packages = PACKAGES.replace("free10", &padded);
         let server = Server::start(
             [classes.as_str(), packages.as_str(), SETTINGS, UNITS, "[]"]
@@ -316,7 +321,7 @@ async fn catalog_budget_charges_the_substring_scrubbed_length() {
 #[tokio::test]
 async fn catalog_budget_scrubs_the_configured_cdn_key_like_go() {
     let padded = format!("{0}CDN{0}", "<".repeat(350_000));
-    let classes = CLASSES.replace("Coming soon.", &padded);
+    let classes = CLASSES.replace("Coming soon.", &"<".repeat(700_000));
     let packages = PACKAGES.replace("free10", &padded);
     let server = Server::start(
         [classes.as_str(), packages.as_str(), SETTINGS, UNITS, "[]"]
@@ -327,7 +332,12 @@ async fn catalog_budget_scrubs_the_configured_cdn_key_like_go() {
     let result = client_with_cdn_key(&server, "toy-monitor-token", "CDN")
         .list_synthetic_packages(&ctx, ListSyntheticPackagesInput)
         .await;
-    assert!(result.is_ok_and(|output| output.items[1].description == "<redacted>"));
+    assert!(result.is_ok_and(|output| {
+        output
+            .packages
+            .iter()
+            .any(|package| package.id == "v1_1" && package.name == "<redacted>")
+    }));
     assert_eq!(server.requests(), 5);
 }
 

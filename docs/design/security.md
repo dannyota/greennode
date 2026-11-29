@@ -41,7 +41,13 @@ These have no switch to weaken them.
   When the home is known, it refuses a cache directory that resolves inside
   `~/.vngcloud`; an SDK caller with no known home owns that separation.
 - Secrets never come from command-line arguments. `configure` reads them without
-  echo or from stdin.
+  echo or from stdin. A monitor channel's OTP reference and code are not secrets
+  in this sense: `send-channel-otp` sends the code to the channel address and
+  returns the reference to the caller, and neither authorizes anything without
+  the caller's credentials, so `--otp-ref`, `--otp` and their JSON fields bind
+  as in the baseline (`internal/cli/svc_monitor.go:39-50`). Apart from that
+  returned reference, the SDK withholds both from output, errors and
+  diagnostics, including a create or update response that echoes them.
 - No password, one-time-code secret, client secret, token, authorization code,
   cookie, API key, or `Authorization` header that greennode uses to sign in or
   to send a request is printed, logged, placed in an error, or shown to a query.

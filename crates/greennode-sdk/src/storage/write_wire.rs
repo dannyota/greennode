@@ -156,7 +156,7 @@ impl Change {
             } else {
                 &[]
             },
-            recheck_guard_reads: true,
+            recheck_guards: true,
             ..Options::DEFAULT
         };
         let reply = execute_raw(

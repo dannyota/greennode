@@ -11,8 +11,9 @@ use greennode_sdk::{Clock, Error, Failure, RequestContext};
 
 use super::{errors, query, render};
 pub(crate) use management::{
-    management, management_custom, management_with_confirmation, management_with_input_preparation,
-    management_with_password, management_with_read_only_code, management_with_view,
+    ErrorWriter, WritePolicy, management, management_custom, management_with_confirmation,
+    management_with_input_preparation, management_with_password, management_with_read_only_code,
+    management_with_view, management_with_write_policy,
 };
 pub(crate) use output::RawText;
 pub use output::{ExecutionFailure, ExecutionResult, OutputView, RenderFailure};
@@ -85,6 +86,29 @@ pub trait Adapter<I: ParsedInput> {
     fn preflight_output(&self, _input: &I, _error: &LocalError) -> Option<render::Projected> {
         None
     }
+    fn settings_refusal_output(
+        &self,
+        _envelope: &errors::Envelope<'_>,
+    ) -> Option<render::Projected> {
+        None
+    }
+    fn input_warning(&self, _input: &I) -> Option<&'static str> {
+        None
+    }
+    fn before_send_warning(&self, _input: &I) -> Option<&'static str> {
+        None
+    }
+    fn finish_write(&self) -> Option<management::WriteFinisher> {
+        None
+    }
+    fn report_error(
+        &self,
+        stderr: &mut dyn Write,
+        envelope: &errors::Envelope<'_>,
+        _error: Option<&Error>,
+    ) {
+        errors::write_error(stderr, envelope);
+    }
     fn output_view(&self) -> OutputView {
         OutputView::default()
     }
@@ -122,7 +146,7 @@ pub(crate) fn project_result<T, P: serde::Serialize>(
     }
 }
 
-pub(super) fn local(stderr: &mut dyn Write, error: LocalError) -> u8 {
+pub(crate) fn local(stderr: &mut dyn Write, error: LocalError) -> u8 {
     errors::write_error(
         stderr,
         &errors::Envelope {
@@ -143,13 +167,52 @@ fn refuse<I: ParsedInput, A: Adapter<I>>(
     stderr: &mut dyn Write,
 ) -> u8 {
     if let Some(output) = adapter.preflight_output(input, &error) {
-        let format = input
-            .output()
-            .and_then(Format::parse)
-            .unwrap_or(Format::Json);
-        let _ = render_output(stdout, stderr, &output, format, None, OutputView::default());
+        write_preflight(stdout, stderr, &output, input.output());
     }
-    local(stderr, error)
+    report_local::<I, A>(adapter, stderr, error)
+}
+
+pub(crate) fn write_preflight(
+    stdout: &mut dyn Write,
+    stderr: &mut dyn Write,
+    output: &render::Projected,
+    format: Option<&str>,
+) {
+    let format = format.and_then(Format::parse).unwrap_or(Format::Json);
+    let _ = render_output(stdout, stderr, output, format, None, OutputView::default());
+}
+
+fn report_local<I: ParsedInput, A: Adapter<I>>(
+    adapter: &A,
+    stderr: &mut dyn Write,
+    error: LocalError,
+) -> u8 {
+    adapter.report_error(
+        stderr,
+        &errors::Envelope {
+            code: error.code,
+            message: error.message,
+            status: None,
+            operation: None,
+        },
+        None,
+    );
+    error.exit
+}
+
+fn settings_error<I: ParsedInput, A: Adapter<I>>(
+    input: &I,
+    adapter: &A,
+    stdout: &mut dyn Write,
+    stderr: &mut dyn Write,
+    error: &Error,
+) -> u8 {
+    let classified = errors::classify(error, adapter.rules());
+    if let Some(output) = adapter.settings_refusal_output(&classified.envelope) {
+        write_preflight(stdout, stderr, &output, input.output());
+    }
+    adapter.report_error(stderr, &classified.envelope, Some(error));
+    classified.exit
 }
 
 pub async fn run<I: ParsedInput, A: Adapter<I>>(
@@ -183,9 +246,7 @@ async fn run_with_clock<I: ParsedInput, A: Adapter<I>>(
     RequestContext::with_response_screening(async {
         if let Some(end) = ctx.check(clock) {
             let error = Error::from(end);
-            let classified = errors::classify(&error, adapter.rules());
-            errors::write_error(stderr, &classified.envelope);
-            return classified.exit;
+            return settings_error(input, adapter, stdout, stderr, &error);
         }
         if !errors::validate_rules(adapter.rules()) {
             return local(
@@ -205,6 +266,9 @@ async fn run_with_clock<I: ParsedInput, A: Adapter<I>>(
         }
         if let Err(error) = input.input_guards() {
             return refuse(input, adapter, error, stdout, stderr);
+        }
+        if let Some(warning) = adapter.input_warning(input) {
+            let _ = writeln!(stderr, "{warning}");
         }
         if input.is_write()
             && let Err(error) = input.check_read_only()
@@ -260,9 +324,7 @@ async fn run_with_clock<I: ParsedInput, A: Adapter<I>>(
         let settings = match adapter.settings(ctx).await {
             Ok(settings) => settings,
             Err(error) => {
-                let classified = errors::classify(&error, adapter.rules());
-                errors::write_error(stderr, &classified.envelope);
-                return classified.exit;
+                return settings_error(input, adapter, stdout, stderr, &error);
             }
         };
         let format = match explicit_format.or_else(|| {
@@ -301,8 +363,14 @@ async fn run_with_clock<I: ParsedInput, A: Adapter<I>>(
             }
         };
         log_write(stderr, "write started");
+        if let Some(warning) = adapter.before_send_warning(input) {
+            let _ = writeln!(stderr, "{warning}");
+        }
         let result = adapter.execute(ctx, &settings, input).await;
         log_write(stderr, "write finished");
+        if let Some(finish) = adapter.finish_write() {
+            return finish(stdout, stderr, format, result);
+        }
         match result {
             Ok(Some(output)) => match output.map_err(OutputError::from).and_then(|output| {
                 render_output(stdout, stderr, &output, format, query.as_ref(), view)
@@ -376,7 +444,22 @@ async fn run_with_clock<I: ParsedInput, A: Adapter<I>>(
                 }
             },
             Ok(None) => 0,
-            Err(ExecutionFailure::Local(error)) => local(stderr, error),
+            Err(ExecutionFailure::Local(error)) => report_local::<I, A>(adapter, stderr, error),
+            Err(ExecutionFailure::Projection(fallback)) => {
+                if let Some(output) = fallback {
+                    let _ =
+                        render_output(stdout, stderr, &output, format, None, OutputView::default());
+                }
+                report_local::<I, A>(
+                    adapter,
+                    stderr,
+                    LocalError {
+                        code: "RequestFailed",
+                        message: "output failed".into(),
+                        exit: 1,
+                    },
+                )
+            }
             Err(ExecutionFailure::Sdk(failure)) => {
                 if let Some(partial) = &failure.partial {
                     let _ = render_output(
@@ -420,7 +503,7 @@ async fn run_with_clock<I: ParsedInput, A: Adapter<I>>(
                 classified.envelope.status = classified.envelope.status.filter(|status| {
                     !RequestContext::screened_response_text(&status.to_string()).is_empty()
                 });
-                errors::write_error(stderr, &classified.envelope);
+                adapter.report_error(stderr, &classified.envelope, Some(&failure.error));
                 classified.exit
             }
         }

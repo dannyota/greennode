@@ -1,5 +1,23 @@
-use super::{Auth, Error, Request, RouteInputs, SentCredentials, uri};
+use super::{Auth, Error, Request, SentCredentials, uri};
 use crate::wire::product::request_roles;
+
+#[derive(Clone, Copy, Default)]
+pub(in crate::wire::product) struct RouteInputs<'a> {
+    pub(in crate::wire::product) path: &'a [&'a str],
+    pub(in crate::wire::product) query: &'a [(&'a str, &'a str)],
+    pub(in crate::wire::product) password_slot: Option<super::super::options::PasswordSlot<'a>>,
+    pub(in crate::wire::product) identifier_query_keys: &'a [&'a str],
+    pub(in crate::wire::product) identifier_values: &'a [&'a str],
+    pub(in crate::wire::product) identifier_paths:
+        &'a [super::super::request_roles::IdentifierPath],
+    pub(in crate::wire::product) descriptor: Option<(&'static str, &'static str)>,
+    pub(in crate::wire::product) project_output: bool,
+    pub(in crate::wire::product) redact_output: bool,
+    pub(in crate::wire::product) subordinate_write: bool,
+    pub(in crate::wire::product) dispatch_observer:
+        Option<super::super::options::DispatchObservation<'a>>,
+    pub(in crate::wire::product) receipt_policy: super::super::guard::ReceiptPolicy,
+}
 
 impl RouteInputs<'_> {
     pub(super) fn input_bytes(&self) -> usize {

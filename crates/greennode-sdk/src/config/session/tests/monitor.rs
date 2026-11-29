@@ -6,7 +6,7 @@ async fn monitor_quota_budget_scrubs_only_sent_bearers() {
     let padded = format!("{0}cid{0}", "<".repeat(350_000));
     let body = |text: &str| response("200 OK", None, text);
     let classes = include_str!("../../../../tests/fixtures/monitor/quota_classes.json")
-        .replace("Coming soon.", &padded);
+        .replace("Coming soon.", &"<".repeat(700_000));
     let packages = include_str!("../../../../tests/fixtures/monitor/quota_v1_packages.json")
         .replace("free10", &padded);
     let iam = Server::start(vec![response(
@@ -43,5 +43,6 @@ async fn monitor_quota_budget_scrubs_only_sent_bearers() {
         failure.error().api_error().unwrap().code(),
         "ResponseTooLarge"
     );
+    assert_eq!(monitor.requests(), 2);
     assert_eq!(iam.requests(), 1);
 }

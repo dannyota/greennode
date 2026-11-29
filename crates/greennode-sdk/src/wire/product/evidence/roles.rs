@@ -19,6 +19,27 @@ impl SentCredentials {
 }
 
 impl super::Evidence {
+    pub(crate) fn add_diagnostic_redaction(&mut self, value: &crate::Secret, received: bool) {
+        self.credentials.record_from(value, Source::Redaction);
+        super::super::exit::admit_local(value, Source::Redaction, received);
+    }
+
+    pub(crate) fn mark_incomplete(&mut self) {
+        self.credentials.mark_incomplete_signin();
+    }
+
+    pub(crate) fn first_bearer_failure(&self) -> Option<Self> {
+        if !self.credentials.has_incomplete_signin()
+            || !self.credentials.bearers().is_empty()
+            || super::super::exit::incomplete_evidence()
+        {
+            return None;
+        }
+        let mut credentials = self.credentials.clone();
+        credentials.incomplete_signin = false;
+        Some(Self::from_credentials(&credentials))
+    }
+
     pub(crate) fn add_issued_secret(&mut self, value: &crate::Secret) -> bool {
         self.add_issued_values(value, None)
     }

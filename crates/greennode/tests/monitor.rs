@@ -7,6 +7,21 @@ mod notification;
 #[path = "monitor/decode.rs"]
 mod decode;
 
+#[path = "monitor/channel_writes.rs"]
+mod channel_writes;
+
+#[path = "monitor/check_writes.rs"]
+mod check_writes;
+
+#[path = "monitor/log_alarm_writes.rs"]
+mod log_alarm_writes;
+
+#[path = "monitor/log_project_writes.rs"]
+mod log_project_writes;
+
+#[path = "monitor/quota_writes.rs"]
+mod quota_writes;
+
 #[path = "monitor/next_reads.rs"]
 mod next_reads;
 
@@ -15,6 +30,9 @@ mod remaining;
 
 #[path = "monitor/synthetic_quotes.rs"]
 mod synthetic_quotes;
+
+#[path = "monitor/synthetic_writes.rs"]
+mod synthetic_writes;
 
 use std::ffi::{OsStr, OsString};
 use std::process::ExitCode;

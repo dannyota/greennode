@@ -1,4 +1,8 @@
+mod channel_writes;
+mod check_writes;
+mod log_alarm_writes;
 mod quota;
+mod write_input;
 
 use std::io::Write;
 
@@ -29,6 +33,12 @@ struct Input {
     page: i64,
     size: i64,
     system: bool,
+    max_price: Option<f64>,
+    max_days_left: i64,
+    no_wait: bool,
+    purge: bool,
+    expected_quota_id: String,
+    enabled: Option<bool>,
     location_id: String,
     alarm_id: String,
     channel_id: String,
@@ -90,6 +100,26 @@ macro_rules! field {
         )
     };
 }
+
+const CAP: InputField<Input> = InputField {
+    json_name: "MaxPrice",
+    flag: Some(Field {
+        name: "max-price",
+        go_type: "float64",
+        required: false,
+    }),
+    secret: false,
+    nullable: false,
+    requirement: Requirement::Optional,
+    set_json: |input, value| {
+        input.max_price = Some(serde_json::from_value(value).map_err(|_| ())?);
+        Ok(())
+    },
+    set_flag: Some(|input, matches| {
+        input.max_price = matches.get_one::<f64>("max-price").copied();
+        Ok(())
+    }),
+};
 
 const DASHBOARD_ID: InputField<Input> =
     field!("dashboard-id", "DashboardID", dashboard_id, required);
@@ -167,11 +197,13 @@ const RENEW_QUOTE: InputDescriptor<Input> = descriptor(&[
 const QUOTE_INPUT_CHECKS: JsonChecks = JsonChecks {
     validate: check_quote_json,
     read_error: |error| error,
+    normalize: None,
 };
 
 const LOG_QUOTE_INPUT_CHECKS: JsonChecks = JsonChecks {
     validate: check_log_quote_json,
     read_error: |error| error,
+    normalize: None,
 };
 
 fn check_log_quote_json(bytes: &[u8]) -> Result<(), InputError> {
@@ -288,7 +320,10 @@ macro_rules! read {
     (@project) => { std::convert::identity };
 }
 
+mod log_project_writes;
+mod quota_writes;
 mod remaining;
+mod synthetic_writes;
 
 fn dashboard_view() -> OutputView {
     OutputView {
@@ -332,6 +367,51 @@ fn render_dashboards(
 pub(super) const SERVICE: Service = Service {
     name: "monitor",
     error_rules: &[
+        Rule {
+            identity: "monitor-check-unexpected-status",
+            matches: |error| {
+                error.detail::<greennode_sdk::monitor::WriteError>()
+                    == Some(&greennode_sdk::monitor::WriteError::UnexpectedStatus)
+            },
+            name: Some(RuleName {
+                rank: 10,
+                code: "UnexpectedStatus",
+                operation: RuleOperation::Omit,
+                include_api_status: false,
+            }),
+            exit: Some(RuleExit::Failure),
+            message: None,
+        },
+        Rule {
+            identity: "monitor-check-status-unconfirmed",
+            matches: |error| {
+                error.detail::<greennode_sdk::monitor::WriteError>()
+                    == Some(&greennode_sdk::monitor::WriteError::StatusUnconfirmed)
+            },
+            name: Some(RuleName {
+                rank: 11,
+                code: "StatusUnconfirmed",
+                operation: RuleOperation::Omit,
+                include_api_status: false,
+            }),
+            exit: Some(RuleExit::Failure),
+            message: None,
+        },
+        Rule {
+            identity: "monitor-otp-rejected",
+            matches: |error| {
+                error.detail::<greennode_sdk::monitor::WriteError>()
+                    == Some(&greennode_sdk::monitor::WriteError::OtpRejected)
+            },
+            name: Some(RuleName {
+                rank: 9,
+                code: "OTPRejected",
+                operation: RuleOperation::Omit,
+                include_api_status: false,
+            }),
+            exit: Some(RuleExit::Failure),
+            message: Some("monitor: otp rejected"),
+        },
         Rule {
             identity: "monitor-invalid-quota-kind",
             matches: |error| error.detail::<ErrorDetail>() == Some(&ErrorDetail::InvalidQuotaKind),
@@ -383,6 +463,29 @@ pub(super) const SERVICE: Service = Service {
         },
     ],
     operations: &[
+        channel_writes::CREATE,
+        channel_writes::UPDATE,
+        channel_writes::DELETE,
+        channel_writes::SEND,
+        check_writes::CREATE,
+        check_writes::UPDATE,
+        check_writes::DELETE,
+        check_writes::PAUSE,
+        check_writes::RESUME,
+        log_alarm_writes::CREATE,
+        log_alarm_writes::UPDATE,
+        log_alarm_writes::DELETE,
+        log_project_writes::CREATE,
+        log_project_writes::DELETE,
+        quota_writes::CREATE,
+        quota_writes::DELETE,
+        quota_writes::RENEW_NOTIFY,
+        quota_writes::RENEW_SYNTH,
+        quota_writes::DELETE_SYNTH,
+        synthetic_writes::CREATE,
+        synthetic_writes::RENEW,
+        synthetic_writes::RECOVER,
+        synthetic_writes::ENSURE,
         remaining::LIST_CHECK_ALARM_HISTORY,
         remaining::GET_ALARM,
         remaining::LIST_ALARMS,

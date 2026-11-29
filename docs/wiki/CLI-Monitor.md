@@ -2,6 +2,293 @@
 
 # CLI: Monitor
 
+## create-channel
+
+Kind: Write.
+
+Pass Slack and Webhook addresses and all Headers through --cli-input-json
+file://channel.json. Email, Slack, SMS, and Telegram can validate an OTP
+supplied with its reference. Webhook refuses OTP fields. Channel credentials are
+masked before rendering or querying.
+
+| Flag                                    | Type                      | Required |
+| --------------------------------------- | ------------------------- | -------- |
+| `--name`                                | `string`                  | yes      |
+| `--type`                                | `string`                  | yes      |
+| `--address`                             | `string`                  | yes      |
+| `--otp-ref`                             | `string`                  |          |
+| `--otp`                                 | `string`                  |          |
+| `Headers` (via `--cli-input-json` only) | `[]monitor.ChannelHeader` |          |
+
+```sh
+greennode monitor create-channel --name <name> --type Webhook --cli-input-json file://channel.json
+```
+
+## create-check
+
+Kind: Write.
+
+Repeat --in-alarm-channel-id, --up-channel-id, and --undetermined-channel-id for
+separate channel IDs. One empty occurrence clears its list. For updates, provide
+all three flags together or use JSON Notifications with In-alarm, Up, and
+Undetermined.
+
+| Flag                                          | Type                         | Required |
+| --------------------------------------------- | ---------------------------- | -------- |
+| `--name`                                      | `string`                     | yes      |
+| `--url`                                       | `string`                     | yes      |
+| `--locations`                                 | `[]string`                   | yes      |
+| `--method`                                    | `string`                     |          |
+| `--body`                                      | `string`                     |          |
+| `--timeout`                                   | `int`                        |          |
+| `--test-frequency`                            | `int`                        |          |
+| `--tests`                                     | `int`                        |          |
+| `--failed-locations`                          | `int`                        |          |
+| `--in-alarm-channel-id`                       | `stringArray`                |          |
+| `--undetermined-channel-id`                   | `stringArray`                |          |
+| `--up-channel-id`                             | `stringArray`                |          |
+| `Headers` (via `--cli-input-json` only)       | `map[string]string`          |          |
+| `Query` (via `--cli-input-json` only)         | `map[string]string`          |          |
+| `Assertions` (via `--cli-input-json` only)    | `[]monitor.Assertion`        |          |
+| `Notifications` (via `--cli-input-json` only) | `monitor.CheckNotifications` |          |
+
+```sh
+greennode monitor create-check --name <name> --url <url> --locations <locations>
+```
+
+## create-log-alarm
+
+Kind: Write.
+
+The exact name search must finish every page with consistent counts and
+identities before creating the alarm. A duplicate name exits 2. Supply
+QueryString and a JSON Filter together, or leave both empty for a match-all
+query. A nonfinite threshold exits 2 before requests. Without --no-wait the SDK
+polls for ACTIVE for up to 120 seconds. An unconfirmed write must be reconciled
+by reading before another create.
+
+| Flag                                   | Type                      | Required |
+| -------------------------------------- | ------------------------- | -------- |
+| `--name`                               | `string`                  | yes      |
+| `--log-project-id`                     | `string`                  | yes      |
+| `--threshold-value`                    | `*float64`                | yes      |
+| `--description`                        | `string`                  |          |
+| `--severity`                           | `string`                  |          |
+| `--query-string`                       | `string`                  |          |
+| `--threshold-type`                     | `string`                  |          |
+| `--condition`                          | `string`                  |          |
+| `--time-frame`                         | `int`                     |          |
+| `--group-by-field`                     | `string`                  |          |
+| `--agg-field`                          | `string`                  |          |
+| `--agg-type`                           | `string`                  |          |
+| `--in-alarm`                           | `[]string`                |          |
+| `--ok`                                 | `[]string`                |          |
+| `--no-wait`                            | `bool`                    |          |
+| `Filter` (via `--cli-input-json` only) | `jsontext.Value`          |          |
+| `Resend` (via `--cli-input-json` only) | `*monitor.LogAlarmResend` |          |
+
+```sh
+greennode monitor create-log-alarm --name <name> --log-project-id <log-project-id> --threshold-value <threshold-value>
+```
+
+## create-log-project
+
+Kind: Write.
+
+The order sends once and uses the same request body the SDK priced. The default
+--max-price 0 permits only a quote of zero VND. A negative or nonfinite cap is
+refused before requests. The exact name search must finish all pages with
+consistent counts and identities. Without --no-wait, waits up to 120 seconds for
+the project to become ACTIVE. If an order may have reached the server, list log
+projects by name before ordering again.
+
+| Flag               | Type      | Required |
+| ------------------ | --------- | -------- |
+| `--name`           | `string`  | yes      |
+| `--description`    | `string`  |          |
+| `--class`          | `string`  |          |
+| `--retention-days` | `int`     |          |
+| `--gb-per-day`     | `int`     |          |
+| `--max-price`      | `float64` |          |
+| `--no-wait`        | `bool`    |          |
+
+```sh
+greennode monitor create-log-project --name <name>
+```
+
+## create-notification-quota
+
+Kind: Write.
+
+Orders one month of Email or SMS quota. A positive --max-price is consent to the
+higher of the package and quote prices. Billing may debit the balance. --no-wait
+leaves the attempt open for reconciliation. Serialize writes across processes
+per account and kind. Retain a durable pending marker and reconcile with
+read-only quota reads and console billing after uncertainty.
+
+| Flag           | Type      | Required |
+| -------------- | --------- | -------- |
+| `--kind`       | `string`  | yes      |
+| `--package-id` | `string`  |          |
+| `--max-price`  | `float64` |          |
+| `--no-wait`    | `bool`    |          |
+
+```sh
+greennode monitor create-notification-quota --kind Email
+```
+
+## create-synthetic-quota
+
+Kind: Write.
+
+Requires an absent quota. Confirmation matches package and detail and requires a
+start at or after SentAt.
+
+Requires explicit --max-price or JSON MaxPrice, including zero. The account
+catalog and price quote must agree on a free one-month term. Billing may debit
+the balance. The SDK rechecks the terms before its single order and confirms by
+reading. --no-wait retains the attempt for reconciliation. --query is
+unavailable. Serialize writes across processes per account and kind. Retain a
+durable pending marker and reconcile with read-only quota reads and console
+billing after uncertainty.
+
+| Flag           | Type      | Required |
+| -------------- | --------- | -------- |
+| `--class-id`   | `string`  | yes      |
+| `--package-id` | `string`  | yes      |
+| `--quantity`   | `int`     | yes      |
+| `--max-price`  | `float64` |          |
+| `--no-wait`    | `bool`    |          |
+
+```sh
+greennode monitor create-synthetic-quota --class-id <class-id> --package-id <package-id> --quantity 10 --max-price 0
+```
+
+## delete-channel
+
+Kind: Write, destructive.
+
+Requires --yes. GreenNode removes the deleted channel from checks that used it.
+
+| Flag           | Type     | Required |
+| -------------- | -------- | -------- |
+| `--channel-id` | `string` | yes      |
+
+```sh
+greennode monitor delete-channel --channel-id <channel-id> --yes
+```
+
+## delete-check
+
+Kind: Write, destructive.
+
+Requires --yes. Deleting a check removes its history.
+
+| Flag         | Type     | Required |
+| ------------ | -------- | -------- |
+| `--check-id` | `string` | yes      |
+
+```sh
+greennode monitor delete-check --check-id <check-id> --yes
+```
+
+## delete-log-alarm
+
+Kind: Write, destructive.
+
+Requires --yes. The SDK verifies the alarm kind before deleting it. Deleting an
+alarm removes its history.
+
+| Flag         | Type     | Required |
+| ------------ | -------- | -------- |
+| `--alarm-id` | `string` | yes      |
+
+```sh
+greennode monitor delete-log-alarm --alarm-id <alarm-id> --yes
+```
+
+## delete-log-project
+
+Kind: Write, destructive.
+
+Requires --yes. --purge also removes the project from trash. By default, reads
+the initial project and waits up to 60 seconds for a 404 or a change in its
+status or billing status. --no-wait skips both reads.
+
+| Flag               | Type     | Required |
+| ------------------ | -------- | -------- |
+| `--log-project-id` | `string` | yes      |
+| `--purge`          | `bool`   |          |
+| `--no-wait`        | `bool`   |          |
+
+```sh
+greennode monitor delete-log-project --log-project-id <log-project-id> --yes
+```
+
+## delete-notification-quota
+
+Kind: Write, destructive.
+
+Requires --yes and an active notification quota with auto-renew and POC off. The
+optional ExpectedQuotaID guards the read snapshot. The provider request is per
+kind. Purge is unsupported. Serialize writes across processes per account and
+kind, and reconcile after uncertainty.
+
+| Flag                                  | Type     | Required |
+| ------------------------------------- | -------- | -------- |
+| `--kind`                              | `string` | yes      |
+| `--expected-quota-id`                 | `string` |          |
+| `Purge` (via `--cli-input-json` only) | `bool`   |          |
+
+```sh
+greennode monitor delete-notification-quota --kind Email --yes
+```
+
+## delete-synthetic-quota
+
+Kind: Write, destructive.
+
+Deleting this quota permanently deletes every synthetic check. Requires --yes
+and --expected-quota-id. Purge and --query are unsupported. Only an exact source
+404 confirms deletion. Serialize per account and kind, retain a durable pending
+marker, and reconcile with reads after uncertainty.
+
+| Flag                  | Type     | Required |
+| --------------------- | -------- | -------- |
+| `--purge`             | `bool`   |          |
+| `--expected-quota-id` | `string` | yes      |
+
+```sh
+greennode monitor delete-synthetic-quota --expected-quota-id <quota-id> --yes
+```
+
+## ensure-synthetic-quota
+
+Kind: Write.
+
+Selects renewal for ACTIVE future expiry or recovery for expired IN-TRASH. POC
+and auto-renew must be off. MaxDaysLeft defaults to seven in flags and JSON.
+Explicit zero permits early renewal.
+
+Requires explicit --max-price or JSON MaxPrice, including zero. The account
+catalog and price quote must agree on a free one-month term. Billing may debit
+the balance. The SDK rechecks the terms before its single order and confirms by
+reading. --no-wait retains the attempt for reconciliation. --query is
+unavailable. Serialize writes across processes per account and kind. Retain a
+durable pending marker and reconcile with read-only quota reads and console
+billing after uncertainty.
+
+| Flag                  | Type      | Required |
+| --------------------- | --------- | -------- |
+| `--expected-quota-id` | `string`  |          |
+| `--max-price`         | `float64` |          |
+| `--max-days-left`     | `int`     |          |
+| `--no-wait`           | `bool`    |          |
+
+```sh
+greennode monitor ensure-synthetic-quota --max-days-left 7 --max-price 0
+```
+
 ## get-alarm
 
 Kind: Read.
@@ -352,6 +639,21 @@ No fields.
 greennode monitor list-synthetic-packages
 ```
 
+## pause-check
+
+Kind: Write.
+
+Toggles the check once when enabled and reads the result back. Changed is false
+for an already-paused check.
+
+| Flag         | Type     | Required |
+| ------------ | -------- | -------- |
+| `--check-id` | `string` | yes      |
+
+```sh
+greennode monitor pause-check --check-id <check-id>
+```
+
 ## quota-status
 
 Kind: Read.
@@ -458,4 +760,215 @@ MaxDaysLeft, and NoWait are ignored. Read-only permits this quote.
 
 ```sh
 greennode monitor quote-renew-synthetic-quota --expected-end-time <expected-end-time>
+```
+
+## recover-synthetic-quota
+
+Kind: Write.
+
+Requires the expected quota ID and expired IN-TRASH status. POC and auto-renew
+must be off. Confirmation requires the same ID and package with a later expiry.
+
+Requires explicit --max-price or JSON MaxPrice, including zero. The account
+catalog and price quote must agree on a free one-month term. Billing may debit
+the balance. The SDK rechecks the terms before its single order and confirms by
+reading. --no-wait retains the attempt for reconciliation. --query is
+unavailable. Serialize writes across processes per account and kind. Retain a
+durable pending marker and reconcile with read-only quota reads and console
+billing after uncertainty.
+
+| Flag                  | Type      | Required |
+| --------------------- | --------- | -------- |
+| `--expected-quota-id` | `string`  | yes      |
+| `--max-price`         | `float64` |          |
+| `--no-wait`           | `bool`    |          |
+
+```sh
+greennode monitor recover-synthetic-quota --expected-quota-id <quota-id> --max-price 0
+```
+
+## renew-synthetic-quota
+
+Kind: Write.
+
+ExpectedEndTime must match the active quota. POC and auto-renew must be off. A
+positive MaxDaysLeft skips early renewal.
+
+Requires explicit --max-price or JSON MaxPrice, including zero. The account
+catalog and price quote must agree on a free one-month term. Billing may debit
+the balance. The SDK rechecks the terms before its single order and confirms by
+reading. --no-wait retains the attempt for reconciliation. --query is
+unavailable. Serialize writes across processes per account and kind. Retain a
+durable pending marker and reconcile with read-only quota reads and console
+billing after uncertainty.
+
+| Flag                  | Type      | Required |
+| --------------------- | --------- | -------- |
+| `--expected-end-time` | `string`  | yes      |
+| `--max-price`         | `float64` |          |
+| `--max-days-left`     | `int`     |          |
+| `--no-wait`           | `bool`    |          |
+
+```sh
+greennode monitor renew-synthetic-quota --expected-end-time <expiry> --max-days-left 7 --max-price 0
+```
+
+## resume-check
+
+Kind: Write.
+
+Toggles the check once when disabled and reads the result back. Changed is false
+for an already-enabled check.
+
+| Flag         | Type     | Required |
+| ------------ | -------- | -------- |
+| `--check-id` | `string` | yes      |
+
+```sh
+greennode monitor resume-check --check-id <check-id>
+```
+
+## send-channel-otp
+
+Kind: Write.
+
+Use the returned Ref and the OTP received at the address to create or update a
+channel before it expires. Pass Slack addresses and all Headers through
+--cli-input-json file://channel.json. Webhook does not use an OTP.
+
+| Flag                                    | Type                      | Required |
+| --------------------------------------- | ------------------------- | -------- |
+| `--type`                                | `string`                  | yes      |
+| `--address`                             | `string`                  | yes      |
+| `Headers` (via `--cli-input-json` only) | `[]monitor.ChannelHeader` |          |
+
+```sh
+greennode monitor send-channel-otp --type Email --address <address>
+```
+
+## set-notification-quota-auto-renew
+
+Kind: Write.
+
+Requires explicit --enabled=false. Enabling is refused before requests. Optional
+ExpectedQuotaID binds the intended snapshot. A later read confirms the setting.
+Serialize writes per account and kind.
+
+| Flag                  | Type      | Required |
+| --------------------- | --------- | -------- |
+| `--kind`              | `string`  | yes      |
+| `--enabled`           | `*bool`   | yes      |
+| `--max-price`         | `float64` |          |
+| `--expected-quota-id` | `string`  |          |
+
+```sh
+greennode monitor set-notification-quota-auto-renew --kind Email --enabled=false
+```
+
+## set-synthetic-quota-auto-renew
+
+Kind: Write.
+
+Requires explicit --enabled=true. Disabling is unsupported. The SDK quotes the
+free quota, checks the frozen terms, sends once, and confirms by reading. The
+free quota server refusal remains visible.
+
+| Flag                  | Type      | Required |
+| --------------------- | --------- | -------- |
+| `--enabled`           | `*bool`   | yes      |
+| `--max-price`         | `float64` |          |
+| `--expected-quota-id` | `string`  |          |
+
+```sh
+greennode monitor set-synthetic-quota-auto-renew --enabled=true
+```
+
+## update-channel
+
+Kind: Write.
+
+Pass Address and Headers through --cli-input-json file://channel.json. Omitted
+fields keep their current values. An empty Headers list clears the headers. An
+update that carries a validated OTP sends once.
+
+| Flag                                    | Type                       | Required |
+| --------------------------------------- | -------------------------- | -------- |
+| `--channel-id`                          | `string`                   | yes      |
+| `--name`                                | `*string`                  |          |
+| `--address`                             | `*string`                  |          |
+| `--otp-ref`                             | `string`                   |          |
+| `--otp`                                 | `string`                   |          |
+| `Headers` (via `--cli-input-json` only) | `*[]monitor.ChannelHeader` |          |
+
+```sh
+greennode monitor update-channel --channel-id <channel-id> --cli-input-json file://channel.json
+```
+
+## update-check
+
+Kind: Write.
+
+Repeat --in-alarm-channel-id, --up-channel-id, and --undetermined-channel-id for
+separate channel IDs. One empty occurrence clears its list. For updates, provide
+all three flags together or use JSON Notifications with In-alarm, Up, and
+Undetermined.
+
+Updates preserve the current enabled or disabled state. Pause, resume, and
+update serialize by CheckID within one SDK client.
+
+| Flag                                          | Type                          | Required |
+| --------------------------------------------- | ----------------------------- | -------- |
+| `--check-id`                                  | `string`                      | yes      |
+| `--name`                                      | `*string`                     |          |
+| `--url`                                       | `*string`                     |          |
+| `--method`                                    | `*string`                     |          |
+| `--body`                                      | `*string`                     |          |
+| `--timeout`                                   | `*int`                        |          |
+| `--test-frequency`                            | `*int`                        |          |
+| `--tests`                                     | `*int`                        |          |
+| `--failed-locations`                          | `*int`                        |          |
+| `--locations`                                 | `*[]string`                   |          |
+| `--in-alarm-channel-id`                       | `stringArray`                 |          |
+| `--undetermined-channel-id`                   | `stringArray`                 |          |
+| `--up-channel-id`                             | `stringArray`                 |          |
+| `Headers` (via `--cli-input-json` only)       | `*map[string]string`          |          |
+| `Query` (via `--cli-input-json` only)         | `*map[string]string`          |          |
+| `Assertions` (via `--cli-input-json` only)    | `*[]monitor.Assertion`        |          |
+| `Notifications` (via `--cli-input-json` only) | `*monitor.CheckNotifications` |          |
+
+```sh
+greennode monitor update-check --check-id <check-id> --name <name>
+```
+
+## update-log-alarm
+
+Kind: Write.
+
+Updates only ACTIVE log alarms. Every omitted field retains its current value. A
+supplied QueryString requires a supplied Filter and vice versa. Until settlement
+can confirm ACTIVE, an uncertain write must be reconciled with a read.
+
+| Flag                                   | Type                      | Required |
+| -------------------------------------- | ------------------------- | -------- |
+| `--alarm-id`                           | `string`                  | yes      |
+| `--no-wait`                            | `bool`                    |          |
+| `--name`                               | `*string`                 |          |
+| `--description`                        | `*string`                 |          |
+| `--severity`                           | `*string`                 |          |
+| `--log-project-id`                     | `*string`                 |          |
+| `--query-string`                       | `*string`                 |          |
+| `--threshold-type`                     | `*string`                 |          |
+| `--condition`                          | `*string`                 |          |
+| `--threshold-value`                    | `*float64`                |          |
+| `--time-frame`                         | `*int`                    |          |
+| `--group-by-field`                     | `*string`                 |          |
+| `--agg-field`                          | `*string`                 |          |
+| `--agg-type`                           | `*string`                 |          |
+| `--in-alarm`                           | `*[]string`               |          |
+| `--ok`                                 | `*[]string`               |          |
+| `Filter` (via `--cli-input-json` only) | `*jsontext.Value`         |          |
+| `Resend` (via `--cli-input-json` only) | `*monitor.LogAlarmResend` |          |
+
+```sh
+greennode monitor update-log-alarm --alarm-id <alarm-id> --description <description>
 ```

@@ -6,16 +6,24 @@
 )]
 
 mod alarms;
+mod channel_writes;
 mod channels;
 mod check_alarm;
+mod check_writes;
 mod checks;
 mod dashboards;
 mod history;
 mod inventory;
+mod log_alarm_body;
+mod log_alarm_writes;
+mod log_project_writes;
 mod log_projects;
+mod mutation;
+mod privacy;
 mod quota;
 mod raw_json;
 mod response_times;
+mod settlement;
 mod timestamp;
 mod wire;
 pub(crate) use wire::response_read_failure;
@@ -30,12 +38,17 @@ use crate::model::wire::{Field, WireField};
 use crate::wire::product::evidence::Evidence;
 
 pub use alarms::*;
+pub use channel_writes::*;
 pub use channels::*;
 pub use check_alarm::*;
+pub use check_writes::*;
 pub use checks::*;
 pub use dashboards::*;
 pub use history::*;
+pub use log_alarm_writes::*;
+pub use log_project_writes::*;
 pub use log_projects::*;
+pub use mutation::WriteError;
 pub use quota::*;
 pub use response_times::*;
 
@@ -43,6 +56,9 @@ pub use response_times::*;
 #[derive(Clone)]
 pub struct Client {
     session: Arc<Session>,
+    check_gates: Arc<check_writes::CheckGates>,
+    quota_ledger: Arc<quota::QuotaLedger>,
+    quota_read_only: Option<String>,
 }
 
 impl Client {
@@ -50,6 +66,9 @@ impl Client {
     pub fn new(config: &Config) -> Self {
         Self {
             session: Arc::clone(config.session()),
+            check_gates: Arc::default(),
+            quota_ledger: Arc::default(),
+            quota_read_only: config.profile_setting("read_only").map(str::to_owned),
         }
     }
 }

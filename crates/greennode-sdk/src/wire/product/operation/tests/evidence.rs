@@ -692,3 +692,5 @@ async fn product_sender_records_bearer_before_a_dropped_exchange() {
     }).await;
     assert_eq!(server.requests(), 1);
 }
+
+mod guard_budget;

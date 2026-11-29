@@ -134,6 +134,18 @@ pub struct LogAlarmDetail {
     pub ok: Vec<String>,
     /// Notification resend settings.
     pub resend: LogAlarmResend,
+    #[serde(skip)]
+    pub(super) raw_log_search_query: String,
+}
+
+impl std::fmt::Debug for LogAlarmDetail {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("LogAlarmDetail")
+            .field("id", &self.id)
+            .field("log_project_id", &self.log_project_id)
+            .finish_non_exhaustive()
+    }
 }
 
 /// Settings for repeating notifications.
@@ -160,7 +172,7 @@ crate::wire::product::output::public_fields!(Alarm {
     metric_mapping_id,
     log
 });
-crate::wire::product::output::public_fields!(LogAlarmDetail {
+crate::wire::product::output::public_fields!(custom_debug LogAlarmDetail {
     id,
     log_project_id,
     log_project_name,
@@ -175,7 +187,7 @@ crate::wire::product::output::public_fields!(LogAlarmDetail {
     agg_type,
     in_alarm,
     ok,
-    resend
+    resend; raw_log_search_query
 });
 crate::wire::product::output::public_fields!(LogAlarmResend {
     enabled,
@@ -318,7 +330,7 @@ model! { struct LogWire {
     project: ScalarText => "logProject", "LogProjectID";
     name: String => "logProjectName", "LogProjectName";
     query: String => "queryString", "QueryString";
-    _search_query: String => "logSearchQuery", "LogSearchQuery";
+    raw_query: String => "logSearchQuery", "LogSearchQuery";
     filter: AlarmFilter => "filter", "Filter";
     threshold_type: String => "thresholdType", "ThresholdType";
     condition: String => "condition", "Condition";
@@ -378,6 +390,7 @@ impl From<LogWire> for LogAlarmDetail {
             log_project_id: wire.project.0,
             log_project_name: wire.name,
             query_string: wire.query,
+            raw_log_search_query: wire.raw_query,
             filter: wire.filter,
             threshold_type: wire.threshold_type,
             condition: wire.condition,
