@@ -4,7 +4,7 @@ use serde_json::{Map, Value, value::RawValue};
 
 use crate::cli::input::{
     InputError, JsonChecks, JsonNormalization, NestedField, decode_integer, decode_list,
-    decode_member, decode_strings, decode_struct,
+    decode_member, decode_strings, decode_struct, document_fields,
 };
 
 const INVALID: InputError = InputError("--cli-input-json: invalid nested Monitor input");
@@ -94,8 +94,12 @@ const fn checks(normalize: JsonNormalization) -> JsonChecks {
 type FieldShape = (&'static str, Shape);
 
 fn normalize(bytes: &[u8], shapes: &[FieldShape]) -> Result<Vec<u8>, InputError> {
-    let mut root: Option<HashMap<String, Box<RawValue>>> =
-        serde_json::from_slice(bytes).map_err(|_| INVALID)?;
+    let mut root = document_fields(bytes).map_err(|_| INVALID)?.map(|fields| {
+        fields
+            .into_iter()
+            .map(|(name, raw)| (name, raw.to_owned()))
+            .collect::<HashMap<_, _>>()
+    });
     if let Some(root) = &mut root {
         for (name, shape) in shapes {
             if let Some(raw) = root.get_mut(*name).filter(|raw| raw.get() != "null") {
@@ -108,7 +112,7 @@ fn normalize(bytes: &[u8], shapes: &[FieldShape]) -> Result<Vec<u8>, InputError>
                     Shape::Integer => continue,
                     Shape::TextMap => {
                         let fields: HashMap<String, Option<String>> =
-                            serde_json::from_str(raw.get()).map_err(|_| INVALID)?;
+                            decode_member(raw).map_err(|_| INVALID)?;
                         Value::Object(
                             fields
                                 .into_iter()

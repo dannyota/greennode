@@ -141,21 +141,31 @@ pub(super) fn validate_channels<T>(
     Ok(())
 }
 
-pub(super) fn prepare_filter(op: &str, query: &str, filter: &mut AlarmFilter) -> Result<(), Error> {
+pub(super) fn validate_filter(op: &str, query: &str, filter: &AlarmFilter) -> Result<(), Error> {
     if query.is_empty() != filter.0.is_none() {
         return Err(usage(
             op,
             "QueryString and Filter must both be set or both left empty",
         ));
     }
+    if filter.0.as_ref().is_some_and(|raw| {
+        !raw.get().starts_with('{')
+            || crate::wire::product::lossy::validate(
+                raw.get().as_bytes(),
+                raw.get().len(),
+                |body, limit| crate::wire::strict_json::validate(body, &[], limit),
+            )
+            .is_err()
+    }) {
+        return Err(usage(op, "Filter must be a JSON object"));
+    }
+    Ok(())
+}
+
+pub(super) fn prepare_filter(op: &str, filter: &mut AlarmFilter) -> Result<(), Error> {
     let Some(raw) = filter.0.as_deref() else {
         return Ok(());
     };
-    if !raw.get().starts_with('{')
-        || crate::wire::strict_json::validate(raw.get().as_bytes(), &[], raw.get().len()).is_err()
-    {
-        return Err(usage(op, "Filter must be a JSON object"));
-    }
     let invalid = |_| usage(op, "Filter cannot be encoded");
     let mut encoded = Vec::new();
     raw.serialize(&mut serde_json::Serializer::with_formatter(

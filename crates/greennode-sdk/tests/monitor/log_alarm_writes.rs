@@ -86,6 +86,57 @@ async fn equivalent_caller_filters_refuse_canonical_byte_reflections() {
     }
 }
 
+fn guard_with_opaque_filter() -> String {
+    ALARM.replace(
+        r#""condition": "error""#,
+        r#""condition" : "<sample>\u0041""#,
+    )
+}
+
+#[tokio::test]
+async fn description_update_sends_the_prepared_guard_filter() {
+    let alarm = guard_with_opaque_filter();
+    let server = Server::start(vec![response("200 OK", &alarm), response("200 OK", "")]);
+    let (ctx, _) = RequestContext::new();
+    let mut input = UpdateLogAlarmInput::new("alarm-1");
+    input.description = Some("Changed".into());
+    input.no_wait = true;
+    assert!(
+        client(&server).update_log_alarm(&ctx, input).await.is_ok(),
+        "log alarm update failed"
+    );
+    assert_eq!(server.requests(), 2);
+    let bodies = server.bodies();
+    let wire = std::str::from_utf8(&bodies[1]).unwrap();
+    assert!(
+        wire.contains(r#""filter":{"condition":"\u003csample\u003e\u0041"}"#),
+        "guard filter was not formatted as Go JSON"
+    );
+}
+
+#[tokio::test]
+async fn description_update_refuses_reflection_in_the_prepared_guard_filter() {
+    use greennode_sdk::testing::{Product, with_write_loopback};
+    use greennode_sdk::{Config, ConfigOptions, Secret, monitor::Client};
+
+    let alarm = guard_with_opaque_filter();
+    let server = Server::start(vec![response("200 OK", &alarm), response("200 OK", "")]);
+    let options = ConfigOptions::default()
+        .with_region("hcm-3".into())
+        .with_static_token(Secret::new(r#"condition":"\u003csample"#));
+    let client =
+        Client::new(&Config::new(with_write_loopback(Product::Monitor, options, &server)).unwrap());
+    let (ctx, _) = RequestContext::new();
+    let mut input = UpdateLogAlarmInput::new("alarm-1");
+    input.description = Some("Changed".into());
+    input.no_wait = true;
+    let Err(failure) = client.update_log_alarm(&ctx, input).await else {
+        panic!("prepared guard filter reflection was accepted")
+    };
+    assert_eq!(failure.write_dispatch(), WriteDispatch::NotSent);
+    assert_eq!(server.requests(), 1);
+}
+
 #[tokio::test]
 async fn delete_log_alarm_only_deletes_a_guarded_log_alarm() {
     let (ctx, _) = RequestContext::new();

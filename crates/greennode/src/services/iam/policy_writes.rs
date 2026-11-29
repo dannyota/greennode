@@ -276,7 +276,7 @@ fn read_document(path: &str) -> Result<Vec<sdk::Statement>, LocalError> {
         return Err(LocalError::usage("--document-file: file exceeds 64 KiB"));
     }
     let invalid = |_| LocalError::usage("--document-file: invalid policy document");
-    let text = document_text(&bytes).map_err(invalid)?;
+    let text = document_text(&bytes);
     let raw: Option<&RawValue> = serde_json::from_str(&text).map_err(|_| invalid(()))?;
     raw.map_or_else(
         || Ok(Vec::new()),

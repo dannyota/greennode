@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::fs::OpenOptions;
 use std::io::Read;
@@ -119,25 +120,25 @@ pub(crate) fn merge_checked<T>(
         let bytes = match checks {
             Some(checks) => {
                 let bytes = read_input(raw).map_err(checks.read_error)?;
-                let bytes = match normalized(&bytes) {
-                    Ok(bytes) => bytes,
-                    Err(error) => {
-                        (checks.validate)(&bytes)?;
-                        return Err(error);
+                let text = document_text(&bytes);
+                let typed = match typed_document_text(&text) {
+                    Ok(typed) => typed,
+                    Err(()) => {
+                        (checks.validate)(text.as_bytes())?;
+                        return Err(InputError("--cli-input-json: invalid JSON object"));
                     }
                 };
-                (checks.validate)(&bytes)?;
+                (checks.validate)(typed.as_bytes())?;
                 if let Some(normalize) = checks.normalize {
-                    normalize(&bytes)?
+                    normalize(text.as_bytes())?
                 } else {
-                    bytes
+                    text.into_bytes()
                 }
             }
-            None => normalized(&read_input(raw)?)?,
+            None => document_text(&read_input(raw)?).into_bytes(),
         };
-        let input: Option<HashMap<String, &serde_json::value::RawValue>> =
-            serde_json::from_slice(&bytes)
-                .map_err(|_| InputError("--cli-input-json: invalid JSON object"))?;
+        let input = document_fields(&bytes)
+            .map_err(|_| InputError("--cli-input-json: invalid JSON object"))?;
         if let Some(input) = input {
             for (name, raw) in input {
                 let field = descriptor
@@ -261,8 +262,9 @@ impl<'de> serde::Deserialize<'de> for RawMembers<'de> {
                 mut map: M,
             ) -> Result<Self::Value, M::Error> {
                 let mut members = Vec::new();
-                while let Some(member) = map.next_entry()? {
-                    members.push(member);
+                while let Some((key, value)) = map.next_entry::<&RawValue, &RawValue>()? {
+                    let key = input_string(key.get()).map_err(serde::de::Error::custom)?;
+                    members.push((key, value));
                 }
                 Ok(RawMembers(members))
             }
@@ -272,8 +274,15 @@ impl<'de> serde::Deserialize<'de> for RawMembers<'de> {
 }
 
 pub(crate) fn raw_members(raw: &RawValue) -> Result<Vec<(String, &RawValue)>, ()> {
-    let RawMembers(members) = decode_member(raw)?;
+    let RawMembers(members) = serde_json::from_str(raw.get()).map_err(|_| ())?;
     Ok(members)
+}
+
+pub(crate) fn document_fields(
+    bytes: &[u8],
+) -> serde_json::Result<Option<HashMap<String, &RawValue>>> {
+    let document: Option<RawMembers<'_>> = serde_json::from_slice(bytes)?;
+    Ok(document.map(|RawMembers(members)| members.into_iter().collect()))
 }
 
 type NestedSetter<T> = fn(&mut T, &RawValue) -> Result<(), ()>;
@@ -351,7 +360,7 @@ pub(crate) fn decode_list<T>(
     raw: &RawValue,
     decode: impl Fn(&RawValue) -> Result<T, ()>,
 ) -> Result<Vec<T>, ()> {
-    let items: Option<Vec<&RawValue>> = decode_member(raw)?;
+    let items: Option<Vec<&RawValue>> = serde_json::from_str(raw.get()).map_err(|_| ())?;
     items.unwrap_or_default().into_iter().map(decode).collect()
 }
 
@@ -361,8 +370,14 @@ pub(crate) fn decode_strings(raw: &RawValue) -> Result<Vec<String>, ()> {
     })
 }
 
-pub(crate) fn decode_member<'a, T: serde::Deserialize<'a>>(raw: &'a RawValue) -> Result<T, ()> {
-    serde_json::from_str(raw.get()).map_err(|_| ())
+pub(crate) fn decode_member<T: serde::de::DeserializeOwned>(raw: &RawValue) -> Result<T, ()> {
+    if let Ok(value) = serde_json::from_str(raw.get()) {
+        return Ok(value);
+    }
+    if let Cow::Owned(typed) = typed_document_text(raw.get())? {
+        return serde_json::from_str(&typed).map_err(|_| ());
+    }
+    Err(())
 }
 
 pub(crate) fn decode_integer(raw: &RawValue) -> Result<i64, ()> {
@@ -404,17 +419,16 @@ fn raw_value_at(
             .map(|value| raw_value_at(value, depth - 1))
             .collect::<Result<_, _>>()
             .map(Value::Array),
+        Some(b'"') => input_string(raw.get()).map(Value::String),
         _ => serde_json::from_str(raw.get()),
     }
 }
 
-fn normalized(bytes: &[u8]) -> Result<Vec<u8>, InputError> {
-    document_text(bytes)
-        .map(String::into_bytes)
-        .map_err(|()| InputError("--cli-input-json: invalid JSON object"))
+fn input_string(raw: &str) -> serde_json::Result<String> {
+    serde_json::from_str(raw).or_else(|error| decode_string(raw).map_err(|_| error))
 }
 
-pub(crate) fn document_text(bytes: &[u8]) -> Result<String, ()> {
+pub(crate) fn document_text(bytes: &[u8]) -> String {
     let mut text = String::new();
     for chunk in bytes.utf8_chunks() {
         text.push_str(chunk.valid());
@@ -423,6 +437,10 @@ pub(crate) fn document_text(bytes: &[u8]) -> Result<String, ()> {
             chunk.invalid().len(),
         ));
     }
+    text
+}
+
+fn typed_document_text(text: &str) -> Result<Cow<'_, str>, ()> {
     let mut normalized = String::new();
     let mut copied = 0;
     let mut quoted = None;
@@ -435,7 +453,7 @@ pub(crate) fn document_text(bytes: &[u8]) -> Result<String, ()> {
         } else if byte == b'"' {
             if let Some(start) = quoted.take() {
                 let raw = text.get(start..=index).ok_or(())?;
-                if raw.contains("\\u") {
+                if raw.contains("\\u") && serde_json::from_str::<String>(raw).is_err() {
                     let value = decode_string(raw).map_err(|_| ())?;
                     normalized.push_str(text.get(copied..start).ok_or(())?);
                     normalized.push_str(&serde_json::to_string(&value).map_err(|_| ())?);
@@ -447,10 +465,10 @@ pub(crate) fn document_text(bytes: &[u8]) -> Result<String, ()> {
         }
     }
     if copied == 0 {
-        return Ok(text);
+        return Ok(Cow::Borrowed(text));
     }
     normalized.push_str(text.get(copied..).ok_or(())?);
-    Ok(normalized)
+    Ok(Cow::Owned(normalized))
 }
 
 fn read_input(raw: &str) -> Result<Vec<u8>, InputError> {

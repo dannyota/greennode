@@ -209,6 +209,33 @@ fn equivalent_caller_filters_send_the_same_go_marshaled_bytes() {
 }
 
 #[test]
+fn caller_filter_preserves_go_raw_escape_spelling() {
+    let server = Server::start(vec![
+        response_with_status("200 OK", ALARM),
+        response_with_status("200 OK", ""),
+    ]);
+    let (status, _, _) = invoke(
+        &[
+            "update-log-alarm",
+            "--alarm-id",
+            "alarm-1",
+            "--no-wait",
+            "--cli-input-json",
+            r#"{"Filter":{"\uD800":"\u0041\uD800\u00aF\uD834\uDd1e\/"},"QueryString":"search"}"#,
+        ],
+        &server,
+    );
+    assert_eq!(status, ExitCode::SUCCESS);
+    assert_eq!(server.requests(), 2);
+    let bodies = server.bodies();
+    let wire = std::str::from_utf8(&bodies[1]).unwrap();
+    assert!(
+        wire.contains(r#""filter":{"\uD800":"\u0041\uD800\u00aF\uD834\uDd1e\/"}"#),
+        "raw filter escapes differed from Go"
+    );
+}
+
+#[test]
 fn duplicate_members_in_caller_filter_are_refused_before_requests() {
     let server = Server::start(vec![
         response_with_status("200 OK", ALARM),
