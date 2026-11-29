@@ -1,6 +1,33 @@
 use super::*;
 
 #[tokio::test]
+async fn long_initial_path_can_redirect_to_a_short_path() {
+    let server = Server::start(vec![
+        response("302 Found", &[("Location", "/short")]),
+        response("200 OK", &[]),
+    ]);
+    let (ctx, clock, deadline) = ctx();
+    let source = Provider::default();
+    let sleeper = Immediate::default();
+    let initial = format!("{}/{}", server.origin, "x".repeat(40_000));
+    let result = run!(
+        &client(&server),
+        &ctx,
+        &clock,
+        deadline,
+        &operation(Method::GET, redirect::Retry::Repeatable),
+        Auth::Bearer(&PublicSource(&source)),
+        &request(&initial),
+        &sleeper,
+        &mut || 0
+    )
+    .await;
+    assert_eq!(server.requests(), 2);
+    assert!(result.is_ok());
+    assert!(server.heads()[1].starts_with(b"GET /short "));
+}
+
+#[tokio::test]
 async fn cross_host_redirect_retries_original_and_never_sends_to_destination() {
     let other = Server::start(vec![response("200 OK", &[])]);
     let target = format!("{}/other", other.origin);

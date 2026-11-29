@@ -500,7 +500,7 @@ async fn run_inner(
                 auth,
                 &credentials,
                 &outgoing_credentials,
-                (discovery, &url, &headers),
+                (discovery, &url, &headers, hops != 0),
             )?;
             let result = bounded(&ctx, clock, || {
                 sent.extend(&header_credentials);

@@ -99,10 +99,11 @@ pub(super) fn validate_attempt(
     auth: Auth<'_>,
     credentials: &SentCredentials,
     outgoing: &SentCredentials,
-    (discovery, url, headers): (
+    (discovery, url, headers, redirected): (
         Option<&crate::discovery::Discovery>,
         &url::Url,
         &http::HeaderMap,
+        bool,
     ),
 ) -> Result<(), Error> {
     let work = crate::wire::product::response::ScanBudget::new(input_bytes(
@@ -110,6 +111,7 @@ pub(super) fn validate_attempt(
         route_inputs,
         url,
         headers,
+        redirected,
     ));
     crate::wire::product::response::with_budget(&work, || {
         validate_discovery(
@@ -135,10 +137,17 @@ fn input_bytes(
     route_inputs: RouteInputs<'_>,
     url: &url::Url,
     headers: &http::HeaderMap,
+    redirected: bool,
 ) -> usize {
+    let original_url = if redirected {
+        request.url.as_str().len()
+    } else {
+        0
+    };
     request.body.len()
         + route_inputs.input_bytes()
         + url.as_str().len()
+        + original_url
         + headers
             .iter()
             .map(|(name, value)| name.as_str().len() + value.as_bytes().len())
