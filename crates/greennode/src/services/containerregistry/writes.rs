@@ -3,7 +3,7 @@ use crate::cli::dispatch::{self, ExecutionResult, FutureResult, OperationFailure
 use crate::cli::errors::{Rule, RuleExit, RuleName, RuleOperation};
 use crate::cli::input::{
     InputDescriptor, InputError, InputField, JsonSetter, NestedField, Requirement, decode_list,
-    decode_member, decode_struct,
+    decode_member, decode_strings, decode_struct,
 };
 use crate::cli::op::{Field, Handler, Kind, Operation};
 use crate::cli::{render, secret_file};
@@ -255,7 +255,7 @@ fn permission(raw: &RawValue) -> Result<UserPermission, ()> {
                 Ok(())
             }),
             NestedField::collection("Actions", |permission, raw| {
-                permission.actions = decode_member::<Option<_>>(raw)?.unwrap_or_default();
+                permission.actions = decode_strings(raw)?;
                 Ok(())
             }),
         ],
@@ -451,6 +451,16 @@ mod case_tests {
         let unknown = serde_json::from_str(r#"{"Actionß":[]}"#).unwrap();
         assert!(permission(unknown).is_err());
     }
+    #[test]
+    fn null_permission_action_decodes_as_the_go_zero_string() {
+        let raw = serde_json::from_str(r#"{"Actions":["pull",null]}"#).unwrap();
+        let actions = permission(raw).unwrap().actions;
+        assert!(
+            actions == ["pull", ""],
+            "null action did not decode as the zero string"
+        );
+    }
+
     #[test]
     fn permission_repository_id_uses_go_simple_fold() {
         let value = serde_json::from_str(r#"{"RepoſitoryID":"repo-1"}"#).unwrap();

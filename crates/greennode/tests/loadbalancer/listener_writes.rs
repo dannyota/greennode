@@ -167,6 +167,32 @@ async fn listener_public_cidr_accepts_explicit_yes() {
 }
 
 #[tokio::test]
+async fn null_insert_header_submits_a_zero_struct() {
+    let server = Server::start(vec![
+        response("200 OK", PARENT),
+        response("202 Accepted", r#"{"uuid":"listener-1"}"#),
+    ]);
+    let args = [
+        CREATE,
+        &[
+            "--allowed-cidrs",
+            "10.0.0.0/24",
+            "--cli-input-json",
+            r#"{"InsertHeaders":[null]}"#,
+        ],
+    ]
+    .concat();
+    let (exit, _, _) = invoke(&server, &args, false).await;
+    assert_eq!(exit, ExitCode::SUCCESS);
+    assert_eq!(server.requests(), 2);
+    let body: serde_json::Value = serde_json::from_slice(&server.bodies()[1]).unwrap();
+    assert!(
+        body["insertHeaders"] == serde_json::json!([{"headerName":"","headerValue":""}]),
+        "null header did not submit the zero struct"
+    );
+}
+
+#[tokio::test]
 async fn listener_json_refuses_unknown_insert_header_fields_before_any_request() {
     let server = Server::start(vec![
         response("200 OK", PARENT),

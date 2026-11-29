@@ -7,7 +7,7 @@ use serde_json::{Value, value::RawValue};
 use super::*;
 use crate::cli::dispatch::LocalError;
 use crate::cli::input::{
-    JsonChecks, JsonSetter, NestedField, decode_struct, document_text, raw_members,
+    JsonChecks, JsonSetter, NestedField, decode_list, decode_struct, document_text, raw_members,
 };
 use crate::cli::render::decode_string;
 
@@ -322,21 +322,13 @@ fn check_input_json(bytes: &[u8]) -> Result<(), InputError> {
 }
 
 fn statements(raw: &RawValue) -> Result<Vec<sdk::Statement>, ()> {
-    let rows: Option<Vec<&RawValue>> = serde_json::from_str(raw.get()).map_err(|_| ())?;
-    rows.unwrap_or_default()
-        .into_iter()
-        .map(statement)
-        .collect()
+    decode_list(raw, statement)
 }
 
 fn statement(raw: &RawValue) -> Result<sdk::Statement, ()> {
-    let statement = sdk::Statement::default();
-    if raw.get() == "null" {
-        return Ok(statement);
-    }
     decode_struct(
         raw,
-        statement,
+        sdk::Statement::default(),
         &[
             NestedField::scalar("effect", |statement, raw| {
                 statement.effect = string(raw)?;
@@ -375,8 +367,7 @@ fn condition(raw: &RawValue) -> Result<BTreeMap<String, Value>, ()> {
 }
 
 fn strings(raw: &RawValue) -> Result<Vec<String>, ()> {
-    let rows: Option<Vec<&RawValue>> = serde_json::from_str(raw.get()).map_err(|_| ())?;
-    rows.unwrap_or_default().into_iter().map(string).collect()
+    decode_list(raw, string)
 }
 
 fn string(raw: &RawValue) -> Result<String, ()> {

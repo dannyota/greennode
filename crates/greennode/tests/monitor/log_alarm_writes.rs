@@ -171,6 +171,44 @@ fn superseded_filter_value_is_ignored() {
 }
 
 #[test]
+fn equivalent_caller_filters_send_the_same_go_marshaled_bytes() {
+    let mut sent = Vec::new();
+    for input in [
+        r#"{"Filter":{ "match" : "<sample>" },"QueryString":"search"}"#,
+        r#"{"Filter":{"match":"\u003csample\u003e"},"QueryString":"search"}"#,
+    ] {
+        let server = Server::start(vec![
+            response_with_status("200 OK", ALARM),
+            response_with_status("200 OK", ""),
+        ]);
+        let (status, _, _) = invoke(
+            &[
+                "update-log-alarm",
+                "--alarm-id",
+                "alarm-1",
+                "--no-wait",
+                "--cli-input-json",
+                input,
+            ],
+            &server,
+        );
+        assert_eq!(status, ExitCode::SUCCESS);
+        assert_eq!(server.requests(), 2);
+        sent.push(server.bodies().pop().unwrap());
+    }
+    assert!(
+        sent[0] == sent[1],
+        "equivalent filters produced different request bytes"
+    );
+    assert!(
+        std::str::from_utf8(&sent[0])
+            .unwrap()
+            .contains(r#""filter":{"match":"\u003csample\u003e"}"#),
+        "filter bytes differ from Go"
+    );
+}
+
+#[test]
 fn duplicate_members_in_caller_filter_are_refused_before_requests() {
     let server = Server::start(vec![
         response_with_status("200 OK", ALARM),

@@ -264,13 +264,9 @@ const DELETE_RECORD_INPUT: InputDescriptor<DeleteRecordInput> = descriptor(
 );
 
 fn record_value(raw: &RawValue) -> Result<RecordValue, ()> {
-    let record = RecordValue::default();
-    if raw.get() == "null" {
-        return Ok(record);
-    }
     decode_struct(
         raw,
-        record,
+        RecordValue::default(),
         &[
             NestedField::scalar("value", |record, raw| {
                 record.value = decode_member(raw)?;

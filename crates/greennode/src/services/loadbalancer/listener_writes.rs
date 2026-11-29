@@ -1,7 +1,9 @@
 use std::net::Ipv4Addr;
 
 use super::*;
-use crate::cli::input::{JsonSetter, NestedField, decode_list, decode_member, decode_struct};
+use crate::cli::input::{
+    JsonSetter, NestedField, decode_list, decode_member, decode_strings, decode_struct,
+};
 use serde_json::{Value, value::RawValue};
 
 const NAME_REQUIRED: Field = flag("name", "string", true);
@@ -36,14 +38,14 @@ macro_rules! option_field {
 }
 
 macro_rules! json_list {
-    ($field:ident, $name:literal, $setter:ident, $decode:ident, $into:expr) => {
+    ($field:ident, $name:literal, $decode:ident, $into:expr) => {
         InputField {
             json_name: $name,
             flag: None,
             secret: false,
             nullable: false,
-            set_json: JsonSetter::$setter(|input: &mut _, value| {
-                input.$field = ($into)($decode(value)?);
+            set_json: JsonSetter::Raw(|input: &mut _, raw| {
+                input.$field = ($into)($decode(raw)?);
                 Ok(())
             }),
             set_flag: None,
@@ -59,8 +61,8 @@ macro_rules! cidr_field {
             flag: Some($flag),
             secret: false,
             nullable: false,
-            set_json: JsonSetter::Value(|input: &mut _, value| {
-                input.allowed_cidrs = ($into)(strings(value)?);
+            set_json: JsonSetter::Raw(|input: &mut _, raw| {
+                input.allowed_cidrs = ($into)(decode_strings(raw)?);
                 Ok(())
             }),
             set_flag: Some(|input: &mut _, matches| {
@@ -109,10 +111,6 @@ macro_rules! listener_op {
             })),
         }
     }};
-}
-
-fn strings(value: Value) -> Result<Vec<String>, ()> {
-    serde_json::from_value(value).map_err(|_| ())
 }
 
 fn headers(raw: &RawValue) -> Result<Vec<sdk::ListenerInsertHeader>, ()> {
@@ -229,8 +227,8 @@ pub(super) const CREATE_LISTENER: Operation = listener_op!(
         NO_WAIT => optional_bool!(no_wait, NO_WAIT, "NoWait"),
         CIDRS_REQUIRED => cidr_field!(CIDRS_REQUIRED, std::convert::identity),
     ], [
-        flag("CertificateIDs", "[]string", false) => json_list!(certificate_ids, "CertificateIDs", Value, strings, std::convert::identity),
-        flag("InsertHeaders", "[]loadbalancer.ListenerInsertHeader", false) => json_list!(insert_headers, "InsertHeaders", Raw, headers, std::convert::identity),
+        flag("CertificateIDs", "[]string", false) => json_list!(certificate_ids, "CertificateIDs", decode_strings, std::convert::identity),
+        flag("InsertHeaders", "[]loadbalancer.ListenerInsertHeader", false) => json_list!(insert_headers, "InsertHeaders", headers, std::convert::identity),
     ]
 );
 
@@ -249,7 +247,7 @@ pub(super) const UPDATE_LISTENER: Operation = listener_op!(
         NO_WAIT => optional_bool!(no_wait, NO_WAIT, "NoWait"),
         CIDRS => cidr_field!(CIDRS, Some),
     ], [
-        flag("CertificateIDs", "*[]string", false) => json_list!(certificate_ids, "CertificateIDs", Value, strings, Some),
-        flag("InsertHeaders", "*[]loadbalancer.ListenerInsertHeader", false) => json_list!(insert_headers, "InsertHeaders", Raw, headers, Some),
+        flag("CertificateIDs", "*[]string", false) => json_list!(certificate_ids, "CertificateIDs", decode_strings, Some),
+        flag("InsertHeaders", "*[]loadbalancer.ListenerInsertHeader", false) => json_list!(insert_headers, "InsertHeaders", headers, Some),
     ]
 );

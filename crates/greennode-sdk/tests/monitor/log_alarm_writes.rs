@@ -51,6 +51,42 @@ async fn update_log_alarm_preserves_the_opaque_search_query_and_resends_lowercas
 }
 
 #[tokio::test]
+async fn equivalent_caller_filters_refuse_canonical_byte_reflections() {
+    use greennode_sdk::testing::{Product, with_write_loopback};
+    use greennode_sdk::{
+        Config, ConfigOptions, Secret,
+        monitor::{AlarmFilter, Client},
+    };
+
+    for filter in [
+        r#"{ "match" : "<sample>" }"#,
+        r#"{"match":"\u003csample\u003e"}"#,
+    ] {
+        let server = Server::start(vec![
+            response("200 OK", PAGE),
+            response("200 OK", PROJECT),
+            response("201 Created", r#"{"data":{"id":"alarm-1"}}"#),
+        ]);
+        let options = ConfigOptions::default()
+            .with_region("hcm-3".into())
+            .with_static_token(Secret::new(r#"match":"\u003csample"#));
+        let client = Client::new(
+            &Config::new(with_write_loopback(Product::Monitor, options, &server)).unwrap(),
+        );
+        let (ctx, _) = RequestContext::new();
+        let mut input = CreateLogAlarmInput::new("Read alarm", "project-1", 0.0);
+        input.no_wait = true;
+        input.query_string = "search".into();
+        input.filter = AlarmFilter(Some(serde_json::from_str(filter).unwrap()));
+        let Err(failure) = client.create_log_alarm(&ctx, input).await else {
+            panic!("reflected filter was accepted");
+        };
+        assert_eq!(failure.write_dispatch(), WriteDispatch::NotSent);
+        assert_eq!(server.requests(), 0);
+    }
+}
+
+#[tokio::test]
 async fn delete_log_alarm_only_deletes_a_guarded_log_alarm() {
     let (ctx, _) = RequestContext::new();
     let metric = ALARM.replace("LOG", "METRIC");

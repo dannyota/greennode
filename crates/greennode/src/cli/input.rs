@@ -322,6 +322,9 @@ pub(crate) fn decode_struct<T>(
     mut target: T,
     fields: &[NestedField<T>],
 ) -> Result<T, ()> {
+    if raw.get() == "null" {
+        return Ok(target);
+    }
     let mut first_error = Ok(());
     let mut collections = HashSet::new();
     for (key, raw) in raw_members(raw)? {
@@ -348,8 +351,14 @@ pub(crate) fn decode_list<T>(
     raw: &RawValue,
     decode: impl Fn(&RawValue) -> Result<T, ()>,
 ) -> Result<Vec<T>, ()> {
-    let items: Vec<&RawValue> = decode_member(raw)?;
-    items.into_iter().map(decode).collect()
+    let items: Option<Vec<&RawValue>> = decode_member(raw)?;
+    items.unwrap_or_default().into_iter().map(decode).collect()
+}
+
+pub(crate) fn decode_strings(raw: &RawValue) -> Result<Vec<String>, ()> {
+    decode_list(raw, |item| {
+        Ok(decode_member::<Option<String>>(item)?.unwrap_or_default())
+    })
 }
 
 pub(crate) fn decode_member<'a, T: serde::Deserialize<'a>>(raw: &'a RawValue) -> Result<T, ()> {

@@ -4,7 +4,7 @@ use serde_json::{Map, Value, value::RawValue};
 
 use crate::cli::input::{
     InputError, JsonChecks, JsonNormalization, NestedField, decode_integer, decode_list,
-    decode_member, decode_struct,
+    decode_member, decode_strings, decode_struct,
 };
 
 const INVALID: InputError = InputError("--cli-input-json: invalid nested Monitor input");
@@ -127,9 +127,6 @@ fn normalize(bytes: &[u8], shapes: &[FieldShape]) -> Result<Vec<u8>, InputError>
 }
 
 fn object(raw: &RawValue, fields: ObjectFields) -> Result<Value, ()> {
-    if raw.get() == "null" {
-        return Ok(Value::Object(Map::new()));
-    }
     decode_struct(raw, Map::new(), fields).map(Value::Object)
 }
 
@@ -148,9 +145,9 @@ fn set_field(
         Field::Bool => Value::Bool(decode_member(raw)?),
         Field::Integer => Value::from(decode_integer(raw)?),
         Field::TextList => Value::Array(
-            decode_member::<Vec<Option<String>>>(raw)?
+            decode_strings(raw)?
                 .into_iter()
-                .map(|value| Value::String(value.unwrap_or_default()))
+                .map(Value::String)
                 .collect(),
         ),
     };

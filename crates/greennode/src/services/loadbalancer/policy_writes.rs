@@ -44,13 +44,9 @@ macro_rules! json_list {
 
 fn rules(raw: &RawValue) -> Result<Vec<sdk::PolicyRuleInput>, ()> {
     decode_list(raw, |item| {
-        let rule = sdk::PolicyRuleInput::default();
-        if item.get() == "null" {
-            return Ok(rule);
-        }
         decode_struct(
             item,
-            rule,
+            sdk::PolicyRuleInput::default(),
             &[
                 NestedField::scalar("Type", |rule, raw| {
                     rule.r#type = decode_member(raw)?;

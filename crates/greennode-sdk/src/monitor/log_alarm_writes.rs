@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use super::inventory::{PAGE, Page, plain};
 use super::log_alarm_body::{
-    body, number, usage, validate_channels, validate_filter, validate_request, validate_threshold,
+    body, number, prepare_filter, usage, validate_channels, validate_request, validate_threshold,
 };
 use super::mutation::{Mutation, Reply, before_write, maybe_sent, not_sent, screen_details};
 use super::settlement::{NAME_PAGE_CAP, Names, Wait, name_failure, uncertain};
@@ -53,7 +53,7 @@ impl Client {
     pub async fn create_log_alarm(
         &self,
         ctx: &RequestContext,
-        input: CreateLogAlarmInput,
+        mut input: CreateLogAlarmInput,
     ) -> Result<CreateLogAlarmOutput, Failure<CreateLogAlarmOutput>> {
         crate::wire::product::exit::finish!(async {
             if input.name.is_empty() {
@@ -63,8 +63,7 @@ impl Client {
             validate_threshold(CREATE.id, input.threshold_value)?;
             validate_channels(CREATE.id, "InAlarm", &input.in_alarm)?;
             validate_channels(CREATE.id, "OK", &input.ok)?;
-            validate_filter(CREATE.id, &input.query_string, input.filter.0.as_deref())
-                .map_err(not_sent)?;
+            prepare_filter(CREATE.id, &input.query_string, &mut input.filter).map_err(not_sent)?;
             let mut evidence = self
                 .write_evidence(
                     ctx,
@@ -144,7 +143,7 @@ impl Client {
     pub async fn update_log_alarm(
         &self,
         ctx: &RequestContext,
-        input: UpdateLogAlarmInput,
+        mut input: UpdateLogAlarmInput,
     ) -> Result<UpdateLogAlarmOutput, Failure<UpdateLogAlarmOutput>> {
         crate::wire::product::exit::finish!(async {
             check_path_id(UPDATE.id, "AlarmID", &input.alarm_id).map_err(before_write)?;
@@ -166,8 +165,8 @@ impl Client {
                     "QueryString and Filter must both be set or both left nil",
                 )));
             }
-            if let (Some(query), Some(filter)) = (&input.query_string, &input.filter) {
-                validate_filter(UPDATE.id, query, filter.0.as_deref()).map_err(not_sent)?;
+            if let (Some(query), Some(filter)) = (&input.query_string, &mut input.filter) {
+                prepare_filter(UPDATE.id, query, filter).map_err(not_sent)?;
             }
             let mut evidence = self
                 .write_evidence(

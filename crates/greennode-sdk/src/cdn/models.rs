@@ -685,6 +685,24 @@ mod screening_tests {
     }
 
     #[test]
+    fn redacted_cdn_rule_screens_canonical_member_order() {
+        let mut evidence = Evidence::new();
+        evidence.add_secret(&Secret::new("fixture-redaction"));
+        evidence.add_secret(&Secret::new(r#"a":"safe-one","b"#));
+        for json in [
+            r#"{"c":"fixture-redaction","b":"safe-two","a":"safe-one"}"#,
+            r#"{"a":"safe-one","b":"safe-two","c":"fixture-redaction"}"#,
+        ] {
+            let mut rule = Some(serde_json::from_str(json).unwrap());
+            redact_raw(&mut rule, &evidence);
+            assert!(
+                rule.is_none(),
+                "redacted rule retained a canonical byte reflection"
+            );
+        }
+    }
+
+    #[test]
     fn cdn_certificate_redacts_short_encoding_inside_identifier() {
         let mut evidence = Evidence::new();
         evidence.add_secret(&Secret::new("jkl"));
