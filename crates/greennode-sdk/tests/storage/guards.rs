@@ -191,3 +191,212 @@ async fn price_discovery_keeps_completed_quotes_after_context_expiry() {
         assert_eq!(server.requests(), 9);
     }
 }
+
+#[tokio::test]
+async fn discovery_rejects_missing_region_list_and_preserves_cached_rows() {
+    use greennode_sdk::storage::ListStoragePricesInput;
+
+    let server = Server::start(vec![
+        response(REGIONS),
+        response(PROJECTS),
+        response(r#"{"success":true}"#),
+        response(PROJECTS),
+    ]);
+    let client = client(&server);
+    let (ctx, _) = RequestContext::new();
+    client
+        .list_projects(&ctx, ListProjectsInput::default())
+        .await
+        .unwrap();
+    let failure = client
+        .list_storage_prices(
+            &ctx,
+            ListStoragePricesInput {
+                region: "DAD01".into(),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap_err();
+    assert!(
+        failure
+            .error()
+            .api_error()
+            .is_some_and(|api| api.code() == "InvalidResponse")
+    );
+    client
+        .list_projects(&ctx, ListProjectsInput::default())
+        .await
+        .unwrap();
+    assert_eq!(server.requests(), 4);
+}
+
+#[tokio::test]
+async fn region_misses_preserve_cached_rows_for_discovery_and_management() {
+    use greennode_sdk::storage::ListStoragePricesInput;
+
+    let unrelated = r#"{"success":true,"datas":[{"regionId":"region-hue","regionName":"HUE01"}]}"#;
+    for discovery in [true, false] {
+        let server = Server::start(vec![
+            response(REGIONS),
+            response(PROJECTS),
+            response(unrelated),
+            response(PROJECTS),
+        ]);
+        let client = client(&server);
+        let (ctx, _) = RequestContext::new();
+        client
+            .list_projects(&ctx, ListProjectsInput::default())
+            .await
+            .unwrap();
+        let region = "DAD01".into();
+        if discovery {
+            let failure = client
+                .list_storage_prices(
+                    &ctx,
+                    ListStoragePricesInput {
+                        region,
+                        ..Default::default()
+                    },
+                )
+                .await
+                .unwrap_err();
+            assert!(failure.error().has_identity(ErrorClass::InvalidInput));
+        } else {
+            let failure = client
+                .list_projects(&ctx, ListProjectsInput { region })
+                .await
+                .unwrap_err();
+            assert!(failure.error().has_identity(ErrorClass::InvalidInput));
+        }
+        assert!(
+            client
+                .list_projects(&ctx, ListProjectsInput::default())
+                .await
+                .is_ok(),
+            "region miss replaced the previous catalogue"
+        );
+        assert_eq!(server.requests(), 4);
+    }
+}
+
+struct RowExpiryClock {
+    clock: greennode_sdk::TestClock,
+    pacing: Box<dyn greennode_sdk::Clock>,
+    response_bodies: std::sync::atomic::AtomicUsize,
+    wall_calls_after_last_body: std::sync::atomic::AtomicUsize,
+    row_checks: std::sync::atomic::AtomicUsize,
+    trigger: usize,
+    cancel: Option<greennode_sdk::CancelHandle>,
+}
+
+impl greennode_sdk::Clock for RowExpiryClock {
+    fn utc_now(&self) -> time::OffsetDateTime {
+        if self.response_bodies.load(Ordering::Relaxed) == 7 {
+            self.wall_calls_after_last_body
+                .fetch_add(1, Ordering::Relaxed);
+        }
+        self.clock.utc_now()
+    }
+
+    fn monotonic_now(&self) -> tokio::time::Instant {
+        if self.wall_calls_after_last_body.load(Ordering::Relaxed) == 2
+            && self.row_checks.fetch_add(1, Ordering::Relaxed) == self.trigger
+        {
+            if let Some(cancel) = &self.cancel {
+                cancel.cancel();
+            } else {
+                self.clock.advance(std::time::Duration::from_secs(60));
+            }
+        }
+        self.clock.monotonic_now()
+    }
+
+    fn sleep_until(
+        &self,
+        deadline: tokio::time::Instant,
+    ) -> Pin<Box<dyn Future<Output = ()> + Send + '_>> {
+        self.pacing.sleep_until(deadline)
+    }
+
+    fn response_body_started(&self) {
+        self.response_bodies.fetch_add(1, Ordering::Relaxed);
+    }
+}
+
+async fn inapplicable_rows_after_interruption(
+    trigger: usize,
+    cause: ErrorClass,
+    expected_rows: usize,
+) {
+    use greennode_sdk::storage::ListStoragePricesInput;
+    use greennode_sdk::{Clock, TestClock};
+    use std::time::Duration;
+
+    let (ctx, cancel) = RequestContext::new();
+    let clock = TestClock::new(time::OffsetDateTime::UNIX_EPOCH);
+    let ctx = ctx.child_with_deadline(clock.monotonic_now() + Duration::from_secs(60));
+    let clock = RowExpiryClock {
+        pacing: Box::new(greennode_sdk::testing::clock_advancing_on_sleep(
+            clock.clone(),
+            Duration::from_millis(500),
+        )),
+        clock,
+        response_bodies: 0.into(),
+        wall_calls_after_last_body: 0.into(),
+        row_checks: 0.into(),
+        trigger,
+        cancel: (cause == ErrorClass::Cancelled).then_some(cancel),
+    };
+    let server = Server::start(catalog_replies(&[]));
+    let options = ConfigOptions::default()
+        .with_region("hcm-3".into())
+        .with_static_token(Secret::new("toy-storage-token"));
+    let options = greennode_sdk::testing::with_clock(options, Arc::new(clock));
+    let client = Client::new(
+        &Config::new(with_product_loopback(Product::Storage, options, &server)).unwrap(),
+    );
+    let failure = client
+        .list_storage_prices(
+            &ctx,
+            ListStoragePricesInput {
+                allow_partial: true,
+                quota_gb: 1,
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(failure.error().class(), ErrorClass::DiscoveryIncomplete);
+    assert!(failure.error().has_identity(cause));
+    let partial = failure.partial().unwrap();
+    assert_eq!(partial.items.len(), expected_rows);
+    assert!(
+        partial
+            .items
+            .iter()
+            .all(|row| row.price.status == "inapplicable")
+    );
+    assert_eq!(partial.metadata.failures.len(), 1);
+    assert_eq!(server.requests(), 7);
+}
+
+#[tokio::test]
+async fn price_discovery_retains_rows_after_cancellation_during_row_construction() {
+    inapplicable_rows_after_interruption(1, ErrorClass::Cancelled, 1).await;
+}
+
+#[tokio::test]
+async fn price_discovery_retains_rows_when_the_next_row_budget_check_expires() {
+    inapplicable_rows_after_interruption(2, ErrorClass::DeadlineExceeded, 1).await;
+}
+
+#[tokio::test]
+async fn price_discovery_retains_rows_when_the_next_inapplicable_note_check_expires() {
+    inapplicable_rows_after_interruption(3, ErrorClass::DeadlineExceeded, 1).await;
+}
+
+#[tokio::test]
+async fn price_discovery_retains_rows_when_zero_quote_preflight_expires() {
+    inapplicable_rows_after_interruption(4, ErrorClass::DeadlineExceeded, 2).await;
+}

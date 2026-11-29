@@ -142,7 +142,7 @@ impl Client {
                         .storage_regions_for_cache()
                         .await
                         .map_err(|error| read_failure(*error))?;
-                    self.cache_regions(&name, regions, &discovery.evidence)
+                    self.cache_selected_region(&name, regions, &discovery.evidence)
                         .map_err(|error| read_failure(*error))?
                 }
             }
@@ -183,6 +183,25 @@ impl Client {
                     .map_err(|error| read_failure(*error))?;
                 }
             }
+            let offerings = catalog.types.iter().filter(|kind| {
+                kind.status == 1
+                    && kind.allow_period.contains(&1)
+                    && (input.type_name.is_empty() || kind.name == input.type_name)
+            });
+            let terminal_failure_budget = if input.allow_partial && purchase.is_some() {
+                offerings
+                    .clone()
+                    .map(|kind| failure_bytes(OP, TERMINAL_CODE, (name, Some(&kind.name))))
+                    .max()
+                    .map(|bytes| bytes.max(failure_bytes(OP, TERMINAL_CODE, ("quotes", None))))
+            } else {
+                None
+            };
+            if let Some(bytes) = terminal_failure_budget {
+                discovery
+                    .rows_with_bytes(0, bytes)
+                    .map_err(|error| read_failure(*error))?;
+            }
             let mut run = Run {
                 catalog: discovery,
                 output: ListStoragePricesOutput {
@@ -199,21 +218,17 @@ impl Client {
                 },
                 errors: Vec::new(),
                 allow_partial: input.allow_partial,
-                terminal_failure_budget: None,
+                terminal_failure_budget,
             };
             if let Some(purchase) = purchase {
-                for kind in &catalog.types {
-                    if kind.status != 1
-                        || !kind.allow_period.contains(&1)
-                        || (!input.type_name.is_empty() && kind.name != input.type_name)
-                    {
-                        continue;
-                    }
+                for kind in offerings {
                     let Some(price_key) = storage_price_key(kind, purchase.id) else {
-                        run.record(
+                        if run.record(
                             FailureKey::Offering(name, &kind.name),
                             *request::invalid(OP, 200),
-                        )?;
+                        )? {
+                            return run.finish();
+                        }
                         continue;
                     };
                     let quota = if input.quota_gb == 0 {
@@ -238,15 +253,17 @@ impl Client {
                         run.record(FailureKey::Literal("rows"), *error)?;
                         return run.finish();
                     }
-                    if !applicable {
-                        price_note(
+                    if !applicable
+                        && let Err(error) = price_note(
                             &mut run.catalog,
                             &mut run.output.metadata.notes,
                             "inapplicable",
                             &kind.name,
                             "The requested quota is outside the offering's bounds.",
                         )
-                        .map_err(|error| read_failure(*error))?;
+                    {
+                        run.record(FailureKey::Literal("rows"), *error)?;
+                        return run.finish();
                     }
                     run.output.items.push(StoragePrice {
                         region: name.clone(),
@@ -316,8 +333,10 @@ struct Run<'a> {
 
 const TERMINAL_CODE: &str = "DiscoveryIncomplete";
 
-fn context_ended(error: &Error) -> bool {
-    error.has_class(ErrorClass::Cancelled) || error.has_class(ErrorClass::DeadlineExceeded)
+fn requires_reserved_failure(error: &Error) -> bool {
+    error.has_identity(ErrorClass::EstimateLimit)
+        || error.has_class(ErrorClass::Cancelled)
+        || error.has_class(ErrorClass::DeadlineExceeded)
 }
 
 fn failure_bytes(operation: &str, code: &str, location: (&str, Option<&str>)) -> usize {
@@ -339,24 +358,12 @@ fn failure_bytes(operation: &str, code: &str, location: (&str, Option<&str>)) ->
 )]
 impl Run<'_> {
     async fn quote(&mut self, id: &str) -> Result<(), Failure<ListStoragePricesOutput>> {
-        let pending = self
+        let needed = self
             .output
             .items
             .iter()
-            .filter(|row| row.price.status == "unknown");
-        let needed = pending.clone().count();
-        if self.allow_partial && needed > 0 {
-            let bytes = pending
-                .map(|row| failure_bytes(OP, TERMINAL_CODE, (&row.region, Some(&row.type_name))))
-                .fold(
-                    failure_bytes(OP, TERMINAL_CODE, ("quotes", None)),
-                    usize::max,
-                );
-            self.catalog
-                .rows_with_bytes(0, bytes)
-                .map_err(|error| read_failure(*error))?;
-            self.terminal_failure_budget = Some(bytes);
-        }
+            .filter(|row| row.price.status == "unknown")
+            .count();
         if let Err(error) = self.catalog.preflight(needed) {
             return self
                 .record(FailureKey::Literal("quotes"), *error)
@@ -426,7 +433,7 @@ impl Run<'_> {
         if !self.allow_partial {
             return Err(read_failure(error));
         }
-        let terminal = context_ended(&error);
+        let terminal = requires_reserved_failure(&error);
         let api = if terminal { None } else { error.api_error() };
         let code = api.map_or(TERMINAL_CODE, |api| {
             if api.is_invalid_response() {
@@ -458,7 +465,7 @@ impl Run<'_> {
                 return Err(read_failure(error));
             }
         } else if let Err(error) = self.catalog.rows_with_bytes(0, bytes) {
-            if context_ended(&error) {
+            if requires_reserved_failure(&error) {
                 return self.record(key, *error);
             }
             return Err(read_failure(*error));

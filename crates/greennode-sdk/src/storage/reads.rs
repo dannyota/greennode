@@ -219,7 +219,7 @@ impl Client {
         };
         let rows = request
             .send(self, ctx, None, &[], evidence, |found, evidence| {
-                decode_region_list(found, op, evidence)
+                decode_region_list(found, op, evidence).map(Option::unwrap_or_default)
             })
             .await?;
         let regions = validate_region_catalogue(rows, op, evidence)?;
@@ -229,7 +229,7 @@ impl Client {
                 evidence,
             ));
         }
-        let selected = self.cache_regions(&name, regions, evidence)?;
+        let selected = self.cache_selected_region(&name, regions, evidence)?;
         selected.ok_or_else(|| {
             invalid_input_with_evidence(&format!("{op}: unknown vStorage region"), evidence)
         })
@@ -254,7 +254,7 @@ impl Client {
         Ok(Some(row.clone()))
     }
 
-    pub(super) fn cache_regions(
+    pub(super) fn cache_selected_region(
         &self,
         name: &str,
         regions: ValidatedRegionRows,
@@ -269,14 +269,16 @@ impl Client {
             }
             rows.insert(id, row);
         }
-        let selected = rows.get(name).cloned();
+        let Some(selected) = rows.get(name).cloned() else {
+            return Ok(None);
+        };
         let proof = Guarded::latest_direct((), evidence, REGIONS.id)?;
         *self
             .regions
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner) =
             Some(Arc::new(RegionCatalog { rows, proof }));
-        Ok(selected)
+        Ok(Some(selected))
     }
 }
 
@@ -312,6 +314,14 @@ pub(crate) fn decode_catalogue_regions(
             None => error,
         }
     })?;
+    let rows = rows.ok_or_else(|| {
+        error(
+            op,
+            "InvalidResponse",
+            "invalid discovery response; body withheld",
+            evidence,
+        )
+    })?;
     validate_region_catalogue(rows, op, evidence)
 }
 
@@ -319,13 +329,13 @@ fn decode_region_list(
     found: Envelope,
     op: &'static str,
     evidence: &Evidence,
-) -> Result<Vec<Region>, Box<Error>> {
+) -> Result<Option<Vec<Region>>, Box<Error>> {
     found.require_success(REGIONS.id, evidence)?;
     found.complete(op, evidence)?;
-    let Some(raw) = found.list() else {
-        return Ok(Vec::new());
-    };
-    decode_list::<Region>(raw, &REGION_FIELDS, FieldNames::Canonical, op, evidence)
+    found
+        .list()
+        .map(|raw| decode_list::<Region>(raw, &REGION_FIELDS, FieldNames::Canonical, op, evidence))
+        .transpose()
 }
 
 fn validate_region_catalogue(
