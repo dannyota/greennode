@@ -1,0 +1,140 @@
+use std::time::Duration;
+
+use super::CreateS3KeyOutput;
+use super::key_writes::{ATTACH_KEY, DELETE_KEY};
+use super::reads::key_reflects;
+use super::write_wire::{KeyAlreadyGone, api, sent};
+use crate::wire::product::evidence::Evidence;
+use crate::{Error, ErrorClass, Failure, RecoveryAdvice, RequestContext, WriteDispatch};
+
+/// A key was created but could not be attached for private delivery.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct AttachAfterCreateFailed;
+
+#[expect(
+    clippy::result_large_err,
+    reason = "Write failures retain dispatch and categorized details"
+)]
+impl CreateS3KeyOutput {
+    /// Attaches this key for delivery while carrying its creation evidence.
+    pub async fn attach_for_delivery(
+        &mut self,
+        ctx: &RequestContext,
+        account: &str,
+    ) -> Result<(), Failure<()>> {
+        crate::wire::product::exit::finish!(async {
+            let mut evidence = self
+                .delivery_evidence()
+                .ok_or_else(|| sent(Error::new(ErrorClass::NotSettled)))?;
+            let result = self
+                .client
+                .change_key(
+                    ctx,
+                    ATTACH_KEY,
+                    (&self.region_id, &self.key.project_id, &self.key.user_key_id),
+                    Some(account),
+                    &mut evidence,
+                )
+                .await;
+            self.evidence = evidence;
+            let failure = match result {
+                Ok(())
+                    if self.acknowledged.recheck(&self.evidence).is_ok()
+                        && !key_reflects(&self.key, &self.evidence)
+                        && !self
+                            .evidence
+                            .transport_only()
+                            .text_reflects(self.secret_key().expose_secret()) =>
+                {
+                    return Ok(());
+                }
+                Ok(()) => sent(api(
+                    ATTACH_KEY.op,
+                    None,
+                    "InvalidResponse",
+                    "issued key response withheld",
+                    &self.evidence,
+                )),
+                Err(failure) => failure,
+            };
+            let (error, _, _) = failure.into_parts();
+            let deleted = self.discard_after_delivery_failure().await;
+            let key = self.redact_reflections(&self.key.user_key_id);
+            let cause = error.api_error().map_or_else(
+                || error.to_string(),
+                |api| {
+                    let message = if api.message().is_empty() {
+                        "request failed"
+                    } else {
+                        api.message()
+                    };
+                    let status = api
+                        .status()
+                        .map_or_else(String::new, |status| format!(" (status {status})"));
+                    format!("{}: {message}{status}", api.operation())
+                },
+            );
+            let cause = self.redact_reflections(&cause);
+            let message = if deleted {
+                format!(
+                    "s3 key {key} was created but could not be attached: {cause}; the key was deleted and no file was written"
+                )
+            } else {
+                format!(
+                    "s3 key {key} exists, unrestricted, and could not be deleted; delete it manually; the attach failed: {cause}"
+                )
+            };
+            let message = self.redact_reflections(&message);
+            let error = error
+                .screen_api(&|text| self.evidence.text_reflects(text))
+                .with_outer_detail(AttachAfterCreateFailed)
+                .with_outer_detail(RecoveryAdvice::new(message));
+            Err(Failure::new(error, None, WriteDispatch::MayHaveBeenSent))
+        })
+    }
+
+    fn delivery_evidence(&self) -> Option<Evidence> {
+        let mut evidence = self.client.write_evidence();
+        evidence.import_retained(self.evidence.credentials())?;
+        evidence.keep_acknowledgement(&self.acknowledged).ok()?;
+        Some(evidence)
+    }
+
+    /// Removes this undelivered key under a short deadline independent of the command.
+    pub async fn discard_after_delivery_failure(&mut self) -> bool {
+        crate::wire::product::exit::scope(async {
+            let Some(mut evidence) = self.delivery_evidence() else {
+                return false;
+            };
+            let (ctx, _) = RequestContext::new();
+            let deadline = self.client.session.clock().monotonic_now() + Duration::from_secs(10);
+            let bounded = ctx.child_with_deadline(deadline);
+            let result = self
+                .client
+                .change_key(
+                    &bounded,
+                    DELETE_KEY,
+                    (&self.region_id, &self.key.project_id, &self.key.user_key_id),
+                    None,
+                    &mut evidence,
+                )
+                .await;
+            self.evidence = evidence;
+            match result {
+                Ok(()) => true,
+                Err(failure) => {
+                    failure.write_dispatch() == WriteDispatch::MayHaveBeenSent
+                        && (crate::confirms_absence(
+                            failure.error(),
+                            DELETE_KEY.op,
+                            "DELETE",
+                            DELETE_KEY.route,
+                        ) || failure.error().detail::<KeyAlreadyGone>().is_some())
+                }
+            }
+        })
+        .await
+    }
+}
+
+crate::error::debug_record!(AttachAfterCreateFailed unit);

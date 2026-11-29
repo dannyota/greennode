@@ -1,7 +1,7 @@
 use bytes::Bytes;
 use http::{Method, StatusCode};
 use serde::{Deserialize, Serialize};
-use serde_json::value::RawValue;
+use serde_json::{Value, value::RawValue};
 
 use super::Client;
 use crate::error::SafeText;
@@ -32,6 +32,13 @@ pub(super) struct Read {
     pub(super) catalog_guard: Option<&'static str>,
 }
 
+struct ReadRoute<'a> {
+    scope: Option<&'a str>,
+    path: &'a [&'a str],
+    query: &'a [(&'a str, &'a str)],
+    no_redirect: bool,
+}
+
 impl Read {
     pub(super) const fn get(id: &'static str, route: &'static str) -> Self {
         Self {
@@ -51,6 +58,88 @@ impl Read {
         evidence: &mut Evidence,
         project: impl FnOnce(Envelope, &mut Evidence) -> Result<T, Box<Error>>,
     ) -> Result<T, Box<Error>> {
+        self.exchange(
+            client,
+            ctx,
+            ReadRoute {
+                scope,
+                path: &[],
+                query,
+                no_redirect: false,
+            },
+            Bytes::new(),
+            evidence,
+            project,
+        )
+        .await
+    }
+
+    pub(super) async fn scoped_guard<T>(
+        self,
+        client: &Client,
+        ctx: &RequestContext,
+        target: super::write_wire::Target<'_>,
+        evidence: &mut Evidence,
+        project: impl FnOnce(Envelope, &mut Evidence) -> Result<T, Box<Error>>,
+    ) -> Result<T, Box<Error>> {
+        self.exchange(
+            client,
+            ctx,
+            ReadRoute {
+                scope: Some(target.region),
+                path: target.path,
+                query: target.query,
+                no_redirect: true,
+            },
+            Bytes::new(),
+            evidence,
+            project,
+        )
+        .await
+    }
+
+    pub(super) async fn price<T>(
+        self,
+        client: &Client,
+        ctx: &RequestContext,
+        region: &str,
+        body: &Value,
+        evidence: &mut Evidence,
+        project: impl FnOnce(Envelope, &mut Evidence) -> Result<T, Box<Error>>,
+    ) -> Result<T, Box<Error>> {
+        let body = serde_json::to_vec(body).map_err(|_| invalid_input(self.id))?;
+        self.exchange(
+            client,
+            ctx,
+            ReadRoute {
+                scope: Some(region),
+                path: &[],
+                query: &[("region_id", region)],
+                no_redirect: true,
+            },
+            Bytes::from(body),
+            evidence,
+            project,
+        )
+        .await
+    }
+
+    async fn exchange<T>(
+        self,
+        client: &Client,
+        ctx: &RequestContext,
+        target: ReadRoute<'_>,
+        body: Bytes,
+        evidence: &mut Evidence,
+        project: impl FnOnce(Envelope, &mut Evidence) -> Result<T, Box<Error>>,
+    ) -> Result<T, Box<Error>> {
+        let ReadRoute {
+            scope,
+            path,
+            query,
+            no_redirect,
+        } = target;
+        let is_quote = !body.is_empty();
         let session = &client.session;
         let base = session
             .endpoints()
@@ -62,7 +151,7 @@ impl Read {
         let operation = Operation {
             id: self.id,
             template: self.route,
-            method: Method::GET,
+            method: if is_quote { Method::POST } else { Method::GET },
             class: Classification::Read,
             retry: Retry::Repeatable,
             success: OK,
@@ -74,19 +163,24 @@ impl Read {
             overflow_overrides_status: false,
             sensitive: self.sensitive,
             raw_body: false,
-            reflection: if self.catalog_guard.is_some() {
+            reflection: if self.catalog_guard.is_some() || no_redirect {
                 Reflection::Guard
             } else {
                 Reflection::Redact
             },
-            no_redirect: false,
-            report_redirect: false,
+            no_redirect,
+            report_redirect: no_redirect,
             retry_config: retry::Config::default(),
         };
         let headers = scope.map(|id| [("region", id), ("region_id", id)]);
         let options = Options {
             headers: headers.as_ref().map_or(&[], |headers| headers.as_slice()),
-            identifier_query_keys: &["projectId"],
+            identifier_query_keys: &["projectId", "region_id"],
+            identifier_paths: if is_quote {
+                crate::quote::input::STORAGE_IDENTIFIERS
+            } else {
+                &[]
+            },
             recheck_guard_reads: scope.is_some(),
             ..Options::DEFAULT
         };
@@ -95,10 +189,10 @@ impl Read {
             base,
             &operation,
             &options,
-            &[],
+            path,
             query,
             RouteAuth::Bearer(session.bearer_source()),
-            Bytes::new(),
+            body,
             evidence,
         )
         .await
@@ -128,7 +222,11 @@ impl Read {
             lossy::with_normalized(body, |text| self.decode(text, evidence)).and_then(
                 |mut envelope| {
                     envelope.clean_request = answer.clean_request();
-                    project(envelope, evidence)
+                    if operation.reflection == Reflection::Guard {
+                        crate::model::wire::decode_guarded(|| project(envelope, evidence))
+                    } else {
+                        project(envelope, evidence)
+                    }
                 },
             )
         })
@@ -283,6 +381,14 @@ pub(super) struct Envelope {
 }
 
 impl Envelope {
+    pub(super) fn fields(&self) -> &Fields {
+        &self.fields
+    }
+
+    pub(super) fn data(&self) -> Option<&RawValue> {
+        self.data.as_deref()
+    }
+
     pub(super) fn list(&self) -> Option<&RawValue> {
         self.datas.as_deref().or(self.data.as_deref())
     }

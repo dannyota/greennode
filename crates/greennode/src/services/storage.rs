@@ -115,10 +115,24 @@ macro_rules! read {
     };
 }
 
+mod catalog;
+mod keys;
+mod projects;
+
 pub(super) const SERVICE: Service = Service {
     name: "storage",
-    error_rules: &[],
+    error_rules: projects::RULES,
     operations: &[
+        keys::ATTACH,
+        keys::CREATE,
+        keys::DELETE,
+        keys::DETACH,
+        keys::PRINCIPAL,
+        projects::CREATE,
+        projects::DELETE,
+        catalog::LIST_TYPES,
+        catalog::LIST_PRICES,
+        catalog::QUOTE_PROJECT,
         read!(
             "list-projects",
             "storage.ListProjects",

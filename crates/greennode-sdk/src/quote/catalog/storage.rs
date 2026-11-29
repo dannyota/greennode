@@ -234,7 +234,7 @@ impl Catalog<'_> {
         query: &[(&str, &str)],
     ) -> Result<Value, Box<Error>> {
         let raw = self
-            .exchange(Request {
+            .guard_exchange(Request {
                 operation: op,
                 template,
                 product: Product::Storage(id),
@@ -255,6 +255,23 @@ impl Catalog<'_> {
         &mut self,
         op: &'static str,
         id: &str,
+    ) -> Result<StorageCatalog, Box<Error>> {
+        self.read_storage_catalog(op, id, true).await
+    }
+
+    pub(crate) async fn storage_discovery_catalog(
+        &mut self,
+        op: &'static str,
+        id: &str,
+    ) -> Result<StorageCatalog, Box<Error>> {
+        self.read_storage_catalog(op, id, false).await
+    }
+
+    async fn read_storage_catalog(
+        &mut self,
+        op: &'static str,
+        id: &str,
+        require_all_offers: bool,
     ) -> Result<StorageCatalog, Box<Error>> {
         let kinds = self
             .storage_read(op, "internal/v1/billing/project_types", Some(id), &[])
@@ -326,7 +343,8 @@ impl Catalog<'_> {
         let offering = monthly(&purchases).map_err(|()| invalid(op, 200))?;
         for row in &types {
             self.rows(row.billable_resources.len())?;
-            if let Some(offer) = offering
+            if require_all_offers
+                && let Some(offer) = offering
                 && row.status == 1
                 && row.allow_period.contains(&1)
                 && storage_price_key(row, offer.id).is_none()

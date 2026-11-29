@@ -417,7 +417,8 @@ impl Evidence {
         let Some(total) = self.guard_bytes.checked_add(proof.retained_bytes()) else {
             return false;
         };
-        if total > GUARD_BYTES || self.guards.len() == 512 {
+        let max_receipts = if proof.catalogue() { 2000 } else { 512 };
+        if total > GUARD_BYTES || self.guards.len() >= max_receipts {
             return false;
         }
         self.guard_bytes = total;

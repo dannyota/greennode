@@ -460,7 +460,7 @@ struct KeyMaterial {
     secret_key: Option<String>,
 }
 
-fn key_reflects(row: &S3Key, evidence: &Evidence) -> bool {
+pub(super) fn key_reflects(row: &S3Key, evidence: &Evidence) -> bool {
     [
         &row.user_key_id,
         &row.access_key,
@@ -561,7 +561,7 @@ fn list<T: WireField>(
     Ok(List { items })
 }
 
-fn decode_list<T: WireField>(
+pub(super) fn decode_list<T: WireField>(
     raw: &RawValue,
     shape: &Shape<'_>,
     names: FieldNames,
@@ -590,6 +590,6 @@ fn decode<T: WireField>(raw: &RawValue) -> serde_json::Result<Vec<T>> {
         .map(|items| items.into_iter().map(|item| item.0).collect())
 }
 
-fn read_failure<T>(error: Error) -> Failure<T> {
+pub(super) fn read_failure<T>(error: Error) -> Failure<T> {
     Failure::new(error, None, WriteDispatch::NotAWrite)
 }

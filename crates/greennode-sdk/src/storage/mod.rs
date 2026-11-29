@@ -1,10 +1,27 @@
 //! vStorage product API management operations.
 
+mod catalog;
+mod catalog_models;
+mod key_delivery;
+mod key_write_models;
+mod key_writes;
 mod models;
+mod prices;
+mod project_write_models;
+mod project_writes;
 mod reads;
 mod wire;
+mod write_wire;
 
+pub use catalog_models::*;
+pub use key_delivery::AttachAfterCreateFailed;
+pub use key_write_models::*;
+pub use key_writes::issued_s3_key_secret;
 pub use models::{Project, Region, S3Key};
+pub use prices::*;
+pub use project_write_models::{
+    CreateProjectOutput, DeleteProjectInput, DeleteProjectOutput, PaymentRequired, ProjectNotEmpty,
+};
 pub use reads::*;
 
 use std::sync::{Arc, Mutex};

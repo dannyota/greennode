@@ -215,7 +215,7 @@ impl Client {
                 ..Options::DEFAULT
             };
             let issued: IssuedSecret = self.request_with_options(
-                ctx, &Operation { allow_empty: true, sensitive: true, reflection: crate::wire::product::operation::Reflection::PrivateDelivery("secretKey"), ..write_operation(
+                ctx, &Operation { allow_empty: true, sensitive: true, reflection: crate::wire::product::operation::Reflection::PrivateDelivery(&["secretKey"]), ..write_operation(
                     CREATE, Method::POST, "v1/user", &[StatusCode::OK],
                 ) }, &[], &[], (Bytes::from(body.to_string()), options), &mut evidence,
             ).await.map_err(|failure| create_failure(failure, concat!(

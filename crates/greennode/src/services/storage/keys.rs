@@ -1,0 +1,408 @@
+use std::{cell::OnceCell, path::Path};
+
+use clap::ArgMatches;
+use greennode_sdk::storage::{
+    AttachS3KeyInput, CreateS3KeyInput, DeleteS3KeyInput, DetachS3KeyInput,
+    EnsureServiceAccountPrincipalInput, NoSecret, issued_s3_key_secret,
+};
+use greennode_sdk::{Config, RequestContext, Secret};
+use serde::Serialize;
+
+use crate::cli::dispatch::{ExecutionResult, FutureResult, LocalError, OperationFailure};
+use crate::cli::{render, secret_file};
+
+use super::*;
+
+const KEY: Field = field("user-key-id", "string", true);
+const ACCOUNT: Field = field("service-account-id", "string", true);
+const OPTIONAL_ACCOUNT: Field = field("service-account-id", "string", false);
+const SECRET_FILE: Field = secret_file::FLAG;
+
+#[derive(Default)]
+struct Input {
+    region: String,
+    project_id: String,
+    user_key: String,
+    account: String,
+    secret_file: String,
+    destination: OnceCell<secret_file::Destination>,
+}
+
+macro_rules! string_field {
+    ($name:literal, $flag:ident, $field:ident, $required:expr) => {
+        InputField {
+            json_name: $name,
+            flag: Some($flag),
+            secret: false,
+            nullable: false,
+            set_json: |input, value| {
+                input.$field = value.as_str().ok_or(())?.to_owned();
+                Ok(())
+            },
+            set_flag: Some(|input, flags| {
+                input.$field = flags.get_one::<String>($flag.name).ok_or(())?.clone();
+                Ok(())
+            }),
+            requirement: $required,
+        }
+    };
+}
+
+const PROJECT_FIELD: InputField<Input> = InputField {
+    json_name: "ProjectID",
+    flag: None,
+    secret: false,
+    nullable: false,
+    set_json: |input, value| {
+        input.project_id = value.as_str().ok_or(())?.to_owned();
+        Ok(())
+    },
+    set_flag: None,
+    requirement: Requirement::Nonzero(|input| !input.project_id.is_empty()),
+};
+const KEY_FIELD: InputField<Input> = string_field!(
+    "UserKeyID",
+    KEY,
+    user_key,
+    Requirement::Nonzero(|input| !input.user_key.is_empty())
+);
+const ACCOUNT_FIELD: InputField<Input> = string_field!(
+    "ServiceAccountID",
+    ACCOUNT,
+    account,
+    Requirement::Nonzero(|input| !input.account.is_empty())
+);
+
+const fn write_input(fields: &'static [InputField<Input>]) -> InputDescriptor<Input> {
+    InputDescriptor {
+        project_binding: Some(("ProjectID", |input, value| input.project_id = value.into())),
+        ..descriptor(Input::default, fields)
+    }
+}
+
+const KEY_INPUT: InputDescriptor<Input> = write_input(&[region!(), PROJECT_FIELD, KEY_FIELD]);
+const ATTACH_INPUT: InputDescriptor<Input> =
+    write_input(&[region!(), PROJECT_FIELD, KEY_FIELD, ACCOUNT_FIELD]);
+const PRINCIPAL_INPUT: InputDescriptor<Input> =
+    write_input(&[region!(), PROJECT_FIELD, ACCOUNT_FIELD]);
+const CREATE_INPUT: InputDescriptor<Input> = InputDescriptor {
+    guard: Some(check_create),
+    ..write_input(&[
+        region!(),
+        PROJECT_FIELD,
+        string_field!("", OPTIONAL_ACCOUNT, account, Requirement::Optional),
+        string_field!(
+            "SecretFile",
+            SECRET_FILE,
+            secret_file,
+            Requirement::Nonzero(|input| !input.secret_file.is_empty())
+        ),
+    ])
+};
+
+fn check_create(input: &Input, matches: &ArgMatches) -> Result<(), InputError> {
+    let path = secret_file::Destination::check(Path::new(&input.secret_file))?;
+    if matches.value_source(OPTIONAL_ACCOUNT.name) == Some(clap::parser::ValueSource::CommandLine)
+        && (input.account.is_empty()
+            || !input
+                .account
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-'))
+    {
+        return Err(InputError(
+            "--service-account-id must be a service account ID of letters, digits, and hyphens",
+        ));
+    }
+    input
+        .destination
+        .set(path)
+        .map_err(|_| InputError("--secret-file destination already checked"))
+}
+
+macro_rules! write {
+    ($name:literal, $sdk:literal, $help:literal, $kind:expr, $input:ident, $exec:ident, $flags:expr, $extra:expr, $notes:expr) => {
+        Operation {
+            name: $name,
+            sdk_operation: $sdk,
+            short_help: $help,
+            example: None,
+            presence_required_fields: &[],
+            inherited_bindings: &[PROJECT],
+            kind: $kind,
+            flags: $flags,
+            json_fields: &[REGION],
+            extra_flags: $extra,
+            notes: $notes,
+            handler: Some(Handler::new(&$input, |operation, matches, invocation| {
+                Box::pin(dispatch::management(
+                    invocation, operation, matches, &$input, $exec,
+                ))
+            })),
+        }
+    };
+}
+
+pub(super) const ATTACH: Operation = write!(
+    "attach-s3-key",
+    "storage.AttachS3Key",
+    "Attach S3 key",
+    Kind::DestructiveWrite,
+    ATTACH_INPUT,
+    attach,
+    &[KEY, ACCOUNT],
+    &[],
+    &[
+        REGION_NOTE,
+        "Restricts the key to the specified service account."
+    ]
+);
+pub(super) const DETACH: Operation = write!(
+    "detach-s3-key",
+    "storage.DetachS3Key",
+    "Detach S3 key",
+    Kind::DestructiveWrite,
+    KEY_INPUT,
+    detach,
+    &[KEY],
+    &[],
+    &[
+        REGION_NOTE,
+        "Restores the key's original permissions in the project."
+    ]
+);
+pub(super) const DELETE: Operation = write!(
+    "delete-s3-key",
+    "storage.DeleteS3Key",
+    "Delete S3 key",
+    Kind::DestructiveWrite,
+    KEY_INPUT,
+    delete,
+    &[KEY],
+    &[],
+    &[REGION_NOTE, "Revokes the key immediately."]
+);
+pub(super) const PRINCIPAL: Operation = write!(
+    "ensure-service-account-principal",
+    "storage.EnsureServiceAccountPrincipal",
+    "Ensure service account principal",
+    Kind::Write,
+    PRINCIPAL_INPUT,
+    principal,
+    &[ACCOUNT],
+    &[],
+    &[
+        REGION_NOTE,
+        "Registers a vStorage sub-user and returns its principal ARN for bucket policies."
+    ]
+);
+pub(super) const CREATE: Operation = write!(
+    "create-s3-key",
+    "storage.CreateS3Key",
+    "Create S3 key",
+    Kind::Write,
+    CREATE_INPUT,
+    create,
+    &[],
+    &[SECRET_FILE, OPTIONAL_ACCOUNT],
+    &[
+        REGION_NOTE,
+        "Writes the one-time credentials to a new owner-only AWS shared credentials file. The command attaches the key before writing the file when `--service-account-id` is supplied.",
+        "If creation is unconfirmed, the command returns `NotSettled`. When no attachment was requested and the response supplied a safe one-time secret, the file contains only that secret and cannot be used as AWS credentials."
+    ]
+);
+
+fn delete<'a>(
+    ctx: &'a RequestContext,
+    config: &'a Config,
+    input: &'a Input,
+) -> FutureResult<'a, ExecutionResult> {
+    Box::pin(async move {
+        let mut sdk = DeleteS3KeyInput::new(&input.project_id, &input.user_key);
+        sdk.region.clone_from(&input.region);
+        dispatch::project_result(
+            Client::new(config).delete_s3_key(ctx, sdk).await,
+            std::convert::identity,
+        )
+    })
+}
+
+fn attach<'a>(
+    ctx: &'a RequestContext,
+    config: &'a Config,
+    input: &'a Input,
+) -> FutureResult<'a, ExecutionResult> {
+    Box::pin(async move {
+        let mut sdk = AttachS3KeyInput::new(&input.project_id, &input.user_key, &input.account);
+        sdk.region.clone_from(&input.region);
+        dispatch::project_result(
+            Client::new(config).attach_s3_key(ctx, sdk).await,
+            std::convert::identity,
+        )
+    })
+}
+
+fn detach<'a>(
+    ctx: &'a RequestContext,
+    config: &'a Config,
+    input: &'a Input,
+) -> FutureResult<'a, ExecutionResult> {
+    Box::pin(async move {
+        let mut sdk = DetachS3KeyInput::new(&input.project_id, &input.user_key);
+        sdk.region.clone_from(&input.region);
+        dispatch::project_result(
+            Client::new(config).detach_s3_key(ctx, sdk).await,
+            std::convert::identity,
+        )
+    })
+}
+
+fn principal<'a>(
+    ctx: &'a RequestContext,
+    config: &'a Config,
+    input: &'a Input,
+) -> FutureResult<'a, ExecutionResult> {
+    Box::pin(async move {
+        let mut sdk = EnsureServiceAccountPrincipalInput::new(&input.project_id, &input.account);
+        sdk.region.clone_from(&input.region);
+        dispatch::project_result(
+            Client::new(config)
+                .ensure_service_account_principal(ctx, sdk)
+                .await,
+            std::convert::identity,
+        )
+    })
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "PascalCase")]
+struct StoredKey<'a> {
+    #[serde(rename = "UserKeyID")]
+    user_key_id: &'a str,
+    access_key: &'a str,
+    #[serde(rename = "ProjectID")]
+    project_id: &'a str,
+    #[serde(rename = "RegionID")]
+    region_id: &'a str,
+    #[serde(rename = "UserID")]
+    user_id: &'a str,
+    #[serde(rename = "SubUserID")]
+    sub_user_id: &'a str,
+    created_date: &'a str,
+    status: i64,
+    secret_key: &'a Secret,
+    #[serde(rename = "SecretFile")]
+    path: &'a str,
+    #[serde(rename = "ServiceAccountID")]
+    account: &'a str,
+}
+
+fn delivery_error(message: String) -> LocalError {
+    LocalError {
+        code: "SecretFileFailed",
+        message: message.into(),
+        exit: 1,
+    }
+}
+
+fn create<'a>(
+    ctx: &'a RequestContext,
+    config: &'a Config,
+    input: &'a Input,
+) -> FutureResult<'a, ExecutionResult> {
+    Box::pin(async move {
+        let client = Client::new(config);
+        let destination = input
+            .destination
+            .get()
+            .ok_or_else(|| secret_file::failure("secret file destination unavailable"))?;
+        let mut sdk = CreateS3KeyInput::new(&input.project_id);
+        sdk.region.clone_from(&input.region);
+        let mut output = match client.create_s3_key(ctx, sdk).await {
+            Ok(output) => output,
+            Err(failure) => {
+                if let Some(secret) = issued_s3_key_secret(&failure) {
+                    let message = if !input.account.is_empty() {
+                        "S3 key creation is unconfirmed. Attachment could not be confirmed and no secret file was written. Reconcile with list-s3-keys."
+                    } else if destination.write(secret).is_ok() {
+                        "S3 key creation is unconfirmed. The secret was saved to --secret-file. The file cannot be used as AWS credentials. Reconcile with list-s3-keys."
+                    } else {
+                        "S3 key creation is unconfirmed. The secret file could not be written. Reconcile with list-s3-keys."
+                    };
+                    return Err(LocalError {
+                        code: "NotSettled",
+                        message: message.into(),
+                        exit: 1,
+                    }
+                    .into());
+                }
+                let (error, partial, dispatch) = failure.into_parts();
+                if error.detail::<NoSecret>().is_some()
+                    && let Some(mut output) = partial
+                {
+                    let deleted = output.discard_after_delivery_failure().await;
+                    let key = output.redact_reflections(&output.key().user_key_id);
+                    let message = if deleted {
+                        format!(
+                            "s3 key {key} was created but the response held no secret; no file was written; the key was deleted"
+                        )
+                    } else {
+                        format!("s3 key {key} exists and could not be deleted; delete it manually")
+                    };
+                    return Err(delivery_error(message).into());
+                }
+                return Err(OperationFailure {
+                    error,
+                    partial: None,
+                    dispatch,
+                    query_partial: false,
+                }
+                .into());
+            }
+        };
+        if !input.account.is_empty()
+            && let Err(failure) = output.attach_for_delivery(ctx, &input.account).await
+        {
+            let (error, _, dispatch) = failure.into_parts();
+            return Err(OperationFailure {
+                error,
+                partial: None,
+                dispatch,
+                query_partial: false,
+            }
+            .into());
+        }
+        let access = &output.key().access_key;
+        let secret = output.secret_key().expose_secret();
+        let content = Secret::new(format!(
+            "[default]\naws_access_key_id = {access}\naws_secret_access_key = {secret}\n"
+        ));
+        if access.contains(['\r', '\n'])
+            || secret.contains(['\r', '\n'])
+            || destination.write(&content).is_err()
+        {
+            let deleted = output.discard_after_delivery_failure().await;
+            let id = output.redact_reflections(&output.key().user_key_id);
+            let message = if deleted {
+                format!(
+                    "s3 key {id} was created but the secret file could not be written; the key was deleted"
+                )
+            } else {
+                format!("s3 key {id} exists and could not be deleted; delete it manually")
+            };
+            return Err(delivery_error(message).into());
+        }
+        Ok(Some(render::project(&StoredKey {
+            user_key_id: &output.key().user_key_id,
+            access_key: &output.key().access_key,
+            project_id: &output.key().project_id,
+            region_id: &output.key().region_id,
+            user_id: &output.key().user_id,
+            sub_user_id: &output.key().sub_user_id,
+            created_date: &output.key().created_date,
+            status: output.key().status,
+            secret_key: output.secret_key(),
+            path: output.redact_reflections(&input.secret_file),
+            account: output.redact_reflections(&input.account),
+        })))
+    })
+}

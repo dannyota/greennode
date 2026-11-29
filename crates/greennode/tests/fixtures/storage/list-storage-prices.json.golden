@@ -1,0 +1,80 @@
+{
+  "Items": [
+    {
+      "Region": "HCM04",
+      "Type": "Gold",
+      "PurchaseType": "Pay monthly",
+      "PriceKey": "objng-quota",
+      "TypeID": 1,
+      "PurchaseTypeID": 4,
+      "QuotaGB": 30,
+      "MinQuotaGB": 30,
+      "MaxQuotaGB": 2000000,
+      "AllowPeriod": [
+        1,
+        3,
+        6,
+        12,
+        24,
+        36
+      ],
+      "PricePerGB": 1000,
+      "Price": {
+        "Status": "quoted",
+        "Basis": "monthly-total",
+        "Currency": "VND",
+        "Tax": "as-returned",
+        "Source": "storage.QuoteCreateProject",
+        "MonthlyPrice": 30000,
+        "OriginalPrice": 30000,
+        "DiscountPrice": 0,
+        "DiscountPercent": 0
+      }
+    }
+  ],
+  "Metadata": {
+    "Region": "HCM04",
+    "Complete": true,
+    "Requests": 8,
+    "QuotedAt": "1970-01-01T00:00:04.5Z",
+    "Failures": [],
+    "Notes": [
+      {
+        "Topic": "account-scope",
+        "Scope": "quotes",
+        "Text": "Quotes reflect the current account. Returned discounts do not establish eligibility for a program.",
+        "SourceURL": "https://docs.greennode.ai/partner-portal-user-guide/registration-of-partner-discount.md",
+        "Evidence": "published"
+      },
+      {
+        "Topic": "terms",
+        "Scope": "monthly",
+        "Text": "Tested monthly quotes showed no term discount on the observed account. This is not a universal discount policy or proof that a term was honored.",
+        "SourceURL": "",
+        "Evidence": "observed"
+      },
+      {
+        "Topic": "effective-rate",
+        "Scope": "storage",
+        "Text": "Price per GB is the effective rate at the quoted size, not a marginal tariff.",
+        "SourceURL": "https://docs.greennode.ai/vstorage/object-storage/cach-tinh-phi.md",
+        "Evidence": "published"
+      },
+      {
+        "Topic": "egress",
+        "Scope": "object-storage",
+        "Text": "Published egress rules conflict. Egress and request charges remain unknown and are excluded from quota quotes.",
+        "SourceURL": "https://docs.greennode.ai/vstorage/object-storage/cach-tinh-phi.md",
+        "Evidence": "conflicting"
+      },
+      {
+        "Topic": "excluded-purchase",
+        "Scope": "HCM04",
+        "Text": "PAYG, egress, and request charges are excluded from monthly quota quotes.",
+        "SourceURL": "",
+        "Evidence": "observed"
+      }
+    ],
+    "ExcludedGroups": null
+  }
+}

@@ -566,7 +566,7 @@ fn secret_operation(
 ) -> Operation {
     Operation {
         sensitive: true,
-        reflection: crate::wire::product::operation::Reflection::PrivateDelivery("clientSecret"),
+        reflection: crate::wire::product::operation::Reflection::PrivateDelivery(&["clientSecret"]),
         ..write_operation(id, Method::POST, template, Retry::Once, success)
     }
 }

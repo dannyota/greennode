@@ -55,16 +55,19 @@ async fn get(
     path: &[&str],
     query: &[(&str, &str)],
 ) -> Result<Value, Box<Error>> {
-    let raw = catalog
-        .exchange(Request {
-            operation,
-            template,
-            product: Product::Regional,
-            path,
-            query,
-            body: None,
-        })
-        .await?;
+    let request = Request {
+        operation,
+        template,
+        product: Product::Regional,
+        path,
+        query,
+        body: None,
+    };
+    let raw = if operation == CUSTOM {
+        catalog.exchange(request).await?
+    } else {
+        catalog.guard_exchange(request).await?
+    };
     catalog::value(operation, &raw)
 }
 

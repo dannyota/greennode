@@ -948,3 +948,122 @@ async fn complete_region_guard_refuses_lone_aliases_and_distinguishes_malformed_
         assert_eq!(api.code(), code);
     }
 }
+
+const PROJECT_TYPES: &str = include_str!("fixtures/storage/project_types.json");
+const PURCHASE_TYPES: &str = include_str!("fixtures/storage/project_purchase_types.json");
+const GOLD_QUOTE: &str = include_str!("fixtures/storage/project_quote_gold.json");
+const ARCHIVE_QUOTE: &str = include_str!("fixtures/storage/project_quote_instant_archive.json");
+const CATALOG_CONFIG: [&str; 4] = [
+    include_str!("fixtures/storage/project_configuration_vos_billing_normal_min_quota.json"),
+    include_str!("fixtures/storage/project_configuration_vos_billing_normal_max_quota.json"),
+    include_str!("fixtures/storage/project_configuration_max_project_per_user_per_region.json"),
+    include_str!("fixtures/storage/project_configuration_enable_iam_checkout.json"),
+];
+
+fn catalog_replies(quotes: &[&str]) -> Vec<Response> {
+    [REGIONS, PROJECT_TYPES, PURCHASE_TYPES]
+        .into_iter()
+        .chain(CATALOG_CONFIG)
+        .chain(quotes.iter().copied())
+        .map(response)
+        .collect()
+}
+
+#[tokio::test]
+async fn project_quote_reads_catalog_by_id_and_posts_the_purchase_spec() {
+    use greennode_sdk::storage::CreateProjectInput;
+    let server = Server::start(catalog_replies(&[GOLD_QUOTE]));
+    let (ctx, _) = RequestContext::new();
+    let mut input = CreateProjectInput::new("Gold", 30);
+    input.region = "REGION-ID-2".into();
+    let quote = client(&server)
+        .quote_create_project(&ctx, input)
+        .await
+        .unwrap();
+    assert!(quote.monthly_price > 0.0);
+    assert_eq!(quote.monthly_price, quote.total_price);
+    let heads = server.heads();
+    assert!(heads[7].starts_with(b"POST /billing-api/v2/price?region_id=region-id-2 "));
+    let body: serde_json::Value = serde_json::from_slice(&server.bodies()[7]).unwrap();
+    assert!(
+        body == serde_json::json!({"resourceType":"object_storage","action":"create","resourceInfo":{"quota":30,"purchaseTypeId":4,"projectType":1}})
+    );
+}
+
+#[tokio::test]
+async fn project_types_retains_catalog_metadata_and_quotes_minimum_offers() {
+    use greennode_sdk::storage::ListProjectTypesInput;
+    let server = Server::start(catalog_replies(&[GOLD_QUOTE, ARCHIVE_QUOTE]));
+    let (ctx, _) = RequestContext::new();
+    let output = client(&server)
+        .list_project_types(&ctx, ListProjectTypesInput::default())
+        .await
+        .unwrap();
+    let gold = output.items.iter().find(|row| row.name == "Gold").unwrap();
+    assert!(!gold.storage_policy.is_empty());
+    assert!(
+        gold.offers
+            .iter()
+            .any(|offer| offer.quoted_quota_gb == 30 && offer.monthly_price > 0.0)
+    );
+    assert_eq!(server.requests(), 9);
+}
+
+#[tokio::test]
+async fn storage_discovery_quotes_one_filtered_offer_and_tracks_coverage() {
+    use greennode_sdk::storage::ListStoragePricesInput;
+    let server = Server::start(catalog_replies(&[GOLD_QUOTE]));
+    let (ctx, _) = RequestContext::new();
+    let result = client(&server)
+        .list_storage_prices(
+            &ctx,
+            ListStoragePricesInput {
+                region: "region-id-2".into(),
+                type_name: "Gold".into(),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(result.metadata.region, "HCM04");
+    assert_eq!(result.metadata.requests, 8);
+    assert!(result.metadata.complete);
+    assert_eq!(result.items.len(), 1);
+    assert_eq!(result.items[0].price_per_gb, Some(1000.0));
+}
+
+#[tokio::test]
+async fn partial_prices_keep_a_valid_offer_when_a_sibling_offer_conflicts() {
+    use greennode_sdk::storage::ListStoragePricesInput;
+    let mut types: serde_json::Value = serde_json::from_str(PROJECT_TYPES).unwrap();
+    types["datas"][1]["billableResources"][0]["projectTypeId"] = 8.into();
+    let types = types.to_string();
+    let server = Server::start(
+        [REGIONS, &types, PURCHASE_TYPES]
+            .into_iter()
+            .chain(CATALOG_CONFIG)
+            .chain([GOLD_QUOTE])
+            .map(response)
+            .collect(),
+    );
+    let (ctx, _) = RequestContext::new();
+    let failure = client(&server)
+        .list_storage_prices(
+            &ctx,
+            ListStoragePricesInput {
+                allow_partial: true,
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(failure.error().class(), ErrorClass::DiscoveryIncomplete);
+    let output = failure.partial().unwrap();
+    assert_eq!(output.items.len(), 1);
+    assert_eq!(output.items[0].price.status, "quoted");
+    assert_eq!(output.metadata.failures.len(), 1);
+    assert_eq!(server.requests(), 8);
+}
+
+#[path = "storage/writes.rs"]
+mod writes;

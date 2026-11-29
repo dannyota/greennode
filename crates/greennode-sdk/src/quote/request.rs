@@ -5,6 +5,7 @@ use crate::config::session::Session;
 use crate::wire::product::{
     DiscoveryDocument,
     evidence::Evidence,
+    guard::ReceiptPolicy,
     operation::{self, Operation, Output},
     options::{AttemptCheck, Options, Pacing},
     redirect::{Classification, Retry},
@@ -216,7 +217,7 @@ pub(crate) async fn exchange(
         evidence,
         req,
         pacing,
-        (operation, |_| Ok(())),
+        (operation, |_| Ok(()), false),
         None,
     )
     .await
@@ -238,7 +239,7 @@ pub(crate) async fn exchange_with_attempt(
         evidence,
         req,
         pacing,
-        (operation, |_| Ok(())),
+        (operation, |_| Ok(()), false),
         attempt_check,
     )
     .await
@@ -251,8 +252,11 @@ pub(super) async fn exchange_validated(
     evidence: &mut Evidence,
     req: Request<'_>,
     pacing: Option<&Pacing>,
-    validation_op: &'static str,
-    check_budget: impl FnOnce(usize) -> Result<(), Box<Error>>,
+    (validation_op, guard_catalogue_receipt, check_budget): (
+        &'static str,
+        bool,
+        impl FnOnce(usize) -> Result<(), Box<Error>>,
+    ),
 ) -> Result<(Box<RawValue>, usize), Box<Error>> {
     exchange_validated_with_attempt(
         session,
@@ -260,7 +264,7 @@ pub(super) async fn exchange_validated(
         evidence,
         req,
         pacing,
-        (validation_op, check_budget),
+        (validation_op, check_budget, guard_catalogue_receipt),
         None,
     )
     .await
@@ -272,7 +276,11 @@ async fn exchange_validated_with_attempt(
     evidence: &mut Evidence,
     req: Request<'_>,
     pacing: Option<&Pacing>,
-    (validation_op, check_budget): (&'static str, impl FnOnce(usize) -> Result<(), Box<Error>>),
+    (validation_op, check_budget, guard_catalogue_receipt): (
+        &'static str,
+        impl FnOnce(usize) -> Result<(), Box<Error>>,
+        bool,
+    ),
     attempt_check: Option<AttemptCheck<'_>>,
 ) -> Result<(Box<RawValue>, usize), Box<Error>> {
     let direct = pacing.is_none();
@@ -305,6 +313,17 @@ async fn exchange_validated_with_attempt(
         attempt_check,
         response_guard: (!direct && !vnetwork).then_some(guard_catalogue),
         catalogue_stream: !direct && !vnetwork,
+        recheck_guard_reads: !direct,
+        receipt_policy: if guard_catalogue_receipt {
+            ReceiptPolicy::Catalogue
+        } else {
+            ReceiptPolicy::All
+        },
+        identifier_paths: if matches!(req.product, Product::Storage(_)) && req.body.is_some() {
+            super::input::STORAGE_IDENTIFIERS
+        } else {
+            &[]
+        },
         headers: headers.as_ref().map_or(&[], |headers| headers.as_slice()),
         ..Options::DEFAULT
     };
@@ -410,6 +429,87 @@ async fn exchange_validated_with_attempt(
 mod tests {
     use super::*;
     use crate::testing::{Response, Server, with_product_loopback};
+
+    #[tokio::test]
+    async fn volume_catalogue_receipts_are_rechecked_after_token_refresh() {
+        use crate::{Config, ConfigOptions, CredentialsProvider, Secret, Token};
+        use std::{
+            future::Future,
+            pin::Pin,
+            sync::{
+                Arc,
+                atomic::{AtomicBool, Ordering},
+            },
+        };
+
+        struct Rotate(AtomicBool);
+
+        impl CredentialsProvider for Rotate {
+            fn token<'a>(
+                &'a self,
+                _: &'a RequestContext,
+            ) -> Pin<Box<dyn Future<Output = Result<Token, Error>> + Send + 'a>> {
+                Box::pin(async {
+                    let token = if self.0.load(Ordering::SeqCst) {
+                        "toy-later-token"
+                    } else {
+                        "toy-first-token"
+                    };
+                    Ok(Token::new(Secret::new(token), None))
+                })
+            }
+
+            fn invalidate<'a>(
+                &'a self,
+                _: &'a RequestContext,
+                _: &'a Secret,
+            ) -> Pin<Box<dyn Future<Output = Result<(), Error>> + Send + 'a>> {
+                Box::pin(async {
+                    self.0.store(true, Ordering::SeqCst);
+                    Ok(())
+                })
+            }
+        }
+
+        let reply = |status: &str, body: &str| Response::Http {
+            status: status.into(),
+            headers: vec![("Content-Length".into(), body.len().to_string())],
+            body: body.as_bytes().to_vec(),
+        };
+        for (trailing, expected) in [("toy-later-token", 2), ("clean", 3)] {
+            let zones = format!(
+                r#"{{"data":[{{"uuid":"zone-1","name":"HCM","isEnabled":true,"description":"{trailing}"}}]}}"#
+            );
+            let server = Server::start(vec![
+                reply("200 OK", &zones),
+                reply("401 Unauthorized", "{}"),
+                reply("200 OK", r#"{"volumeTypeZones":[]}"#),
+            ]);
+            let options = ConfigOptions::default()
+                .with_region("hcm-3".into())
+                .with_credentials_provider(Arc::new(Rotate(AtomicBool::new(false))));
+            let config = Config::new(with_product_loopback(
+                crate::testing::Product::Vserver,
+                options,
+                &server,
+            ))
+            .unwrap();
+            let (context, _) = RequestContext::new();
+            let result = crate::wire::product::exit::scope(async {
+                let mut catalog =
+                    crate::quote::catalog::Catalog::new(config.session(), &context, 3);
+                catalog
+                    .zones("project-1", "volume.ListVolumePrices")
+                    .await?;
+                catalog
+                    .volume_parents("project-1", "volume.ListVolumePrices")
+                    .await
+            })
+            .await;
+            assert_eq!(result.is_ok(), expected == 3);
+            assert_eq!(server.requests(), expected);
+        }
+    }
 
     #[tokio::test]
     async fn paced_catalog_reports_the_refused_redirect() {

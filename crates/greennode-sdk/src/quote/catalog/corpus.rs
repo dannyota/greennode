@@ -105,6 +105,10 @@ struct Outcome {
 }
 
 async fn run(case: &Case, server: &Server) -> Result<Option<Value>, CaseFailure> {
+    crate::wire::product::exit::scope(run_case(case, server)).await
+}
+
+async fn run_case(case: &Case, server: &Server) -> Result<Option<Value>, CaseFailure> {
     let endpoint = || Some(format!("{}/", server.origin));
     let options = ConfigOptions::default()
         .with_static_token(Secret::new("toy-catalogue-bearer"))

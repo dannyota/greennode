@@ -153,13 +153,22 @@ impl<'a> Catalog<'a> {
 
     pub(crate) async fn exchange(&mut self, req: Request<'_>) -> Result<Box<RawValue>, Box<Error>> {
         let operation = req.operation;
-        self.exchange_validated(req, operation).await
+        self.exchange_validated(req, operation, false).await
+    }
+
+    pub(crate) async fn guard_exchange(
+        &mut self,
+        req: Request<'_>,
+    ) -> Result<Box<RawValue>, Box<Error>> {
+        let operation = req.operation;
+        self.exchange_validated(req, operation, true).await
     }
 
     async fn exchange_validated(
         &mut self,
         req: Request<'_>,
         validation_op: &'static str,
+        guard_catalogue_receipt: bool,
     ) -> Result<Box<RawValue>, Box<Error>> {
         self.check()?;
         if req
@@ -179,22 +188,33 @@ impl<'a> Catalog<'a> {
         let ctx = &self.ctx;
         let clock = self.session.clock();
         let budget = &self.budget;
-        let (raw, raw_len) = request::exchange_validated(
+        let checkpoint = self.evidence.guard_checkpoint();
+        let result = request::exchange_validated(
             self.session,
             &self.ctx,
             &mut self.evidence,
             req,
             Some(budget.pacing()),
-            validation_op,
-            |raw_len| {
+            (validation_op, guard_catalogue_receipt, |raw_len| {
                 if let Some(end) = ctx.check(clock) {
                     return Err(Box::new(end.into()));
                 }
                 budget.check_bytes(raw_len)
-            },
+            }),
         )
-        .await?;
-        self.unaccepted_bytes = raw_len;
+        .await;
+        let (raw, raw_len) = match result {
+            Ok(result) => result,
+            Err(error) => {
+                self.evidence.discard_guards_after(checkpoint);
+                return Err(error);
+            }
+        };
+        if guard_catalogue_receipt {
+            self.budget.account(0, raw_len)?;
+        } else {
+            self.unaccepted_bytes = raw_len;
+        }
         Ok(raw)
     }
 
@@ -217,6 +237,7 @@ impl<'a> Catalog<'a> {
                     body: None,
                 },
                 validation_op,
+                true,
             )
             .await?;
         value(validation_op, &raw)

@@ -52,6 +52,11 @@ pub(crate) fn public_ip(kind: &str) -> Value {
     json!({"resourceType": "public-vip", "action": "create", "resourceInfo": {"type": kind, "isBuyMorePo": false, "isPoc": false}})
 }
 
+pub(crate) const STORAGE_IDENTIFIERS: &[crate::wire::product::request_roles::IdentifierPath] = &[
+    &["resourceInfo", "projectType"],
+    &["resourceInfo", "purchaseTypeId"],
+];
+
 pub(crate) fn storage(quota: i64, purchase: i64, project: i64) -> Value {
     json!({"resourceType": "object_storage", "action": "create", "resourceInfo": {"quota": quota, "purchaseTypeId": purchase, "projectType": project}})
 }

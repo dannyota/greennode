@@ -2,6 +2,179 @@
 
 # CLI: Storage
 
+## attach-s3-key
+
+Kind: Write, destructive.
+
+`Region` is a vStorage region name or ID from `storage list-regions`, set
+through `--cli-input-json`. With no `Region`, `hcm-3` maps to `HCM04` and
+`han-1` maps to `HAN02`.
+
+Restricts the key to the specified service account.
+
+| Flag                                   | Type     | Required |
+| -------------------------------------- | -------- | -------- |
+| `--user-key-id`                        | `string` | yes      |
+| `--service-account-id`                 | `string` | yes      |
+| `--project-id`                         | `string` | yes      |
+| `Region` (via `--cli-input-json` only) | `string` |          |
+
+```sh
+greennode storage attach-s3-key --user-key-id <user-key-id> --service-account-id <service-account-id> --project-id <project-id> --yes
+```
+
+## create-project
+
+Kind: Write.
+
+`Region` is a vStorage region name or ID from `storage list-regions`, set
+through `--cli-input-json`. With no `Region`, `hcm-3` maps to `HCM04` and
+`han-1` maps to `HAN02`.
+
+Orders one monthly package with auto-renew disabled. `--max-price` bounds the
+quote in VND. If the outcome is unconfirmed, check projects, pending orders, and
+billing before retrying.
+
+| Flag                                   | Type      | Required |
+| -------------------------------------- | --------- | -------- |
+| `--name`                               | `string`  | yes      |
+| `--type`                               | `string`  | yes      |
+| `--quota-gb`                           | `int64`   | yes      |
+| `--max-price`                          | `float64` |          |
+| `--no-wait`                            | `bool`    |          |
+| `Region` (via `--cli-input-json` only) | `string`  |          |
+
+```sh
+greennode storage create-project --name <name> --type <type> --quota-gb <quota-gb> --max-price <vnd>
+```
+
+## create-s3-key
+
+Kind: Write.
+
+`Region` is a vStorage region name or ID from `storage list-regions`, set
+through `--cli-input-json`. With no `Region`, `hcm-3` maps to `HCM04` and
+`han-1` maps to `HAN02`.
+
+Writes the one-time credentials to a new owner-only AWS shared credentials file.
+The command attaches the key before writing the file when `--service-account-id`
+is supplied.
+
+If creation is unconfirmed, the command returns `NotSettled`. When no attachment
+was requested and the response supplied a safe one-time secret, the file
+contains only that secret and cannot be used as AWS credentials.
+
+| Flag                                   | Type     | Required |
+| -------------------------------------- | -------- | -------- |
+| `--project-id`                         | `string` | yes      |
+| `--secret-file`                        | `string` | yes      |
+| `--service-account-id`                 | `string` |          |
+| `Region` (via `--cli-input-json` only) | `string` |          |
+
+```sh
+greennode storage create-s3-key --project-id <project-id> --secret-file <secret-file>
+```
+
+## delete-project
+
+Kind: Write, destructive.
+
+`Region` is a vStorage region name or ID from `storage list-regions`, set
+through `--cli-input-json`. With no `Region`, `hcm-3` maps to `HCM04` and
+`han-1` maps to `HAN02`.
+
+Requires a complete inventory showing an empty project. Stop bucket writers
+before deleting.
+
+| Flag                                   | Type     | Required |
+| -------------------------------------- | -------- | -------- |
+| `--no-wait`                            | `bool`   |          |
+| `--project-id`                         | `string` | yes      |
+| `Region` (via `--cli-input-json` only) | `string` |          |
+
+```sh
+greennode storage delete-project --project-id <project-id> --yes
+```
+
+## delete-s3-key
+
+Kind: Write, destructive.
+
+`Region` is a vStorage region name or ID from `storage list-regions`, set
+through `--cli-input-json`. With no `Region`, `hcm-3` maps to `HCM04` and
+`han-1` maps to `HAN02`.
+
+Revokes the key immediately.
+
+| Flag                                   | Type     | Required |
+| -------------------------------------- | -------- | -------- |
+| `--user-key-id`                        | `string` | yes      |
+| `--project-id`                         | `string` | yes      |
+| `Region` (via `--cli-input-json` only) | `string` |          |
+
+```sh
+greennode storage delete-s3-key --user-key-id <user-key-id> --project-id <project-id> --yes
+```
+
+## detach-s3-key
+
+Kind: Write, destructive.
+
+`Region` is a vStorage region name or ID from `storage list-regions`, set
+through `--cli-input-json`. With no `Region`, `hcm-3` maps to `HCM04` and
+`han-1` maps to `HAN02`.
+
+Restores the key's original permissions in the project.
+
+| Flag                                   | Type     | Required |
+| -------------------------------------- | -------- | -------- |
+| `--user-key-id`                        | `string` | yes      |
+| `--project-id`                         | `string` | yes      |
+| `Region` (via `--cli-input-json` only) | `string` |          |
+
+```sh
+greennode storage detach-s3-key --user-key-id <user-key-id> --project-id <project-id> --yes
+```
+
+## ensure-service-account-principal
+
+Kind: Write.
+
+`Region` is a vStorage region name or ID from `storage list-regions`, set
+through `--cli-input-json`. With no `Region`, `hcm-3` maps to `HCM04` and
+`han-1` maps to `HAN02`.
+
+Registers a vStorage sub-user and returns its principal ARN for bucket policies.
+
+| Flag                                   | Type     | Required |
+| -------------------------------------- | -------- | -------- |
+| `--service-account-id`                 | `string` | yes      |
+| `--project-id`                         | `string` | yes      |
+| `Region` (via `--cli-input-json` only) | `string` |          |
+
+```sh
+greennode storage ensure-service-account-principal --service-account-id <service-account-id> --project-id <project-id>
+```
+
+## list-project-types
+
+Kind: Read.
+
+`Region` is a vStorage region name or ID from `storage list-regions`, set
+through `--cli-input-json`. With no `Region`, `hcm-3` maps to `HCM04` and
+`han-1` maps to `HAN02`.
+
+Lists regional package types and offers. Quotes use the minimum monthly package
+quota and include VAT.
+
+| Flag                                   | Type     | Required |
+| -------------------------------------- | -------- | -------- |
+| `Region` (via `--cli-input-json` only) | `string` |          |
+
+```sh
+greennode storage list-project-types
+```
+
 ## list-projects
 
 Kind: Read.
@@ -50,4 +223,53 @@ printed.
 
 ```sh
 greennode storage list-s3-keys --project-id <project-id>
+```
+
+## list-storage-prices
+
+Kind: Read.
+
+`Region` is a vStorage region name or ID from `storage list-regions`, set
+through `--cli-input-json`. With no `Region`, `hcm-3` maps to `HCM04` and
+`han-1` maps to `HAN02`.
+
+Discovers monthly quota prices, including VAT. Quotes exclude PAYG, egress, and
+request charges.
+
+| Flag                                   | Type     | Required |
+| -------------------------------------- | -------- | -------- |
+| `--type`                               | `string` |          |
+| `--quota-gb`                           | `int64`  |          |
+| `--max-requests`                       | `int`    |          |
+| `--allow-partial`                      | `bool`   |          |
+| `--sort-by`                            | `string` |          |
+| `--descending`                         | `bool`   |          |
+| `Region` (via `--cli-input-json` only) | `string` |          |
+
+```sh
+greennode storage list-storage-prices --type <type> --quota-gb <quota-gb>
+```
+
+## quote-create-project
+
+Kind: Read.
+
+`Region` is a vStorage region name or ID from `storage list-regions`, set
+through `--cli-input-json`. With no `Region`, `hcm-3` maps to `HCM04` and
+`han-1` maps to `HAN02`.
+
+Quotes a one-month vStorage package without placing an order. The price includes
+VAT.
+
+| Flag                                     | Type      | Required |
+| ---------------------------------------- | --------- | -------- |
+| `--type`                                 | `string`  | yes      |
+| `--quota-gb`                             | `int64`   | yes      |
+| `Region` (via `--cli-input-json` only)   | `string`  |          |
+| `Name` (via `--cli-input-json` only)     | `string`  |          |
+| `MaxPrice` (via `--cli-input-json` only) | `float64` |          |
+| `NoWait` (via `--cli-input-json` only)   | `bool`    |          |
+
+```sh
+greennode storage quote-create-project --type <type> --quota-gb <quota-gb>
 ```
