@@ -1,14 +1,16 @@
-use serde::de::DeserializeOwned;
-use serde_json::{Map, Value};
+use serde_json::value::RawValue;
 
 use greennode_sdk::cdn::{
     Client, DeleteWebAcceleratorInput, DisableWebAcceleratorInput, EnableWebAcceleratorInput,
-    PurgePathsInput, UpdateWebAcceleratorInput,
+    PurgePathsInput, RuleActionInput, UpdateWebAcceleratorInput, UpstreamInput,
 };
 
 use super::check_input;
 use crate::cli::dispatch;
-use crate::cli::input::{InputDescriptor, InputField, Requirement};
+use crate::cli::input::{
+    InputDescriptor, InputField, JsonSetter, NestedField, Requirement, decode_integer, decode_list,
+    decode_member, decode_struct,
+};
 use crate::cli::op::{Field, Handler, Kind, Operation};
 
 struct Input {
@@ -55,10 +57,10 @@ macro_rules! bind {
             flag: $flag,
             secret: false,
             nullable: false,
-            set_json: |input, value| {
+            set_json: JsonSetter::Value(|input, value| {
                 input.$($key).+ = serde_json::from_value(value).map_err(|_| ())?;
                 Ok(())
-            },
+            }),
             set_flag: $setter,
             requirement: $requirement,
         }
@@ -125,48 +127,77 @@ const PURGE_INPUT: InputDescriptor<Input> = descriptor(&[
         None
     ),
 ]);
-fn nested_fields<T: DeserializeOwned>(value: Value, names: &[&str]) -> Result<Vec<T>, ()> {
-    let rows: Vec<Map<String, Value>> = serde_json::from_value(value).map_err(|_| ())?;
-    rows.into_iter()
-        .map(|row| {
-            let mut normalized = Map::new();
-            for (key, value) in row {
-                let name = names
-                    .iter()
-                    .find(|name| {
-                        key.chars()
-                            .map(fold_field_char)
-                            .eq(name.chars().map(fold_field_char))
-                    })
-                    .ok_or(())?;
-                if normalized.insert((*name).into(), value).is_some() {
-                    return Err(());
-                }
-            }
-            serde_json::from_value(Value::Object(normalized)).map_err(|_| ())
-        })
-        .collect()
+fn rule_action(raw: &RawValue) -> Result<RuleActionInput, ()> {
+    let (name, value) = decode_struct(
+        raw,
+        (None, String::new()),
+        &[
+            NestedField::scalar("Name", |row, raw| {
+                row.0 = Some(decode_member(raw)?);
+                Ok(())
+            }),
+            NestedField::scalar("Value", |row, raw| {
+                row.1 = decode_member(raw)?;
+                Ok(())
+            }),
+        ],
+    )?;
+    Ok(RuleActionInput {
+        name: name.ok_or(())?,
+        value,
+    })
 }
 
-#[expect(
-    clippy::disallowed_methods,
-    reason = "Go encoding/json v1 folds ASCII field names plus long s and Kelvin"
-)]
-fn fold_field_char(character: char) -> char {
-    match character {
-        '\u{017f}' => 's',
-        '\u{212a}' => 'k',
-        _ => character.to_ascii_lowercase(),
-    }
+fn upstream(raw: &RawValue) -> Result<UpstreamInput, ()> {
+    let initial = UpstreamInput {
+        id: String::new(),
+        priority: 0,
+        ip_address: String::new(),
+        upstream_type: String::new(),
+        origin_value: None,
+        use_ssl: false,
+    };
+    let (mut upstream, ip_address) = decode_struct(
+        raw,
+        (initial, None),
+        &[
+            NestedField::scalar("ID", |row, raw| {
+                row.0.id = decode_member(raw)?;
+                Ok(())
+            }),
+            NestedField::scalar("Priority", |row, raw| {
+                row.0.priority = decode_integer(raw)?;
+                Ok(())
+            }),
+            NestedField::scalar("IPAddress", |row, raw| {
+                row.1 = Some(decode_member(raw)?);
+                Ok(())
+            }),
+            NestedField::scalar("UpstreamType", |row, raw| {
+                row.0.upstream_type = decode_member(raw)?;
+                Ok(())
+            }),
+            NestedField::scalar("OriginValue", |row, raw| {
+                row.0.origin_value = decode_member(raw)?;
+                Ok(())
+            }),
+            NestedField::scalar("UseSSL", |row, raw| {
+                row.0.use_ssl = decode_member(raw)?;
+                Ok(())
+            }),
+        ],
+    )?;
+    upstream.ip_address = ip_address.ok_or(())?;
+    Ok(upstream)
 }
 
 const UPDATE_INPUT: InputDescriptor<Input> = descriptor(&[
     ID_INPUT,
     InputField {
-        set_json: |input, value| {
-            input.update.set_rule_actions = nested_fields(value, &["Name", "Value"])?;
+        set_json: JsonSetter::Raw(|input, raw| {
+            input.update.set_rule_actions = decode_list(raw, rule_action)?;
             Ok(())
-        },
+        }),
         ..bind!(
             SET_RULE_ACTIONS.name,
             None,
@@ -183,20 +214,10 @@ const UPDATE_INPUT: InputDescriptor<Input> = descriptor(&[
         None
     ),
     InputField {
-        set_json: |input, value| {
-            input.update.upstreams = nested_fields(
-                value,
-                &[
-                    "ID",
-                    "Priority",
-                    "IPAddress",
-                    "UpstreamType",
-                    "OriginValue",
-                    "UseSSL",
-                ],
-            )?;
+        set_json: JsonSetter::Raw(|input, raw| {
+            input.update.upstreams = decode_list(raw, upstream)?;
             Ok(())
-        },
+        }),
         ..bind!(
             UPSTREAMS.name,
             None,

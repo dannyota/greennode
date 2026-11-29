@@ -29,7 +29,7 @@ const CREATE_INPUT: InputDescriptor<CreateArgs> = InputDescriptor {
             flag: Some(SECRET_FILE),
             secret: false,
             nullable: false,
-            set_json: |_, _| Err(()),
+            set_json: crate::cli::input::JsonSetter::Value(|_, _| Err(())),
             set_flag: Some(|input, matches| {
                 input.secret_file = matches
                     .get_one::<String>(SECRET_FILE.name)

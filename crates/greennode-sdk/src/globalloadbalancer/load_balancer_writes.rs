@@ -286,10 +286,8 @@ impl Client {
                 .map_err(|error| not_sent(*error))?;
             if detail.id.0 != *id
                 || detail.kind.0 != LAYER_FOUR
-                || !matches!(
-                    crate::go_text::go_upper(&detail.status.0).as_str(),
-                    "ACTIVE" | "ERROR"
-                )
+                || !(crate::go_text::go_equal_fold(&detail.status.0, "ACTIVE")
+                    || crate::go_text::go_equal_fold(&detail.status.0, "ERROR"))
             {
                 return Err(not_sent(invalid_input(
                     "preflight resource is not eligible for deletion".into(),

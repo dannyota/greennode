@@ -63,10 +63,10 @@ macro_rules! string_field {
             flag: Some($flag),
             secret: false,
             nullable: false,
-            set_json: |input, value| {
+            set_json: crate::cli::input::JsonSetter::Value(|input, value| {
                 input.$field = Some(json_string(value)?);
                 Ok(())
-            },
+            }),
             set_flag: Some(|input, matches| {
                 input.$field = Some(matches.get_one::<String>($flag.name).ok_or(())?.clone());
                 Ok(())
@@ -91,10 +91,10 @@ const fn limit_amount(flag: Field) -> InputField<BudgetInput> {
         flag: Some(flag),
         secret: false,
         nullable: false,
-        set_json: |input, value| {
+        set_json: crate::cli::input::JsonSetter::Value(|input, value| {
             input.limit_amount = Some(value.as_i64().ok_or(())?);
             Ok(())
-        },
+        }),
         set_flag: Some(|input, matches| {
             input.limit_amount = Some(*matches.get_one::<i64>(LIMIT_AMOUNT.name).ok_or(())?);
             Ok(())
@@ -130,10 +130,10 @@ const UPDATE_INPUT: InputDescriptor<BudgetInput> = InputDescriptor {
             flag: Some(BUDGET_UUID),
             secret: false,
             nullable: false,
-            set_json: |input, value| {
+            set_json: crate::cli::input::JsonSetter::Value(|input, value| {
                 input.budget_uuid = json_string(value)?;
                 Ok(())
-            },
+            }),
             set_flag: Some(|input, matches| {
                 input.budget_uuid = matches
                     .get_one::<String>(BUDGET_UUID.name)

@@ -26,7 +26,7 @@ const fn secret_field(name: &'static str) -> InputField<Input> {
         flag: None,
         secret: true,
         nullable: false,
-        set_json: |_, _| Err(()),
+        set_json: crate::cli::input::JsonSetter::Value(|_, _| Err(())),
         set_flag: None,
         requirement: Requirement::Optional,
     }
@@ -39,13 +39,13 @@ macro_rules! pem_field {
             flag: None,
             secret: false,
             nullable: false,
-            set_json: |input, value| {
+            set_json: crate::cli::input::JsonSetter::Value(|input, value| {
                 let serde_json::Value::String(value) = value else {
                     return Err(());
                 };
                 input.$member = value;
                 Ok(())
-            },
+            }),
             set_flag: None,
             requirement: Requirement::Optional,
         }

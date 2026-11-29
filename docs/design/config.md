@@ -363,9 +363,7 @@ paths, override paths, file contents, or raw filesystem errors.
 
 Known limits: two distinct ReFS files can share the identity `same-file` reads,
 which refuses the configuration as an alias rather than reading the wrong file;
-closing it needs unsafe Windows calls the project forbids. Keys, not section
-names, are lowercased, with Rust's Unicode mapping, which differs from Go's for
-a few non-ASCII characters; no recognized key is non-ASCII.
+closing it needs unsafe Windows calls the project forbids.
 
 ## Tests
 

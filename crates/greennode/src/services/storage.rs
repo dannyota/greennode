@@ -46,10 +46,10 @@ macro_rules! region {
             flag: None,
             secret: false,
             nullable: false,
-            set_json: |input, value| {
+            set_json: crate::cli::input::JsonSetter::Value(|input, value| {
                 input.region = value.as_str().ok_or(())?.to_owned();
                 Ok(())
-            },
+            }),
             set_flag: None,
             requirement: Requirement::Optional,
         }
@@ -72,10 +72,10 @@ const KEYS: InputDescriptor<ListS3KeysInput> = InputDescriptor {
                 flag: None,
                 secret: false,
                 nullable: false,
-                set_json: |input, value| {
+                set_json: crate::cli::input::JsonSetter::Value(|input, value| {
                     input.project_id = value.as_str().ok_or(())?.to_owned();
                     Ok(())
-                },
+                }),
                 set_flag: None,
                 requirement: Requirement::Nonzero(|input| !input.project_id.is_empty()),
             },

@@ -385,19 +385,16 @@ async fn create_accepts_go_uppercase_active_status() {
 }
 
 #[tokio::test]
-async fn delete_accepts_go_uppercase_active_status() {
+async fn delete_refuses_dotless_i_before_write() {
     let server = Server::start(vec![
         response("200 OK", DETAIL.replace("ACTIVE", "ACTıVE")),
-        response("202 Accepted", ""),
-        response("404 Not Found", "{}"),
+        response("400 Bad Request", "{}"),
     ]);
-    assert!(
-        write_client(&server, TOKEN)
-            .delete_load_balancer(&RequestContext::new().0, DeleteLoadBalancerInput::new(GLB))
-            .await
-            .is_ok()
-    );
-    assert_eq!(server.requests(), 3);
+    let result = write_client(&server, TOKEN)
+        .delete_load_balancer(&RequestContext::new().0, DeleteLoadBalancerInput::new(GLB))
+        .await;
+    assert!(result.is_err());
+    assert_eq!(server.requests(), 1);
 }
 
 #[tokio::test]

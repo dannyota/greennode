@@ -37,7 +37,7 @@ impl Client {
             if row.id != id
                 || row.glb != glb
                 || row.protocol != TCP
-                || state(&row.status) != State::Active
+                || !active(&row.status)
                 || !matches!(listeners.recheck(&run.0.evidence).map_err(preflight)?.as_slice(), [row] if row.id == id)
                 || !PathIds::Strict.allows(&row.pool)
             {
@@ -387,11 +387,7 @@ impl DeleteReads {
 }
 
 fn stable(pool: &PoolWire) -> bool {
-    state(&pool.status) == State::Active
-        && pool
-            .health
-            .as_ref()
-            .is_some_and(|h| state(&h.status) == State::Active)
+    active(&pool.status) && pool.health.as_ref().is_some_and(|h| active(&h.status))
 }
 
 fn deleting(status: &str) -> bool {

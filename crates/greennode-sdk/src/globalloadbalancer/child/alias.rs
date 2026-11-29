@@ -10,7 +10,7 @@ pub(super) fn same_alias(left: &str, right: &str) -> bool {
 
 #[expect(
     clippy::disallowed_methods,
-    reason = "Go globalloadbalancer/child_states.go foldAlias folds ASCII directly"
+    reason = "ASCII uppercase equals the least rune of each ASCII simple-fold orbit, as used by Go foldAlias"
 )]
 fn fold_char(value: char) -> char {
     if value.is_ascii() {

@@ -3,7 +3,7 @@ use std::fs::OpenOptions;
 use std::io::Read;
 
 use clap::{ArgMatches, parser::ValueSource};
-use serde_json::Value;
+use serde_json::{Value, value::RawValue};
 
 use super::op::Field;
 use super::render::decode_string;
@@ -32,9 +32,25 @@ pub struct InputField<T> {
     pub flag: Option<Field>,
     pub secret: bool,
     pub nullable: bool,
-    pub set_json: fn(&mut T, Value) -> Result<(), ()>,
+    pub set_json: JsonSetter<T>,
     pub set_flag: Option<FlagSetter<T>>,
     pub requirement: Requirement<T>,
+}
+
+pub enum JsonSetter<T> {
+    Value(fn(&mut T, Value) -> Result<(), ()>),
+    Raw(fn(&mut T, &RawValue) -> Result<(), ()>),
+}
+
+impl<T> JsonSetter<T> {
+    fn set(&self, target: &mut T, raw: &RawValue) -> Result<(), InputError> {
+        const INVALID: InputError = InputError("--cli-input-json: invalid field");
+        match self {
+            Self::Value(set) => set(target, raw_value(raw).map_err(|_| INVALID)?),
+            Self::Raw(set) => set(target, raw),
+        }
+        .map_err(|_| INVALID)
+    }
 }
 
 pub struct InputDescriptor<T: 'static> {
@@ -124,8 +140,6 @@ pub(crate) fn merge_checked<T>(
                 .map_err(|_| InputError("--cli-input-json: invalid JSON object"))?;
         if let Some(input) = input {
             for (name, raw) in input {
-                let item =
-                    raw_value(raw).map_err(|_| InputError("--cli-input-json: invalid field"))?;
                 let field = descriptor
                     .fields
                     .iter()
@@ -134,14 +148,11 @@ pub(crate) fn merge_checked<T>(
                 if field.secret {
                     return Err(InputError("--cli-input-json: secret field is forbidden"));
                 }
-                if item.is_null() {
-                    if field.nullable {
-                        (field.set_json)(&mut value, item)
-                            .map_err(|_| InputError("--cli-input-json: invalid field"))?;
-                    }
-                } else {
-                    (field.set_json)(&mut value, item)
-                        .map_err(|_| InputError("--cli-input-json: invalid field"))?;
+                let is_null = raw.get() == "null";
+                if field.nullable || !is_null {
+                    field.set_json.set(&mut value, raw)?;
+                }
+                if !is_null {
                     present.insert(field.json_name);
                 }
             }
@@ -233,6 +244,107 @@ pub fn check_required<T: 'static>(
     Ok(())
 }
 
+struct RawMembers<'a>(Vec<(String, &'a serde_json::value::RawValue)>);
+
+impl<'de> serde::Deserialize<'de> for RawMembers<'de> {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct Members;
+        impl<'de> serde::de::Visitor<'de> for Members {
+            type Value = RawMembers<'de>;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("a JSON object")
+            }
+
+            fn visit_map<M: serde::de::MapAccess<'de>>(
+                self,
+                mut map: M,
+            ) -> Result<Self::Value, M::Error> {
+                let mut members = Vec::new();
+                while let Some(member) = map.next_entry()? {
+                    members.push(member);
+                }
+                Ok(RawMembers(members))
+            }
+        }
+        deserializer.deserialize_map(Members)
+    }
+}
+
+pub(crate) fn raw_members(raw: &RawValue) -> Result<Vec<(String, &RawValue)>, ()> {
+    let RawMembers(members) = decode_member(raw)?;
+    Ok(members)
+}
+
+type NestedSetter<T> = fn(&mut T, &RawValue) -> Result<(), ()>;
+
+pub(crate) struct NestedField<T> {
+    name: &'static str,
+    set: NestedSetter<T>,
+    collection: bool,
+}
+
+impl<T> NestedField<T> {
+    pub(crate) const fn scalar(name: &'static str, set: NestedSetter<T>) -> Self {
+        Self {
+            name,
+            set,
+            collection: false,
+        }
+    }
+
+    pub(crate) const fn collection(name: &'static str, set: NestedSetter<T>) -> Self {
+        Self {
+            name,
+            set,
+            collection: true,
+        }
+    }
+}
+
+pub(crate) fn decode_struct<T>(
+    raw: &RawValue,
+    mut target: T,
+    fields: &[NestedField<T>],
+) -> Result<T, ()> {
+    let mut first_error = Ok(());
+    let mut collections = HashSet::new();
+    for (key, raw) in raw_members(raw)? {
+        let matched = fields.iter().find(|field| field.name == key).or_else(|| {
+            fields
+                .iter()
+                .find(|field| greennode_sdk::go_case::go_equal_fold(&key, field.name))
+        });
+        let result = matched.ok_or(()).and_then(|field| {
+            if field.collection && !collections.insert(field.name) {
+                return Err(());
+            }
+            (field.set)(&mut target, raw)
+        });
+        first_error = first_error.and(result);
+    }
+    first_error.map(|()| target)
+}
+
+pub(crate) fn decode_list<T>(
+    raw: &RawValue,
+    decode: impl Fn(&RawValue) -> Result<T, ()>,
+) -> Result<Vec<T>, ()> {
+    let items: Vec<&RawValue> = decode_member(raw)?;
+    items.into_iter().map(decode).collect()
+}
+
+pub(crate) fn decode_member<'a, T: serde::Deserialize<'a>>(raw: &'a RawValue) -> Result<T, ()> {
+    serde_json::from_str(raw.get()).map_err(|_| ())
+}
+
+pub(crate) fn decode_integer(raw: &RawValue) -> Result<i64, ()> {
+    if raw.get() == "-0" {
+        return Ok(0);
+    }
+    decode_member(raw)
+}
+
 fn raw_value(raw: &serde_json::value::RawValue) -> Result<Value, serde_json::Error> {
     raw_value_at(raw, 128)
 }
@@ -246,11 +358,13 @@ fn raw_value_at(
     }
     match raw.get().as_bytes().first() {
         Some(b'{') => {
-            serde_json::from_str::<HashMap<String, &serde_json::value::RawValue>>(raw.get())?
-                .into_iter()
-                .map(|(key, value)| Ok((key, raw_value_at(value, depth - 1)?)))
-                .collect::<Result<_, _>>()
-                .map(Value::Object)
+            let members: RawMembers<'_> = serde_json::from_str(raw.get())?;
+            let mut object = serde_json::Map::new();
+            for (key, value) in members.0 {
+                object.shift_remove(&key);
+                object.insert(key, raw_value_at(value, depth - 1)?);
+            }
+            Ok(Value::Object(object))
         }
         Some(b'[') => serde_json::from_str::<Vec<&serde_json::value::RawValue>>(raw.get())?
             .into_iter()
@@ -368,7 +482,7 @@ mod tests {
             }),
             secret: false,
             nullable: false,
-            set_json: json_name,
+            set_json: JsonSetter::Value(json_name),
             set_flag: Some(flag_name),
             requirement: Requirement::Optional,
         },
@@ -377,7 +491,7 @@ mod tests {
             flag: None,
             secret: true,
             nullable: false,
-            set_json: json_name,
+            set_json: JsonSetter::Value(json_name),
             set_flag: None,
             requirement: Requirement::Optional,
         },
@@ -399,6 +513,46 @@ mod tests {
             .try_get_matches_from(args)
             .unwrap()
     }
+    #[test]
+    fn nested_folded_fields_keep_the_last_source_member() {
+        for (json, expected) in [
+            (r#"{"RepoſitoryID":"a","RepositoryID":"b"}"#, "b"),
+            (r#"{"RepositoryID":"a","RepoſitoryID":"b"}"#, "b"),
+            (
+                r#"{"RepositoryID":"a","RepoſitoryID":"b","RepositoryID":"c"}"#,
+                "c",
+            ),
+        ] {
+            let raw: &serde_json::value::RawValue = serde_json::from_str(json).unwrap();
+            let value = raw_value(raw).unwrap();
+            let actual = value
+                .as_object()
+                .unwrap()
+                .iter()
+                .rfind(|(key, _)| greennode_sdk::go_case::go_equal_fold(key, "RepositoryID"))
+                .and_then(|(_, value)| value.as_str());
+            assert_eq!(actual, Some(expected));
+        }
+    }
+
+    #[test]
+    fn nested_exact_match_takes_precedence_over_first_folded_field() {
+        let raw =
+            serde_json::from_str(r#"{"Teſt":"first folded field","TEST":"exact field"}"#).unwrap();
+        let fields: &[NestedField<(String, String)>] = &[
+            NestedField::scalar("test", |pair, raw| {
+                pair.0 = decode_member(raw)?;
+                Ok(())
+            }),
+            NestedField::scalar("TEST", |pair, raw| {
+                pair.1 = decode_member(raw)?;
+                Ok(())
+            }),
+        ];
+        let (first, second) = decode_struct(raw, (String::new(), String::new()), fields).unwrap();
+        assert!(first == "first folded field" && second == "exact field");
+    }
+
     #[test]
     fn raw_json_conversion_rejects_excessive_nesting() {
         let nested = format!("{}0{}", "[".repeat(256), "]".repeat(256));
@@ -479,10 +633,10 @@ mod tests {
             flag: None,
             secret: false,
             nullable: false,
-            set_json: |input, value| {
+            set_json: JsonSetter::Value(|input, value| {
                 input.page = value.as_i64().ok_or(())?;
                 Ok(())
-            },
+            }),
             set_flag: None,
             requirement: Requirement::Optional,
         }];
@@ -598,7 +752,7 @@ mod tests {
             }),
             secret: false,
             nullable: false,
-            set_json: json_name,
+            set_json: JsonSetter::Value(json_name),
             set_flag: Some(flag_name),
             requirement: Requirement::Presence,
         }];

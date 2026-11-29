@@ -47,10 +47,10 @@ const INPUT: InputDescriptor<Input> = InputDescriptor {
             flag: Some(PARTIAL),
             secret: false,
             nullable: false,
-            set_json: |input, value| {
+            set_json: crate::cli::input::JsonSetter::Value(|input, value| {
                 input.allow_partial = value.as_bool().ok_or(())?;
                 Ok(())
-            },
+            }),
             set_flag: Some(|input, matches| {
                 input.allow_partial = *matches.get_one::<bool>(PARTIAL.name).ok_or(())?;
                 Ok(())
@@ -62,7 +62,7 @@ const INPUT: InputDescriptor<Input> = InputDescriptor {
             flag: Some(DESCENDING),
             secret: false,
             nullable: false,
-            set_json: |_, _| Err(()),
+            set_json: crate::cli::input::JsonSetter::Value(|_, _| Err(())),
             set_flag: Some(|input, matches| {
                 input.descending = *matches.get_one::<bool>(DESCENDING.name).ok_or(())?;
                 Ok(())
@@ -74,7 +74,7 @@ const INPUT: InputDescriptor<Input> = InputDescriptor {
             flag: Some(SORT),
             secret: false,
             nullable: false,
-            set_json: |_, _| Err(()),
+            set_json: crate::cli::input::JsonSetter::Value(|_, _| Err(())),
             set_flag: Some(|input, matches| {
                 input.sort = matches.get_one::<String>(SORT.name).ok_or(())?.clone();
                 Ok(())

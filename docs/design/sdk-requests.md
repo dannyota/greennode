@@ -146,11 +146,13 @@ objects.
 
 Every operation supplies a fixed ID, a route made of encoded segments, a
 read/write classification, and one of `Repeatable`, `NonIdempotent`, or `Once`.
-Default to `Once` for writes until their baseline policy is proven. Do not infer
-write safety from an HTTP method: a POST quote is a repeatable read, and a
-toggle or paid order may be `Once` even if it uses PUT or DELETE. `Once` permits
-one attempt, no redirect, and no resend. On 401 invalidate the exact bearer
-sent, subject to the baseline age rule, without fetching another.
+Member order in a JSON request body is not part of the contract, except where a
+body is screened in Go's marshaled form, which goes through the Go-order quote
+serializer. Default to `Once` for writes until their baseline policy is proven.
+Do not infer write safety from an HTTP method: a POST quote is a repeatable
+read, and a toggle or paid order may be `Once` even if it uses PUT or DELETE.
+`Once` permits one attempt, no redirect, and no resend. On 401 invalidate the
+exact bearer sent, subject to the baseline age rule, without fetching another.
 
 Keep the baseline's normal retry budget (three retries, one-second initial
 interval), backoff, and 30-second cap on delays including `Retry-After`. Its

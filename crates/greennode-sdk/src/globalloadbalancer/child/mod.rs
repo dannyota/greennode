@@ -279,7 +279,7 @@ impl Child<'_> {
         let parent = guarded.recheck(&self.0.evidence)?;
         if parent.id != glb
             || parent.kind != "Layer 4"
-            || state(&parent.status) != State::Active
+            || !active(&parent.status)
             || parent.package.is_empty()
         {
             return Err(refuse(
@@ -534,6 +534,10 @@ enum State {
     Transitioning,
     Failed,
     Unknown,
+}
+
+fn active(status: &str) -> bool {
+    crate::go_text::go_equal_fold(status, "ACTIVE")
 }
 
 fn state(status: &str) -> State {

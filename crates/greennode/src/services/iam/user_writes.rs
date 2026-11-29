@@ -33,7 +33,7 @@ const SECRET_PATH: InputField<Input> = InputField {
     flag: Some(SECRET_FILE),
     secret: false,
     nullable: false,
-    set_json: |_, _| Err(()),
+    set_json: crate::cli::input::JsonSetter::Value(|_, _| Err(())),
     set_flag: Some(|input, flags| {
         input.path = flags.get_one::<String>(SECRET_FILE.name).ok_or(())?.clone();
         Ok(())
@@ -46,7 +46,7 @@ const PRIVATE_PASSWORD: InputField<Input> = InputField {
     flag: None,
     secret: true,
     nullable: false,
-    set_json: |_, _| Err(()),
+    set_json: crate::cli::input::JsonSetter::Value(|_, _| Err(())),
     set_flag: None,
     requirement: Requirement::Optional,
 };

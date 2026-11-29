@@ -112,7 +112,7 @@ pub(super) fn simple_uppercase(ch: char) -> char {
 
 #[expect(
     clippy::disallowed_methods,
-    reason = "Go unicode.SimpleFold maps ASCII to the least folded rune"
+    reason = "Go encoding/json/fold.go:22-49 selects the least rune in the fold orbit"
 )]
 pub(super) fn simple_fold(ch: char) -> char {
     if ch.is_ascii() {

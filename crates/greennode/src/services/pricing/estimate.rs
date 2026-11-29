@@ -49,10 +49,10 @@ macro_rules! json_group {
             flag: None,
             secret: false,
             nullable: false,
-            set_json: |input, value| {
+            set_json: crate::cli::input::JsonSetter::Value(|input, value| {
                 input.$field = serde_json::from_value(value).map_err(|_| ())?;
                 Ok(())
-            },
+            }),
             set_flag: None,
             requirement: Requirement::Optional,
         }
@@ -82,10 +82,10 @@ const INPUT: InputDescriptor<EstimateInput> = InputDescriptor {
             flag: Some(REQUESTS),
             secret: false,
             nullable: false,
-            set_json: |input, value| {
+            set_json: crate::cli::input::JsonSetter::Value(|input, value| {
                 input.max_requests = value.as_i64().ok_or(())?;
                 Ok(())
-            },
+            }),
             set_flag: Some(|input, matches| {
                 input.max_requests = *matches.get_one::<i64>("max-requests").ok_or(())?;
                 Ok(())
@@ -97,10 +97,10 @@ const INPUT: InputDescriptor<EstimateInput> = InputDescriptor {
             flag: Some(PARTIAL),
             secret: false,
             nullable: false,
-            set_json: |input, value| {
+            set_json: crate::cli::input::JsonSetter::Value(|input, value| {
                 input.allow_partial = value.as_bool().ok_or(())?;
                 Ok(())
-            },
+            }),
             set_flag: Some(|input, matches| {
                 input.allow_partial = *matches.get_one::<bool>("allow-partial").ok_or(())?;
                 Ok(())

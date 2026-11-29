@@ -45,11 +45,11 @@ macro_rules! text {
             flag: Some($flag),
             secret: false,
             nullable: false,
-            set_json: |input, value| {
+            set_json: crate::cli::input::JsonSetter::Value(|input, value| {
                 let text = serde_json::from_value::<String>(value).map_err(|_| ())?;
                 input.$field = ($wrap)(text);
                 Ok(())
-            },
+            }),
             set_flag: Some(|input, matches| {
                 let text = matches.get_one::<String>($flag.name).cloned().ok_or(())?;
                 input.$field = ($wrap)(text);
@@ -129,7 +129,7 @@ const HEADERS_INPUT: InputField<Input> = InputField {
     nullable: false,
     set_flag: None,
     requirement: Requirement::Optional,
-    set_json: |input, value| {
+    set_json: crate::cli::input::JsonSetter::Value(|input, value| {
         let headers: Vec<Header> = serde_json::from_value(value).map_err(|_| ())?;
         input.headers = Some(
             headers
@@ -141,7 +141,7 @@ const HEADERS_INPUT: InputField<Input> = InputField {
                 .collect(),
         );
         Ok(())
-    },
+    }),
 };
 
 const fn descriptor(

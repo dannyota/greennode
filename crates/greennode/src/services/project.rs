@@ -12,13 +12,13 @@ const LIST_INPUT: InputDescriptor<ListProjectsInput> = InputDescriptor {
         flag: None,
         secret: false,
         nullable: false,
-        set_json: |input, value| {
+        set_json: crate::cli::input::JsonSetter::Value(|input, value| {
             let serde_json::Value::String(region) = value else {
                 return Err(());
             };
             input.region = region;
             Ok(())
-        },
+        }),
         set_flag: None,
         requirement: Requirement::Optional,
     }],

@@ -160,18 +160,76 @@ pub(super) fn validate_filter(
     Ok(())
 }
 
+#[derive(Serialize)]
+struct Filter<T> {
+    #[serde(rename = "type")]
+    kind: &'static str,
+    value: T,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct OuterFilter<'a> {
+    filter: [(); 0],
+    should: [(); 0],
+    must: [Filter<InnerFilter<'a>>; 1],
+    must_not: [(); 0],
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct InnerFilter<'a> {
+    filter: [(); 0],
+    must: [Filter<Phrase<'a>>; 1],
+    should: [(); 0],
+    must_not: [(); 0],
+}
+
+#[derive(Serialize)]
+struct Phrase<'a> {
+    #[serde(rename = "type")]
+    kind: &'static str,
+    query: &'a str,
+    lenient: bool,
+}
+
 pub(super) fn default_filter(query: &str) -> Result<AlarmFilter, serde_json::Error> {
-    let must = if query.is_empty() {
-        Vec::new()
-    } else {
-        vec![
-            json!({"type":"bool","value":{"filter":[],"should":[],"mustNot":[],"must":[{"type":"multi_match","value":{"type":"phrase","query":query,"lenient":true}}]}}),
-        ]
+    if query.is_empty() {
+        let raw = serde_json::from_str(
+            r#"{"type":"bool","value":{"filter":[],"should":[],"must":[],"mustNot":[]}}"#,
+        )?;
+        return Ok(AlarmFilter(Some(raw)));
+    }
+    let filter = Filter {
+        kind: "bool",
+        value: OuterFilter {
+            filter: [],
+            should: [],
+            must: [Filter {
+                kind: "bool",
+                value: InnerFilter {
+                    filter: [],
+                    must: [Filter {
+                        kind: "multi_match",
+                        value: Phrase {
+                            kind: "phrase",
+                            query,
+                            lenient: true,
+                        },
+                    }],
+                    should: [],
+                    must_not: [],
+                },
+            }],
+            must_not: [],
+        },
     };
-    serde_json::value::to_raw_value(
-        &json!({"type":"bool","value":{"filter":[],"should":[],"must":must,"mustNot":[]}}),
-    )
-    .map(|raw| AlarmFilter(Some(raw)))
+    let mut bytes = Vec::new();
+    filter.serialize(&mut serde_json::Serializer::with_formatter(
+        &mut bytes,
+        crate::quote::go_marshal::GoMarshal,
+    ))?;
+    serde_json::from_slice(&bytes).map(|raw| AlarmFilter(Some(raw)))
 }
 pub(super) fn default_resend() -> LogAlarmResend {
     LogAlarmResend {
@@ -191,4 +249,26 @@ pub(super) fn usage(op: &str, message: &str) -> Error {
 }
 fn join_ids(ids: &[String]) -> String {
     ids.iter().flat_map(|id| [id.as_str(), ","]).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::default_filter;
+
+    #[test]
+    fn generated_filters_match_the_go_bytes_used_for_screening() {
+        for (query, expected) in [
+            (
+                "",
+                r#"{"type":"bool","value":{"filter":[],"should":[],"must":[],"mustNot":[]}}"#,
+            ),
+            (
+                "<event>",
+                r#"{"type":"bool","value":{"filter":[],"should":[],"must":[{"type":"bool","value":{"filter":[],"must":[{"type":"multi_match","value":{"type":"phrase","query":"\u003cevent\u003e","lenient":true}}],"should":[],"mustNot":[]}}],"mustNot":[]}}"#,
+            ),
+        ] {
+            let filter = default_filter(query).unwrap().0.unwrap();
+            assert!(filter.get() == expected, "generated filter differs from Go");
+        }
+    }
 }

@@ -21,13 +21,13 @@ const INPUT: InputDescriptor<ListResourceTagsInput> = InputDescriptor {
         flag: Some(RESOURCE_ID),
         secret: false,
         nullable: false,
-        set_json: |input, value| {
+        set_json: crate::cli::input::JsonSetter::Value(|input, value| {
             let serde_json::Value::String(value) = value else {
                 return Err(());
             };
             input.resource_id = value;
             Ok(())
-        },
+        }),
         set_flag: Some(|input, matches| {
             input.resource_id = matches
                 .get_one::<String>(RESOURCE_ID.name)

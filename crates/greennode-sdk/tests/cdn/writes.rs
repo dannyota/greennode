@@ -52,6 +52,35 @@ async fn update_merges_the_fresh_object_and_returns_the_follow_up_read() {
 }
 
 #[tokio::test]
+async fn update_screens_upstream_members_in_go_map_order() {
+    let server = Server::start(vec![
+        reply(
+            r#"{"success":true,"data":{"cdnId":"cdn-1","status":1,"upstreams":[{"cdnUpstreamId":100}]}}"#,
+        ),
+        reply(include_str!("../fixtures/cdn/write-update.json")),
+        reply(DEPLOYING),
+    ]);
+    let (ctx, _) = RequestContext::new();
+    let mut input = UpdateWebAcceleratorInput::new("cdn-1");
+    input.upstreams = vec![UpstreamInput {
+        id: "100".into(),
+        priority: 1,
+        ip_address: "192.0.2.1".into(),
+        upstream_type: String::new(),
+        origin_value: Some("<origin>".into()),
+        use_ssl: true,
+    }];
+    input.no_wait = true;
+    let result = client(&server, Some(CDN_KEY))
+        .update_web_accelerator(&ctx, input)
+        .await;
+    assert!(result.is_ok(), "CDN update failed");
+    let bodies = server.bodies();
+    let body = std::str::from_utf8(&bodies[1]).unwrap();
+    assert!(body.contains(r#""upstreams":[{"cdnUpstreamId":100,"ipaddress":"192.0.2.1","originValue":"\u003corigin\u003e","priority":1,"upstreamType":"httpOrigin","useSsl":true}]"#), "upstream bytes differ from Go");
+}
+
+#[tokio::test]
 async fn delete_guards_preflight_and_rechecks_a_write_401_once() {
     let (ctx, _) = RequestContext::new();
     for (preflight, detail) in [

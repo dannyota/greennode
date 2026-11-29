@@ -506,3 +506,19 @@ fn sensitive_keys_screen_unicode_case_variants() {
     assert!(super::sensitive("ſecret"));
     assert!(!super::sensitive("public"));
 }
+
+#[test]
+fn nested_portal_maps_serialize_in_sorted_order() {
+    let mut nested = serde_json::Map::new();
+    nested.insert("z".into(), Value::from(1));
+    nested.insert("a".into(), Value::from(2));
+    let info = UserInfo {
+        fields: [("data".into(), Value::Object(nested))]
+            .into_iter()
+            .collect(),
+    };
+    assert_eq!(
+        serde_json::to_string(&info).unwrap(),
+        r#"{"data":{"a":2,"z":1}}"#
+    );
+}

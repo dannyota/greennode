@@ -34,10 +34,10 @@ macro_rules! port {
             flag: Some($flag),
             secret: false,
             nullable: false,
-            set_json: |input: &mut $ty, value| {
+            set_json: crate::cli::input::JsonSetter::Value(|input: &mut $ty, value| {
                 input.$field = value.as_i64().ok_or(())?;
                 Ok(())
-            },
+            }),
             set_flag: Some(|input: &mut $ty, matches| {
                 input.$field = *matches.get_one::<i64>($flag.name).ok_or(())?;
                 Ok(())
@@ -54,10 +54,10 @@ macro_rules! project {
             flag: None,
             secret: false,
             nullable: false,
-            set_json: |input: &mut $ty, value| {
+            set_json: crate::cli::input::JsonSetter::Value(|input: &mut $ty, value| {
                 input.backend_project_id = value.as_str().ok_or(())?.into();
                 Ok(())
-            },
+            }),
             set_flag: None,
             requirement: Requirement::Nonzero(|input| !input.backend_project_id.is_empty()),
         }
@@ -69,14 +69,14 @@ const ALLOWED_CIDRS: InputField<sdk::CreateListenerInput> = InputField {
     flag: Some(CIDRS),
     secret: false,
     nullable: true,
-    set_json: |input, value| {
+    set_json: crate::cli::input::JsonSetter::Value(|input, value| {
         input.allowed_cidrs = if value.is_null() {
             Vec::new()
         } else {
             serde_json::from_value(value).map_err(|_| ())?
         };
         Ok(())
-    },
+    }),
     set_flag: Some(|input, matches| {
         input.allowed_cidrs = matches
             .get_many::<String>(CIDRS.name)

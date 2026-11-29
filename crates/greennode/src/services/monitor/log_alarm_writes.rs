@@ -101,10 +101,10 @@ macro_rules! slot {
             secret: false,
             nullable: false,
             requirement: $required,
-            set_json: |input, value| {
+            set_json: crate::cli::input::JsonSetter::Value(|input, value| {
                 input.$field = Some(serde_json::from_value(value).map_err(|_| ())?);
                 Ok(())
-            },
+            }),
             set_flag: Some(|input, matches| {
                 input.$field = matches.get_one::<$rust>($flag.name).cloned();
                 Ok(())
@@ -137,10 +137,10 @@ macro_rules! channels {
             secret: false,
             nullable: false,
             requirement: Requirement::Optional,
-            set_json: |input, value| {
+            set_json: crate::cli::input::JsonSetter::Value(|input, value| {
                 input.$member = Some(serde_json::from_value(value).map_err(|_| ())?);
                 Ok(())
-            },
+            }),
             set_flag: Some(|input, matches| {
                 let values = matches.get_many::<String>($flag.name).ok_or(())?;
                 input.$member = Some(values.cloned().collect());
@@ -175,7 +175,7 @@ const RESEND_INPUT: InputField<Input> = InputField {
     nullable: false,
     set_flag: None,
     requirement: Requirement::Optional,
-    set_json: |input, value| {
+    set_json: crate::cli::input::JsonSetter::Value(|input, value| {
         let resend: Resend = serde_json::from_value(value).map_err(|_| ())?;
         input.resend = Some(sdk::LogAlarmResend {
             enabled: sdk::ResponseField::Value(resend.enabled),
@@ -184,7 +184,7 @@ const RESEND_INPUT: InputField<Input> = InputField {
             times: sdk::ResponseField::Value(resend.times),
         });
         Ok(())
-    },
+    }),
 };
 const FILTER_INPUT: InputField<Input> = InputField {
     json_name: "Filter",
@@ -193,7 +193,7 @@ const FILTER_INPUT: InputField<Input> = InputField {
     nullable: false,
     set_flag: None,
     requirement: Requirement::Optional,
-    set_json: |input, value| {
+    set_json: crate::cli::input::JsonSetter::Value(|input, value| {
         if !value.is_object() {
             return Err(());
         }
@@ -201,7 +201,7 @@ const FILTER_INPUT: InputField<Input> = InputField {
             serde_json::value::to_raw_value(&value).map_err(|_| ())?,
         )));
         Ok(())
-    },
+    }),
 };
 
 const CREATE_FILTER_INPUT: InputField<Input> = InputField {

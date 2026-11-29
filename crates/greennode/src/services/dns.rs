@@ -51,13 +51,13 @@ const GET_HOSTED_ZONE_INPUT: InputDescriptor<GetHostedZoneInput> = InputDescript
         flag: Some(HOSTED_ZONE_ID),
         secret: false,
         nullable: false,
-        set_json: |input, value| {
+        set_json: crate::cli::input::JsonSetter::Value(|input, value| {
             let serde_json::Value::String(id) = value else {
                 return Err(());
             };
             input.hosted_zone_id = id;
             Ok(())
-        },
+        }),
         set_flag: Some(|input, matches| {
             input.hosted_zone_id = matches
                 .get_one::<String>(HOSTED_ZONE_ID.name)
@@ -82,13 +82,13 @@ const GET_RECORD_INPUT: InputDescriptor<GetRecordInput> = InputDescriptor {
             flag: Some(HOSTED_ZONE_ID),
             secret: false,
             nullable: false,
-            set_json: |input, value| {
+            set_json: crate::cli::input::JsonSetter::Value(|input, value| {
                 let serde_json::Value::String(id) = value else {
                     return Err(());
                 };
                 input.hosted_zone_id = id;
                 Ok(())
-            },
+            }),
             set_flag: Some(|input, matches| {
                 input.hosted_zone_id = matches
                     .get_one::<String>(HOSTED_ZONE_ID.name)
@@ -103,13 +103,13 @@ const GET_RECORD_INPUT: InputDescriptor<GetRecordInput> = InputDescriptor {
             flag: Some(RECORD_ID),
             secret: false,
             nullable: false,
-            set_json: |input, value| {
+            set_json: crate::cli::input::JsonSetter::Value(|input, value| {
                 let serde_json::Value::String(id) = value else {
                     return Err(());
                 };
                 input.record_id = id;
                 Ok(())
-            },
+            }),
             set_flag: Some(|input, matches| {
                 input.record_id = matches.get_one::<String>(RECORD_ID.name).ok_or(())?.clone();
                 Ok(())
@@ -132,13 +132,13 @@ const LIST_HOSTED_ZONES_INPUT: InputDescriptor<ListHostedZonesInput> = InputDesc
             flag: Some(NAME),
             secret: false,
             nullable: false,
-            set_json: |input, value| {
+            set_json: crate::cli::input::JsonSetter::Value(|input, value| {
                 let serde_json::Value::String(name) = value else {
                     return Err(());
                 };
                 input.name = name;
                 Ok(())
-            },
+            }),
             set_flag: Some(|input, matches| {
                 input.name = matches.get_one::<String>(NAME.name).ok_or(())?.clone();
                 Ok(())
@@ -150,10 +150,10 @@ const LIST_HOSTED_ZONES_INPUT: InputDescriptor<ListHostedZonesInput> = InputDesc
             flag: Some(PAGE),
             secret: false,
             nullable: false,
-            set_json: |input, value| {
+            set_json: crate::cli::input::JsonSetter::Value(|input, value| {
                 input.page = value.as_i64().ok_or(())?;
                 Ok(())
-            },
+            }),
             set_flag: Some(|input, matches| {
                 input.page = *matches.get_one::<i64>(PAGE.name).ok_or(())?;
                 Ok(())
@@ -165,10 +165,10 @@ const LIST_HOSTED_ZONES_INPUT: InputDescriptor<ListHostedZonesInput> = InputDesc
             flag: Some(SIZE),
             secret: false,
             nullable: false,
-            set_json: |input, value| {
+            set_json: crate::cli::input::JsonSetter::Value(|input, value| {
                 input.size = value.as_i64().ok_or(())?;
                 Ok(())
-            },
+            }),
             set_flag: Some(|input, matches| {
                 input.size = *matches.get_one::<i64>(SIZE.name).ok_or(())?;
                 Ok(())
@@ -191,13 +191,13 @@ const LIST_RECORDS_INPUT: InputDescriptor<ListRecordsInput> = InputDescriptor {
             flag: Some(HOSTED_ZONE_ID),
             secret: false,
             nullable: false,
-            set_json: |input, value| {
+            set_json: crate::cli::input::JsonSetter::Value(|input, value| {
                 let serde_json::Value::String(id) = value else {
                     return Err(());
                 };
                 input.hosted_zone_id = id;
                 Ok(())
-            },
+            }),
             set_flag: Some(|input, matches| {
                 input.hosted_zone_id = matches
                     .get_one::<String>(HOSTED_ZONE_ID.name)
@@ -212,13 +212,13 @@ const LIST_RECORDS_INPUT: InputDescriptor<ListRecordsInput> = InputDescriptor {
             flag: Some(NAME),
             secret: false,
             nullable: false,
-            set_json: |input, value| {
+            set_json: crate::cli::input::JsonSetter::Value(|input, value| {
                 let serde_json::Value::String(name) = value else {
                     return Err(());
                 };
                 input.name = name;
                 Ok(())
-            },
+            }),
             set_flag: Some(|input, matches| {
                 input.name = matches.get_one::<String>(NAME.name).ok_or(())?.clone();
                 Ok(())

@@ -38,10 +38,10 @@ const GET_INPUT: InputDescriptor<GetQuoteInput> = InputDescriptor {
             flag: Some(RESOURCE_TYPE),
             secret: false,
             nullable: false,
-            set_json: |input, value| {
+            set_json: crate::cli::input::JsonSetter::Value(|input, value| {
                 input.resource_type = value.as_str().ok_or(())?.into();
                 Ok(())
-            },
+            }),
             set_flag: Some(|input, matches| {
                 input.resource_type = matches
                     .get_one::<String>("resource-type")
@@ -56,10 +56,10 @@ const GET_INPUT: InputDescriptor<GetQuoteInput> = InputDescriptor {
             flag: Some(ACTION),
             secret: false,
             nullable: false,
-            set_json: |input, value| {
+            set_json: crate::cli::input::JsonSetter::Value(|input, value| {
                 input.action = value.as_str().ok_or(())?.into();
                 Ok(())
-            },
+            }),
             set_flag: Some(|input, matches| {
                 input.action = matches.get_one::<String>("action").ok_or(())?.clone();
                 Ok(())
@@ -71,10 +71,10 @@ const GET_INPUT: InputDescriptor<GetQuoteInput> = InputDescriptor {
             flag: None,
             secret: false,
             nullable: true,
-            set_json: |input, value| {
+            set_json: crate::cli::input::JsonSetter::Value(|input, value| {
                 input.resource_info = serde_json::from_value(value).map_err(|_| ())?;
                 Ok(())
-            },
+            }),
             set_flag: None,
             requirement: Requirement::Optional,
         },

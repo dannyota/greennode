@@ -63,7 +63,7 @@ impl Serialize for UserInfo {
             if sensitive(key) {
                 map.serialize_entry(key, "<redacted>")?;
             } else {
-                map.serialize_entry(key, &redacted(value))?;
+                map.serialize_entry(key, &crate::model::sorted_value::sorted(&redacted(value)))?;
             }
         }
         map.end()

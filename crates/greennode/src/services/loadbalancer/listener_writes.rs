@@ -1,7 +1,8 @@
 use std::net::Ipv4Addr;
 
 use super::*;
-use serde_json::Value;
+use crate::cli::input::{JsonSetter, NestedField, decode_list, decode_member, decode_struct};
+use serde_json::{Value, value::RawValue};
 
 const NAME_REQUIRED: Field = flag("name", "string", true);
 const PROTOCOL: Field = flag("protocol", "string", true);
@@ -21,10 +22,10 @@ macro_rules! option_field {
             flag: Some($flag),
             secret: false,
             nullable: false,
-            set_json: |input: &mut _, value| {
+            set_json: JsonSetter::Value(|input: &mut _, value| {
                 input.$field = Some(($decode)(value).ok_or(())?);
                 Ok(())
-            },
+            }),
             set_flag: Some(|input: &mut _, matches| {
                 input.$field = Some(matches.get_one::<$ty>($flag.name).ok_or(())?.clone());
                 Ok(())
@@ -35,16 +36,16 @@ macro_rules! option_field {
 }
 
 macro_rules! json_list {
-    ($field:ident, $name:literal, $decode:ident, $into:expr) => {
+    ($field:ident, $name:literal, $setter:ident, $decode:ident, $into:expr) => {
         InputField {
             json_name: $name,
             flag: None,
             secret: false,
             nullable: false,
-            set_json: |input: &mut _, value| {
+            set_json: JsonSetter::$setter(|input: &mut _, value| {
                 input.$field = ($into)($decode(value)?);
                 Ok(())
-            },
+            }),
             set_flag: None,
             requirement: Requirement::Optional,
         }
@@ -58,10 +59,10 @@ macro_rules! cidr_field {
             flag: Some($flag),
             secret: false,
             nullable: false,
-            set_json: |input: &mut _, value| {
+            set_json: JsonSetter::Value(|input: &mut _, value| {
                 input.allowed_cidrs = ($into)(strings(value)?);
                 Ok(())
-            },
+            }),
             set_flag: Some(|input: &mut _, matches| {
                 let text = matches.get_one::<String>($flag.name).ok_or(())?;
                 input.allowed_cidrs = ($into)(split_cidrs(text));
@@ -114,41 +115,23 @@ fn strings(value: Value) -> Result<Vec<String>, ()> {
     serde_json::from_value(value).map_err(|_| ())
 }
 
-fn headers(value: Value) -> Result<Vec<sdk::ListenerInsertHeader>, ()> {
-    let Value::Array(items) = value else {
-        return Err(());
-    };
-    items
-        .into_iter()
-        .map(|item| {
-            let Value::Object(object) = item else {
-                return Err(());
-            };
-            let mut name = None;
-            let mut value = None;
-            for (key, item) in object {
-                let field = if greennode_sdk::go_case::go_equal_fold(&key, "HeaderName") {
-                    &mut name
-                } else if greennode_sdk::go_case::go_equal_fold(&key, "HeaderValue") {
-                    &mut value
-                } else {
-                    return Err(());
-                };
-                if field.is_some() {
-                    return Err(());
-                }
-                *field = Some(if item.is_null() {
-                    String::new()
-                } else {
-                    item.as_str().ok_or(())?.to_owned()
-                });
-            }
-            Ok(sdk::ListenerInsertHeader {
-                header_name: name.unwrap_or_default(),
-                header_value: value.unwrap_or_default(),
-            })
-        })
-        .collect()
+fn headers(raw: &RawValue) -> Result<Vec<sdk::ListenerInsertHeader>, ()> {
+    decode_list(raw, |item| {
+        decode_struct(
+            item,
+            sdk::ListenerInsertHeader::default(),
+            &[
+                NestedField::scalar("headerName", |header, raw| {
+                    header.header_name = decode_member::<Option<_>>(raw)?.unwrap_or_default();
+                    Ok(())
+                }),
+                NestedField::scalar("headerValue", |header, raw| {
+                    header.header_value = decode_member::<Option<_>>(raw)?.unwrap_or_default();
+                    Ok(())
+                }),
+            ],
+        )
+    })
 }
 
 fn split_cidrs(value: &str) -> Vec<String> {
@@ -246,8 +229,8 @@ pub(super) const CREATE_LISTENER: Operation = listener_op!(
         NO_WAIT => optional_bool!(no_wait, NO_WAIT, "NoWait"),
         CIDRS_REQUIRED => cidr_field!(CIDRS_REQUIRED, std::convert::identity),
     ], [
-        flag("CertificateIDs", "[]string", false) => json_list!(certificate_ids, "CertificateIDs", strings, std::convert::identity),
-        flag("InsertHeaders", "[]loadbalancer.ListenerInsertHeader", false) => json_list!(insert_headers, "InsertHeaders", headers, std::convert::identity),
+        flag("CertificateIDs", "[]string", false) => json_list!(certificate_ids, "CertificateIDs", Value, strings, std::convert::identity),
+        flag("InsertHeaders", "[]loadbalancer.ListenerInsertHeader", false) => json_list!(insert_headers, "InsertHeaders", Raw, headers, std::convert::identity),
     ]
 );
 
@@ -266,7 +249,7 @@ pub(super) const UPDATE_LISTENER: Operation = listener_op!(
         NO_WAIT => optional_bool!(no_wait, NO_WAIT, "NoWait"),
         CIDRS => cidr_field!(CIDRS, Some),
     ], [
-        flag("CertificateIDs", "*[]string", false) => json_list!(certificate_ids, "CertificateIDs", strings, Some),
-        flag("InsertHeaders", "*[]loadbalancer.ListenerInsertHeader", false) => json_list!(insert_headers, "InsertHeaders", headers, Some),
+        flag("CertificateIDs", "*[]string", false) => json_list!(certificate_ids, "CertificateIDs", Value, strings, Some),
+        flag("InsertHeaders", "*[]loadbalancer.ListenerInsertHeader", false) => json_list!(insert_headers, "InsertHeaders", Raw, headers, Some),
     ]
 );

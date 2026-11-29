@@ -40,10 +40,10 @@ macro_rules! string_field {
             flag: Some($flag),
             secret: false,
             nullable: false,
-            set_json: |input, value| {
+            set_json: crate::cli::input::JsonSetter::Value(|input, value| {
                 input.$field = value.as_str().ok_or(())?.to_owned();
                 Ok(())
-            },
+            }),
             set_flag: Some(|input, flags| {
                 input.$field = flags.get_one::<String>($flag.name).ok_or(())?.clone();
                 Ok(())
@@ -58,10 +58,10 @@ const PROJECT_FIELD: InputField<Input> = InputField {
     flag: None,
     secret: false,
     nullable: false,
-    set_json: |input, value| {
+    set_json: crate::cli::input::JsonSetter::Value(|input, value| {
         input.project_id = value.as_str().ok_or(())?.to_owned();
         Ok(())
-    },
+    }),
     set_flag: None,
     requirement: Requirement::Nonzero(|input| !input.project_id.is_empty()),
 };

@@ -21,10 +21,10 @@ macro_rules! max_price {
             flag: Some(MAX_PRICE),
             secret: false,
             nullable: false,
-            set_json: |input: &mut _, value| {
+            set_json: crate::cli::input::JsonSetter::Value(|input: &mut _, value| {
                 input.max_price = value.as_f64().ok_or(())?;
                 Ok(())
-            },
+            }),
             set_flag: Some(|input: &mut _, matches| {
                 input.max_price = *matches.get_one::<f64>(MAX_PRICE.name).ok_or(())?;
                 Ok(())

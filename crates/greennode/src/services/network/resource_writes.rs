@@ -68,10 +68,10 @@ macro_rules! text {
             flag: Some($flag),
             secret: false,
             nullable: false,
-            set_json: |input, value| {
+            set_json: crate::cli::input::JsonSetter::Value(|input, value| {
                 input.$field = Some(value.as_str().ok_or(())?.to_owned());
                 Ok(())
-            },
+            }),
             set_flag: Some(|input, matches| {
                 input.$field = Some(matches.get_one::<String>($flag.name).ok_or(())?.clone());
                 Ok(())
@@ -88,10 +88,10 @@ macro_rules! boolean {
             flag: Some($flag),
             secret: false,
             nullable: false,
-            set_json: |input, value| {
+            set_json: crate::cli::input::JsonSetter::Value(|input, value| {
                 input.$field = value.as_bool().ok_or(())?;
                 Ok(())
-            },
+            }),
             set_flag: Some(|input, matches| {
                 input.$field = *matches.get_one::<bool>($flag.name).ok_or(())?;
                 Ok(())
@@ -108,10 +108,10 @@ macro_rules! max_price {
             flag: Some($flag),
             secret: false,
             nullable: false,
-            set_json: |input, value| {
+            set_json: crate::cli::input::JsonSetter::Value(|input, value| {
                 input.max_price = value.as_f64().ok_or(())?;
                 Ok(())
-            },
+            }),
             set_flag: Some(|input, matches| {
                 input.max_price = *matches.get_one::<f64>($flag.name).ok_or(())?;
                 Ok(())

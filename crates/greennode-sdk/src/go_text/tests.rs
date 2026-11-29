@@ -35,7 +35,7 @@ fn ascii_lowercase_projection_matches_go_corpus() {
 #[test]
 #[expect(
     clippy::disallowed_methods,
-    reason = "sdk-screening.md requires testing the independent full-lowercase form"
+    reason = "docs/design/cli-output.md:80-88 requires both credential-key forms"
 )]
 fn credential_key_forms_match_independent_corpus_normalizations() {
     for pair in pairs(include_str!("../../tests/fixtures/go_text/lower.json")) {

@@ -28,10 +28,10 @@ const LIST_INPUT: InputDescriptor<ListClustersInput> = InputDescriptor {
             flag: Some(PAGE),
             secret: false,
             nullable: false,
-            set_json: |input, value| {
+            set_json: crate::cli::input::JsonSetter::Value(|input, value| {
                 input.page = value.as_i64().ok_or(())?;
                 Ok(())
-            },
+            }),
             set_flag: Some(|input, matches| {
                 input.page = *matches.get_one::<i64>(PAGE.name).ok_or(())?;
                 Ok(())
@@ -43,10 +43,10 @@ const LIST_INPUT: InputDescriptor<ListClustersInput> = InputDescriptor {
             flag: Some(SIZE),
             secret: false,
             nullable: false,
-            set_json: |input, value| {
+            set_json: crate::cli::input::JsonSetter::Value(|input, value| {
                 input.size = value.as_i64().ok_or(())?;
                 Ok(())
-            },
+            }),
             set_flag: Some(|input, matches| {
                 input.size = *matches.get_one::<i64>(SIZE.name).ok_or(())?;
                 Ok(())

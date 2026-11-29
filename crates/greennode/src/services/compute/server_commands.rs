@@ -4,10 +4,10 @@ macro_rules! operation_field {
     ($name:literal, $flag:expr, $member:ident, $kind:ident, $value:ty, $required:expr) => {
         InputField {
             json_name: $name, flag: Some($flag), secret: false, nullable: false,
-            set_json: |input, value| {
+            set_json: crate::cli::input::JsonSetter::Value(|input, value| {
                 input.$member = operation_field!(@json $kind, value);
                 Ok(())
-            },
+            }),
             set_flag: Some(|input, matches| {
                 input.$member = operation_field!(@flag $kind, matches, $flag, $value);
                 Ok(())
@@ -18,10 +18,10 @@ macro_rules! operation_field {
     ($name:literal, $member:ident, $kind:ident) => {
         InputField {
             json_name: $name, flag: None, secret: false, nullable: false,
-            set_json: |input, value| {
+            set_json: crate::cli::input::JsonSetter::Value(|input, value| {
                 input.$member = operation_field!(@json $kind, value);
                 Ok(())
-            },
+            }),
             set_flag: None, requirement: Requirement::Optional,
         }
     };
@@ -60,7 +60,7 @@ const fn user_data<T>() -> InputField<T> {
         flag: None,
         secret: true,
         nullable: false,
-        set_json: |_, _| Err(()),
+        set_json: crate::cli::input::JsonSetter::Value(|_, _| Err(())),
         set_flag: None,
         requirement: Requirement::Optional,
     }
@@ -91,7 +91,7 @@ const USER_DATA_PATH: InputField<CreateArgs> = InputField {
     flag: Some(USER_DATA_FILE),
     secret: false,
     nullable: false,
-    set_json: |_, _| Err(()),
+    set_json: crate::cli::input::JsonSetter::Value(|_, _| Err(())),
     set_flag: Some(|input, matches| {
         input.user_data_file = Some(
             matches

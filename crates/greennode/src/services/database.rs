@@ -63,10 +63,10 @@ macro_rules! string_field {
             flag: Some($flag),
             secret: false,
             nullable: false,
-            set_json: |input, value| {
+            set_json: crate::cli::input::JsonSetter::Value(|input, value| {
                 input.$member = string(value)?;
                 Ok(())
-            },
+            }),
             set_flag: Some(|input, matches| {
                 input.$member = matches.get_one::<String>($flag.name).ok_or(())?.clone();
                 Ok(())
@@ -82,10 +82,10 @@ macro_rules! integer_field {
             flag: None,
             secret: false,
             nullable: false,
-            set_json: |input, value| {
+            set_json: crate::cli::input::JsonSetter::Value(|input, value| {
                 input.$member = i32::try_from(value.as_i64().ok_or(())?).map_err(|_| ())?;
                 Ok(())
-            },
+            }),
             set_flag: None,
             requirement: Requirement::Optional,
         }

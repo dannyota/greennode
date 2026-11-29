@@ -11,10 +11,10 @@ macro_rules! option_field {
             flag: Some($flag),
             secret: false,
             nullable: false,
-            set_json: |input: &mut _, value| {
+            set_json: crate::cli::input::JsonSetter::Value(|input: &mut _, value| {
                 input.$field = Some(($decode)(value).ok_or(())?);
                 Ok(())
-            },
+            }),
             set_flag: Some(|input: &mut _, matches| {
                 input.$field = Some(matches.get_one::<$ty>($flag.name).ok_or(())?.clone());
                 Ok(())

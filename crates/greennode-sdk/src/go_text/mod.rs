@@ -16,7 +16,7 @@ pub(crate) fn credential_key_byte(ch: char) -> Option<u8> {
 
 #[expect(
     clippy::disallowed_methods,
-    reason = "security.md and sdk-screening.md preserve full-lowercase credential screening"
+    reason = "docs/design/cli-output.md:80-88 requires both credential-key forms"
 )]
 pub fn credential_key_forms(
     bytes: &[u8],
