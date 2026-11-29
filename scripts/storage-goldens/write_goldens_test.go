@@ -1,0 +1,54 @@
+package cli
+
+import (
+	"net/http"
+	"os"
+	"path/filepath"
+	"testing"
+)
+
+func TestStorageWriteGoldens(t *testing.T) {
+	for _, op := range []string{"attach-s3-key", "create-project", "create-s3-key", "delete-project", "delete-s3-key", "detach-s3-key", "ensure-service-account-principal"} {
+		for _, format := range []string{"json", "table", "text"} {
+			t.Run(op+"/"+format, func(t *testing.T) {
+				dir := os.Getenv("STORAGE_GOLDEN_DIR")
+				var routes map[string]func(http.ResponseWriter, *http.Request)
+				args := []string{"--output", format, "--project-id", "proj-s1", "--yes", "storage", op}
+				switch op {
+				case "create-project", "delete-project":
+					orders, deletes, prices := 0, 0, 0
+					routes = storageProjectWriteRoutes(t, &orders, &deletes, &prices)
+					if op == "create-project" {
+						args = append([]string{"--output", format}, storageProjectCreateArgs()...)
+					}
+					if op == "delete-project" {
+						routes["/internal/v1/projects"] = jsonHandler(http.StatusOK, `{"success":true,"datas":[`+cliNewStorageProject+`]}`)
+						args = []string{"--output", format, "--yes", "--project-id", "new-1", "storage", op, "--no-wait"}
+					}
+				default:
+					routes, _ = attachRoutes(t, defaultAttachSetup())
+					switch op {
+					case "create-s3-key":
+						t.Chdir(t.TempDir())
+						args = append(args, "--secret-file", "key-material", "--service-account-id", "sa-1")
+					case "attach-s3-key":
+						args = append(args, "--user-key-id", "key-1", "--service-account-id", "sa-1")
+					case "delete-s3-key", "detach-s3-key":
+						args = append(args, "--user-key-id", "key-1")
+					case "ensure-service-account-principal":
+						args = append(args, "--service-account-id", "sa-1")
+					}
+				}
+				result := runStorage(t, routes, args...)
+				if result.err != nil || result.stderr != "" {
+					t.Fatalf("storage write failed: %v", result.err)
+				}
+				noLeak(t, result)
+				name := filepath.Join(dir, op+"."+format+".golden")
+				if err := os.WriteFile(name, []byte(result.stdout), 0600); err != nil {
+					t.Fatal(err)
+				}
+			})
+		}
+	}
+}

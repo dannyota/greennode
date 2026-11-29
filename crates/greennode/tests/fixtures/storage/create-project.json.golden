@@ -1,0 +1,22 @@
+{
+  "Project": {
+    "ID": "new-1",
+    "Name": "backups",
+    "RegionID": "region-hcm",
+    "RegionName": "HCM04",
+    "Status": 1,
+    "TotalQuota": 30,
+    "StartTime": "",
+    "EndTime": "",
+    "Period": 0,
+    "ProjectType": 1,
+    "ProjectTypeName": "",
+    "PurchaseTypeID": 4,
+    "PurchaseTypeName": "",
+    "EnableAutoRenew": false,
+    "AutoRenewPeriod": 0
+  },
+  "OrderID": "",
+  "MonthlyPrice": 30000,
+  "TotalPrice": 30000
+}

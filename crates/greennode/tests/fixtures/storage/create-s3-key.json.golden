@@ -1,0 +1,13 @@
+{
+  "UserKeyID": "key-1",
+  "AccessKey": "access-1",
+  "ProjectID": "proj-s1",
+  "RegionID": "",
+  "UserID": "",
+  "SubUserID": "",
+  "CreatedDate": "",
+  "Status": 0,
+  "SecretKey": "[redacted]",
+  "SecretFile": "key-material",
+  "ServiceAccountID": "sa-1"
+}

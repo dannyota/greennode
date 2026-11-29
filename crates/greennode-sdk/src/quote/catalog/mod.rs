@@ -145,6 +145,15 @@ impl<'a> Catalog<'a> {
             .map_or(Ok(()), |end| Err(Box::new(end.into())))
     }
 
+    pub(crate) fn retain_operands(
+        &mut self,
+        operation: &'static str,
+        value: &impl crate::wire::product::output::PublicOutput,
+    ) -> Result<(), Box<Error>> {
+        self.evidence.keep_decoded_operands(operation, value)?;
+        self.evidence.recheck_read_proofs()
+    }
+
     pub(crate) async fn project(&mut self) -> Result<String, Box<Error>> {
         self.session
             .require_project_id_with_limits(&self.ctx, &mut self.evidence, &mut self.budget)
@@ -153,13 +162,22 @@ impl<'a> Catalog<'a> {
 
     pub(crate) async fn exchange(&mut self, req: Request<'_>) -> Result<Box<RawValue>, Box<Error>> {
         let operation = req.operation;
-        self.exchange_validated(req, operation).await
+        self.exchange_validated(req, operation, false).await
+    }
+
+    pub(crate) async fn guard_exchange(
+        &mut self,
+        req: Request<'_>,
+    ) -> Result<Box<RawValue>, Box<Error>> {
+        let operation = req.operation;
+        self.exchange_validated(req, operation, true).await
     }
 
     async fn exchange_validated(
         &mut self,
         req: Request<'_>,
         validation_op: &'static str,
+        guard_catalogue_receipt: bool,
     ) -> Result<Box<RawValue>, Box<Error>> {
         self.check()?;
         if req
@@ -179,22 +197,33 @@ impl<'a> Catalog<'a> {
         let ctx = &self.ctx;
         let clock = self.session.clock();
         let budget = &self.budget;
-        let (raw, raw_len) = request::exchange_validated(
+        let checkpoint = self.evidence.guard_checkpoint();
+        let result = request::exchange_validated(
             self.session,
             &self.ctx,
             &mut self.evidence,
             req,
             Some(budget.pacing()),
-            validation_op,
-            |raw_len| {
+            (validation_op, guard_catalogue_receipt, |raw_len| {
                 if let Some(end) = ctx.check(clock) {
                     return Err(Box::new(end.into()));
                 }
                 budget.check_bytes(raw_len)
-            },
+            }),
         )
-        .await?;
-        self.unaccepted_bytes = raw_len;
+        .await;
+        let (raw, raw_len) = match result {
+            Ok(result) => result,
+            Err(error) => {
+                self.evidence.discard_guards_after(checkpoint);
+                return Err(error);
+            }
+        };
+        if guard_catalogue_receipt {
+            self.budget.account(0, raw_len)?;
+        } else {
+            self.unaccepted_bytes = raw_len;
+        }
         Ok(raw)
     }
 
@@ -217,6 +246,7 @@ impl<'a> Catalog<'a> {
                     body: None,
                 },
                 validation_op,
+                true,
             )
             .await?;
         value(validation_op, &raw)
@@ -245,11 +275,24 @@ impl<'a> Catalog<'a> {
             return Err(request::invalid(validation_op, 200));
         }
         self.rows(zones.len())?;
+        self.retain_operands(ZONES, &zones)?;
         Ok(zones)
     }
 }
 
-#[derive(Clone, serde::Deserialize, serde::Serialize)]
+macro_rules! catalogue_operands {
+    ($name:ident { $($field:ident: $identifier:literal),+ $(,)? }) => {
+        impl crate::wire::product::output::PublicOutput for $name {
+            fn public_reflects(&self, scan: &crate::wire::product::output::FieldScan<'_>, identifier: bool) -> bool {
+                $(scan.field(&self.$field, identifier || $identifier, "", "") ||)+ false
+            }
+        }
+    };
+}
+
+pub(crate) use catalogue_operands;
+
+#[derive(Clone, Debug, serde::Deserialize, serde::Serialize)]
 #[allow(dead_code, reason = "Shared fields for service ports")]
 pub(crate) struct Zone {
     #[serde(default, rename = "uuid", deserialize_with = "wire_field")]
@@ -259,6 +302,12 @@ pub(crate) struct Zone {
     #[serde(rename = "isEnabled")]
     pub(crate) enabled: Option<bool>,
 }
+
+catalogue_operands!(Zone {
+    id: true,
+    name: false,
+    enabled: false
+});
 
 pub(crate) fn value(op: &'static str, raw: &RawValue) -> Result<Value, Box<Error>> {
     fn token(raw: &RawValue) -> Result<Value, serde_json::Error> {

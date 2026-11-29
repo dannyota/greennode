@@ -105,6 +105,10 @@ impl Proof {
         }
     }
 
+    pub(super) fn catalogue(&self) -> bool {
+        matches!(self.policy, ReceiptPolicy::Catalogue)
+    }
+
     pub(super) fn retained_bytes(&self) -> usize {
         self.body.len()
             + self
@@ -140,6 +144,8 @@ impl Proof {
     pub(super) fn check(&self, matcher: &BodyMatcher<'_>) -> Option<Box<Error>> {
         let screen = if self.not_found_stream {
             Evidence::screen_not_found_with(matcher, &self.body)
+        } else if self.catalogue() {
+            Evidence::screen_discovery_with(matcher, &self.body, true)
         } else {
             Evidence::screen_peer_with(matcher, &self.body, true)
         };
@@ -184,7 +190,7 @@ pub(super) fn check_proofs_with(
     let transport = BodyMatcher::shared(&transport, budget);
     proofs.iter().find_map(|proof| {
         let matcher = match proof.policy {
-            ReceiptPolicy::All => &all,
+            ReceiptPolicy::All | ReceiptPolicy::Catalogue => &all,
             ReceiptPolicy::Guard => &guard,
             ReceiptPolicy::Transport | ReceiptPolicy::PrivateIssuance(_) => &transport,
         };
@@ -220,7 +226,8 @@ pub(crate) enum ReceiptPolicy {
     All,
     Transport,
     Guard,
-    PrivateIssuance(&'static str),
+    Catalogue,
+    PrivateIssuance(&'static [&'static str]),
 }
 
 pub(crate) struct CleanReceipt<'a> {
@@ -1060,6 +1067,26 @@ fn third() {}
                 "loadbalancer/pool_writes.rs",
                 "ChildWriter::new(",
                 "loadbalancer/child_writes.rs",
+            ),
+            (
+                "storage/key_writes.rs",
+                ".write_evidence(",
+                "storage/key_writes.rs",
+            ),
+            (
+                "storage/project_writes.rs",
+                ".write_evidence(",
+                "storage/key_writes.rs",
+            ),
+            (
+                "storage/key_delivery.rs",
+                ".delivery_evidence(",
+                "storage/key_delivery.rs",
+            ),
+            (
+                "storage/key_delivery.rs",
+                ".write_evidence(",
+                "storage/key_writes.rs",
             ),
             ("tagging/writes.rs", ".replace_tag(", "tagging/writes.rs"),
             ("vks/create.rs", ".create_cluster_inner(", "vks/create.rs"),

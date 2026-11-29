@@ -5,7 +5,9 @@ use serde_json::Value;
 
 use crate::model::pricing::DiscoveryPrice;
 use crate::model::wire::Field;
-use crate::quote::catalog::{self, Catalog, Zone, array, array_rows, exact, wire_field};
+use crate::quote::catalog::{
+    self, Catalog, Zone, array, array_rows, catalogue_operands, exact, wire_field,
+};
 use crate::quote::request::{Product, Request, invalid};
 use crate::wire::product::options::PathIds;
 use crate::{Error, ErrorClass};
@@ -21,7 +23,7 @@ const GROUPS: &str = "compute.ListFlavorZones";
 const CUSTOM: &str = "compute.ListCustomFlavors";
 const LEGACY: &str = "compute.ListFlavors";
 
-#[derive(Deserialize)]
+#[derive(Debug, Deserialize)]
 pub(super) struct Platform {
     #[serde(default, deserialize_with = "wire_field")]
     key: String,
@@ -31,7 +33,7 @@ pub(super) struct Platform {
     _description: String,
 }
 
-#[derive(Deserialize)]
+#[derive(Debug, Deserialize)]
 struct Family {
     #[serde(default, deserialize_with = "wire_field")]
     key: String,
@@ -42,11 +44,18 @@ struct Family {
     condition: Condition,
 }
 
-#[derive(Deserialize)]
+#[derive(Debug, Deserialize)]
 struct Condition {
     #[serde(deserialize_with = "wire_field")]
     codes: Option<Vec<String>>,
 }
+
+catalogue_operands!(Platform { key: true });
+catalogue_operands!(Family {
+    key: true,
+    condition: false
+});
+catalogue_operands!(Condition { codes: true });
 
 async fn get(
     catalog: &mut Catalog<'_>,
@@ -55,16 +64,19 @@ async fn get(
     path: &[&str],
     query: &[(&str, &str)],
 ) -> Result<Value, Box<Error>> {
-    let raw = catalog
-        .exchange(Request {
-            operation,
-            template,
-            product: Product::Regional,
-            path,
-            query,
-            body: None,
-        })
-        .await?;
+    let request = Request {
+        operation,
+        template,
+        product: Product::Regional,
+        path,
+        query,
+        body: None,
+    };
+    let raw = if operation == CUSTOM {
+        catalog.exchange(request).await?
+    } else {
+        catalog.guard_exchange(request).await?
+    };
     catalog::value(operation, &raw)
 }
 
@@ -91,6 +103,7 @@ impl Run<'_> {
             return Err(invalid(PLATFORMS, 200));
         }
         self.catalog.rows(rows.len())?;
+        self.catalog.retain_operands(PLATFORMS, &rows)?;
         Ok(rows)
     }
 
@@ -135,6 +148,7 @@ impl Run<'_> {
             return Err(invalid(FAMILIES, 200));
         }
         self.catalog.rows(families.len())?;
+        self.catalog.retain_operands(FAMILIES, &families)?;
         for family in &families {
             if family.key == "custom" || !matches_filter(&self.input.family, &family.key) {
                 continue;
@@ -200,6 +214,7 @@ impl Run<'_> {
             return Err(invalid(GROUPS, 200));
         }
         self.catalog.rows(groups.len())?;
+        self.catalog.retain_operands(GROUPS, &groups)?;
         self.output.metadata.excluded_groups = i64::try_from(groups.len()).ok();
         self.note("non-public", "compute", "Product group count describes the excluded console-family scope. Populated custom and GPU schemas remain unverified.");
         for zone in zones {
@@ -310,6 +325,7 @@ impl Run<'_> {
             entries.len().saturating_add(rows.len()),
             bytes_per_row.saturating_mul(rows.len()),
         )?;
+        self.catalog.retain_operands(op, &rows)?;
         self.identities.extend(identities);
         self.tuples.extend(tuples);
         let inapplicable = self.input.zone_id.is_empty() && zone.enabled == Some(false);

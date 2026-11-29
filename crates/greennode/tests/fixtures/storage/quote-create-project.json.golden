@@ -1,0 +1,18 @@
+{
+  "OptimumPrice": 30000,
+  "OriginalPrice": 30000,
+  "DiscountPrice": 0,
+  "DiscountPercent": 0,
+  "Properties": [
+    {
+      "OptimumPrice": 30000,
+      "MonthlyPrice": 30000,
+      "DiscountPercent": 0,
+      "Name": "vStorage-Gold",
+      "Description": null
+    }
+  ],
+  "MonthlyPrice": 30000,
+  "TotalPrice": 30000,
+  "Currency": "VND"
+}

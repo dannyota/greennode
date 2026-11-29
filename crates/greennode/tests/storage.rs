@@ -343,3 +343,112 @@ fn storage_sign_in_error_stderr_and_exit_match_go() {
     assert_eq!(server.requests(), 0);
     assert_eq!(auth.requests(), 1);
 }
+
+const PROJECT_TYPES: &str =
+    include_str!("../../greennode-sdk/tests/fixtures/storage/project_types.json");
+const PURCHASE_TYPES: &str =
+    include_str!("../../greennode-sdk/tests/fixtures/storage/project_purchase_types.json");
+const GOLD_QUOTE: &str =
+    include_str!("../../greennode-sdk/tests/fixtures/storage/project_quote_gold.json");
+const ARCHIVE_QUOTE: &str =
+    include_str!("../../greennode-sdk/tests/fixtures/storage/project_quote_instant_archive.json");
+const CATALOG_CONFIG: [&str; 4] = [
+    include_str!(
+        "../../greennode-sdk/tests/fixtures/storage/project_configuration_vos_billing_normal_min_quota.json"
+    ),
+    include_str!(
+        "../../greennode-sdk/tests/fixtures/storage/project_configuration_vos_billing_normal_max_quota.json"
+    ),
+    include_str!(
+        "../../greennode-sdk/tests/fixtures/storage/project_configuration_max_project_per_user_per_region.json"
+    ),
+    include_str!(
+        "../../greennode-sdk/tests/fixtures/storage/project_configuration_enable_iam_checkout.json"
+    ),
+];
+
+fn without_quote_time(text: &str) -> String {
+    text.lines()
+        .filter(|line| !line.trim_start().starts_with("\"QuotedAt\":"))
+        .map(|line| format!("{line}\n"))
+        .collect()
+}
+
+#[test]
+fn storage_catalog_operations_match_go_renderers() {
+    let quote = &["--type", "Gold", "--quota-gb", "30"][..];
+    for (op, quotes, flags, goldens) in [
+        cases!(
+            "list-project-types",
+            &[GOLD_QUOTE, ARCHIVE_QUOTE][..],
+            &[][..]
+        ),
+        cases!("quote-create-project", &[GOLD_QUOTE][..], quote),
+        cases!("list-storage-prices", &[GOLD_QUOTE][..], quote),
+    ] {
+        for (format, expected) in ["json", "table", "text"].into_iter().zip(goldens) {
+            let is_discovery = op == "list-storage-prices";
+            let server = Server::start(
+                [REGIONS, PROJECT_TYPES, PURCHASE_TYPES]
+                    .into_iter()
+                    .chain(CATALOG_CONFIG)
+                    .chain(quotes.iter().copied())
+                    .map(response)
+                    .collect(),
+            );
+            let mut args = vec!["--output", format, "--read-only", "storage", op];
+            args.extend_from_slice(flags);
+            let (status, stdout, stderr) = run(&args, &server);
+            assert_eq!(status, ExitCode::SUCCESS, "{op}/{format} failed");
+            let expected_stderr = match (is_discovery, format) {
+                (true, "table") => {
+                    include_str!("fixtures/storage/list-storage-prices.table.stderr.golden")
+                }
+                (true, "text") => {
+                    include_str!("fixtures/storage/list-storage-prices.text.stderr.golden")
+                }
+                _ => "",
+            };
+            assert_eq!(
+                stderr,
+                expected_stderr.as_bytes(),
+                "{op}/{format} stderr differs"
+            );
+            if is_discovery && format == "json" {
+                let stdout = std::str::from_utf8(&stdout).unwrap();
+                let result: serde_json::Value = serde_json::from_str(stdout).unwrap();
+                assert!(
+                    result["Metadata"]["QuotedAt"]
+                        .as_str()
+                        .is_some_and(|text| text.ends_with('Z'))
+                );
+                assert_eq!(without_quote_time(stdout), without_quote_time(expected));
+            } else {
+                assert!(
+                    stdout == expected.as_bytes(),
+                    "{op}/{format} stdout differs"
+                );
+            }
+            assert_eq!(server.requests(), 7 + quotes.len());
+        }
+    }
+}
+
+#[test]
+fn storage_price_sort_rejects_unsupported_key_before_network() {
+    let server = Server::start(Vec::new());
+    let (status, stdout, stderr) = run(
+        &["storage", "list-storage-prices", "--sort-by", "ram"],
+        &server,
+    );
+    assert_eq!(status, ExitCode::from(2));
+    assert!(stdout.is_empty());
+    assert!(
+        String::from_utf8_lossy(&stderr)
+            .contains("--sort-by must be name, monthly-price, or unit-price")
+    );
+    assert_eq!(server.requests(), 0);
+}
+
+#[path = "storage/writes.rs"]
+mod writes;

@@ -3,7 +3,7 @@ use crate::{Error, quote::request::invalid, wire::product::options::PathIds};
 use serde::Deserialize;
 use serde_json::Value;
 
-#[derive(Clone, Deserialize, serde::Serialize)]
+#[derive(Clone, Debug, Deserialize, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct Image {
     #[serde(default, deserialize_with = "wire_field")]
@@ -76,6 +76,23 @@ impl Catalog<'_> {
             }
         }
         self.rows(rows.len())?;
+        self.retain_operands(IMAGES, &rows)?;
         Ok(rows)
+    }
+}
+
+impl crate::wire::product::output::PublicOutput for Image {
+    fn public_reflects(
+        &self,
+        scan: &crate::wire::product::output::FieldScan<'_>,
+        identifier: bool,
+    ) -> bool {
+        scan.field(&self.id, true, "id", "id")
+            || scan.field(&self.image_type, identifier, "", "")
+            || scan.field(&self.image_version, identifier, "", "")
+            || scan.field(&self.licence, identifier, "", "")
+            || scan.field(&self.minimum_cpu(), identifier, "", "")
+            || scan.field(&self.minimum_memory(), identifier, "", "")
+            || scan.field(&self.root_minimum(), identifier, "", "")
     }
 }

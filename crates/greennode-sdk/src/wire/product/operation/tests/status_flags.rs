@@ -146,6 +146,16 @@ const GO_FLAGS: &[(&str, &str, u8)] = &[
     ("portal.ListZones", "GET", NO_FOLLOW),
     ("pricing.GetQuote", "POST", KEEP | NO_FOLLOW),
     ("project.ListProjects", "GET", NO_FOLLOW),
+    ("storage.AttachS3Key", "PUT", REPORT_REDIRECT),
+    ("storage.CreateProject", "POST", REPORT_REDIRECT),
+    ("storage.CreateS3Key", "POST", REPORT_REDIRECT),
+    ("storage.DeleteProject", "DELETE", REPORT_REDIRECT),
+    ("storage.DeleteProject", "GET", NO_FOLLOW),
+    ("storage.DeleteS3Key", "DELETE", 0),
+    ("storage.DetachS3Key", "PUT", REPORT_REDIRECT),
+    ("storage.EnsureServiceAccountPrincipal", "GET", 0),
+    ("storage.ListProjectTypes", "POST", NO_FOLLOW),
+    ("storage.QuoteCreateProject", "POST", NO_FOLLOW),
     ("storage.ListProjects", "GET", 0),
     ("storage.ListRegions", "GET", 0),
     ("storage.ListS3Keys", "GET", 0),
@@ -180,6 +190,9 @@ pub(crate) fn assert_matches_go(operation: &Operation, options: &Options<'_>) {
             | "monitor.GetNotificationQuota",
             _,
         ) => monitor_flags(id, method, operation.template),
+        ("storage.CreateProject", "POST") if operation.template == "billing-api/v2/price" => {
+            NO_FOLLOW
+        }
         ("billingresources.GetAccount", "GET") => KEEP | NO_FOLLOW,
         (_, "PUT") if operation.template == "gateway/api/v1/resources/autoRenew" => {
             KEEP | NO_FOLLOW
@@ -308,6 +321,8 @@ fn sdk_status_decisions_use_private_response_evidence() {
         ("network/wire.rs", "nat_safe_error", 1),
         ("portal/envelope.rs", "withheld", 1),
         ("pricing/failure.rs", "row", 1),
+        ("storage/key_delivery.rs", "attach_for_delivery", 1),
+        ("storage/prices.rs", "record", 1),
         ("vks/mod.rs", "safe_error", 2),
         ("wire/product/absence.rs", "keep_not_found_diagnostic", 1),
     ];

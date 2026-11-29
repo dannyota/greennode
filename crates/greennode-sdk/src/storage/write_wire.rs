@@ -1,0 +1,471 @@
+use bytes::Bytes;
+use http::{Method, StatusCode};
+use serde::Deserialize;
+use serde_json::{Value, value::RawValue};
+
+use super::Client;
+use super::key_writes::DELETE_KEY;
+use super::wire::invalid_input;
+use crate::wire::product::{
+    evidence::Evidence,
+    guard::{AcknowledgedId, Guarded},
+    lossy,
+    operation::{Operation, Reflection, RouteAuth, execute_raw, unsafe_guard_response},
+    options::{Options, PathIds},
+    redirect::{Classification, Retry},
+    response::{active_budget, sanitize_error_text},
+    retry,
+};
+use crate::wire::strict_json::{Shape, ShapeField, validate_canonical_shape};
+use crate::{
+    ApiError, Error, ErrorClass, Failure, RecoveryAdvice, RequestContext, Secret, WriteDispatch,
+};
+
+const CAP: usize = 8 << 20;
+const CREATE_KEY: &str = "storage.CreateS3Key";
+const CREATE_PROJECT: &str = "storage.CreateProject";
+const DELETE_PROJECT: &str = "storage.DeleteProject";
+
+#[derive(Debug)]
+pub(super) struct ProjectWriteRefused;
+
+#[derive(Debug)]
+pub(super) struct KeyAlreadyGone;
+
+#[derive(Clone, Copy)]
+pub(super) struct Change {
+    pub(super) op: &'static str,
+    pub(super) route: &'static str,
+    pub(super) method: &'static Method,
+    pub(super) retry: Retry,
+    pub(super) success: &'static [StatusCode],
+    pub(super) sensitive: bool,
+}
+
+pub(super) struct Target<'a> {
+    pub(super) region: &'a str,
+    pub(super) path: &'a [&'a str],
+    pub(super) query: &'a [(&'a str, &'a str)],
+}
+
+impl<'a> Target<'a> {
+    pub(super) fn region(region: &'a str) -> Self {
+        Self {
+            region,
+            path: &[],
+            query: &[],
+        }
+    }
+}
+
+#[derive(Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct Ack {
+    #[serde(skip)]
+    pub(super) status: Option<u16>,
+    #[serde(skip)]
+    pub(super) acknowledged: Option<AcknowledgedId>,
+    #[serde(skip)]
+    pub(super) proof: Option<Guarded<()>>,
+    #[serde(skip)]
+    pub(super) issued: Option<Secret>,
+    pub(super) success: Option<bool>,
+    pub(super) code: Option<Box<RawValue>>,
+    pub(super) error_msg: Option<String>,
+    pub(super) data: Option<Box<RawValue>>,
+}
+
+const fn member(name: &'static str) -> ShapeField<'static> {
+    ShapeField {
+        name,
+        shape: Shape::Any,
+    }
+}
+
+const ACK: Shape<'static> = Shape::Object(&[
+    member("success"),
+    member("code"),
+    member("errorMsg"),
+    member("data"),
+    member("datas"),
+    member("isNext"),
+]);
+
+#[expect(
+    clippy::result_large_err,
+    reason = "Write failures retain the error and dispatch state"
+)]
+impl Change {
+    fn operation(self) -> Operation {
+        Operation {
+            id: self.op,
+            template: self.route,
+            method: self.method.clone(),
+            class: Classification::Write,
+            retry: self.retry,
+            success: self.success,
+            cap: CAP,
+            allow_recovery: matches!(self.retry, Retry::Repeatable),
+            allow_empty: false,
+            no_output: false,
+            keep_status: false,
+            overflow_overrides_status: false,
+            sensitive: self.sensitive,
+            raw_body: false,
+            reflection: if self.op == CREATE_KEY {
+                Reflection::PrivateDelivery(&["data", "secretKey"])
+            } else {
+                Reflection::Redact
+            },
+            no_redirect: false,
+            report_redirect: matches!(self.retry, Retry::Once),
+            retry_config: retry::Config::default(),
+        }
+    }
+
+    pub(super) async fn send(
+        self,
+        client: &Client,
+        ctx: &RequestContext,
+        target: Target<'_>,
+        body: Option<&Value>,
+        evidence: &mut Evidence,
+    ) -> Result<Ack, Failure<()>> {
+        let session = &client.session;
+        let body = body
+            .map(serde_json::to_vec)
+            .transpose()
+            .map_err(|_| not_sent(*invalid_input(self.op)))?
+            .map_or_else(Bytes::new, Bytes::from);
+        let base = session
+            .endpoints()
+            .storage
+            .as_ref()
+            .ok_or_else(|| not_sent(Error::new(ErrorClass::InvalidConfig)))?;
+        let mut jitter = || session.retry_jitter();
+        let runtime = session
+            .runtime(ctx, &mut jitter)
+            .map_err(|error| not_sent(*error))?;
+        let operation = self.operation();
+        let headers = [("region", target.region), ("region_id", target.region)];
+        let options = Options {
+            headers: &headers,
+            identifier_query_keys: &["projectId", "project_id", "iam_account_id", "region_id"],
+            identifier_paths: if self.op == CREATE_PROJECT {
+                crate::quote::input::STORAGE_IDENTIFIERS
+            } else {
+                &[]
+            },
+            recheck_guard_reads: true,
+            ..Options::DEFAULT
+        };
+        let reply = execute_raw(
+            runtime,
+            base,
+            &operation,
+            &options,
+            target.path,
+            target.query,
+            RouteAuth::Bearer(session.bearer_source()),
+            body,
+            evidence,
+        )
+        .await?;
+        let status = reply.status;
+        if !self.success.contains(&status) {
+            let proof = reply.clean_receipt();
+            if self.project_write()
+                && status.is_client_error()
+                && let Some(receipt) = proof
+                && let Some(ack) =
+                    lossy::with_normalized(receipt.body(), |text| decode(text, status.as_u16()))
+                && ack.success == Some(false)
+                && let Some(code) = ack.code().filter(|code| project_refusal_code(code))
+            {
+                return Err(sent(project_refusal(
+                    self.op,
+                    status.as_u16(),
+                    &code,
+                    evidence,
+                )));
+            }
+            let failure = reply
+                .classify(
+                    self.op,
+                    self.success,
+                    (true, self.sensitive, self.retry),
+                    false,
+                )
+                .err()
+                .map_or_else(|| Error::new(ErrorClass::Api), |error| *error);
+            let failure = if self.op == DELETE_KEY.op
+                && reply.clean_receipt().is_some()
+                && failure.api_error().is_some_and(|api| api.code() == "114")
+            {
+                failure.with_outer_detail(KeyAlreadyGone)
+            } else {
+                failure
+            };
+            let failure = if self.sensitive {
+                let code = sanitize_error_text(
+                    failure.api_error().map_or("", ApiError::code),
+                    evidence.credentials(),
+                );
+                let message = if self.op == CREATE_KEY {
+                    "key response withheld"
+                } else {
+                    "project write response withheld"
+                };
+                failure
+                    .with_api_diagnostic(code, sanitize_error_text(message, evidence.credentials()))
+            } else {
+                failure
+            };
+            return Err(sent(evidence.screen_error(failure)));
+        }
+        if status == StatusCode::NO_CONTENT {
+            reply
+                .check_discarded_acknowledgement(self.op)
+                .map_err(|error| sent(*error))?;
+            return Ok(Ack {
+                status: Some(204),
+                success: Some(true),
+                ..Default::default()
+            });
+        }
+        let issued = if self.op == CREATE_KEY {
+            reply.private_issuance()
+        } else {
+            None
+        };
+        let invalid = || {
+            Box::new(api(
+                self.op,
+                Some(status.as_u16()),
+                "EmptyResponse",
+                "response body was empty or not a JSON envelope; the change may have happened",
+                evidence,
+            ))
+        };
+        let decoded = reply.decode_projection(|body| {
+            if body.len() > CAP
+                || active_budget()
+                    .is_some_and(|budget| !budget.charge(body.len().saturating_mul(4)))
+            {
+                return Err(invalid());
+            }
+            lossy::with_normalized(body, |text| {
+                let ack = decode(text, status.as_u16()).ok_or_else(invalid)?;
+                if self.op == CREATE_KEY && key_has_other_container(text) {
+                    return Err(Box::new(unsafe_guard_response(self.op)));
+                }
+                Ok(ack)
+            })
+        });
+        let decoded = decoded.map(|mut ack| {
+            if ack.success == Some(true)
+                && let Some(receipt) = reply.clean_receipt()
+            {
+                if let Some(id) = ack.id(self.op) {
+                    ack.acknowledged = Some(receipt.bind_id(id));
+                } else if self.op == CREATE_PROJECT {
+                    ack.proof = Some(receipt.guard(()));
+                }
+            }
+            ack
+        });
+        if let Some(secret) = issued.as_ref()
+            && !evidence.add_issued_with_trimmed(secret)
+        {
+            return Err(sent(Error::new(ErrorClass::InvalidInput)));
+        }
+        let mut ack = match decoded {
+            Ok(ack) => ack,
+            Err(error) if self.op == CREATE_KEY => {
+                return Err(match issued {
+                    Some(secret) => {
+                        let error = if error.has_identity(ErrorClass::NotSettled) {
+                            *error
+                        } else {
+                            Error::new(ErrorClass::NotSettled).with_cause(*error)
+                        };
+                        sent(error).with_private_delivery(secret)
+                    }
+                    None => sent(*error),
+                });
+            }
+            Err(error) => return Err(sent(*error)),
+        };
+        ack.issued = issued;
+        Ok(ack)
+    }
+
+    fn project_write(self) -> bool {
+        matches!(self.op, CREATE_PROJECT | DELETE_PROJECT)
+    }
+}
+
+fn key_has_other_container(text: &str) -> bool {
+    serde_json::from_str::<std::collections::BTreeMap<String, &RawValue>>(text).is_ok_and(
+        |fields| {
+            fields
+                .keys()
+                .any(|key| crate::wire::strict_json::field_matches("datas", key))
+        },
+    )
+}
+
+fn decode(text: &str, status: u16) -> Option<Ack> {
+    validate_canonical_shape(text.as_bytes(), &ACK, text.len()).ok()?;
+    let mut ack: Ack = serde_json::from_str(text).ok()?;
+    ack.success?;
+    ack.status = Some(status);
+    Some(ack)
+}
+
+fn project_refusal_code(code: &str) -> bool {
+    code.parse::<u16>()
+        .is_ok_and(|code| matches!(code, 112 | 114 | 400..=499))
+}
+
+fn project_refusal(op: &'static str, status: u16, code: &str, evidence: &Evidence) -> Error {
+    api(
+        op,
+        Some(status),
+        code,
+        "server refused project write; response withheld",
+        evidence,
+    )
+    .with_outer_detail(ProjectWriteRefused)
+}
+
+impl Ack {
+    fn id(&self, op: &str) -> Option<String> {
+        let field = match op {
+            CREATE_KEY => "userKeyId",
+            CREATE_PROJECT => "projectId",
+            _ => return None,
+        };
+        let raw = self.data.as_deref()?.get();
+        let fields: std::collections::BTreeMap<String, &RawValue> =
+            serde_json::from_str(raw).ok()?;
+        serde_json::from_str::<String>(fields.get(field)?.get())
+            .ok()
+            .filter(|id| PathIds::Strict.allows(id))
+    }
+
+    pub(super) fn code(&self) -> Option<String> {
+        let raw = self.code.as_deref()?.get();
+        match raw.as_bytes().first() {
+            Some(b'"') => serde_json::from_str(raw).ok(),
+            Some(b'-' | b'0'..=b'9') => Some(raw.to_owned()),
+            _ => None,
+        }
+    }
+
+    #[expect(
+        clippy::result_large_err,
+        reason = "Write failures retain the error and dispatch state"
+    )]
+    pub(super) fn accepted(
+        &self,
+        op: &'static str,
+        evidence: &Evidence,
+        withheld: Option<&str>,
+    ) -> Result<(), Failure<()>> {
+        if self.success == Some(true) {
+            return Ok(());
+        }
+        let code = self.code().unwrap_or_default();
+        if matches!(op, CREATE_PROJECT | DELETE_PROJECT)
+            && let Some(status) = self.status
+            && project_refusal_code(&code)
+        {
+            return Err(sent(project_refusal(op, status, &code, evidence)));
+        }
+        let sanitized = sanitize_error_text(
+            self.error_msg.as_deref().unwrap_or_default(),
+            evidence.credentials(),
+        );
+        let text = sanitized.as_str();
+        let message = withheld.unwrap_or_else(|| {
+            text.get(..text.floor_char_boundary(text.len().min(256)))
+                .unwrap_or_default()
+        });
+        let error = api(op, self.status, &code, message, evidence);
+        let error = if op == DELETE_KEY.op && self.status == Some(200) && code == "114" {
+            error.with_outer_detail(KeyAlreadyGone)
+        } else {
+            error
+        };
+        Err(sent(error))
+    }
+}
+
+pub(super) fn api(
+    op: &'static str,
+    status: Option<u16>,
+    code: &str,
+    message: &str,
+    evidence: &Evidence,
+) -> Error {
+    let safe = |text| sanitize_error_text(text, evidence.credentials());
+    let error = evidence.screen_error(Error::from_api(ApiError::without_fallback(
+        op,
+        status,
+        safe(code),
+        safe(message),
+        false,
+    )));
+    let class = crate::quote::catalog::storage::storage_refusal_class(code.parse().ok());
+    match class {
+        Some(class) => Error::new(class).with_cause(error),
+        None => error,
+    }
+}
+
+pub(super) fn field_id(
+    op: &'static str,
+    field: &str,
+    value: &str,
+    evidence: &Evidence,
+) -> Result<(), Box<Error>> {
+    if value.is_empty() || evidence.id_reflects(value) {
+        return Err(invalid_input(&format!("{op} requires {field}")));
+    }
+    if !PathIds::Strict.allows(value) {
+        return Err(invalid_input(&format!(
+            "{op} requires {field} to match ^[A-Za-z0-9-]+$"
+        )));
+    }
+    Ok(())
+}
+
+pub(super) fn not_sent<T>(error: Error) -> Failure<T> {
+    Failure::new(error, None, WriteDispatch::NotSent)
+}
+
+pub(super) fn sent<T>(error: Error) -> Failure<T> {
+    Failure::new(error, None, WriteDispatch::MayHaveBeenSent)
+}
+
+pub(super) fn unsettled<T>(
+    op: &'static str,
+    cause: Error,
+    output: Option<T>,
+    advice: &str,
+    evidence: &Evidence,
+) -> Failure<T> {
+    let message = format!("{op}: write outcome is unconfirmed; {advice}");
+    let message = sanitize_error_text(&message, evidence.credentials());
+    Failure::new(
+        Error::new(ErrorClass::NotSettled)
+            .with_cause(cause)
+            .with_outer_detail(RecoveryAdvice::new(message.as_str())),
+        output,
+        WriteDispatch::MayHaveBeenSent,
+    )
+}
+
+#[cfg(test)]
+mod retry_tests;

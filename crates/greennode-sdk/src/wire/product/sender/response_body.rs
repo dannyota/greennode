@@ -114,29 +114,20 @@ impl Response {
     }
 
     pub(crate) fn private_issuance(&self) -> Option<crate::Secret> {
-        use crate::wire::strict_json::{self, Shape, ShapeField};
-        let guard::ReceiptPolicy::PrivateIssuance(field) = self.receipt_policy else {
+        let guard::ReceiptPolicy::PrivateIssuance(path) = self.receipt_policy else {
             return None;
         };
+        let passes = 4_usize.saturating_add(path.len().saturating_mul(2));
         if !self.approval_current()
             || !self.status.is_success()
             || self.body.len() > self.body_cap
-            || !self.work.charge(self.body.len().saturating_mul(4))
+            || !self.work.charge(self.body.len().saturating_mul(passes))
         {
             return None;
         }
         self.request.as_ref()?.direct()?;
         let text = crate::model::wire::go_json(&self.body);
-        let fields = [ShapeField {
-            name: field,
-            shape: Shape::Any,
-        }];
-        strict_json::validate_exact_shape(text.as_bytes(), &Shape::Object(&fields), text.len())
-            .ok()?;
-        let values: std::collections::BTreeMap<String, &serde_json::value::RawValue> =
-            serde_json::from_str(&text).ok()?;
-        let secret =
-            crate::Secret::new(serde_json::from_str::<String>(values.get(field)?.get()).ok()?);
+        let secret = private_field(&text, path)?;
         if secret.expose_secret().is_empty()
             || response::BodyMatcher::shared(&self.credentials.wire_credentials(), &self.work)
                 .reflects(secret.expose_secret().as_bytes(), false)
@@ -385,5 +376,53 @@ impl Response {
     }
 }
 
+fn private_field(body: &str, path: &[&str]) -> Option<crate::Secret> {
+    use crate::wire::strict_json::{field_matches, validate};
+    use serde_json::value::RawValue;
+    use std::collections::BTreeMap;
+
+    if path.is_empty() {
+        return None;
+    }
+    validate(body.as_bytes(), &[], body.len()).ok()?;
+    let mut selected = body;
+    for key in path {
+        let values: BTreeMap<String, &RawValue> = serde_json::from_str(selected).ok()?;
+        if values
+            .keys()
+            .any(|name| name != key && field_matches(key, name))
+        {
+            return None;
+        }
+        selected = values.get(*key)?.get();
+    }
+    serde_json::from_str::<String>(selected)
+        .ok()
+        .map(crate::Secret::new)
+}
+
 static FIELD_INDEX: std::sync::LazyLock<Option<regex_lite::Regex>> =
     std::sync::LazyLock::new(|| regex_lite::Regex::new(r"\[[0-9]*\]").ok());
+
+#[cfg(test)]
+mod tests {
+    use super::private_field;
+
+    #[test]
+    fn private_issuance_requires_the_declared_object_path() {
+        let path = &["data", "secretKey"];
+        let clean = r#"{"data":{"secretKey":"toy-issued-value"}}"#;
+        assert!(private_field(clean, path).is_some());
+        assert!(private_field(r#"{"secretKey":"toy-issued-value"}"#, &["secretKey"]).is_some());
+        for body in [
+            r#"{"other":{"secretKey":"toy-issued-value"}}"#,
+            r#"{"data":[{"secretKey":"toy-issued-value"}]}"#,
+            r#"{"data":{"secretKey":123}}"#,
+            r#"{"data":{},"data":{"secretKey":"toy-issued-value"}}"#,
+            r#"{"Data":{},"data":{"secretKey":"toy-issued-value"}}"#,
+            r#"{"data":{"SecretKey":"other","secretKey":"toy-issued-value"}}"#,
+        ] {
+            assert!(private_field(body, path).is_none());
+        }
+    }
+}

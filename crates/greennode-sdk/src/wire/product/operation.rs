@@ -17,7 +17,7 @@ pub(crate) enum Reflection {
     Refuse,
     Guard,
     Redact,
-    PrivateDelivery(&'static str),
+    PrivateDelivery(&'static [&'static str]),
 }
 
 #[derive(Clone)]
@@ -460,8 +460,13 @@ async fn send_route<T>(
         },
     )
     .await;
+    let catalogue_guard = matches!(
+        options.receipt_policy,
+        super::guard::ReceiptPolicy::Catalogue
+    );
     if matches!(operation.class, redirect::Classification::Read)
         && operation.reflection != Reflection::Guard
+        && !catalogue_guard
     {
         evidence.note_unproved_read();
     }
@@ -488,7 +493,9 @@ async fn send_route<T>(
                 crate::WriteDispatch::MayHaveBeenSent,
             )
         })?;
-    if operation.reflection == Reflection::Guard && !keep_read_receipt(evidence, &response) {
+    let guard = operation.reflection == Reflection::Guard
+        || (catalogue_guard && operation.success.contains(&response.status));
+    if guard && !keep_read_receipt(evidence, &response) {
         return Err(crate::Failure::new(
             unsafe_guard_response(operation.id),
             None,

@@ -1,15 +1,17 @@
 use super::{
-    Catalog, REGIONS, array, exact, fields::zero_rows, unique, unpaged, value, wire_field,
+    Catalog, REGIONS, array, catalogue_operands, exact, fields::zero_rows, unique, unpaged, value,
+    wire_field,
 };
 use crate::go_text::go_upper;
 use crate::quote::request::{Product, Request, api, invalid};
+use crate::storage::{ValidatedRegionRows, decode_catalogue_regions};
 use crate::wire::product::options::PathIds;
 use crate::{Error, ErrorClass};
 use serde::Deserialize;
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
 
-#[derive(Clone, Deserialize, serde::Serialize)]
+#[derive(Clone, Debug, Deserialize, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct StorageRegion {
     pub(crate) region_id: String,
@@ -101,7 +103,7 @@ pub(crate) fn storage_refusal_class(code: Option<u64>) -> Option<ErrorClass> {
     }
 }
 
-#[derive(Clone, Default, Deserialize, serde::Serialize)]
+#[derive(Clone, Debug, Default, Deserialize, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 #[allow(dead_code, reason = "Shared fields for service ports")]
 pub(crate) struct StorageResource {
@@ -119,7 +121,7 @@ pub(crate) struct StorageResource {
     pub(crate) period: Option<i64>,
 }
 
-#[derive(Clone, Deserialize, serde::Serialize)]
+#[derive(Clone, Debug, Deserialize, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct StorageType {
     pub(crate) id: i64,
@@ -134,7 +136,7 @@ pub(crate) struct StorageType {
     pub(crate) billable_resources: Vec<StorageResource>,
 }
 
-#[derive(Clone, Deserialize, serde::Serialize)]
+#[derive(Clone, Debug, Deserialize, serde::Serialize)]
 pub(crate) struct StoragePurchase {
     pub(crate) id: i64,
     pub(crate) name: String,
@@ -159,10 +161,15 @@ impl StorageCatalog {
         if !(self.min_quota..=self.max_quota).contains(&quota) {
             return None;
         }
-        let kind = self
-            .types
-            .iter()
-            .find(|kind| kind.name == name && kind.status == 1 && kind.allow_period.contains(&1))?;
+        let mut matching = self.types.iter().filter(|kind| kind.name == name);
+        let kind = matching.next()?;
+        if matching.next().is_some()
+            || kind.id <= 0
+            || kind.status != 1
+            || !kind.allow_period.contains(&1)
+        {
+            return None;
+        }
         let purchase = monthly(&self.purchases).ok().flatten()?;
         storage_price_key(kind, purchase.id)?;
         Some((purchase.id, kind.id))
@@ -181,12 +188,12 @@ pub(crate) fn storage_price_key(kind: &StorageType, purchase: i64) -> Option<&st
     .then_some(row.price_key.as_str())
 }
 
-fn monthly(rows: &[StoragePurchase]) -> Result<Option<&StoragePurchase>, ()> {
+pub(crate) fn monthly(rows: &[StoragePurchase]) -> Result<Option<&StoragePurchase>, ()> {
     let mut offerings = rows
         .iter()
         .filter(|row| row.status == 1 && row.name == "Normal" && row.title == "Pay monthly");
     let first = offerings.next();
-    if offerings.next().is_some() {
+    if offerings.next().is_some() || first.is_some_and(|row| row.id <= 0) {
         Err(())
     } else {
         Ok(first)
@@ -223,6 +230,25 @@ impl Catalog<'_> {
             }
         }
         self.rows(rows.len())?;
+        self.retain_operands(REGIONS, &rows)?;
+        Ok(rows)
+    }
+
+    pub(crate) async fn storage_regions_for_cache(
+        &mut self,
+    ) -> Result<ValidatedRegionRows, Box<Error>> {
+        let raw = self
+            .guard_exchange(Request {
+                operation: REGIONS,
+                template: "internal/v1/regions",
+                product: Product::Storage(None),
+                path: &[],
+                query: &[],
+                body: None,
+            })
+            .await?;
+        let rows = decode_catalogue_regions(&raw, &mut self.evidence)?;
+        self.rows(rows.len())?;
         Ok(rows)
     }
 
@@ -234,7 +260,7 @@ impl Catalog<'_> {
         query: &[(&str, &str)],
     ) -> Result<Value, Box<Error>> {
         let raw = self
-            .exchange(Request {
+            .guard_exchange(Request {
                 operation: op,
                 template,
                 product: Product::Storage(id),
@@ -255,6 +281,23 @@ impl Catalog<'_> {
         &mut self,
         op: &'static str,
         id: &str,
+    ) -> Result<StorageCatalog, Box<Error>> {
+        self.read_storage_catalog(op, id, true).await
+    }
+
+    pub(crate) async fn storage_discovery_catalog(
+        &mut self,
+        op: &'static str,
+        id: &str,
+    ) -> Result<StorageCatalog, Box<Error>> {
+        self.read_storage_catalog(op, id, false).await
+    }
+
+    async fn read_storage_catalog(
+        &mut self,
+        op: &'static str,
+        id: &str,
+        require_all_offers: bool,
     ) -> Result<StorageCatalog, Box<Error>> {
         let kinds = self
             .storage_read(op, "internal/v1/billing/project_types", Some(id), &[])
@@ -303,12 +346,14 @@ impl Catalog<'_> {
             }
         }
         self.rows(types.len())?;
+        self.retain_operands(op, &types)?;
         let raw = self
             .storage_read(op, "internal/v1/billing/purchase_types", Some(id), &[])
             .await?;
         let purchases: Vec<StoragePurchase> =
             array(op, &raw, None, &["id", "name", "title", "status"])?;
         self.rows(purchases.len())?;
+        self.retain_operands(op, &purchases)?;
         let mut ids = HashSet::new();
         let mut names = HashSet::new();
         if types.iter().any(|row| {
@@ -326,7 +371,8 @@ impl Catalog<'_> {
         let offering = monthly(&purchases).map_err(|()| invalid(op, 200))?;
         for row in &types {
             self.rows(row.billable_resources.len())?;
-            if let Some(offer) = offering
+            if require_all_offers
+                && let Some(offer) = offering
                 && row.status == 1
                 && row.allow_period.contains(&1)
                 && storage_price_key(row, offer.id).is_none()
@@ -355,6 +401,7 @@ impl Catalog<'_> {
             "false" => false,
             _ => return Err(invalid(op, 200)),
         };
+        self.retain_operands(op, &iam_checkout)?;
         Ok(StorageCatalog {
             types,
             purchases,
@@ -403,10 +450,38 @@ impl Catalog<'_> {
         key: &str,
     ) -> Result<i64, Box<Error>> {
         let value = self.configuration(op, id, key).await?;
-        value
+        let number = value
             .parse::<i64>()
             .ok()
             .filter(|number| *number > 0 && value.bytes().all(|byte| byte.is_ascii_digit()))
-            .ok_or_else(|| invalid(op, 200))
+            .ok_or_else(|| invalid(op, 200))?;
+        self.retain_operands(op, &number)?;
+        Ok(number)
     }
 }
+
+catalogue_operands!(StorageResource {
+    id: true,
+    price_key: false,
+    purchase_type_id: true,
+    project_type_id: true,
+    period: false
+});
+catalogue_operands!(StorageType {
+    id: true,
+    name: false,
+    status: false,
+    allow_period: false,
+    billable_resources: false
+});
+catalogue_operands!(StoragePurchase {
+    id: true,
+    name: false,
+    title: false,
+    status: false
+});
+
+catalogue_operands!(StorageRegion {
+    region_id: true,
+    region_name: false
+});
