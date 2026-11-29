@@ -1,0 +1,24 @@
+{
+  "Items": [
+    {
+      "UserKeyID": "\u003cuser-key-id-1\u003e",
+      "AccessKey": "\u003caccess-key-1\u003e",
+      "ProjectID": "\u003cproject-id\u003e",
+      "RegionID": "region-id-2",
+      "UserID": "\u003caccount\u003e",
+      "SubUserID": "",
+      "CreatedDate": "01/01/2026 00:00",
+      "Status": 1
+    },
+    {
+      "UserKeyID": "\u003cuser-key-id-2\u003e",
+      "AccessKey": "\u003caccess-key-2\u003e",
+      "ProjectID": "\u003cproject-id\u003e",
+      "RegionID": "region-id-2",
+      "UserID": "\u003caccount\u003e",
+      "SubUserID": "",
+      "CreatedDate": "01/01/2026 00:00",
+      "Status": 1
+    }
+  ]
+}

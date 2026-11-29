@@ -188,6 +188,14 @@ fn load_local(
     session
         .set_product_fixtures(&options.product_fixtures)
         .map_err(|error| *error)?;
+    #[cfg(any(test, feature = "test-support"))]
+    let session = session
+        .with_service_account_fixture(options.service_account_fixture)
+        .map_err(|error| *error)?;
+    #[cfg(any(test, feature = "test-support"))]
+    let session = session
+        .with_iam_user_fixture(options.iam_user_fixture)
+        .map_err(|error| *error)?;
     Ok(Config {
         region: region.clone(),
         settings: resolved.profile_settings,

@@ -1,0 +1,28 @@
+{
+  "Items": [
+    {
+      "ID": "region-id-1",
+      "Name": "HAN02",
+      "DisplayingName": "HAN02",
+      "Description": "",
+      "BackendType": "ceph",
+      "S3Host": "https://han02.vstorage.vngcloud.vn",
+      "VOSAPIHost": "\u003cinternal-url\u003e",
+      "AccountURL": "\u003cinternal-url\u003e",
+      "AuthHost": "\u003cinternal-url\u003e",
+      "Status": 1
+    },
+    {
+      "ID": "region-id-2",
+      "Name": "HCM04",
+      "DisplayingName": "HCM04",
+      "Description": "",
+      "BackendType": "ceph",
+      "S3Host": "https://hcm04.vstorage.vngcloud.vn",
+      "VOSAPIHost": "\u003cinternal-url\u003e",
+      "AccountURL": "\u003cinternal-url\u003e",
+      "AuthHost": "\u003cinternal-url\u003e",
+      "Status": 1
+    }
+  ]
+}

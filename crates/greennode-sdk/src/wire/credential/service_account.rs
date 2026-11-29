@@ -170,7 +170,7 @@ fn decode_at_clock(
     )
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(crate) async fn exchange_test(
     id: &str,
     secret: &Secret,

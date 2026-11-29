@@ -13,6 +13,7 @@ mod network;
 mod portal;
 mod pricing;
 mod project;
+mod storage;
 mod tagging;
 mod vks;
 mod volume;
@@ -176,6 +177,7 @@ pub fn registered() -> Result<Registry, RegistryError> {
         portal::SERVICE,
         pricing::SERVICE,
         project::SERVICE,
+        storage::SERVICE,
         tagging::SERVICE,
         vks::SERVICE,
         volume::SERVICE,

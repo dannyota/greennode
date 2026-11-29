@@ -2,6 +2,9 @@ use super::*;
 use crate::wire::test_server::{Response, Server};
 use std::{env, path::PathBuf};
 
+#[cfg(all(unix, debug_assertions))]
+mod fixture_cache;
+
 fn server(count: usize) -> Server {
     let responses = (0..count)
         .map(|_| {

@@ -397,6 +397,12 @@ async fn send_route<T>(
             .or(unsafe_guard)
             .or_else(|| {
                 options
+                    .recheck_guard_reads
+                    .then(|| evidence.check_read_proofs_with(credentials))
+                    .flatten()
+            })
+            .or_else(|| {
+                options
                     .attempt_check
                     .and_then(|check| (check.0)(credentials))
             })

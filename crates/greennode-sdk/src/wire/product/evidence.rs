@@ -486,7 +486,14 @@ impl Evidence {
     }
 
     pub(crate) fn recheck_read_proofs(&self) -> Result<(), Box<crate::Error>> {
-        let credentials = self.credentials();
+        self.check_read_proofs_with(self.credentials())
+            .map_or(Ok(()), Err)
+    }
+
+    pub(super) fn check_read_proofs_with(
+        &self,
+        credentials: &SentCredentials,
+    ) -> Option<Box<crate::Error>> {
         let length = self
             .guards
             .iter()
@@ -498,13 +505,11 @@ impl Evidence {
                 .map(CachedCheck::input_bytes)
                 .sum::<usize>();
         let budget = ScanBudget::for_decision(length);
-        super::guard::check_proofs_with(&self.guards, credentials, &budget)
-            .or_else(|| {
-                self.cached
-                    .iter()
-                    .find_map(|check| check.run(credentials, &budget))
-            })
-            .map_or(Ok(()), Err)
+        super::guard::check_proofs_with(&self.guards, credentials, &budget).or_else(|| {
+            self.cached
+                .iter()
+                .find_map(|check| check.run(credentials, &budget))
+        })
     }
 
     pub(crate) fn keep_cached_check(

@@ -89,6 +89,46 @@ impl Drop for Dir {
     }
 }
 
+#[cfg(all(unix, debug_assertions))]
+#[tokio::test]
+async fn loopback_fixture_does_not_touch_shared_token_cache() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = Dir::new();
+    std::fs::set_permissions(&dir.0, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let (signin, token) = peers(false);
+    let cache = dir.0.join("cache");
+    std::fs::create_dir(&cache).unwrap();
+    std::fs::set_permissions(&cache, std::fs::Permissions::from_mode(0o700)).unwrap();
+    std::fs::write(cache.join("sentinel"), b"untouched").unwrap();
+    let mut account = source(&signin, &token, Some(cache.clone()), Duration::ZERO);
+    account
+        .set_test_fixture(crate::testing::IamUserFixture {
+            origin: signin.origin.clone(),
+            trust: crate::wire::connection::FixtureTrust::new(&signin),
+        })
+        .unwrap();
+    let (ctx, _) = RequestContext::new();
+    let _ = account.token(&ctx).await;
+    assert_eq!(std::fs::read_dir(&cache).unwrap().count(), 1);
+    assert_eq!(std::fs::read(cache.join("sentinel")).unwrap(), b"untouched");
+    assert_eq!(signin.requests(), 2);
+}
+
+#[cfg(not(debug_assertions))]
+#[test]
+fn loopback_fixture_is_refused_in_release() {
+    let (signin, token) = peers(false);
+    let mut account = source(&signin, &token, None, Duration::ZERO);
+    assert!(
+        account
+            .set_test_fixture(crate::testing::IamUserFixture {
+                origin: signin.origin.clone(),
+                trust: crate::wire::connection::FixtureTrust::new(&signin),
+            })
+            .is_err()
+    );
+}
+
 #[test]
 fn only_old_exact_bearer_is_rejected() {
     let now = SystemClock.monotonic_now();

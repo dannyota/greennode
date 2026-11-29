@@ -17,6 +17,8 @@ pub(crate) struct ServiceAccount {
     clock: Arc<dyn Clock>,
     timeout: Duration,
     state: Mutex<State>,
+    #[cfg(any(test, feature = "test-support"))]
+    fixture: Option<crate::testing::ServiceAccountFixture>,
     #[cfg(test)]
     endpoint: Option<(String, rustls::pki_types::CertificateDer<'static>)>,
     #[cfg(test)]
@@ -101,6 +103,19 @@ impl ServiceAccount {
         self.endpoint = Some((origin, root));
     }
 
+    #[cfg(any(test, feature = "test-support"))]
+    pub(crate) fn set_test_fixture(
+        &mut self,
+        fixture: crate::testing::ServiceAccountFixture,
+    ) -> Result<(), Box<Error>> {
+        if !cfg!(debug_assertions) || !fixture.trust.allows(&fixture.origin) {
+            return Err(Box::new(Error::new(crate::ErrorClass::InvalidConfig)));
+        }
+        self.directory = None;
+        self.fixture = Some(fixture);
+        Ok(())
+    }
+
     pub(crate) fn new(
         id: String,
         secret: Secret,
@@ -119,6 +134,8 @@ impl ServiceAccount {
             clock,
             timeout,
             state: Mutex::new(State::default()),
+            #[cfg(any(test, feature = "test-support"))]
+            fixture: None,
             #[cfg(test)]
             endpoint: None,
             #[cfg(test)]
@@ -141,6 +158,22 @@ impl ServiceAccount {
                 &self.secret,
                 url,
                 crate::wire::connection::Trust::test(root.clone()),
+                ctx,
+                self.clock.as_ref(),
+                self.timeout,
+            )
+            .await;
+        }
+        #[cfg(any(test, feature = "test-support"))]
+        if let Some(fixture) = &self.fixture {
+            let trust =
+                crate::wire::connection::FixtureTrust::trust(std::iter::once(&fixture.trust))
+                    .map_err(|_| Box::new(Error::new(ErrorClass::InvalidConfig)))?;
+            return crate::wire::credential::service_account::exchange_test(
+                &self.id,
+                &self.secret,
+                &fixture.origin,
+                trust,
                 ctx,
                 self.clock.as_ref(),
                 self.timeout,
