@@ -191,7 +191,8 @@ impl Client {
             let receipt: crate::wire::product::guard::Acknowledgement<RepositoryWrite> = self.request(
                 ctx, &Operation { allow_empty: true, reflection: crate::wire::product::operation::Reflection::Redact, ..write_operation(
                     CREATE, Method::POST, "v1/repository", &[StatusCode::ACCEPTED],
-                ) }, &[], &[], Bytes::from(body.to_string()), &mut evidence,
+                ) }, &[], &[], Bytes::from(crate::model::sorted_value::to_vec(&body)
+                    .map_err(|_| invalid_input("cannot encode request body"))?), &mut evidence,
             ).await.map_err(|failure| create_failure(failure, concat!(
                 "containerregistry.CreateRepository: create may have already reached the server; ",
                 "list-repositories --name <name> and match the exact name before creating again",

@@ -140,9 +140,7 @@ fn set_field(
     raw: &RawValue,
 ) -> Result<(), ()> {
     if raw.get() == "null" {
-        if matches!(kind, Field::TextList) {
-            output.remove(name);
-        }
+        output.remove(name);
         return Ok(());
     }
     let value = match kind {

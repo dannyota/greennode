@@ -213,22 +213,27 @@ impl<'a> Reads<'a> {
         credentials.contains_exact(&hex, true)
     }
 
-    pub(super) fn protected_output<T: serde::Serialize>(
+    pub(super) fn protected_output(
         &self,
         read: Read,
-        output: &T,
+        output: &impl serde::Serialize,
+        wire: &impl serde::Serialize,
     ) -> Result<(), Error> {
-        let value =
-            serde_json::to_value(output).map_err(|_| self.screen(read.protected_invalid()))?;
-        let text =
-            serde_json::to_string(&value).map_err(|_| self.screen(read.protected_invalid()))?;
-        if self.evidence.text_reflects(&text)
+        let invalid = || self.screen(read.protected_invalid());
+        let value = serde_json::to_value(output).map_err(|_| invalid())?;
+        let mut bytes = Vec::new();
+        wire.serialize(&mut serde_json::Serializer::with_formatter(
+            &mut bytes,
+            crate::quote::go_marshal::GoMarshal,
+        ))
+        .map_err(|_| invalid())?;
+        if !self.evidence.go_peer_body_screen(&bytes).is_clean()
             || self.evidence.output_reflects(&value)
             || self.evidence.output_fields_reflect_with(&value, &|number| {
                 self.protected_number(number.as_str())
             })
         {
-            return Err(self.screen(read.protected_invalid()));
+            return Err(invalid());
         }
         Ok(())
     }

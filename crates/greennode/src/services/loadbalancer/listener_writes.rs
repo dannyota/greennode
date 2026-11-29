@@ -122,11 +122,11 @@ fn headers(raw: &RawValue) -> Result<Vec<sdk::ListenerInsertHeader>, ()> {
             sdk::ListenerInsertHeader::default(),
             &[
                 NestedField::scalar("headerName", |header, raw| {
-                    header.header_name = decode_member::<Option<_>>(raw)?.unwrap_or_default();
+                    header.header_name = decode_member(raw)?;
                     Ok(())
                 }),
                 NestedField::scalar("headerValue", |header, raw| {
-                    header.header_value = decode_member::<Option<_>>(raw)?.unwrap_or_default();
+                    header.header_value = decode_member(raw)?;
                     Ok(())
                 }),
             ],

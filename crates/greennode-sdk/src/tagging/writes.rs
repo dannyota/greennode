@@ -51,6 +51,7 @@ fn redact_output(evidence: &Evidence, value: &mut Value) {
         *changed = Value::String("<redacted>".to_owned());
     }
     evidence.redact(value);
+    value.sort_all_objects();
 }
 
 fn safe_partial(evidence: &Evidence, mut value: Value) -> Value {
@@ -250,8 +251,8 @@ impl Client {
             .map(|tag| json!({"key":tag.key,"value":tag.value}))
             .collect();
         let body = json!({"resourceId":id,"resourceType":resource_type,"tagRequestList":requests});
-        let body =
-            serde_json::to_vec(&body).map_err(|_| fail(Error::new(ErrorClass::InvalidInput)))?;
+        let body = crate::model::sorted_value::to_vec(&body)
+            .map_err(|_| fail(Error::new(ErrorClass::InvalidInput)))?;
         let runtime = self
             .session
             .runtime(ctx, &mut jitter)

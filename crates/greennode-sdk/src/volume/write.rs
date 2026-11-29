@@ -147,7 +147,7 @@ impl Client {
         let mut jitter = || self.session.retry_jitter();
         let runtime = self.session.runtime(ctx, &mut jitter).map_err(not_sent)?;
         let body = body
-            .map(serde_json::to_vec)
+            .map(crate::model::sorted_value::to_vec)
             .transpose()
             .map_err(|_| not_sent(invalid("vngcloud: invalid input: invalid request body")))?
             .map_or_else(bytes::Bytes::new, bytes::Bytes::from);

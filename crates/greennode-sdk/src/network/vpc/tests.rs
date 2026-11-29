@@ -15,7 +15,7 @@ pub(super) fn client(server: &Server) -> Client {
     client_with_token(server, "toy-credential")
 }
 
-fn client_with_token(server: &Server, token: &str) -> Client {
+pub(super) fn client_with_token(server: &Server, token: &str) -> Client {
     let config = Config::new(with_product_loopback(
         Product::Vserver,
         ConfigOptions::default()

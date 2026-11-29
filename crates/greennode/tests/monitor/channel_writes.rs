@@ -174,7 +174,7 @@ fn channel_input_validates_only_the_surviving_top_level_value() {
 }
 
 #[test]
-fn folded_literal_address_is_guarded() {
+fn folded_literal_address_is_refused_as_an_unknown_field() {
     let server = Server::start(vec![response("{}")]);
     let (status, _, stderr) = invoke(
         &[
@@ -188,7 +188,11 @@ fn folded_literal_address_is_guarded() {
     );
     assert_eq!(status, ExitCode::from(2));
     let error: serde_json::Value = serde_json::from_slice(&stderr).unwrap();
-    assert_eq!(error["error"]["code"], "InvalidUsage");
+    assert!(error["error"]["code"] == "InvalidUsage", "wrong error code");
+    assert!(
+        error["error"]["message"] == "--cli-input-json: unknown field",
+        "wrong rejection reason"
+    );
     assert!(
         !String::from_utf8_lossy(&stderr).contains("toy-value"),
         "stderr contained a secret"
@@ -197,7 +201,7 @@ fn folded_literal_address_is_guarded() {
 }
 
 #[test]
-fn folded_literal_headers_are_guarded() {
+fn folded_literal_headers_are_refused_as_an_unknown_field() {
     let server = Server::start(vec![response("{}")]);
     let (status, _, stderr) = invoke(
         &[
@@ -211,7 +215,11 @@ fn folded_literal_headers_are_guarded() {
     );
     assert_eq!(status, ExitCode::from(2));
     let error: serde_json::Value = serde_json::from_slice(&stderr).unwrap();
-    assert_eq!(error["error"]["code"], "InvalidUsage");
+    assert!(error["error"]["code"] == "InvalidUsage", "wrong error code");
+    assert!(
+        error["error"]["message"] == "--cli-input-json: unknown field",
+        "wrong rejection reason"
+    );
     assert!(
         !String::from_utf8_lossy(&stderr).contains("toy-value"),
         "stderr contained a secret"

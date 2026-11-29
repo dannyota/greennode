@@ -256,7 +256,7 @@ impl Client {
                     ctx,
                     &CREATE,
                     &[],
-                    Some(&body),
+                    Some(&crate::model::sorted_value::sorted(&body)),
                     &mut evidence,
                     SendGuard {
                         privacy: Some(privacy.diagnostics()),
@@ -352,7 +352,7 @@ impl Client {
                     ctx,
                     &UPDATE,
                     &[&id],
-                    Some(&body),
+                    Some(&crate::model::sorted_value::sorted(&body)),
                     &mut evidence,
                     SendGuard {
                         privacy: Some(privacy.diagnostics()),

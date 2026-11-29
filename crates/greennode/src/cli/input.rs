@@ -281,7 +281,14 @@ type NestedSetter<T> = fn(&mut T, &RawValue) -> Result<(), ()>;
 pub(crate) struct NestedField<T> {
     name: &'static str,
     set: NestedSetter<T>,
-    collection: bool,
+    kind: NestedKind,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum NestedKind {
+    Scalar,
+    Pointer,
+    Collection,
 }
 
 impl<T> NestedField<T> {
@@ -289,7 +296,15 @@ impl<T> NestedField<T> {
         Self {
             name,
             set,
-            collection: false,
+            kind: NestedKind::Scalar,
+        }
+    }
+
+    pub(crate) const fn pointer(name: &'static str, set: NestedSetter<T>) -> Self {
+        Self {
+            name,
+            set,
+            kind: NestedKind::Pointer,
         }
     }
 
@@ -297,7 +312,7 @@ impl<T> NestedField<T> {
         Self {
             name,
             set,
-            collection: true,
+            kind: NestedKind::Collection,
         }
     }
 }
@@ -316,8 +331,11 @@ pub(crate) fn decode_struct<T>(
                 .find(|field| greennode_sdk::go_case::go_equal_fold(&key, field.name))
         });
         let result = matched.ok_or(()).and_then(|field| {
-            if field.collection && !collections.insert(field.name) {
+            if field.kind == NestedKind::Collection && !collections.insert(field.name) {
                 return Err(());
+            }
+            if field.kind == NestedKind::Scalar && raw.get() == "null" {
+                return Ok(());
             }
             (field.set)(&mut target, raw)
         });
@@ -358,11 +376,17 @@ fn raw_value_at(
     }
     match raw.get().as_bytes().first() {
         Some(b'{') => {
-            let members: RawMembers<'_> = serde_json::from_str(raw.get())?;
-            let mut object = serde_json::Map::new();
-            for (key, value) in members.0 {
-                object.shift_remove(&key);
-                object.insert(key, raw_value_at(value, depth - 1)?);
+            let RawMembers(members) = serde_json::from_str(raw.get())?;
+            let mut last = HashMap::new();
+            for (position, (name, _)) in members.iter().enumerate() {
+                last.insert(name.as_str(), position);
+            }
+            let mut object = serde_json::Map::with_capacity(last.len());
+            for (position, (name, raw)) in members.iter().enumerate() {
+                let value = raw_value_at(raw, depth - 1)?;
+                if last.get(name.as_str()) == Some(&position) {
+                    object.insert(name.clone(), value);
+                }
             }
             Ok(Value::Object(object))
         }
@@ -533,6 +557,28 @@ mod tests {
                 .and_then(|(_, value)| value.as_str());
             assert_eq!(actual, Some(expected));
         }
+    }
+
+    #[test]
+    fn many_grouped_duplicates_keep_their_last_source_positions() {
+        use std::fmt::Write;
+
+        const MEMBERS: usize = 20_000;
+        let mut json = String::from("{");
+        for (position, key) in (0..MEMBERS).chain((0..MEMBERS).rev()).enumerate() {
+            if position != 0 {
+                json.push(',');
+            }
+            write!(json, "\"k{key}\":{position}").unwrap();
+        }
+        json.push('}');
+        let raw = serde_json::from_str(&json).unwrap();
+        let value = raw_value(raw).unwrap();
+        let keys = value.as_object().unwrap().iter();
+        assert!(keys.zip((0..MEMBERS).rev()).all(|((name, value), key)| {
+            name == &format!("k{key}") && value.as_u64() == Some((2 * MEMBERS - 1 - key) as u64)
+        }));
+        assert_eq!(value.as_object().unwrap().len(), MEMBERS);
     }
 
     #[test]

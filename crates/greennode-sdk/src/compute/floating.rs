@@ -200,8 +200,9 @@ fn check_exposure<'a>(
         {
             return Err(unsupported());
         }
-        let any = crate::go_text::go_equal_fold(&rule.protocol, "any");
-        if !any && !crate::go_text::go_equal_fold(&rule.protocol, "tcp") {
+        let protocol = crate::go_text::go_lower(&rule.protocol);
+        let any = protocol == "any";
+        if !any && protocol != "tcp" {
             let mut bytes = rule.protocol.bytes();
             if rule.protocol.len() <= 16
                 && bytes.next().is_some_and(|byte| byte.is_ascii_alphabetic())

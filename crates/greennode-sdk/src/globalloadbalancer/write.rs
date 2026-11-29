@@ -130,7 +130,11 @@ impl Write<'_> {
             path,
             body,
         };
-        let body = body.map_or_else(Bytes::new, |value| Bytes::from(value.to_string()));
+        let body = body
+            .map(crate::model::sorted_value::to_vec)
+            .transpose()
+            .map_err(|_| not_sent(invalid_input("cannot encode request body".into())))?
+            .map_or_else(Bytes::new, Bytes::from);
         operation::execute_raw(
             runtime,
             base,

@@ -171,6 +171,35 @@ fn superseded_filter_value_is_ignored() {
 }
 
 #[test]
+fn duplicate_members_in_caller_filter_are_refused_before_requests() {
+    let server = Server::start(vec![
+        response_with_status("200 OK", ALARM),
+        response_with_status("200 OK", ""),
+    ]);
+    let (status, stdout, stderr) = invoke(
+        &[
+            "update-log-alarm",
+            "--alarm-id",
+            "alarm-1",
+            "--no-wait",
+            "--cli-input-json",
+            r#"{"Filter":{"match":"sample","match":"sample"},"QueryString":"search"}"#,
+        ],
+        &server,
+    );
+    assert_eq!(status, ExitCode::from(2));
+    assert!(stdout.is_empty());
+    let error: serde_json::Value = serde_json::from_slice(&stderr).unwrap();
+    assert!(
+        error["error"]["message"]
+            .as_str()
+            .is_some_and(|text| text.contains("Filter must be a JSON object")),
+        "wrong filter refusal"
+    );
+    assert_eq!(server.requests(), 0);
+}
+
+#[test]
 fn create_alarm_rejects_explicit_null_filter_before_name_lookup() {
     let server = Server::start(vec![
         response_with_status("200 OK", PAGE),

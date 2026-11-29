@@ -125,7 +125,10 @@ fn redact_raw(raw: &mut Option<Box<RawValue>>, evidence: &Evidence) {
         Ok(mut value) if evidence.output_reflects(&value) => {
             *raw = evidence
                 .redact(&mut value)
-                .then(|| serde_json::value::to_raw_value(&value).ok())
+                .then(|| {
+                    serde_json::value::to_raw_value(&crate::model::sorted_value::sorted(&value))
+                        .ok()
+                })
                 .flatten();
         }
         Ok(_) if !raw_reflects => {}

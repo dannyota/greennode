@@ -217,7 +217,8 @@ impl Client {
             let issued: IssuedSecret = self.request_with_options(
                 ctx, &Operation { allow_empty: true, sensitive: true, reflection: crate::wire::product::operation::Reflection::PrivateDelivery(&["secretKey"]), ..write_operation(
                     CREATE, Method::POST, "v1/user", &[StatusCode::OK],
-                ) }, &[], &[], (Bytes::from(body.to_string()), options), &mut evidence,
+                ) }, &[], &[], (Bytes::from(crate::model::sorted_value::to_vec(&body)
+                    .map_err(|_| invalid_input("cannot encode request body"))?), options), &mut evidence,
             ).await.map_err(|failure| create_failure(failure, concat!(
                 "containerregistry.CreateUser: create may have already reached the server; ",
                 "check list-users --name and reconcile ownership before any cleanup",

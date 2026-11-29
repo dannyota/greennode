@@ -197,12 +197,8 @@ fn literal_fields(matches: &ArgMatches) -> (bool, bool) {
         json.and_then(|json| serde_json::from_str::<BTreeMap<String, &RawValue>>(json).ok());
     fields.as_ref().map_or((flag, false), |fields| {
         (
-            flag || fields
-                .keys()
-                .any(|key| greennode_sdk::go_case::go_equal_fold(key, "address")),
-            fields
-                .keys()
-                .any(|key| greennode_sdk::go_case::go_equal_fold(key, "headers")),
+            flag || fields.contains_key("Address"),
+            fields.contains_key("Headers"),
         )
     })
 }
@@ -386,10 +382,10 @@ mod case_tests {
     }
 
     #[test]
-    fn folded_literal_address_is_detected() {
+    fn folded_literal_address_is_not_detected() {
         assert_eq!(
             literal_fields(&matches(r#"{"Addreſſ":"toy"}"#)),
-            (true, false)
+            (false, false)
         );
         assert_eq!(
             literal_fields(&matches(r#"{"Addreß":"toy"}"#)),
@@ -398,8 +394,11 @@ mod case_tests {
     }
 
     #[test]
-    fn folded_literal_headers_are_detected() {
-        assert_eq!(literal_fields(&matches(r#"{"Headerſ":[]}"#)), (false, true));
+    fn folded_literal_headers_are_not_detected() {
+        assert_eq!(
+            literal_fields(&matches(r#"{"Headerſ":[]}"#)),
+            (false, false)
+        );
         assert_eq!(
             literal_fields(&matches(r#"{"Headerß":[]}"#)),
             (false, false)

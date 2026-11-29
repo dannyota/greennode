@@ -98,7 +98,7 @@ impl Client {
             .chain(ids.iter().copied())
             .collect();
         let body = body
-            .map(serde_json::to_vec)
+            .map(crate::model::sorted_value::to_vec)
             .transpose()
             .map_err(|_| not_sent(Error::new(ErrorClass::InvalidInput)))?
             .map_or_else(Bytes::new, Bytes::from);

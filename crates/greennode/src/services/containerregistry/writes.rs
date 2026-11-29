@@ -251,9 +251,7 @@ fn permission(raw: &RawValue) -> Result<UserPermission, ()> {
         UserPermission::new("", Vec::new()),
         &[
             NestedField::scalar("RepositoryID", |permission, raw| {
-                if let Some(id) = decode_member(raw)? {
-                    permission.repository_id = id;
-                }
+                permission.repository_id = decode_member(raw)?;
                 Ok(())
             }),
             NestedField::collection("Actions", |permission, raw| {

@@ -99,7 +99,7 @@ async fn policy_json_uses_the_last_folded_rule_value() {
         response("200 OK", PARENT),
         response("202 Accepted", r#"{"uuid":"policy-1"}"#),
     ]);
-    let args = [CREATE, &["--name", "routing", "--action", "REDIRECT_TO_POOL", "--redirect-pool-id", "pool-1", "--cli-input-json", r#"{"Rules":[{"Type":"PATH","CompareType":"STARTS_WITH","Value":"/old","value":"/api"}]}"#][..]].concat();
+    let args = [CREATE, &["--name", "routing", "--action", "REDIRECT_TO_POOL", "--redirect-pool-id", "pool-1", "--cli-input-json", r#"{"Rules":[{"Type":"PATH","CompareType":"STARTS_WITH","Value":"/old","value":"/api","Value":null}]}"#][..]].concat();
     let expected = serde_json::json!({"name":"routing","action":"REDIRECT_TO_POOL","redirectPoolId":"pool-1","rules":[{"ruleType":"PATH","compareType":"STARTS_WITH","ruleValue":"/api"}]});
     assert_write(
         &server,

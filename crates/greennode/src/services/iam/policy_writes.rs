@@ -339,9 +339,7 @@ fn statement(raw: &RawValue) -> Result<sdk::Statement, ()> {
         statement,
         &[
             NestedField::scalar("effect", |statement, raw| {
-                if raw.get() != "null" {
-                    statement.effect = string(raw)?;
-                }
+                statement.effect = string(raw)?;
                 Ok(())
             }),
             NestedField::collection("actions", |statement, raw| {

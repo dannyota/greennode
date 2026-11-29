@@ -166,7 +166,7 @@ impl Client {
     ) -> Result<Response, Failure<O>> {
         check_input(write.id, evidence, &[], target.path, body).map_err(not_sent)?;
         let encoded = body
-            .map(serde_json::to_vec)
+            .map(crate::model::sorted_value::to_vec)
             .transpose()
             .map_err(|_| not_sent(input_error(write.id, " could not encode the request")))?;
         let mut jitter = || self.session.retry_jitter();

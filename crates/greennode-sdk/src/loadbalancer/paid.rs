@@ -146,7 +146,13 @@ impl Client {
                 "autoScalable": false, "isPoc": false,
             });
             let result = self
-                .send_once(ctx, &CREATE_WRITE, &[], body, &mut evidence)
+                .send_once(
+                    ctx,
+                    &CREATE_WRITE,
+                    &[],
+                    crate::model::sorted_value::sorted(&body),
+                    &mut evidence,
+                )
                 .await;
             let advice = |failure| advise(failure, CREATE_ADVICE, &evidence);
             let reply = result.map_err(advice)?;
@@ -309,7 +315,7 @@ impl Client {
                     ctx,
                     &RESIZE_WRITE,
                     &[id],
-                    json!({ "packageId": package }),
+                    crate::model::sorted_value::sorted(&json!({ "packageId": package })),
                     &mut evidence,
                 )
                 .await;

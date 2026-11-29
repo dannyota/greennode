@@ -1,13 +1,15 @@
+use std::collections::BTreeMap;
+
 use super::mutation::Mutation;
 use super::wire::input_error;
 use super::{Alarm, AlarmFilter, LogAlarmDetail, LogAlarmResend, ResponseField};
 use crate::wire::product::{evidence::Evidence, options::PathIds};
 use crate::{Error, Failure};
 use serde::{Serialize, Serializer, ser::SerializeMap};
-use serde_json::{Map, Value, json, value::RawValue};
+use serde_json::{Value, json, value::RawValue};
 
 pub(super) struct Body<'a> {
-    fields: Map<String, Value>,
+    fields: BTreeMap<String, Value>,
     filter: Option<&'a RawValue>,
 }
 
@@ -16,7 +18,7 @@ impl Serialize for Body<'_> {
         let mut output = serializer
             .serialize_map(Some(self.fields.len() + usize::from(self.filter.is_some())))?;
         for (name, value) in &self.fields {
-            output.serialize_entry(name, value)?;
+            output.serialize_entry(name, &crate::model::sorted_value::sorted(value))?;
         }
         if let Some(filter) = self.filter {
             output.serialize_entry("filter", filter)?;
@@ -77,7 +79,7 @@ pub(super) fn body<'a>(
         object.insert("resendTimes".into(), json!(number(detail.resend.times)?));
     }
     Some(Body {
-        fields: object,
+        fields: object.into_iter().collect(),
         filter: detail.filter.0.as_deref(),
     })
 }
@@ -94,7 +96,7 @@ pub(super) fn validate_request(
         .chain(&detail.in_alarm)
         .chain(&detail.ok)
         .any(|id| evidence.id_reflects(id))
-        || evidence.output_reflects(&Value::Object(wire.fields.clone()))
+        || evidence.output_reflects(&Value::Object(wire.fields.clone().into_iter().collect()))
         || wire.filter.is_some_and(|filter| {
             !evidence
                 .go_peer_body_screen(filter.get().as_bytes())

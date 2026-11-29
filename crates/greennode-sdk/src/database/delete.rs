@@ -113,7 +113,9 @@ impl Client {
                     &operation,
                     &options,
                     &[&id],
-                    body.to_string().into(),
+                    crate::model::sorted_value::to_vec(&body)
+                        .map_err(|_| not_sent(Error::new(ErrorClass::InvalidInput)))?
+                        .into(),
                     &mut evidence,
                 )
                 .await

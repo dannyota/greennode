@@ -193,13 +193,11 @@ const FILTER_INPUT: InputField<Input> = InputField {
     nullable: false,
     set_flag: None,
     requirement: Requirement::Optional,
-    set_json: crate::cli::input::JsonSetter::Value(|input, value| {
-        if !value.is_object() {
+    set_json: crate::cli::input::JsonSetter::Raw(|input, raw| {
+        if !raw.get().starts_with('{') {
             return Err(());
         }
-        input.filter = Some(sdk::AlarmFilter(Some(
-            serde_json::value::to_raw_value(&value).map_err(|_| ())?,
-        )));
+        input.filter = Some(sdk::AlarmFilter(Some(raw.to_owned())));
         Ok(())
     }),
 };

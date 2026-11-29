@@ -189,7 +189,8 @@ impl Client {
         if evidence.output_reflects(&body) {
             return Err(Error::new(ErrorClass::InvalidInput));
         }
-        let body = serde_json::to_vec(&body).map_err(|_| Error::new(ErrorClass::InvalidInput))?;
+        let body = crate::model::sorted_value::to_vec(&body)
+            .map_err(|_| Error::new(ErrorClass::InvalidInput))?;
         let raw = self
             .exchange(
                 ctx,

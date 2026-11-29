@@ -107,7 +107,7 @@ impl Read {
         evidence: &mut Evidence,
         project: impl FnOnce(Envelope, &mut Evidence) -> Result<T, Box<Error>>,
     ) -> Result<T, Box<Error>> {
-        let body = serde_json::to_vec(body).map_err(|_| invalid_input(self.id))?;
+        let body = crate::model::sorted_value::to_vec(body).map_err(|_| invalid_input(self.id))?;
         self.exchange(
             client,
             ctx,

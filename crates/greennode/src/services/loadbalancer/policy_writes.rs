@@ -53,15 +53,15 @@ fn rules(raw: &RawValue) -> Result<Vec<sdk::PolicyRuleInput>, ()> {
             rule,
             &[
                 NestedField::scalar("Type", |rule, raw| {
-                    rule.r#type = decode_member::<Option<_>>(raw)?.unwrap_or_default();
+                    rule.r#type = decode_member(raw)?;
                     Ok(())
                 }),
                 NestedField::scalar("CompareType", |rule, raw| {
-                    rule.compare_type = decode_member::<Option<_>>(raw)?.unwrap_or_default();
+                    rule.compare_type = decode_member(raw)?;
                     Ok(())
                 }),
                 NestedField::scalar("Value", |rule, raw| {
-                    rule.value = decode_member::<Option<_>>(raw)?.unwrap_or_default();
+                    rule.value = decode_member(raw)?;
                     Ok(())
                 }),
             ],

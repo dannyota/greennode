@@ -527,7 +527,10 @@ async fn dns_values_require_objects_and_accept_case_insensitive_member_names() {
     for command in ["create-record", "update-record"] {
         for (input, accepted) in [
             (r#"{"Values":[["192.0.2.1",null,0]]}"#, false),
-            (r#"{"Values":[{"VALUE":"192.0.2.1","wEiGhT":0}]}"#, true),
+            (
+                r#"{"Values":[{"VALUE":"192.0.2.1","value":null,"location":"location-1","Location":null,"wEiGhT":0}]}"#,
+                true,
+            ),
             (r#"{"Values":[{"unknown":true}]}"#, false),
         ] {
             let server = Server::start(if command == "create-record" {
@@ -561,9 +564,9 @@ async fn dns_values_require_objects_and_accept_case_insensitive_member_names() {
             outcomes.push(status == expected);
             if accepted && status == ExitCode::SUCCESS {
                 let body: serde_json::Value = serde_json::from_slice(&server.bodies()[1]).unwrap();
-                assert_eq!(
-                    body["value"],
-                    serde_json::json!([{"value":"192.0.2.1","weight":0}])
+                assert!(
+                    body["value"] == serde_json::json!([{"value":"192.0.2.1","weight":0}]),
+                    "submitted DNS record members differed from Go"
                 );
             } else if !accepted && status == ExitCode::from(2) {
                 assert_eq!(server.requests(), 0);

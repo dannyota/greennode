@@ -177,7 +177,7 @@ fn upstream(raw: &RawValue) -> Result<UpstreamInput, ()> {
                 row.0.upstream_type = decode_member(raw)?;
                 Ok(())
             }),
-            NestedField::scalar("OriginValue", |row, raw| {
+            NestedField::pointer("OriginValue", |row, raw| {
                 row.0.origin_value = decode_member(raw)?;
                 Ok(())
             }),

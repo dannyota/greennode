@@ -83,7 +83,7 @@ impl Client {
                 if evidence.output_reflects(&body) {
                     return Err(withheld_operand());
                 }
-                serde_json::to_vec(&body)
+                crate::model::sorted_value::to_vec(&body)
                     .map(Bytes::from)
                     .map_err(|_| not_sent(Error::new(ErrorClass::InvalidInput)))?
             }

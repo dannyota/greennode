@@ -319,7 +319,10 @@ macro_rules! debug_projection {
     ($($output:ident),+ $(,)?) => {$(
         crate::error::debug_record!($output => |self, f| {
             match serde_json::to_value(self) {
-                Ok(value) => fmt::Debug::fmt(&value, f),
+                Ok(mut value) => {
+                    value.sort_all_objects();
+                    fmt::Debug::fmt(&value, f)
+                },
                 Err(_) => f.write_str("<redacted>"),
             }
         });
@@ -339,6 +342,7 @@ fn screen(output: &impl Serialize, evidence: &Evidence) -> Option<Value> {
         return None;
     }
     evidence.redact(&mut value);
+    value.sort_all_objects();
     Some(value)
 }
 
@@ -354,6 +358,22 @@ mod tests {
         let pool = DeletePoolOutput::new("glb-1", "pre6A6B6Cpost", false, &evidence);
         assert!(pool.pool_id == "<redacted>");
         assert!(!evidence.serialized_output_reflects(&pool));
+    }
+
+    #[test]
+    fn redacted_child_projection_serializes_in_canonical_key_order() {
+        let mut evidence = Evidence::new();
+        evidence.add_secret(&Secret::new("true"));
+        let output = DeletePoolOutput::new("glb-1", "pool-1", true, &evidence);
+        let text = serde_json::to_string(&output).unwrap();
+        assert!(
+            text.starts_with(r#"{"Deleted":"#),
+            "redacted projection keys differ by JSON feature"
+        );
+        assert!(
+            text.contains("<redacted>"),
+            "child projection was not redacted"
+        );
     }
 
     #[test]

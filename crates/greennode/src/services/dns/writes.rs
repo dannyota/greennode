@@ -273,14 +273,14 @@ fn record_value(raw: &RawValue) -> Result<RecordValue, ()> {
         record,
         &[
             NestedField::scalar("value", |record, raw| {
-                record.value = decode_member::<Option<_>>(raw)?.unwrap_or_default();
+                record.value = decode_member(raw)?;
                 Ok(())
             }),
-            NestedField::scalar("location", |record, raw| {
+            NestedField::pointer("location", |record, raw| {
                 record.location = decode_member(raw)?;
                 Ok(())
             }),
-            NestedField::scalar("weight", |record, raw| {
+            NestedField::pointer("weight", |record, raw| {
                 record.weight = if raw.get() == "null" {
                     None
                 } else {

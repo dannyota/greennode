@@ -11,6 +11,10 @@ pub(crate) fn sorted(value: &Value) -> SortedValue<'_> {
     }
 }
 
+pub(crate) fn to_vec(value: &Value) -> serde_json::Result<Vec<u8>> {
+    serde_json::to_vec(&sorted(value))
+}
+
 pub(crate) fn floats(value: &Value) -> SortedValue<'_> {
     SortedValue {
         value,
