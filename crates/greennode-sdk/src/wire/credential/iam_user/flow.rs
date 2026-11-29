@@ -16,6 +16,17 @@ pub(crate) async fn run(login: Login<'_>, token_url: &url::Url) -> Result<TimedT
     run_with_trust(login, token_url, crate::wire::connection::Trust::webpki()).await
 }
 
+#[cfg(any(test, feature = "test-support"))]
+pub(crate) async fn run_fixture(
+    login: Login<'_>,
+    token_url: &url::Url,
+    fixture: &crate::testing::IamUserFixture,
+) -> Result<TimedToken, LoginError> {
+    let trust = crate::wire::connection::FixtureTrust::trust(std::iter::once(&fixture.trust))
+        .map_err(|_| LoginError::new("signin page", None, false))?;
+    run_with_trust(login, token_url, trust).await
+}
+
 #[cfg(test)]
 pub(crate) async fn run_test(
     login: Login<'_>,

@@ -1,0 +1,21 @@
+{
+  "Items": [
+    {
+      "ID": "00000000000000000000000000000000",
+      "Name": "\u003cproject-name\u003e",
+      "RegionID": "region-id-2",
+      "RegionName": "HCM04",
+      "Status": 1,
+      "TotalQuota": 30,
+      "StartTime": "2026-10-09T14:23:05.933+00:00",
+      "EndTime": "2026-10-09T14:23:05.933+00:00",
+      "Period": 0,
+      "ProjectType": 1,
+      "ProjectTypeName": "Gold",
+      "PurchaseTypeID": 4,
+      "PurchaseTypeName": "Pay monthly",
+      "EnableAutoRenew": false,
+      "AutoRenewPeriod": 0
+    }
+  ]
+}

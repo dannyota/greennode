@@ -51,6 +51,38 @@ products! {
     VserverBackup => vserver_backup, BackupCenter => backup_center, Database => database,
 }
 
+#[derive(Clone)]
+pub(crate) struct ServiceAccountFixture {
+    pub(crate) origin: String,
+    pub(crate) trust: crate::wire::connection::FixtureTrust,
+}
+
+#[derive(Clone)]
+pub(crate) struct IamUserFixture {
+    pub(crate) origin: String,
+    pub(crate) trust: crate::wire::connection::FixtureTrust,
+}
+
+pub fn with_iam_user_loopback(
+    options: crate::ConfigOptions,
+    server: &Server,
+) -> crate::ConfigOptions {
+    options.with_iam_user_fixture(IamUserFixture {
+        origin: server.origin.clone(),
+        trust: crate::wire::connection::FixtureTrust::new(server),
+    })
+}
+
+pub fn with_service_account_loopback(
+    options: crate::ConfigOptions,
+    server: &Server,
+) -> crate::ConfigOptions {
+    options.with_service_account_fixture(ServiceAccountFixture {
+        origin: server.origin.clone(),
+        trust: crate::wire::connection::FixtureTrust::new(server),
+    })
+}
+
 pub fn with_product_loopback(
     product: Product,
     options: crate::ConfigOptions,

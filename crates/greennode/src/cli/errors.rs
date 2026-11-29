@@ -199,7 +199,9 @@ pub fn classify<'a>(error: &'a Error, rules: &'a [Rule]) -> Classified<'a> {
         .unwrap_or_else(|| {
             if let Some(api) = api.filter(|api| {
                 api.status().is_none_or(|status| {
-                    (200..300).contains(&status) && api.operation().starts_with("billing.")
+                    (200..300).contains(&status)
+                        && api.operation().starts_with("billing.")
+                        || status == 200 && api.operation().starts_with("storage.")
                 })
             }) {
                 return Cow::Owned(api.to_string());

@@ -41,6 +41,8 @@ pub(crate) struct IamUser {
     timeout: Duration,
     state: Mutex<State>,
     last_step: Arc<std::sync::Mutex<Option<i64>>>,
+    #[cfg(any(test, feature = "test-support"))]
+    fixture: Option<crate::testing::IamUserFixture>,
     #[cfg(test)]
     roots: Option<Vec<rustls::pki_types::CertificateDer<'static>>>,
 }
@@ -115,6 +117,24 @@ impl IamUser {
         self.roots = Some(roots);
     }
 
+    #[cfg(any(test, feature = "test-support"))]
+    pub(crate) fn set_test_fixture(
+        &mut self,
+        fixture: crate::testing::IamUserFixture,
+    ) -> Result<(), Box<Error>> {
+        if !cfg!(debug_assertions) || !fixture.trust.allows(&fixture.origin) {
+            return Err(Box::new(Error::new(ErrorClass::InvalidConfig)));
+        }
+        let invalid = || Box::new(Error::new(ErrorClass::InvalidConfig));
+        let origin = url::Url::parse(&fixture.origin).map_err(|_| invalid())?;
+        self.signin = origin.clone();
+        self.dashboard = origin.join("/return").map_err(|_| invalid())?;
+        self.token_url = origin.join("/token").map_err(|_| invalid())?;
+        self.directory = None;
+        self.fixture = Some(fixture);
+        Ok(())
+    }
+
     pub(crate) fn new(options: Options) -> Self {
         let Options {
             root_email,
@@ -147,6 +167,8 @@ impl IamUser {
             timeout,
             state: Mutex::new(State::default()),
             last_step: Arc::new(std::sync::Mutex::new(None)),
+            #[cfg(any(test, feature = "test-support"))]
+            fixture: None,
             #[cfg(test)]
             roots: None,
         }
@@ -448,12 +470,23 @@ impl IamUser {
         };
         #[cfg(test)]
         let work = async {
-            match &self.roots {
-                Some(roots) => flow::run_test(login, &self.token_url, roots.clone()).await,
+            if let Some(fixture) = &self.fixture {
+                flow::run_fixture(login, &self.token_url, fixture).await
+            } else {
+                match &self.roots {
+                    Some(roots) => flow::run_test(login, &self.token_url, roots.clone()).await,
+                    None => flow::run(login, &self.token_url).await,
+                }
+            }
+        };
+        #[cfg(all(not(test), feature = "test-support"))]
+        let work = async {
+            match &self.fixture {
+                Some(fixture) => flow::run_fixture(login, &self.token_url, fixture).await,
                 None => flow::run(login, &self.token_url).await,
             }
         };
-        #[cfg(not(test))]
+        #[cfg(not(any(test, feature = "test-support")))]
         let work = flow::run(login, &self.token_url);
         let result = bounded(&bounded_ctx, clock, work).await?;
         result.map_err(|error| {

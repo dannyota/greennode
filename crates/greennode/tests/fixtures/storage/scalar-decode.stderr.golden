@@ -1,0 +1,1 @@
+{"error":{"code":"RequestFailed","message":"storage.ListRegions: request failed (status 200)","status":200,"operation":"storage.ListRegions"}}

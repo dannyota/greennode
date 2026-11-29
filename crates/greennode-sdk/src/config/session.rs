@@ -351,6 +351,28 @@ impl Session {
     }
 
     #[cfg(any(test, feature = "test-support"))]
+    pub(super) fn with_service_account_fixture(
+        mut self,
+        fixture: Option<crate::testing::ServiceAccountFixture>,
+    ) -> Result<Self, Box<Error>> {
+        if let (Auth::ServiceAccount(source), Some(fixture)) = (&mut self.auth, fixture) {
+            source.set_test_fixture(fixture)?;
+        }
+        Ok(self)
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    pub(super) fn with_iam_user_fixture(
+        mut self,
+        fixture: Option<crate::testing::IamUserFixture>,
+    ) -> Result<Self, Box<Error>> {
+        if let (Auth::IamUser(source), Some(fixture)) = (&mut self.auth, fixture) {
+            source.set_test_fixture(fixture)?;
+        }
+        Ok(self)
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
     pub(super) fn set_product_fixtures(
         &self,
         fixtures: &[crate::testing::ProductFixture],

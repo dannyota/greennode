@@ -461,7 +461,13 @@ async fn send_route<T>(
     }
     let response = match response {
         Ok(response) => response,
-        Err(failure) => {
+        Err(mut failure) => {
+            if let sender::Error::Provider(error) = &mut failure.error
+                && let Some(sent) = error.detail::<super::sender::SentCredentials>()
+            {
+                failure.credentials.extend(sent);
+                error.remove_details::<super::sender::SentCredentials>(|_| true);
+            }
             evidence.absorb(&failure.credentials);
             if let Some(error) = credential_error(operation, &failure.credentials) {
                 let error = evidence.screen_error(*error);

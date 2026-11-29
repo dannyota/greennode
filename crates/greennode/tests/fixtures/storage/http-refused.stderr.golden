@@ -1,0 +1,1 @@
+{"error":{"code":"BadRequest","message":"storage request refused","status":400,"operation":"storage.ListRegions"}}

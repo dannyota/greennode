@@ -51,6 +51,10 @@ pub struct ConfigOptions {
     product_fixtures: Vec<crate::testing::ProductFixture>,
     #[cfg(any(test, feature = "test-support"))]
     clock: Option<std::sync::Arc<dyn crate::Clock>>,
+    #[cfg(any(test, feature = "test-support"))]
+    service_account_fixture: Option<crate::testing::ServiceAccountFixture>,
+    #[cfg(any(test, feature = "test-support"))]
+    iam_user_fixture: Option<crate::testing::IamUserFixture>,
     #[cfg(test)]
     hooks: Option<std::sync::Arc<ParseHooks>>,
 }
@@ -91,6 +95,21 @@ impl ConfigOptions {
             trust: crate::wire::connection::FixtureTrust::new(server),
             write,
         });
+        self
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    pub(crate) fn with_service_account_fixture(
+        mut self,
+        fixture: crate::testing::ServiceAccountFixture,
+    ) -> Self {
+        self.service_account_fixture = Some(fixture);
+        self
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    pub(crate) fn with_iam_user_fixture(mut self, fixture: crate::testing::IamUserFixture) -> Self {
+        self.iam_user_fixture = Some(fixture);
         self
     }
 
@@ -279,6 +298,14 @@ impl Config {
         #[cfg(any(test, feature = "test-support"))]
         session
             .set_product_fixtures(&options.product_fixtures)
+            .map_err(|error| *error)?;
+        #[cfg(any(test, feature = "test-support"))]
+        let session = session
+            .with_service_account_fixture(options.service_account_fixture)
+            .map_err(|error| *error)?;
+        #[cfg(any(test, feature = "test-support"))]
+        let session = session
+            .with_iam_user_fixture(options.iam_user_fixture)
             .map_err(|error| *error)?;
         Ok(Self {
             region,

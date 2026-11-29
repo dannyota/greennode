@@ -42,6 +42,7 @@ mod quote;
 mod secret;
 mod session;
 mod source;
+pub mod storage;
 pub mod tagging;
 #[cfg(any(test, feature = "test-support"))]
 #[doc(hidden)]
