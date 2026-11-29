@@ -15,6 +15,7 @@ use url::Url;
 mod credentials;
 mod response_body;
 mod screening;
+pub(super) use screening::RouteInputs;
 mod uri;
 use credentials::attempt_headers;
 use uri::redirect_target;
@@ -289,19 +290,6 @@ pub(crate) struct Runtime<'a> {
     pub(crate) sleeper: &'a dyn Sleeper,
     pub(crate) jitter: &'a mut (dyn FnMut() -> u64 + Send),
 }
-#[derive(Clone, Copy, Default)]
-pub(super) struct RouteInputs<'a> {
-    pub(super) path: &'a [&'a str],
-    pub(super) query: &'a [(&'a str, &'a str)],
-    pub(super) password_slot: Option<super::options::PasswordSlot<'a>>,
-    pub(super) identifier_query_keys: &'a [&'a str],
-    pub(super) identifier_values: &'a [&'a str],
-    pub(super) identifier_paths: &'a [super::request_roles::IdentifierPath],
-    pub(super) descriptor: Option<(&'static str, &'static str)>,
-    pub(super) project_output: bool,
-    pub(super) redact_output: bool,
-    pub(super) receipt_policy: super::guard::ReceiptPolicy,
-}
 
 pub(super) async fn run(
     runtime: Runtime<'_>,
@@ -328,7 +316,12 @@ pub(super) async fn run(
         let result = run_inner(runtime, op, auth, request, route_inputs, &mut evidence).await;
         let mut credentials = evidence.reflection;
         credentials.extend(&evidence.sent);
-        super::exit::record(&credentials, &evidence.sent, evidence.dispatch);
+        let observed_write = if route_inputs.subordinate_write {
+            crate::WriteDispatch::NotAWrite
+        } else {
+            evidence.dispatch
+        };
+        super::exit::record(&credentials, &evidence.sent, observed_write);
         match result {
             Ok((reply, reflection, answered, budget)) => Ok(Response::from_exchange(
                 (reply, budget, !matches!(auth, Auth::None)),
@@ -460,7 +453,15 @@ async fn run_inner(
                 .body(http_body_util::Full::new(request.body.clone()))
                 .map_err(|_| Error::InvalidRequest)?;
             *outgoing.headers_mut() = headers.clone();
+            let notify = |status| {
+                if let Some(observer) = route_inputs.dispatch_observer {
+                    (observer.0)(&credentials, status);
+                }
+            };
             let mut observed = send::Evidence::default();
+            if route_inputs.dispatch_observer.is_some() {
+                observed.on_dispatch = Some(&notify);
+            }
             #[cfg(test)]
             if matches!(op.class, redirect::Classification::Write) {
                 observed.attempt_counter = Some(sleeper);

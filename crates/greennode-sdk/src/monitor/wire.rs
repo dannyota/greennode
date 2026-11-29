@@ -98,6 +98,17 @@ impl Read {
         let api = error.api_error();
         let status = api.and_then(ApiError::observed_status);
         if error.is_body_too_large() {
+            if matches!(self.family, Family::Quota { .. })
+                && error.detail::<operation::RefusedGuard>().is_some()
+                && let Some(status) = error.http_status().filter(|status| status.as_u16() >= 400)
+            {
+                let status = status.as_u16();
+                return self.request_failed(
+                    Some(status),
+                    matches!(status, 429 | 502 | 503 | 504),
+                    evidence,
+                );
+            }
             return if matches!(self.family, Family::Dashboard) && status != Some(200) {
                 Error::bare_body_limit()
             } else {
@@ -157,6 +168,17 @@ impl Read {
     }
 }
 
+pub(super) type CredentialObserver<'a> = &'a (
+        dyn Fn(&crate::wire::product::evidence::SentCredentials, bool) -> Result<(), Error> + Sync
+    );
+
+#[derive(Default)]
+pub(super) struct ReadGuards<'a> {
+    pub(super) accept_not_found: bool,
+    pub(super) recheck_guards: bool,
+    pub(super) observe: Option<CredentialObserver<'a>>,
+}
+
 impl Client {
     pub(super) async fn read(
         &self,
@@ -193,7 +215,10 @@ impl Client {
             read,
             (path, query),
             evidence,
-            accept_not_found,
+            ReadGuards {
+                accept_not_found,
+                ..ReadGuards::default()
+            },
             |raw, _| Ok(raw),
         )
         .await
@@ -208,9 +233,37 @@ impl Client {
         evidence: &mut Evidence,
         project: impl FnOnce(Box<RawValue>, &Evidence) -> Result<T, Error>,
     ) -> Result<T, Error> {
-        self.read_status_projected(ctx, read, (path, query), evidence, false, project)
+        self.read_status_projected(
+            ctx,
+            read,
+            (path, query),
+            evidence,
+            ReadGuards::default(),
+            project,
+        )
+        .await
+        .map(|(_, value, _, _)| value)
+    }
+
+    pub(super) async fn read_status_guarded(
+        &self,
+        ctx: &RequestContext,
+        read: &Read,
+        path: &[&str],
+        query: &[(&str, &str)],
+        evidence: &mut Evidence,
+        guards: ReadGuards<'_>,
+    ) -> Result<
+        (
+            StatusCode,
+            Box<RawValue>,
+            Option<crate::wire::product::absence::CleanAbsence>,
+            usize,
+        ),
+        Error,
+    > {
+        self.read_status_projected(ctx, read, (path, query), evidence, guards, |raw, _| Ok(raw))
             .await
-            .map(|(_, value, _, _)| value)
     }
 
     async fn read_status_projected<T>(
@@ -219,7 +272,7 @@ impl Client {
         read: &Read,
         (path, query): (&[&str], &[(&str, &str)]),
         evidence: &mut Evidence,
-        accept_not_found: bool,
+        guards: ReadGuards<'_>,
         project: impl FnOnce(Box<RawValue>, &Evidence) -> Result<T, Error>,
     ) -> Result<
         (
@@ -253,7 +306,7 @@ impl Client {
             method: Method::GET,
             class: Classification::Read,
             retry: Retry::Repeatable,
-            success: if accept_not_found {
+            success: if guards.accept_not_found {
                 &[StatusCode::OK, StatusCode::NOT_FOUND]
             } else {
                 &[StatusCode::OK]
@@ -271,11 +324,21 @@ impl Client {
             report_redirect: read.no_redirect(),
             retry_config: retry::Config::default(),
         };
+        let observe = |credentials: &crate::wire::product::evidence::SentCredentials| {
+            guards
+                .observe
+                .and_then(|observe| observe(credentials, !path.is_empty()).err())
+                .map(Box::new)
+        };
         let result = execute_raw(
             runtime,
             base,
             &operation,
             &Options {
+                recheck_guards: guards.recheck_guards,
+                attempt_check: guards
+                    .observe
+                    .map(|_| crate::wire::product::options::AttemptCheck(&observe)),
                 identifier_query_keys: if read.route == "vmonitor-api/api/v1/statistics/synthetics"
                 {
                     &["alarm", "dimensions"]

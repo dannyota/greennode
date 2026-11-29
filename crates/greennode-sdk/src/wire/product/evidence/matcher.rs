@@ -208,7 +208,7 @@ impl SharedIndex {
         self.handoff(approval, || ()).is_some()
     }
 
-    pub(super) fn invalidate_received(&self) {
+    pub(in crate::wire::product) fn invalidate_received(&self) {
         if let Ok(mut state) = self.0.lock() {
             state.incomplete = true;
             state.exhausted = true;

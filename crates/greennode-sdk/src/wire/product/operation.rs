@@ -389,17 +389,16 @@ async fn send_route<T>(
         body,
     };
     let attempt_check = |credentials: &sender::SentCredentials| {
-        let unsafe_guard = matches!(operation.class, redirect::Classification::Write)
-            .then(|| evidence.recheck_guards(credentials))
-            .flatten();
         evidence
             .check_acknowledged(credentials)
-            .or(unsafe_guard)
             .or_else(|| {
-                options
-                    .recheck_guard_reads
-                    .then(|| evidence.check_read_proofs_with(credentials))
-                    .flatten()
+                if options.recheck_guards {
+                    evidence.check_read_proofs_with(credentials)
+                } else if matches!(operation.class, redirect::Classification::Write) {
+                    evidence.recheck_guards(credentials)
+                } else {
+                    None
+                }
             })
             .or_else(|| {
                 options
@@ -451,6 +450,8 @@ async fn send_route<T>(
             project_output: matches!(operation.class, redirect::Classification::Read)
                 && operation.reflection != Reflection::Guard,
             redact_output: operation.reflection == Reflection::Redact,
+            subordinate_write: options.subordinate_write,
+            dispatch_observer: options.dispatch_observer,
             receipt_policy: match operation.reflection {
                 Reflection::PrivateDelivery(field) => {
                     super::guard::ReceiptPolicy::PrivateIssuance(field)

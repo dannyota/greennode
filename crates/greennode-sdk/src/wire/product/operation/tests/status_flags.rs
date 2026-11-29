@@ -193,6 +193,17 @@ pub(crate) fn assert_matches_go(operation: &Operation, options: &Options<'_>) {
         ("storage.CreateProject", "POST") if operation.template == "billing-api/v2/price" => {
             NO_FOLLOW
         }
+        ("monitor.CreateSyntheticQuota" | "monitor.DeleteSyntheticQuota", "GET")
+            if operation.template == "billing-api/v1/synthetic/quota"
+                && operation.success.contains(&http::StatusCode::NOT_FOUND) =>
+        {
+            NO_FOLLOW
+        }
+        ("monitor.CreateSyntheticQuota", "GET")
+            if operation.template == "billing-api/v2/synthetic/{}/quota-detail" =>
+        {
+            NO_FOLLOW
+        }
         ("billingresources.GetAccount", "GET") => KEEP | NO_FOLLOW,
         (_, "PUT") if operation.template == "gateway/api/v1/resources/autoRenew" => {
             KEEP | NO_FOLLOW
@@ -315,6 +326,11 @@ fn sdk_status_decisions_use_private_response_evidence() {
         ("error/provenance.rs", "response_status", 1),
         ("iam/mod.rs", "screen_error", 1),
         ("iam/wire.rs", "account_error", 2),
+        (
+            "monitor/quota/writes/synthetic/model.rs",
+            "outcome_error",
+            2,
+        ),
         ("monitor/quota/status.rs", "unavailable_row", 1),
         ("monitor/quota/wire.rs", "get_status", 1),
         ("network/mutations.rs", "error_description", 1),

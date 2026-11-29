@@ -27,9 +27,16 @@ pub(crate) type Execute = for<'a> fn(
 ) -> super::dispatch::FutureResult<'a, u8>;
 
 #[derive(Clone, Copy, Debug)]
+pub(crate) struct ParsePreflight {
+    pub(crate) project: fn(&super::errors::Envelope<'_>) -> Option<super::render::Projected>,
+    pub(crate) error_writer: Option<super::dispatch::ErrorWriter>,
+}
+
+#[derive(Clone, Copy, Debug)]
 pub struct Handler {
     pub(crate) execute: Execute,
     pub(crate) allow_json: bool,
+    pub(crate) parse_preflight: Option<ParsePreflight>,
 }
 
 impl Handler {
@@ -37,7 +44,12 @@ impl Handler {
         Self {
             execute,
             allow_json: input.allow_json,
+            parse_preflight: None,
         }
+    }
+    pub(crate) const fn with_parse_preflight(mut self, preflight: ParsePreflight) -> Self {
+        self.parse_preflight = Some(preflight);
+        self
     }
 }
 
@@ -86,6 +98,7 @@ pub(crate) fn argument(field: &Field) -> clap::Arg {
             .default_missing_value("true")
             .value_parser(parse_bool),
         "[]string" => arg.action(ArgAction::Append),
+        "stringArray" => arg.action(ArgAction::Append).value_name("stringArray"),
         "int" | "int64" => arg
             .action(ArgAction::Set)
             .allow_hyphen_values(true)
@@ -172,6 +185,62 @@ fn parse_float(value: &str) -> Result<f64, &'static str> {
 #[cfg(test)]
 mod tests {
     use super::{parse_float, parse_int};
+
+    #[test]
+    fn repeatable_string_array_preserves_occurrences_and_has_its_own_help_type() {
+        use super::{Field, argument};
+        let list = Field {
+            name: "locations",
+            go_type: "[]string",
+            required: false,
+        };
+        let array = Field {
+            name: "channel-id",
+            go_type: "stringArray",
+            required: false,
+        };
+        let mut cmd = clap::Command::new("check")
+            .arg(argument(&list))
+            .arg(argument(&array));
+        let host_args = [
+            "check",
+            "--locations",
+            "a,b",
+            "--locations",
+            "c",
+            "--channel-id",
+            "x,y",
+            "--channel-id",
+            "z",
+        ];
+        let values = cmd.clone().try_get_matches_from(host_args).unwrap();
+        assert_eq!(
+            values
+                .get_many::<String>("locations")
+                .unwrap()
+                .map(String::as_str)
+                .collect::<Vec<_>>(),
+            ["a,b", "c"]
+        );
+        assert_eq!(
+            values
+                .get_many::<String>("channel-id")
+                .unwrap()
+                .map(String::as_str)
+                .collect::<Vec<_>>(),
+            ["x,y", "z"]
+        );
+        assert!(
+            cmd.render_long_help()
+                .to_string()
+                .contains("--channel-id <stringArray>")
+        );
+        assert!(
+            cmd.render_long_help()
+                .to_string()
+                .contains("--locations <locations>")
+        );
+    }
 
     #[test]
     fn floating_point_overflow_is_rejected() {

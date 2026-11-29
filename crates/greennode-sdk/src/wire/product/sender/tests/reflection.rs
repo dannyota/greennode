@@ -6,6 +6,8 @@ fn identifier_query_uses_strict_credential_matching() {
     let inputs = RouteInputs {
         query: &[("alarm", "prefixYWJjsuffix")],
         identifier_query_keys: &["alarm"],
+        subordinate_write: false,
+        dispatch_observer: None,
         ..Default::default()
     };
     assert!(inputs.reflects(&credentials));

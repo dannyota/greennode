@@ -278,8 +278,7 @@ pub(crate) struct Evidence<'a> {
     #[cfg(test)]
     pub(crate) attempt_counter: Option<&'a dyn crate::wire::product::sender::Sleeper>,
     pub(crate) attempted: bool,
-    #[cfg(not(test))]
-    marker: std::marker::PhantomData<&'a ()>,
+    pub(crate) on_dispatch: Option<&'a (dyn Fn(Option<StatusCode>) + Sync)>,
     pub(crate) started: bool,
     pub(crate) status: Option<StatusCode>,
 }
@@ -443,7 +442,12 @@ async fn once_inner(
             }
         }
         let result = request.as_mut().poll(cx);
-        evidence.started |= guard.capture.connection_metadata().is_some();
+        if !evidence.started && guard.capture.connection_metadata().is_some() {
+            evidence.started = true;
+            if let Some(observe) = evidence.on_dispatch {
+                observe(None);
+            }
+        }
         result
     });
     let response = timed(clock, deadline, send)
@@ -451,6 +455,9 @@ async fn once_inner(
         .map_err(|error| transport_failure(&error))?;
     let (parts, mut body) = response.into_parts();
     evidence.status = Some(parts.status);
+    if let Some(observe) = evidence.on_dispatch {
+        observe(evidence.status);
+    }
     let head = Observed {
         status: parts.status,
     };

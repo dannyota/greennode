@@ -42,3 +42,11 @@ pub(crate) fn go_upper(text: &str) -> String {
         })
         .collect()
 }
+
+pub(crate) fn ascii_lowercase_for_key(ch: char) -> char {
+    if ch.is_ascii() {
+        ch.to_ascii_lowercase()
+    } else {
+        tables::ascii_lower(ch).map_or(ch, char::from)
+    }
+}

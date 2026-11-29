@@ -70,6 +70,18 @@ impl std::fmt::Debug for AttemptCheck<'_> {
     }
 }
 
+pub(crate) type DispatchObserver<'a> =
+    &'a (dyn Fn(&super::evidence::SentCredentials, Option<http::StatusCode>) + Sync);
+
+#[derive(Clone, Copy)]
+pub(crate) struct DispatchObservation<'a>(pub(crate) DispatchObserver<'a>);
+
+impl std::fmt::Debug for DispatchObservation<'_> {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("DispatchObservation")
+    }
+}
+
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Options<'a> {
     pub(crate) path_ids: PathIds,
@@ -83,7 +95,9 @@ pub(crate) struct Options<'a> {
     pub(crate) password_slot: Option<PasswordSlot<'a>>,
     pub(crate) headers: &'a [(&'static str, &'a str)],
     pub(crate) attempt_check: Option<AttemptCheck<'a>>,
-    pub(crate) recheck_guard_reads: bool,
+    pub(crate) recheck_guards: bool,
+    pub(crate) subordinate_write: bool,
+    pub(crate) dispatch_observer: Option<DispatchObservation<'a>>,
     pub(crate) receipt_policy: super::guard::ReceiptPolicy,
 }
 
@@ -100,7 +114,9 @@ impl Options<'_> {
         password_slot: None,
         headers: &[],
         attempt_check: None,
-        recheck_guard_reads: false,
+        recheck_guards: false,
+        subordinate_write: false,
+        dispatch_observer: None,
         receipt_policy: super::guard::ReceiptPolicy::All,
     };
 

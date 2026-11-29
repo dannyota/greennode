@@ -181,7 +181,7 @@ impl Read {
             } else {
                 &[]
             },
-            recheck_guard_reads: scope.is_some(),
+            recheck_guards: scope.is_some(),
             ..Options::DEFAULT
         };
         let answer = execute_raw(

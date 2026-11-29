@@ -113,6 +113,26 @@ impl Response {
         response::with_budget(&self.work, || decode(receipt.body()))
     }
 
+    pub(crate) fn decode_monitor_write<T>(
+        &self,
+        decode: impl FnOnce(&[u8]) -> Result<T, Box<crate::Error>>,
+    ) -> Result<T, Box<crate::Error>> {
+        let operation = self
+            .request
+            .as_ref()
+            .map_or("", absence::RequestIdentity::operation);
+        let receipt = self.clean_receipt().filter(|_| {
+            self.write_response
+                && operation.starts_with("monitor.")
+                && matches!(self.receipt_policy, guard::ReceiptPolicy::Transport)
+        });
+        let receipt = receipt.ok_or_else(|| self.unconfirmed_acknowledgement(operation))?;
+        if !self.work.charge(receipt.body().len().saturating_mul(4)) {
+            return Err(self.unconfirmed_acknowledgement(operation));
+        }
+        response::with_budget(&self.work, || decode(receipt.body()))
+    }
+
     pub(crate) fn private_issuance(&self) -> Option<crate::Secret> {
         let guard::ReceiptPolicy::PrivateIssuance(path) = self.receipt_policy else {
             return None;

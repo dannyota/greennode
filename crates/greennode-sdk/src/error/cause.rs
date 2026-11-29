@@ -23,6 +23,19 @@ impl Error {
         std::iter::successors(Some(self), |layer| layer.cause.0.as_deref())
     }
 
+    pub(crate) fn without_metadata(mut self) -> Self {
+        let mut node = Some(&mut self);
+        while let Some(error) = node {
+            error.identity = true;
+            error.api = None;
+            error.login = None;
+            error.service_login = None;
+            error.detail = None;
+            node = error.cause.0.as_deref_mut();
+        }
+        self
+    }
+
     pub(crate) fn screen_api(mut self, reflects: &impl Fn(&str) -> bool) -> Self {
         let mut layers = Vec::new();
         let mut cause = self.cause.0.take();

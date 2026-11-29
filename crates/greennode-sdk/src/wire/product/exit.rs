@@ -124,6 +124,12 @@ pub(crate) fn incomplete_evidence() -> bool {
     current_index().is_some_and(|index| index.incomplete())
 }
 
+pub(crate) fn invalidate_received() {
+    if let Some(index) = current_index() {
+        index.invalidate_received();
+    }
+}
+
 pub(crate) fn close_admission() -> bool {
     current_index().is_none_or(|index| index.close())
 }

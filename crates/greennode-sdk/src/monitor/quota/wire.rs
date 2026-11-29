@@ -5,7 +5,7 @@ use serde_json::value::RawValue;
 
 use super::super::{
     Client,
-    wire::{Family, Read},
+    wire::{CredentialObserver, Family, Read, ReadGuards},
 };
 use super::charge::{ValidBody, charged_len, go_secrets};
 use crate::wire::product::evidence::Evidence;
@@ -21,6 +21,7 @@ pub(super) struct Reader<'a> {
     exhausted: bool,
     pub(super) decision_ids: Vec<String>,
     pub(super) read: Read,
+    pub(super) observe: Option<CredentialObserver<'a>>,
     pub(super) evidence: Evidence,
 }
 
@@ -39,6 +40,7 @@ impl<'a> Reader<'a> {
                 family: Family::Quota { no_redirect: true },
             },
             evidence: Evidence::new(),
+            observe: None,
         }
     }
 
@@ -77,16 +79,24 @@ impl<'a> Reader<'a> {
                 )
                 .with_body_too_large());
         }
+        if !segments.is_empty() && !self.evidence.can_retain_partial() {
+            return Err(Error::new(crate::ErrorClass::Api)
+                .with_outer_detail(crate::monitor::ErrorDetail::QuotaEvidenceIncomplete));
+        }
         let read = Read { route, ..self.read };
         let (status, raw, absence, _) = self
             .client
-            .read_status(
+            .read_status_guarded(
                 self.ctx,
                 &read,
                 segments,
                 &[],
                 &mut self.evidence,
-                accept_not_found,
+                ReadGuards {
+                    accept_not_found,
+                    recheck_guards: true,
+                    observe: self.observe,
+                },
             )
             .await?;
         let body = ValidBody::check(raw.get()).map_err(|()| {

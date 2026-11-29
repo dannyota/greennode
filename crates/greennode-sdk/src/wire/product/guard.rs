@@ -979,7 +979,7 @@ fn third() {}
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
         let writes = Regex::new(concat!(
             r"(?m)^([ \t]+)pub async fn (\$method|discard_after_delivery_failure|(?:",
-            "attach|create|delete|detach|disable|enable|import|purge|reboot|rename|reset|resize|start|stop|tag|untag|update",
+            "attach|create|delete|detach|disable|enable|import|purge|reboot|rename|reset|resize|start|stop|tag|untag|update|ensure_synthetic|pause_check|recover_synthetic|renew_synthetic|resume_check|send_channel|set_notification|set_synthetic",
             r")_\w+)\(",
         )).unwrap();
         let owners = [
@@ -1067,6 +1067,51 @@ fn third() {}
                 "loadbalancer/pool_writes.rs",
                 "ChildWriter::new(",
                 "loadbalancer/child_writes.rs",
+            ),
+            (
+                "monitor/channel_writes.rs",
+                ".write_evidence(",
+                "monitor/mutation.rs",
+            ),
+            (
+                "monitor/check_writes.rs",
+                ".write_evidence(",
+                "monitor/mutation.rs",
+            ),
+            (
+                "monitor/check_writes/toggle.rs",
+                ".toggle_check(",
+                "monitor/check_writes/toggle.rs",
+            ),
+            (
+                "monitor/check_writes/toggle.rs",
+                ".write_evidence(",
+                "monitor/mutation.rs",
+            ),
+            (
+                "monitor/log_alarm_writes.rs",
+                ".write_evidence(",
+                "monitor/mutation.rs",
+            ),
+            (
+                "monitor/log_project_writes.rs",
+                ".write_evidence(",
+                "monitor/mutation.rs",
+            ),
+            (
+                "monitor/quota/writes/lifecycle.rs",
+                ".quota_lifecycle(",
+                "monitor/quota/writes/lifecycle.rs",
+            ),
+            (
+                "monitor/quota/writes/notification.rs",
+                ".write_evidence(",
+                "monitor/mutation.rs",
+            ),
+            (
+                "monitor/quota/writes/synthetic.rs",
+                ".run_synthetic(",
+                "monitor/quota/writes/synthetic.rs",
             ),
             (
                 "storage/key_writes.rs",
