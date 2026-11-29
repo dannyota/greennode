@@ -1,5 +1,31 @@
 use super::*;
 
+struct TestDirectory(std::path::PathBuf);
+
+impl TestDirectory {
+    fn new() -> Self {
+        use std::os::unix::fs::DirBuilderExt;
+
+        let nonce = getrandom::u64().unwrap();
+        let path = std::env::temp_dir().join(format!("greennode-test-storage-{nonce:016x}"));
+        std::fs::DirBuilder::new()
+            .mode(0o700)
+            .create(&path)
+            .unwrap();
+        Self(path)
+    }
+
+    fn join(&self, name: impl AsRef<std::path::Path>) -> std::path::PathBuf {
+        self.0.join(name)
+    }
+}
+
+impl Drop for TestDirectory {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
 const WRITE_REGIONS: &str = r#"{"code":200,"success":true,"datas":[{"regionId":"region-han","regionName":"HAN02","status":1,"backendType":"ceph"},{"regionId":"region-hcm","regionName":"HCM04","status":1,"backendType":"ceph"}]}"#;
 const PROJECT: &str = r#"{"projectId":"new-1","projectName":"backups","regionId":"region-hcm","regionName":"HCM04","status":1,"totalQuota":30,"projectType":1,"purchaseTypeId":4,"enableAutoRenew":false,"autoRenewPeriod":0}"#;
 const OK: &str = r#"{"success":true}"#;
@@ -95,15 +121,7 @@ fn storage_mutation_outputs_match_go() {
 
 #[test]
 fn created_s3_key_attaches_before_secret_delivery_and_displays_go_projection() {
-    let dir = std::env::temp_dir().join(format!("storage-keys-{}", std::process::id()));
-    struct Cleanup(std::path::PathBuf);
-    impl Drop for Cleanup {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.0);
-        }
-    }
-    std::fs::create_dir(&dir).unwrap();
-    let _cleanup = Cleanup(dir.clone());
+    let dir = TestDirectory::new();
     for (format, expected) in ["json", "table", "text"]
         .into_iter()
         .zip(expected!("create-s3-key"))
@@ -186,7 +204,8 @@ fn storage_destructive_writes_and_read_only_fail_before_request() {
 
 #[test]
 fn failed_attachment_cleans_up_without_writing_a_secret_file() {
-    let path = std::env::temp_dir().join(format!("storage-attach-failure-{}", std::process::id()));
+    let dir = TestDirectory::new();
+    let path = dir.join("credentials");
     assert!(!path.exists());
     let server = Server::start(vec![
         response(WRITE_REGIONS),
@@ -220,7 +239,8 @@ fn failed_attachment_cleans_up_without_writing_a_secret_file() {
 fn unconfirmed_s3_key_delivers_only_the_raw_secret_when_no_attachment_is_requested() {
     use std::os::unix::fs::PermissionsExt;
 
-    let path = std::env::temp_dir().join(format!("storage-unclean-key-{}", std::process::id()));
+    let dir = TestDirectory::new();
+    let path = dir.join("credentials");
     assert!(!path.exists());
     let response_body = KEY.replace(
         "\"accessKey\":",
@@ -287,7 +307,8 @@ fn unconfirmed_s3_key_delivers_only_the_raw_secret_when_no_attachment_is_request
 
 #[test]
 fn key_creation_rejects_file_and_attachment_operands_from_json() {
-    let path = std::env::temp_dir().join(format!("storage-json-key-{}", std::process::id()));
+    let dir = TestDirectory::new();
+    let path = dir.join("credentials");
     let path = path.to_str().unwrap();
     for (input, flag) in [
         (serde_json::json!({"SecretFile":path}).to_string(), false),
@@ -307,11 +328,10 @@ fn key_creation_rejects_file_and_attachment_operands_from_json() {
             args.extend(["--secret-file", path]);
         }
         let (exit, _, stderr) = run(&args, &server);
-        let wrote = std::path::Path::new(path).exists();
-        if wrote {
-            std::fs::remove_file(path).unwrap();
-        }
-        assert!(!wrote, "JSON operands authorized a credential file");
+        assert!(
+            !std::path::Path::new(path).exists(),
+            "JSON operands authorized a credential file"
+        );
         assert_eq!(exit, ExitCode::from(2));
         assert!(
             std::str::from_utf8(&stderr)
@@ -324,7 +344,8 @@ fn key_creation_rejects_file_and_attachment_operands_from_json() {
 
 #[test]
 fn refused_key_create_withholds_an_ambiguous_secret_from_stderr() {
-    let path = std::env::temp_dir().join(format!("storage-refused-key-{}", std::process::id()));
+    let dir = TestDirectory::new();
+    let path = dir.join("credentials");
     let marker = "toy-ambiguous-credential";
     let body = format!(
         r#"{{"success":false,"code":112,"errorMsg":"{marker}","data":{{"SecretKey":"{marker}"}}}}"#

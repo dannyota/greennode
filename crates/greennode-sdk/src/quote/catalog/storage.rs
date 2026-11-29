@@ -4,6 +4,7 @@ use super::{
 };
 use crate::go_text::go_upper;
 use crate::quote::request::{Product, Request, api, invalid};
+use crate::storage::{ValidatedRegionRows, decode_catalogue_regions};
 use crate::wire::product::options::PathIds;
 use crate::{Error, ErrorClass};
 use serde::Deserialize;
@@ -187,12 +188,12 @@ pub(crate) fn storage_price_key(kind: &StorageType, purchase: i64) -> Option<&st
     .then_some(row.price_key.as_str())
 }
 
-fn monthly(rows: &[StoragePurchase]) -> Result<Option<&StoragePurchase>, ()> {
+pub(crate) fn monthly(rows: &[StoragePurchase]) -> Result<Option<&StoragePurchase>, ()> {
     let mut offerings = rows
         .iter()
         .filter(|row| row.status == 1 && row.name == "Normal" && row.title == "Pay monthly");
     let first = offerings.next();
-    if offerings.next().is_some() {
+    if offerings.next().is_some() || first.is_some_and(|row| row.id <= 0) {
         Err(())
     } else {
         Ok(first)
@@ -230,6 +231,24 @@ impl Catalog<'_> {
         }
         self.rows(rows.len())?;
         self.retain_operands(REGIONS, &rows)?;
+        Ok(rows)
+    }
+
+    pub(crate) async fn storage_regions_for_cache(
+        &mut self,
+    ) -> Result<ValidatedRegionRows, Box<Error>> {
+        let raw = self
+            .guard_exchange(Request {
+                operation: REGIONS,
+                template: "internal/v1/regions",
+                product: Product::Storage(None),
+                path: &[],
+                query: &[],
+                body: None,
+            })
+            .await?;
+        let rows = decode_catalogue_regions(&raw, &mut self.evidence)?;
+        self.rows(rows.len())?;
         Ok(rows)
     }
 
@@ -441,10 +460,6 @@ impl Catalog<'_> {
     }
 }
 
-catalogue_operands!(StorageRegion {
-    region_id: true,
-    region_name: false
-});
 catalogue_operands!(StorageResource {
     id: true,
     price_key: false,
@@ -464,4 +479,9 @@ catalogue_operands!(StoragePurchase {
     name: false,
     title: false,
     status: false
+});
+
+catalogue_operands!(StorageRegion {
+    region_id: true,
+    region_name: false
 });

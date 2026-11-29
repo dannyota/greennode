@@ -1,3 +1,5 @@
+mod offers;
+
 use std::collections::HashMap;
 
 use serde::{Deserialize, Serialize};
@@ -6,8 +8,8 @@ use serde_json::value::RawValue;
 use super::reads::{decode_list, read_failure};
 use super::wire::{Read, error, invalid_input};
 use super::{
-    Client, CreateProjectInput, ListProjectTypesInput, ListProjectTypesOutput, ProjectOffer,
-    ProjectType, QuoteCreateProjectOutput,
+    Client, CreateProjectInput, ListProjectTypesInput, ListProjectTypesOutput, ProjectType,
+    QuoteCreateProjectOutput,
 };
 use crate::model::wire::{Field, WireField};
 use crate::quote::catalog::storage::{
@@ -21,7 +23,7 @@ use crate::wire::product::{
     response::{ScanBudget, ScanWriter, active_budget},
 };
 use crate::wire::strict_json::{FieldNames, Shape, ShapeField};
-use crate::{Error, ErrorClass, Failure, List, RequestContext};
+use crate::{Error, ErrorClass, Failure, RequestContext};
 
 const TYPES: &str = "storage.ListProjectTypes";
 pub(super) const QUOTE: &str = "storage.QuoteCreateProject";
@@ -120,72 +122,6 @@ impl Client {
                 .await
                 .map_err(|error| read_failure(*error))
         })
-    }
-
-    async fn read_project_types(
-        &self,
-        ctx: &RequestContext,
-        region: &str,
-    ) -> Result<ListProjectTypesOutput, Box<Error>> {
-        let mut evidence = Evidence::new();
-        let region = self
-            .resolve_region(ctx, TYPES, region, &mut evidence)
-            .await?;
-        let id = &region.region_id;
-        let CatalogDetail {
-            mut types,
-            selection,
-        } = self
-            .read_catalog(ctx, TYPES, id, &mut evidence)
-            .await?
-            .into_checked(&evidence)?;
-        let monthly = monthly(TYPES, &selection)?;
-        for kind in &mut types {
-            for resource in &kind.billable_resources {
-                let mut offer = ProjectOffer {
-                    purchase_type_id: resource.purchase_type_id,
-                    purchase_type_name: selection
-                        .purchases
-                        .iter()
-                        .find(|row| row.id == resource.purchase_type_id)
-                        .map_or_else(String::new, |row| row.title.clone()),
-                    price_key: resource.price_key.clone(),
-                    period: resource.period,
-                    min_quota_gb: selection.min_quota,
-                    max_quota_gb: selection.max_quota,
-                    ..ProjectOffer::default()
-                };
-                if kind.status == 1
-                    && kind.allow_period.contains(&1)
-                    && monthly.is_some_and(|row| row.id == resource.purchase_type_id)
-                {
-                    let spec = resolve(
-                        TYPES,
-                        &selection,
-                        &kind.name,
-                        selection.min_quota,
-                        &evidence,
-                    )?;
-                    let quote = self
-                        .submit_quote(ctx, TYPES, id, spec, &mut evidence)
-                        .await?
-                        .into_checked(&evidence)?;
-                    offer.quoted_quota_gb = spec.quota;
-                    offer.monthly_price = quote.monthly_price;
-                    offer.currency = quote.currency;
-                }
-                kind.offers.push(offer);
-            }
-        }
-        if !types.redact(&evidence) {
-            return Err(error(
-                TYPES,
-                "InvalidResponse",
-                "invalid catalog response; body withheld",
-                &evidence,
-            ));
-        }
-        Ok(List { items: types })
     }
 
     pub(super) async fn project_quote(
@@ -512,17 +448,8 @@ pub(super) fn monthly<'a>(
     op: &'static str,
     catalog: &'a StorageCatalog,
 ) -> Result<Option<&'a StoragePurchase>, Box<Error>> {
-    let mut rows = catalog
-        .purchases
-        .iter()
-        .filter(|row| row.status == 1 && row.name == "Normal" && row.title == "Pay monthly");
-    let row = rows.next();
-    if rows.next().is_some() || row.is_some_and(|row| row.id <= 0) {
-        return Err(invalid_input(&format!(
-            "{op}: ambiguous or invalid monthly purchase"
-        )));
-    }
-    Ok(row)
+    crate::quote::catalog::storage::monthly(&catalog.purchases)
+        .map_err(|()| invalid_input(&format!("{op}: ambiguous or invalid monthly purchase")))
 }
 
 pub(super) fn resolve(

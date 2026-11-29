@@ -232,7 +232,11 @@ impl Read {
         })
     }
 
-    fn decode(self, normalized: &str, evidence: &Evidence) -> Result<Envelope, Box<Error>> {
+    pub(super) fn decode(
+        self,
+        normalized: &str,
+        evidence: &Evidence,
+    ) -> Result<Envelope, Box<Error>> {
         let raw =
             serde_json::from_str::<&RawValue>(normalized).map_err(|_| self.empty(evidence))?;
         let invalid = || {
@@ -410,14 +414,7 @@ impl Envelope {
     }
 
     pub(super) fn screen_key_metadata(&self, evidence: &Evidence) -> bool {
-        let code = self.code.as_deref();
-        let message = self.error_msg.as_deref().unwrap_or_default();
-        !code.is_some_and(|raw| {
-            evidence.text_reflects(raw.get())
-                || parse_code(raw).is_some_and(|text| evidence.text_reflects(&text))
-        }) && !go_marshal_reflects(&code, evidence)
-            && !evidence.text_reflects(message)
-            && !go_marshal_reflects(&message, evidence)
+        key_diagnostics_clean(self.code.as_deref(), self.error_msg.as_deref(), evidence)
     }
 
     pub(super) fn require_success(
@@ -449,6 +446,20 @@ impl Envelope {
             None => err,
         })
     }
+}
+
+pub(super) fn key_diagnostics_clean(
+    code: Option<&RawValue>,
+    message: Option<&str>,
+    evidence: &Evidence,
+) -> bool {
+    let message = message.unwrap_or_default();
+    !code.is_some_and(|raw| {
+        evidence.text_reflects(raw.get())
+            || parse_code(raw).is_some_and(|text| evidence.text_reflects(&text))
+    }) && !go_marshal_reflects(&code, evidence)
+        && !evidence.text_reflects(message)
+        && !go_marshal_reflects(&message, evidence)
 }
 
 pub(super) fn go_marshal_reflects(value: &impl Serialize, evidence: &Evidence) -> bool {

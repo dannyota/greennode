@@ -23,6 +23,7 @@ pub use project_write_models::{
     CreateProjectOutput, DeleteProjectInput, DeleteProjectOutput, PaymentRequired, ProjectNotEmpty,
 };
 pub use reads::*;
+pub(crate) use reads::{ValidatedRegionRows, decode_catalogue_regions};
 
 use std::sync::{Arc, Mutex};
 

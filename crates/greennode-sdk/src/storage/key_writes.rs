@@ -4,6 +4,7 @@ use serde_json::json;
 
 use super::key_write_models::*;
 use super::reads::key_reflects;
+use super::wire::key_diagnostics_clean;
 use super::write_wire::{Change, Target, api, field_id, not_sent, sent, unsettled};
 use super::{Client, S3Key};
 use crate::wire::product::evidence::Evidence;
@@ -90,7 +91,13 @@ impl Client {
                 let issued = answer.issued.filter(|_| answer.success == Some(true));
                 return Err(unconfirmed_key(issued, &evidence));
             };
-            if key.as_ref().is_some_and(|key| key_reflects(key, &evidence)) {
+            if key.as_ref().is_some_and(|key| key_reflects(key, &evidence))
+                || !key_diagnostics_clean(
+                    answer.code.as_deref(),
+                    answer.error_msg.as_deref(),
+                    &evidence,
+                )
+            {
                 let issued = answer.issued.filter(|_| answer.success == Some(true));
                 return Err(unconfirmed_key(issued, &evidence));
             }

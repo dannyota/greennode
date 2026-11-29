@@ -1,4 +1,7 @@
-use std::{collections::HashMap, sync::Arc};
+use std::{
+    collections::{HashMap, HashSet},
+    sync::Arc,
+};
 
 use serde::{Serialize, ser::SerializeStruct};
 use serde_json::value::RawValue;
@@ -207,9 +210,6 @@ impl Client {
                 evidence,
             ));
         }
-        let usable = |row: &StorageRegion, evidence: &Evidence| {
-            !evidence.id_reflects(&row.region_id) && !evidence.text_reflects(&row.region_name)
-        };
         if let Some(row) = self.cached_region(&name, evidence)? {
             return Ok(row);
         }
@@ -219,50 +219,17 @@ impl Client {
         };
         let rows = request
             .send(self, ctx, None, &[], evidence, |found, evidence| {
-                found.require_success(REGIONS.id, evidence)?;
-                found.complete(op, evidence)?;
-                let Some(raw) = found.list() else {
-                    return Ok(Vec::new());
-                };
-                decode_list::<Region>(raw, &REGION_FIELDS, FieldNames::Canonical, op, evidence)
+                decode_region_list(found, op, evidence)
             })
             .await?;
-        evidence.keep_decoded_operands(REGIONS.id, &rows)?;
-        evidence.recheck_read_proofs()?;
+        let regions = validate_region_catalogue(rows, op, evidence)?;
         if !region.is_empty() && evidence.id_reflects(region) {
             return Err(invalid_input_with_evidence(
                 &format!("{op} requires Region"),
                 evidence,
             ));
         }
-        let invalid_identity = || {
-            error(
-                op,
-                "InvalidResponse",
-                "invalid discovery response; body withheld",
-                evidence,
-            )
-        };
-        let mut regions = Vec::with_capacity(rows.len());
-        for region in rows {
-            let row = StorageRegion {
-                region_id: region.id,
-                region_name: region.name,
-            };
-            if row.region_id.is_empty() || row.region_name.is_empty() {
-                return Err(invalid_input_with_evidence(
-                    &format!("{op}: invalid vStorage region catalog"),
-                    evidence,
-                ));
-            }
-            if !usable(&row, evidence) {
-                return Err(invalid_identity());
-            }
-            regions.push(row);
-        }
-        let selected = self
-            .cache_regions(&name, regions, evidence)
-            .ok_or_else(invalid_identity)?;
+        let selected = self.cache_regions(&name, regions, evidence)?;
         selected.ok_or_else(|| {
             invalid_input_with_evidence(&format!("{op}: unknown vStorage region"), evidence)
         })
@@ -290,40 +257,115 @@ impl Client {
     pub(super) fn cache_regions(
         &self,
         name: &str,
-        regions: Vec<StorageRegion>,
+        regions: ValidatedRegionRows,
         evidence: &Evidence,
-    ) -> Option<Option<StorageRegion>> {
+    ) -> Result<Option<StorageRegion>, Box<Error>> {
         let mut rows = HashMap::new();
-        for row in regions {
+        for row in regions.0 {
             let id = go_upper(&row.region_id);
             let name = go_upper(&row.region_name);
-            if !PathIds::Strict.allows(&row.region_id)
-                || row.region_id.len() > 128
-                || name.is_empty()
-            {
-                return None;
+            if name != id {
+                rows.insert(name, row.clone());
             }
-            if name != id && rows.insert(name, row.clone()).is_some() {
-                return None;
-            }
-            if rows.insert(id, row).is_some() {
-                return None;
-            }
+            rows.insert(id, row);
         }
         let selected = rows.get(name).cloned();
-        let proof = Guarded::latest_direct((), evidence, REGIONS.id).ok()?;
+        let proof = Guarded::latest_direct((), evidence, REGIONS.id)?;
         *self
             .regions
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner) =
             Some(Arc::new(RegionCatalog { rows, proof }));
-        Some(selected)
+        Ok(selected)
     }
 }
 
 pub(super) struct RegionCatalog {
     rows: HashMap<String, StorageRegion>,
     proof: Guarded<()>,
+}
+
+pub(crate) struct ValidatedRegionRows(Vec<StorageRegion>);
+
+impl ValidatedRegionRows {
+    pub(crate) fn len(&self) -> usize {
+        self.0.len()
+    }
+}
+
+pub(crate) fn decode_catalogue_regions(
+    raw: &RawValue,
+    evidence: &mut Evidence,
+) -> Result<ValidatedRegionRows, Box<Error>> {
+    let op = REGIONS.id;
+    let envelope = Read {
+        catalog_guard: Some(op),
+        ..REGIONS
+    }
+    .decode(raw.get(), evidence)?;
+    let rows = decode_region_list(envelope, op, evidence).map_err(|error| {
+        let class = error.api_error().and_then(|api| {
+            crate::quote::catalog::storage::storage_refusal_class(api.code().parse().ok())
+        });
+        match class {
+            Some(class) => Box::new(Error::new(class).with_cause(*error)),
+            None => error,
+        }
+    })?;
+    validate_region_catalogue(rows, op, evidence)
+}
+
+fn decode_region_list(
+    found: Envelope,
+    op: &'static str,
+    evidence: &Evidence,
+) -> Result<Vec<Region>, Box<Error>> {
+    found.require_success(REGIONS.id, evidence)?;
+    found.complete(op, evidence)?;
+    let Some(raw) = found.list() else {
+        return Ok(Vec::new());
+    };
+    decode_list::<Region>(raw, &REGION_FIELDS, FieldNames::Canonical, op, evidence)
+}
+
+fn validate_region_catalogue(
+    rows: Vec<Region>,
+    op: &'static str,
+    evidence: &mut Evidence,
+) -> Result<ValidatedRegionRows, Box<Error>> {
+    evidence.keep_decoded_operands(REGIONS.id, &rows)?;
+    evidence.recheck_read_proofs()?;
+    let mut aliases = HashSet::new();
+    let mut regions = Vec::with_capacity(rows.len());
+    for row in rows {
+        let id = go_upper(&row.id);
+        let name = go_upper(&row.name);
+        if id.is_empty() || name.is_empty() {
+            return Err(invalid_input_with_evidence(
+                &format!("{op}: invalid vStorage region catalog"),
+                evidence,
+            ));
+        }
+        if !PathIds::Strict.allows(&row.id)
+            || row.id.len() > 128
+            || evidence.id_reflects(&row.id)
+            || evidence.text_reflects(&row.name)
+            || (name != id && !aliases.insert(name))
+            || !aliases.insert(id)
+        {
+            return Err(error(
+                op,
+                "InvalidResponse",
+                "invalid discovery response; body withheld",
+                evidence,
+            ));
+        }
+        regions.push(StorageRegion {
+            region_id: row.id,
+            region_name: row.name,
+        });
+    }
+    Ok(ValidatedRegionRows(regions))
 }
 
 fn decode_keys(found: Envelope, evidence: &mut Evidence) -> Result<ListS3KeysOutput, Box<Error>> {

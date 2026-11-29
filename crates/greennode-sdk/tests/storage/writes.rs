@@ -1,3 +1,5 @@
+mod guards;
+
 use super::*;
 
 use greennode_sdk::WriteDispatch;

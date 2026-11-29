@@ -139,11 +139,11 @@ impl Client {
                 Some(region) => Some(region),
                 None => {
                     let regions = discovery
-                        .storage_regions()
+                        .storage_regions_for_cache()
                         .await
                         .map_err(|error| read_failure(*error))?;
                     self.cache_regions(&name, regions, &discovery.evidence)
-                        .ok_or_else(|| read_failure(*request::invalid(catalog::REGIONS, 200)))?
+                        .map_err(|error| read_failure(*error))?
                 }
             }
             .ok_or_else(|| {
@@ -199,6 +199,7 @@ impl Client {
                 },
                 errors: Vec::new(),
                 allow_partial: input.allow_partial,
+                terminal_failure_budget: None,
             };
             if let Some(purchase) = purchase {
                 for kind in &catalog.types {
@@ -310,6 +311,26 @@ struct Run<'a> {
     output: ListStoragePricesOutput,
     errors: Vec<Error>,
     allow_partial: bool,
+    terminal_failure_budget: Option<usize>,
+}
+
+const TERMINAL_CODE: &str = "DiscoveryIncomplete";
+
+fn context_ended(error: &Error) -> bool {
+    error.has_class(ErrorClass::Cancelled) || error.has_class(ErrorClass::DeadlineExceeded)
+}
+
+fn failure_bytes(operation: &str, code: &str, location: (&str, Option<&str>)) -> usize {
+    [
+        std::mem::size_of::<DiscoveryFailure>(),
+        std::mem::size_of::<Error>(),
+        location.0.len(),
+        location.1.map_or(0, |kind| kind.len().saturating_add(1)),
+        operation.len(),
+        code.len(),
+    ]
+    .into_iter()
+    .fold(0, usize::saturating_add)
 }
 
 #[expect(
@@ -318,14 +339,28 @@ struct Run<'a> {
 )]
 impl Run<'_> {
     async fn quote(&mut self, id: &str) -> Result<(), Failure<ListStoragePricesOutput>> {
-        let needed = self
+        let pending = self
             .output
             .items
             .iter()
-            .filter(|row| row.price.status == "unknown")
-            .count();
+            .filter(|row| row.price.status == "unknown");
+        let needed = pending.clone().count();
+        if self.allow_partial && needed > 0 {
+            let bytes = pending
+                .map(|row| failure_bytes(OP, TERMINAL_CODE, (&row.region, Some(&row.type_name))))
+                .fold(
+                    failure_bytes(OP, TERMINAL_CODE, ("quotes", None)),
+                    usize::max,
+                );
+            self.catalog
+                .rows_with_bytes(0, bytes)
+                .map_err(|error| read_failure(*error))?;
+            self.terminal_failure_budget = Some(bytes);
+        }
         if let Err(error) = self.catalog.preflight(needed) {
-            return self.record(FailureKey::Literal("quotes"), *error);
+            return self
+                .record(FailureKey::Literal("quotes"), *error)
+                .map(|_| ());
         }
         for index in 0..self.output.items.len() {
             let Some(row) = self
@@ -352,14 +387,14 @@ impl Run<'_> {
                     let parsed = catalog::value(QUOTE, &raw)?;
                     let data = catalog::storage_data(QUOTE, &parsed, false)?;
                     decode::monthly(QUOTE, data)
-                });
+                })
+                .and_then(|price| self.catalog.rows(0).map(|()| price));
             match answer {
                 Ok(price) => {
                     row.price_per_gb = price
                         .monthly_price
                         .map(|amount| amount / row.quota_gb as f64);
                     row.price = price;
-                    self.catalog.rows(0).map_err(|error| read_failure(*error))?;
                 }
                 Err(error) => {
                     row.price.status = "failed".into();
@@ -372,9 +407,9 @@ impl Run<'_> {
                         ErrorClass::InvalidConfig,
                     ]
                     .into_iter()
-                    .any(|class| error.has_identity(class));
-                    self.record(FailureKey::Row(index), *error)?;
-                    if fatal {
+                    .any(|class| error.has_class(class));
+                    let terminal = self.record(FailureKey::Row(index), *error)?;
+                    if fatal || terminal {
                         break;
                     }
                 }
@@ -387,12 +422,13 @@ impl Run<'_> {
         &mut self,
         key: FailureKey<'_>,
         error: Error,
-    ) -> Result<(), Failure<ListStoragePricesOutput>> {
+    ) -> Result<bool, Failure<ListStoragePricesOutput>> {
         if !self.allow_partial {
             return Err(read_failure(error));
         }
-        let api = error.api_error();
-        let code = api.map_or("DiscoveryIncomplete", |api| {
+        let terminal = context_ended(&error);
+        let api = if terminal { None } else { error.api_error() };
+        let code = api.map_or(TERMINAL_CODE, |api| {
             if api.is_invalid_response() {
                 "InvalidResponse"
             } else {
@@ -411,20 +447,22 @@ impl Run<'_> {
                 (row.region.as_str(), Some(row.type_name.as_str()))
             }
         };
-        let operation = api.map_or(OP, crate::ApiError::operation);
-        let bytes = [
-            std::mem::size_of::<DiscoveryFailure>(),
-            std::mem::size_of::<Error>(),
-            location.0.len(),
-            location.1.map_or(0, |kind| kind.len().saturating_add(1)),
-            operation.len(),
-            code.len(),
-        ]
-        .into_iter()
-        .fold(0, usize::saturating_add);
-        self.catalog
-            .rows_with_bytes(0, bytes)
-            .map_err(|error| read_failure(*error))?;
+        let operation = api.map_or(OP, ApiError::operation);
+        let bytes = failure_bytes(operation, code, location);
+        if terminal {
+            if !self
+                .terminal_failure_budget
+                .take()
+                .is_some_and(|reserved| bytes <= reserved)
+            {
+                return Err(read_failure(error));
+            }
+        } else if let Err(error) = self.catalog.rows_with_bytes(0, bytes) {
+            if context_ended(&error) {
+                return self.record(key, *error);
+            }
+            return Err(read_failure(*error));
+        }
         let key = location.1.map_or_else(
             || location.0.to_owned(),
             |kind| format!("{}/{kind}", location.0),
@@ -437,7 +475,7 @@ impl Run<'_> {
             status: i64::from(api.and_then(crate::ApiError::status).unwrap_or_default()),
         });
         self.errors.push(error);
-        Ok(())
+        Ok(terminal)
     }
 
     fn finish(mut self) -> Result<ListStoragePricesOutput, Failure<ListStoragePricesOutput>> {
@@ -569,6 +607,64 @@ mod tests {
             .await;
         let Err(failure) = result else {
             panic!("expanded metadata exceeded the retained limit");
+        };
+        assert!(failure.error().has_identity(ErrorClass::EstimateLimit));
+        assert_eq!(server.requests(), 7);
+    }
+    #[tokio::test]
+    async fn project_type_offers_charge_repeated_purchase_titles_before_cloning() {
+        let fixture = |name: &str| {
+            std::fs::read_to_string(
+                std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                    .join("tests/fixtures/storage")
+                    .join(format!("{name}.json")),
+            )
+            .unwrap()
+        };
+        let reply = |body: &str| Response::Http {
+            status: "200 OK".into(),
+            headers: vec![("Content-Length".into(), body.len().to_string())],
+            body: body.as_bytes().to_vec(),
+        };
+        let mut types: serde_json::Value = serde_json::from_str(&fixture("project_types")).unwrap();
+        let resources = types["datas"][0]["billableResources"]
+            .as_array_mut()
+            .unwrap();
+        for id in 100..132 {
+            resources.push(serde_json::json!({"id":id,"purchaseTypeId":77,"projectTypeId":1,"priceKey":"payg"}));
+        }
+        let purchase = serde_json::json!({"success":true,"datas":[{"id":77,"name":"Other","title":"z".repeat(1024),"status":1}]});
+        let mut replies = vec![
+            reply(&fixture("list_regions")),
+            reply(&types.to_string()),
+            reply(&purchase.to_string()),
+        ];
+        replies.extend(
+            [
+                "vos_billing_normal_min_quota",
+                "vos_billing_normal_max_quota",
+                "max_project_per_user_per_region",
+                "enable_iam_checkout",
+            ]
+            .map(|key| reply(&fixture(&format!("project_configuration_{key}")))),
+        );
+        let server = Server::start(replies);
+        let options = ConfigOptions::default()
+            .with_region("hcm-3".into())
+            .with_static_token(Secret::new("toy-token"));
+        let config =
+            Config::new(with_product_loopback(Product::Storage, options, &server)).unwrap();
+        config
+            .session()
+            .test_retained_byte_limit
+            .set(16 << 10)
+            .unwrap();
+        let (ctx, _) = RequestContext::new();
+        let result = Client::new(&config)
+            .list_project_types(&ctx, super::super::ListProjectTypesInput::default())
+            .await;
+        let Err(failure) = result else {
+            panic!("expanded offers exceeded the memory budget");
         };
         assert!(failure.error().has_identity(ErrorClass::EstimateLimit));
         assert_eq!(server.requests(), 7);
