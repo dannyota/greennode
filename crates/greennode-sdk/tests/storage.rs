@@ -445,6 +445,51 @@ async fn output_lists_ignore_lone_aliases_and_refuse_collisions() {
 }
 
 #[tokio::test]
+async fn key_metadata_checks_go_serialized_field_names_before_classifying() {
+    let server = Server::start(vec![
+        response(REGIONS),
+        response(r#"{"success":false,"code":404,"datas":[{"secretKey":"userKeyId"}]}"#),
+        response(r#"{"success":false,"code":404,"datas":[{"secretKey":"\",\"accessKey\":"}]}"#),
+        response(r#"{"success":false,"datas":[{"secretKey":"null"}]}"#),
+        response(r#"{"success":false,"code":404,"datas":[{"secretKey":"toy-unrelated-key"}]}"#),
+    ]);
+    let (ctx, _) = RequestContext::new();
+    let client = client(&server);
+    for (code, not_found) in [
+        ("InvalidResponse", false),
+        ("InvalidResponse", false),
+        ("InvalidResponse", false),
+        ("404", true),
+    ] {
+        let failure = client
+            .list_s3_keys(&ctx, ListS3KeysInput::new("project-1"))
+            .await
+            .unwrap_err();
+        assert_eq!(failure.error().api_error().unwrap().code(), code);
+        assert_eq!(failure.error().has_class(ErrorClass::NotFound), not_found);
+    }
+}
+
+#[tokio::test]
+async fn key_read_uses_a_non_null_container_when_the_other_is_null() {
+    let server = Server::start(vec![
+        response(REGIONS),
+        response(r#"{"success":true,"datas":null,"data":[{"userKeyId":"key-a"}]}"#),
+        response(r#"{"success":true,"data":null,"datas":[{"userKeyId":"key-b"}]}"#),
+    ]);
+    let (ctx, _) = RequestContext::new();
+    let client = client(&server);
+    for id in ["key-a", "key-b"] {
+        let output = client
+            .list_s3_keys(&ctx, ListS3KeysInput::new("project-1"))
+            .await
+            .unwrap();
+        assert_eq!(output.items.len(), 1);
+        assert!(output.items[0].user_key_id == id);
+    }
+}
+
+#[tokio::test]
 async fn key_read_refuses_ambiguous_secret_containers_before_errors_or_output() {
     for body in [
         r#"{"success":false,"datas":[],"data":[{"secretKey":"toy-issued-key"}],"errorMsg":"toy-issued-key"}"#,
@@ -629,12 +674,18 @@ async fn public_region_and_project_rows_keep_redacted_identifiers() {
         .list_regions(&ctx, ListRegionsInput {})
         .await
         .unwrap();
-    assert_eq!(regions.items[0].id, "<redacted>");
+    assert!(
+        regions.items[0].id == "<redacted>",
+        "region ID was not redacted"
+    );
     let projects = client
         .list_projects(&ctx, ListProjectsInput::default())
         .await
         .unwrap();
-    assert_eq!(projects.items[0].id, "<redacted>");
+    assert!(
+        projects.items[0].id == "<redacted>",
+        "project ID was not redacted"
+    );
 }
 
 #[tokio::test]
@@ -788,6 +839,13 @@ async fn storage_catalog_receipt_is_rechecked_before_a_scoped_retry() {
         &Config::new(with_product_loopback(Product::Storage, options, &server)).unwrap(),
     );
     let (ctx, _) = RequestContext::new();
+    assert!(
+        client
+            .list_projects(&ctx, ListProjectsInput::default())
+            .await
+            .is_err()
+    );
+    assert_eq!(server.requests(), 2);
     assert!(
         client
             .list_projects(&ctx, ListProjectsInput::default())

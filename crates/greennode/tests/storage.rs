@@ -197,6 +197,21 @@ fn storage_read_error_stderr_and_exit_match_go() {
 }
 
 #[test]
+fn storage_scalar_rows_keep_the_go_decode_stderr() {
+    let scalar = r#"{"success":true,"datas":[1]}"#;
+    for (command, bodies, expected) in [
+        ("list-regions", &[scalar][..], include_bytes!("fixtures/storage/scalar-decode.stderr.golden").as_slice()),
+        ("list-projects", &[REGIONS, scalar][..], b"{\"error\":{\"code\":\"RequestFailed\",\"message\":\"storage.ListProjects: request failed (status 200)\",\"status\":200,\"operation\":\"storage.ListProjects\"}}\n".as_slice()),
+    ] {
+        let server = Server::start(bodies.iter().map(|body| response(body)).collect());
+        let (status, stdout, stderr) = run(&["storage", command], &server);
+        assert_eq!(status, ExitCode::from(1));
+        assert!(stdout.is_empty());
+        assert!(stderr == expected, "storage scalar row stderr differs from Go");
+    }
+}
+
+#[test]
 fn storage_key_inventory_publishes_only_when_all_secrets_are_admitted() {
     for count in [256, 257] {
         let keys = serde_json::json!({"success":true,"datas":(0..count).map(|i| serde_json::json!({"secretKey":format!("toy-issued-{i}")})).collect::<Vec<_>>()}).to_string();

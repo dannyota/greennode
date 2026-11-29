@@ -1,12 +1,13 @@
 use bytes::Bytes;
 use http::{Method, StatusCode};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::value::RawValue;
 
 use super::Client;
 use crate::error::SafeText;
 use crate::go_text::go_lower_ascii;
 use crate::quote::catalog::storage::storage_refusal_class;
+use crate::quote::go_marshal::GoMarshal;
 use crate::wire::product::{
     absence::CleanRequest,
     evidence::Evidence,
@@ -14,7 +15,7 @@ use crate::wire::product::{
     operation::{MalformedGuard, Operation, Reflection, RouteAuth, execute_raw},
     options::Options,
     redirect::{Classification, Retry},
-    response::{active_budget, sanitize_error_text},
+    response::{ScanBudget, ScanWriter, active_budget, sanitize_error_text, with_budget},
     retry,
 };
 use crate::wire::strict_json::{Field, Shape, ShapeField, field_matches, validate_exact_shape};
@@ -178,7 +179,9 @@ impl Read {
         }
         if self.sensitive
             && (has_alias(&fields, ["data", "datas"])
-                || (fields.contains_key("data") && fields.contains_key("datas")))
+                || ["data", "datas"]
+                    .into_iter()
+                    .all(|name| fields.get(name).is_some_and(|raw| raw.get() != "null")))
         {
             return Err(invalid());
         }
@@ -301,13 +304,14 @@ impl Envelope {
     }
 
     pub(super) fn screen_key_metadata(&self, evidence: &Evidence) -> bool {
-        !self.code.as_ref().is_some_and(|code| {
-            evidence.text_reflects(code.get())
-                || parse_code(code).is_some_and(|text| evidence.text_reflects(&text))
-        }) && !self
-            .error_msg
-            .as_ref()
-            .is_some_and(|message| evidence.text_reflects(message))
+        let code = self.code.as_deref();
+        let message = self.error_msg.as_deref().unwrap_or_default();
+        !evidence.text_reflects(code.map_or("null", RawValue::get))
+            && !code
+                .and_then(parse_code)
+                .is_some_and(|text| evidence.text_reflects(&text))
+            && !evidence.text_reflects(message)
+            && !go_marshal_reflects(&message, evidence)
     }
 
     pub(super) fn require_success(
@@ -339,6 +343,18 @@ impl Envelope {
             None => err,
         })
     }
+}
+
+pub(super) fn go_marshal_reflects(value: &impl Serialize, evidence: &Evidence) -> bool {
+    let budget = active_budget().unwrap_or_else(|| ScanBudget::new(0));
+    let mut writer = ScanWriter::new(&budget);
+    value
+        .serialize(&mut serde_json::Serializer::with_formatter(
+            &mut writer,
+            GoMarshal,
+        ))
+        .is_err()
+        || with_budget(&budget, || evidence.peer_bytes_reflect(writer.bytes()))
 }
 
 type Fields = std::collections::BTreeMap<String, Box<RawValue>>;

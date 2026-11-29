@@ -1,18 +1,19 @@
-use std::collections::HashMap;
+use std::{collections::HashMap, sync::Arc};
 
+use serde::{Serialize, ser::SerializeStruct};
 use serde_json::value::RawValue;
 use zeroize::Zeroizing;
 
-use super::wire::{Envelope, Read, error, invalid_input_with_evidence};
+use super::wire::{Envelope, Read, error, go_marshal_reflects, invalid_input_with_evidence};
 use super::{Client, Project, Region, S3Key};
 use crate::go_text::go_upper;
 use crate::model::wire::{Field, WireField};
 use crate::output_number::{self, Style};
 use crate::quote::catalog::{StorageRegion, storage_region_name};
-use crate::wire::product::{
-    evidence::Evidence, operation::unsafe_guard_response, options::PathIds, response::BodyMatcher,
+use crate::wire::product::{evidence::Evidence, guard::Guarded, identifier, options::PathIds};
+use crate::wire::strict_json::{
+    FieldNames, Shape, ShapeFailure, ShapeField, response_shape, validate_canonical_shape,
 };
-use crate::wire::strict_json::{Shape, ShapeField, validate_canonical_shape, validate_exact_shape};
 use crate::{Error, Failure, List, RequestContext, Secret, WriteDispatch};
 
 const REGIONS: Read = Read::get("storage.ListRegions", "internal/v1/regions");
@@ -209,30 +210,16 @@ impl Client {
         let usable = |row: &StorageRegion, evidence: &Evidence| {
             !evidence.id_reflects(&row.region_id) && !evidence.text_reflects(&row.region_name)
         };
-        if let Some(row) = self
+        let cached = self
             .regions
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .get(&name)
-            .filter(|row| usable(row, evidence))
-            .cloned()
+            .clone();
+        if let Some(catalog) = cached.as_ref()
+            && let Some(row) = catalog.rows.get(&name)
         {
-            let cached = row.clone();
-            evidence.keep_cached_check(
-                cached.region_id.len() + cached.region_name.len(),
-                move |credentials, budget| {
-                    let matcher = BodyMatcher::shared(credentials, budget);
-                    (matcher.reflects(cached.region_id.as_bytes(), true)
-                        || matcher.reflects(cached.region_name.as_bytes(), false))
-                    .then(|| {
-                        Box::new(
-                            Error::new(crate::ErrorClass::InvalidInput)
-                                .with_cause(unsafe_guard_response(REGIONS.id)),
-                        )
-                    })
-                },
-            );
-            return Ok(row);
+            catalog.proof.retain(evidence)?;
+            return Ok(row.clone());
         }
         let request = Read {
             catalog_guard: Some(op),
@@ -245,16 +232,7 @@ impl Client {
                 let Some(raw) = found.list() else {
                     return Ok(Vec::new());
                 };
-                validate_canonical_shape(raw.get().as_bytes(), &REGION_FIELDS, raw.get().len())
-                    .map_err(|_| {
-                        error(
-                            op,
-                            "InvalidResponse",
-                            "invalid list response; body withheld",
-                            evidence,
-                        )
-                    })?;
-                decode::<Region>(raw).map_err(|_| decode_error(op, evidence))
+                decode_list::<Region>(raw, &REGION_FIELDS, FieldNames::Canonical, op, evidence)
             })
             .await?;
         evidence.keep_decoded_operands(REGIONS.id, &rows)?;
@@ -301,14 +279,23 @@ impl Client {
             }
         }
         let selected = catalog.get(&name).cloned();
+        let proof = Guarded::latest_direct((), evidence, REGIONS.id)?;
         *self
             .regions
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = catalog;
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(Arc::new(RegionCatalog {
+            rows: catalog,
+            proof,
+        }));
         selected.ok_or_else(|| {
             invalid_input_with_evidence(&format!("{op}: unknown vStorage region"), evidence)
         })
     }
+}
+
+pub(super) struct RegionCatalog {
+    rows: HashMap<String, StorageRegion>,
+    proof: Guarded<()>,
 }
 
 fn decode_keys(found: Envelope, evidence: &mut Evidence) -> Result<ListS3KeysOutput, Box<Error>> {
@@ -486,6 +473,25 @@ fn key_reflects(row: &S3Key, evidence: &Evidence) -> bool {
     .any(|id| evidence.id_reflects(id))
         || evidence.text_reflects(&row.created_date)
         || integer_reflects(row.status, false, evidence)
+        || go_marshal_reflects(&KeyMetadata(row), evidence)
+}
+
+struct KeyMetadata<'a>(&'a S3Key);
+
+impl Serialize for KeyMetadata<'_> {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let row = self.0;
+        let mut output = serializer.serialize_struct("S3Key", 8)?;
+        output.serialize_field("userKeyId", &identifier::checked(&row.user_key_id))?;
+        output.serialize_field("accessKey", &identifier::checked(&row.access_key))?;
+        output.serialize_field("projectId", &identifier::checked(&row.project_id))?;
+        output.serialize_field("regionId", &identifier::checked(&row.region_id))?;
+        output.serialize_field("userId", &identifier::checked(&row.user_id))?;
+        output.serialize_field("subUserId", &identifier::checked(&row.sub_user_id))?;
+        output.serialize_field("createdDate", &row.created_date)?;
+        output.serialize_field("status", &row.status)?;
+        output.end()
+    }
 }
 
 fn redact_id(id: &mut String, evidence: &Evidence) -> bool {
@@ -542,30 +548,41 @@ fn list<T: WireField>(
     shape: &Shape<'_>,
     screen: impl Fn(&mut T) -> bool,
 ) -> Result<List<T>, Box<Error>> {
-    let invalid = || {
-        error(
-            op,
-            "InvalidResponse",
-            "invalid list response; body withheld",
-            evidence,
-        )
-    };
     let Some(raw) = envelope.list() else {
         return Ok(List { items: Vec::new() });
     };
-    validate_exact_shape(raw.get().as_bytes(), shape, raw.get().len()).map_err(|_| invalid())?;
-    let mut items: Vec<T> = decode(raw).map_err(|_| decode_error(op, evidence))?;
+    let mut items: Vec<T> = decode_list(raw, shape, FieldNames::Compatible, op, evidence)?;
     if !items
         .iter_mut()
         .all(|item| screen(item) && item.redact(evidence))
     {
-        return Err(invalid());
+        return Err(invalid_list(op, evidence));
     }
     Ok(List { items })
 }
 
-fn decode_error(op: &'static str, evidence: &Evidence) -> Box<Error> {
-    error(op, "", "", evidence)
+fn decode_list<T: WireField>(
+    raw: &RawValue,
+    shape: &Shape<'_>,
+    names: FieldNames,
+    op: &'static str,
+    evidence: &Evidence,
+) -> Result<Vec<T>, Box<Error>> {
+    let type_error = || error(op, "", "", evidence);
+    match response_shape(raw, shape, names) {
+        Ok(()) => decode(raw).map_err(|_| type_error()),
+        Err(ShapeFailure::Type) => Err(type_error()),
+        Err(ShapeFailure::Field) => Err(invalid_list(op, evidence)),
+    }
+}
+
+fn invalid_list(op: &'static str, evidence: &Evidence) -> Box<Error> {
+    error(
+        op,
+        "InvalidResponse",
+        "invalid list response; body withheld",
+        evidence,
+    )
 }
 
 fn decode<T: WireField>(raw: &RawValue) -> serde_json::Result<Vec<T>> {
