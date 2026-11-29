@@ -1,0 +1,210 @@
+# SDK request sources
+
+A product request often takes its path, query, headers or body from an earlier
+response. This design owns how such a request names the responses it depends on
+and how those responses are kept and rechecked against the credentials of each
+attempt. [Credential screening](sdk-screening.md) owns how a body is screened;
+the [matcher](sdk-matcher.md) owns the index and its work allowance.
+
+## Approaches
+
+- Recheck every earlier response before each attempt. Unrelated reads would
+  block later requests and keep their bodies alive.
+- Infer sources from equal values in production. Equal values can have
+  independent origins, and a calculated value can have no literal match.
+- Declare sources at each dependent request. Take this approach: the sender
+  checks exactly the receipts a request uses, services name sources for
+  calculated operands and decisions, and a test-build check finds an omission.
+
+## Rules
+
+A read that supplies a later request's path, query, headers or body, or decides
+whether a request or write outcome is allowed, is a guard read. This includes
+calculated operands, such as a paging offset or a quote quantity, and every read
+after write dispatch. A guard read requires a clean, direct receipt. It refuses
+reflection, indeterminate screening and lone case variants of known fields. A
+guard redirect ends the operation at the first redirect response; it sends
+neither a redirect hop nor a retry.
+
+Selections, calculations and authorization decisions carry their source proofs
+into the requests they allow. A proof binds the clean receipt to its exact
+request and keeps the decoded operands with their roles. A classified error can
+carry a proof of absence or a fallback trigger when the direct response screens
+clean. After admitting the attempt's credentials, the sender rechecks every
+declared source on every read or write attempt. A failed check prevents handoff
+and preserves any earlier write dispatch. A typed local decision releases only
+under the same admission generation as its final source check.
+
+Receipts live only while a request or decision needs them, within the bounds
+below. A recheck covers the credential and role memberships newly eligible since
+the receipt's last clean check, using the full selector's traversal rules, and
+covers all eligible memberships when those rules change. Fan-out shares one
+receipt per producing page. Paging carries the proofs of continuation and
+cumulative state. Polling retires superseded receipts when no later decision
+uses them.
+
+Session project discovery stays an implicit session source with its by-value
+admission check ([screening](sdk-screening.md#decisions)). Service-local project
+and region reads use declared sources.
+
+## Binding and lifetime
+
+Receipt handles are private and immutable. Each accepted decode binds to its own
+receipt identity. A selection carries the union of the value's sources and the
+sources of the decisions that select or authorize it; `Guarded<T>` values map
+and combine without losing receipts. Authorized inputs are wrapped before the
+next request is built: for example, the database engine spelling pairs with the
+zone eligibility proof, and the pair's sources go to the flavor lookup. Sources
+propagate through intermediate results when an earlier selection or
+authorization still controls the final send. The sender deduplicates the list by
+receipt identity. Acknowledged IDs keep their separate proofs and revocation.
+The outbound operand scan and specialized checks still apply.
+
+A response screened as a guard releases its body after decode when no later
+request, local decision or cache uses it. A pending proof is dropped on failed
+decode or selection unless the classified response is itself a declared source.
+Operands and screening policy are final before clean membership is recorded. If
+the body and operand checks span generations, both are checked again at the
+current one before use. A cache publishes its values with their proofs and no
+matcher or scope state, and a cached proof is charged once when it enters a
+decision scope.
+
+### Classified responses
+
+A guarded operation that declares an error-driven fallback or absence decision
+captures the clean, complete, direct classified response before dropping the
+body. A private receipt binds status, operation, method and the exact requested
+target, and keeps the body in its screening mode. `CleanAbsence` carries that
+receipt for a 404, and a separate classified-status proof carries an eligible
+5xx for a fallback. Each reuses the error body's status-specific screening. A
+body failure, missing receipt, unclean screen or indirect reply supplies no
+source, and absence or a fallback is never inferred from a diagnostic status.
+Classification and wrappers keep the handle across remapping. The consumer
+checks the expected target and binds the proof to the decision's result. A
+public error keeps only the body-free `confirms_absence` witness.
+
+A 404 that lets a scan continue stays a source of the remaining reads and the
+write decision. A 404 that allows another settlement poll stays a source of that
+poll until a later proof supersedes it. A clean 5xx that justifies an inventory
+fallback is a source of each inventory request it authorizes and of the final
+absence decision. If a fallback trigger has no proof or its recheck fails, the
+operation stops before the next send, keeps the original safely classified
+error, and leaves possible dispatch unconfirmed where a write may have landed.
+
+### Membership and release
+
+Each live receipt keeps the `(index root, eligible role)` pairs that screened
+clean under its fixed policy and the current traversal rules: one role mask per
+root, at most 1,537 bytes per receipt, so at 1,512 live receipts at most
+2,323,944 bytes plus fixed metadata. A receipt keeps one traversal record per
+policy. This state is released with the receipt's last live reference in the
+scope; a new operation starts with an empty checked set, and a change to the
+body, operands or screening policy needs a new proof.
+
+Traversal rules come from the full current eligible selector, including empty-
+selector behavior and both ordinary and identifier Base64 decoding minima, and
+are independent of the subset used to match candidate roots. While they are
+unchanged, a recheck matches only current eligible memberships absent from the
+checked set: a root a sibling made eligible without advancing the generation, a
+role promotion or a newly eligible wire alias. When they change, each source the
+decision uses gets a full screen against the current eligible memberships, and
+its checked set and traversal record are replaced only after that screen
+succeeds; a longer credential can enable a decoded view in which a shorter one's
+hex spelling matches. That costs at most one full recheck per affected receipt
+in a decision. Equivalent selector setup is shared within a decision, so a walk
+does not rebuild the same selector for each receipt. Selector setup, membership
+construction, comparison, minima selection and each scan are metered under the
+decision's `ScanBudget`, and a budget refusal stops the dependent send. Checked
+membership is published only after a complete clean check at the current
+generation.
+
+The admission generation authorizes use separately from the checked membership.
+An attempt validates against the generation it hands off under and refuses on an
+intervening change. A local typed decision checks its sources after the last
+read, prepares the outcome, and publishes only while its check generation is
+current under the same admission lock. Index borrows are released before I/O or
+caller code.
+
+### Paging and caches
+
+Fan-out ties each item to its producing page and carries any other pages that
+establish selection or completeness. A continuation decision includes the prior
+pages that contribute counts, duplicate detection, frozen metadata or a failed
+search. The first request starts with its original sources, and each later
+request keeps those sources and adds the applicable page proofs. A page used
+only as output releases its body; a standalone billing history page keeps its
+output projection, and billing history guards keep their Unicode credential
+matching. A poll uses its stable target or acknowledgement plus the source of
+any response-driven continuation.
+
+Discovery's by-value lookup is deduplicated with an explicit handle for the same
+receipt. A selected metadata reply is bound for the headers it supplies, even
+with a caller-configured project. Endpoint zone caches publish each UUID with
+its proof, a terminal guard refusal propagates through endpoint region lookup,
+and a clean region inventory that selects a fallback is a source of the request
+it selects. Paced price catalogues keep Go's leading-value decoder, whole-stream
+screening, pacing, status policy and bounds, with decoded operands and
+identifier roles bound to their exact receipt; storage request headers use the
+region proof and quote bodies use the selected catalogue proofs. Monitor's
+scrub, wire-response accounting and subordinate dispatch classification still
+apply, and a refused admission check leaves dispatch observers untouched.
+
+## Bounds
+
+Live receipt bodies and decoded operands share one 64 MiB cap per operation.
+Distinct live receipt counts and bytes use checked arithmetic. Each operation
+has 512 ordinary receipt slots and one pool of 1,000 page slots shared by all
+its walks. A receipt keeps one accounting class for its life, sharing a
+producing page adds no slot, and a slot is released at the receipt's last use.
+The first receipt beyond either pool or the byte cap fails with a typed guard
+failure before any dependent send. A receipt or work limit never proves absence
+or completeness. Full-body screening covers every source page, including fields
+outside the paging operands. Billing keeps its 100-page and 32 MiB walk limits
+and compute its 50-page limits; a channel lookup can use all 1,000 page slots.
+
+## Test-build check
+
+In SDK unit and test-support builds, the sender checks a test-only ledger before
+handoff, within the outer response-screening scope that
+`RequestContext::with_response_screening` sets for an in-process CLI command;
+nested SDK calls share it. Every accepted decoded response gets a producer
+identity, and its normalized, schema-accepted values are registered at the
+shared typed, raw and catalogue decode boundaries as part of consuming the
+response; a refused or discarded response records an explicit disposition. A
+decoder that consumes a response without recording its disposition fails the
+test before the next send or at scope exit. Every declared decoded source must
+have a producer entry in the current scope; a classified error source, such as a
+5xx fallback trigger, needs none. The scope is task-local, so a command that
+starts another task propagates it explicitly. Cached values sit behind a private
+accessor that registers the cached producer and operands in the current scope
+before returning the value with its proof, even when a request declares no
+sources. Production builds compile all of this out.
+
+The ledger records declared operand fields at any length, identifier-role values
+in nested fields, array members and nonstandard ID names, and other strings of
+at least eight bytes with a non-digit, excluding protocol literals by role. It
+compares complete decoded operands in path segments, query values including
+JSON-valued parameters, application headers and JSON body scalars, matching
+identifier decimal strings to their numeric form, and ignores authentication
+headers. Ordinary numbers, booleans and arithmetic are left to the declaration
+and to review unless named as operand fields. The ledger keeps bounded
+fingerprints of exact typed values with static field labels, and its failures
+report only those labels. An unexplained match fails the test before send, and
+ledger overflow fails rather than dropping candidates.
+
+A fixture may exempt one independently supplied value at one identified request
+occurrence and operand slot, naming the fixture, operation, occurrence, slot and
+value; it varies the peer value to prove the outgoing operand stays equal to the
+independent input. Dependency tests use distinct values so a declaration for the
+wrong producer fails, and test each authorizing parent independently. A
+dependency that crosses public calls uses a composite SDK operation, an opaque
+proof-bearing input or an existing session source; public signatures stay as
+they are.
+
+## Differences from vngcloud
+
+The [architecture](architecture.md#differences-from-the-baseline) lists them:
+guard redirects end the operation where Go follows eligible same-origin
+redirects; a lone case variant, or a source reply that reflects a credential
+admitted later, refuses where Go continues; and source walks keep their receipts
+under the aggregate bounds above, which Go does not have.

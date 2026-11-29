@@ -40,6 +40,9 @@ These have no switch to weaken them.
 - greennode never writes under `~/.vngcloud` and never shares its token cache.
   When the home is known, it refuses a cache directory that resolves inside
   `~/.vngcloud`; an SDK caller with no known home owns that separation.
+- A request built from an earlier response names that response as its source,
+  and the source is rechecked against the attempt's credentials before it is
+  sent ([request sources](sdk-sources.md)).
 - Secrets never come from command-line arguments. `configure` reads them without
   echo or from stdin. A monitor channel's OTP reference and code are not secrets
   in this sense: `send-channel-otp` sends the code to the channel address and

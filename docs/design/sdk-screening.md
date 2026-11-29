@@ -87,16 +87,13 @@ the transport credentials.
 
 ## Decisions
 
-A read whose value decides whether a write is sent, retried, classified or
-settled, or chooses a later request's route or headers, is a guard read: it
-refuses any reflection and returns proofs. A proof keeps its response receipt
-and its decoded operands with their roles, and is rechecked against current
-credentials after the last read of a decision, at every write attempt, and
-before a typed refusal or outcome is built. Settlement loops share one guarded
-polling step that retires superseded receipts. Every read after a write's
-dispatch is a guard read. A guard read answered from a redirected URL proves
-nothing, unlike Go, which follows same-origin redirects: its decision is refused
-or left unconfirmed.
+A read that supplies a later request's path, query, headers or body, or decides
+whether a request or write outcome is allowed, is a guard read: it refuses any
+reflection and returns proofs, and the requests and decisions that depend on it
+declare those proofs as their sources. [Request sources](sdk-sources.md) own the
+rule, how proofs are kept and rechecked on every attempt, and their bounds.
+Settlement loops share one guarded polling step that retires superseded
+receipts. Every read after a write's dispatch is a guard read.
 
 Project discovery is a guard read for every later request of its session. The
 session keeps the discovery proof with the discovered project ID, whether read

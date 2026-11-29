@@ -165,6 +165,9 @@ collision. It can only find extra candidates or use up the budget.
 
 ## Memory and updates
 
+[Request sources](sdk-sources.md#bounds) own the receipt slots and the 64 MiB
+cap on retained receipts and operands; this section owns the index.
+
 Use fixed 4 KiB pages for stored bytes, part descriptors, entries, root records,
 admission records and chain heads. Allocate a head page on first use. Store
 credential and alias bytes once in zeroizing pages and derive spelling bytes as
