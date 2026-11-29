@@ -189,7 +189,10 @@ fn folded_literal_address_is_guarded() {
     assert_eq!(status, ExitCode::from(2));
     let error: serde_json::Value = serde_json::from_slice(&stderr).unwrap();
     assert_eq!(error["error"]["code"], "InvalidUsage");
-    assert!(!String::from_utf8_lossy(&stderr).contains("toy-value"));
+    assert!(
+        !String::from_utf8_lossy(&stderr).contains("toy-value"),
+        "stderr contained a secret"
+    );
     assert_eq!(server.requests(), 0);
 }
 
@@ -209,7 +212,10 @@ fn folded_literal_headers_are_guarded() {
     assert_eq!(status, ExitCode::from(2));
     let error: serde_json::Value = serde_json::from_slice(&stderr).unwrap();
     assert_eq!(error["error"]["code"], "InvalidUsage");
-    assert!(!String::from_utf8_lossy(&stderr).contains("toy-value"));
+    assert!(
+        !String::from_utf8_lossy(&stderr).contains("toy-value"),
+        "stderr contained a secret"
+    );
     assert_eq!(server.requests(), 0);
 }
 

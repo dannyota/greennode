@@ -33,6 +33,39 @@ fn ascii_lowercase_projection_matches_go_corpus() {
 }
 
 #[test]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "sdk-screening.md requires testing the independent full-lowercase form"
+)]
+fn credential_key_forms_match_independent_corpus_normalizations() {
+    for pair in pairs(include_str!("../../tests/fixtures/go_text/lower.json")) {
+        let expected_full: String = pair
+            .input
+            .chars()
+            .flat_map(char::to_lowercase)
+            .filter(char::is_ascii_alphanumeric)
+            .collect();
+        let expected_folded: String = pair
+            .out
+            .chars()
+            .map(super::go_simple_fold)
+            .map(super::go_lower_char)
+            .filter(char::is_ascii_alphanumeric)
+            .collect();
+        let (full, folded) = super::credential_key_forms(pair.input.as_bytes());
+        assert!(
+            full.as_str() == expected_full && folded.as_str() == expected_folded,
+            "credential key forms differed"
+        );
+    }
+    let (full, folded) = super::credential_key_forms(b"CLIENT\xffSECRET");
+    assert!(
+        full.as_str() == "clientsecret" && folded.as_str() == "clientsecret",
+        "invalid UTF-8 handling differed"
+    );
+}
+
+#[test]
 fn case_corpus_matches_go() {
     for pair in pairs(include_str!("../../tests/fixtures/go_text/upper.json")) {
         assert_eq!(go_upper(&pair.input), pair.out);

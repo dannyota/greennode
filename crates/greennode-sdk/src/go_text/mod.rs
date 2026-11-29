@@ -24,22 +24,13 @@ pub fn credential_key_forms(
     let mut full = zeroize::Zeroizing::new(String::with_capacity(bytes.len()));
     let mut folded = zeroize::Zeroizing::new(String::with_capacity(bytes.len()));
     for chunk in bytes.utf8_chunks() {
-        full.extend(
-            chunk
-                .valid()
-                .chars()
-                .flat_map(char::to_lowercase)
-                .filter(char::is_ascii_alphanumeric),
-        );
-        folded.extend(
-            chunk
-                .valid()
-                .chars()
-                .map(go_lower_char)
-                .map(go_simple_fold)
-                .map(go_lower_char)
-                .filter(char::is_ascii_alphanumeric),
-        );
+        for ch in chunk.valid().chars() {
+            full.extend(ch.to_lowercase().filter(char::is_ascii_alphanumeric));
+            let ch = go_lower_char(go_simple_fold(go_lower_char(ch)));
+            if ch.is_ascii_alphanumeric() {
+                folded.push(ch);
+            }
+        }
     }
     (full, folded)
 }

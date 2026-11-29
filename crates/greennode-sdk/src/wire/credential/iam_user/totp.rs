@@ -565,7 +565,10 @@ mod tests {
 
     #[test]
     fn non_ascii_seed_is_not_expanded_to_base32() {
-        assert!(normalized_seed(&Secret::new("ß")).expose_secret() == "ß");
+        assert!(
+            normalized_seed(&Secret::new("ß")).expose_secret() == "ß",
+            "normalized seed changed"
+        );
         assert!(code(&rfc_seed(), 59).is_ok());
     }
 
