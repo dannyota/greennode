@@ -5,17 +5,20 @@ use serde_json::value::RawValue;
 
 use super::Client;
 use crate::error::SafeText;
-use crate::model::wire::go_json;
+use crate::go_text::go_lower_ascii;
+use crate::quote::catalog::storage::storage_refusal_class;
 use crate::wire::product::{
+    absence::CleanRequest,
     evidence::Evidence,
-    operation::{Operation, RouteAuth, execute_raw},
+    lossy,
+    operation::{MalformedGuard, Operation, Reflection, RouteAuth, execute_raw},
     options::Options,
     redirect::{Classification, Retry},
-    response::{classify, sanitize_error_text},
+    response::{active_budget, sanitize_error_text},
     retry,
 };
-use crate::wire::strict_json::{Shape, ShapeField, field_matches, validate_exact_shape};
-use crate::{ApiError, Error, ErrorClass, RecoveryAdvice, RequestContext};
+use crate::wire::strict_json::{Field, Shape, ShapeField, field_matches, validate_exact_shape};
+use crate::{ApiError, Error, ErrorClass, RequestContext};
 
 const CAP: usize = 8 << 20;
 const OK: &[StatusCode] = &[StatusCode::OK];
@@ -38,14 +41,15 @@ impl Read {
         }
     }
 
-    pub(super) async fn send(
+    pub(super) async fn send<T>(
         self,
         client: &Client,
         ctx: &RequestContext,
         scope: Option<&str>,
         query: &[(&str, &str)],
         evidence: &mut Evidence,
-    ) -> Result<Envelope, Box<Error>> {
+        project: impl FnOnce(Envelope, &mut Evidence) -> Result<T, Box<Error>>,
+    ) -> Result<T, Box<Error>> {
         let session = &client.session;
         let base = session
             .endpoints()
@@ -68,14 +72,21 @@ impl Read {
             keep_status: false,
             overflow_overrides_status: false,
             sensitive: self.sensitive,
-            reject_reflected_credentials: false,
+            raw_body: false,
+            reflection: if self.catalog_guard.is_some() {
+                Reflection::Guard
+            } else {
+                Reflection::Redact
+            },
             no_redirect: false,
+            report_redirect: false,
             retry_config: retry::Config::default(),
         };
         let headers = scope.map(|id| [("region", id), ("region_id", id)]);
         let options = Options {
             headers: headers.as_ref().map_or(&[], |headers| headers.as_slice()),
             identifier_query_keys: &["projectId"],
+            recheck_guard_reads: scope.is_some(),
             ..Options::DEFAULT
         };
         let answer = execute_raw(
@@ -94,44 +105,37 @@ impl Read {
             let (error, _, _) = failure.into_parts();
             self.http_error(error, evidence)
         })?;
-        let status = answer.status;
-        let response_body = if OK.contains(&status) {
-            Bytes::from(answer.reply.body)
-        } else {
-            let normalized = go_json(&answer.reply.body);
-            let fields = [
-                crate::wire::strict_json::Field {
-                    name: "code",
-                    children: &[],
-                },
-                crate::wire::strict_json::Field {
-                    name: "message",
-                    children: &[],
-                },
-            ];
-            if crate::wire::strict_json::validate(normalized.as_bytes(), &fields, normalized.len())
-                .is_ok()
+        let fields = [
+            Field {
+                name: "code",
+                children: &[],
+            },
+            Field {
+                name: "message",
+                children: &[],
+            },
+        ];
+        answer
+            .classify_strict_json(self.id, OK, (true, false, Retry::Repeatable), &fields)
+            .map_err(|error| self.http_error(*error, evidence))?;
+        answer.decode_projection(|body| {
+            if body.len() > CAP
+                || active_budget().is_some_and(|work| !work.charge(body.len().saturating_mul(4)))
             {
-                Bytes::from(normalized.into_owned())
-            } else {
-                Bytes::new()
+                return Err(self.empty(evidence));
             }
-        };
-        let body = classify(
-            self.id,
-            status,
-            response_body,
-            OK,
-            (true, false, Retry::Repeatable),
-            evidence.credentials(),
-        )
-        .map_err(|error| self.http_error(*error, evidence))?;
-        if body.len() > CAP {
-            return Err(self.empty(evidence));
-        }
-        let normalized = go_json(&body);
+            lossy::with_normalized(body, |text| self.decode(text, evidence)).and_then(
+                |mut envelope| {
+                    envelope.clean_request = answer.clean_request();
+                    project(envelope, evidence)
+                },
+            )
+        })
+    }
+
+    fn decode(self, normalized: &str, evidence: &Evidence) -> Result<Envelope, Box<Error>> {
         let raw =
-            serde_json::from_str::<&RawValue>(&normalized).map_err(|_| self.empty(evidence))?;
+            serde_json::from_str::<&RawValue>(normalized).map_err(|_| self.empty(evidence))?;
         let invalid = || {
             let (op, message) = if self.sensitive {
                 (self.id, "invalid key response; body withheld")
@@ -178,7 +182,7 @@ impl Read {
         {
             return Err(invalid());
         }
-        let mut envelope: Envelope = serde_json::from_str(&normalized).map_err(|_| malformed())?;
+        let mut envelope: Envelope = serde_json::from_str(normalized).map_err(|_| malformed())?;
         envelope.fields = fields;
         if envelope.success.is_none() {
             return Err(self.empty(evidence));
@@ -187,56 +191,21 @@ impl Read {
     }
 
     fn http_error(self, error: Error, evidence: &Evidence) -> Box<Error> {
-        if let Some(login) = error.service_account_login_error() {
-            let message = login.status().map_or_else(
-                || login.reason().to_owned(),
-                |status| format!("{} (status {status})", login.reason()),
-            );
-            let message = sanitize_error_text(&message, evidence.credentials());
-            return Box::new(
-                error
-                    .screen_api(&|value| evidence.text_reflects(value))
-                    .with_outer_detail(RecoveryAdvice::new(message.as_str())),
-            );
-        }
-        if let Some(login) = error.login_error() {
-            let mut message = login.status().map_or_else(
-                || login.reason().to_owned(),
-                |status| format!("{} (status {status})", login.reason()),
-            );
-            if login.captcha_suspected() {
-                message.push_str("; a captcha may be required");
-            }
-            let message = sanitize_error_text(&message, evidence.credentials());
-            return Box::new(
-                error
-                    .screen_api(&|value| evidence.text_reflects(value))
-                    .with_outer_detail(RecoveryAdvice::new(message.as_str())),
-            );
-        }
-        if error.class() == ErrorClass::Api
-            && !error.is_body_too_large()
-            && error.api_error().is_some_and(|api| {
-                api.status().is_none() && api.operation() == self.id && api.message().is_empty()
-            })
+        if self.catalog_guard.is_some()
+            && error.http_status() == Some(StatusCode::OK)
+            && error.detail::<MalformedGuard>().is_some()
         {
-            let message = sanitize_error_text(
-                &format!("{}: request failed: network request failed", self.id),
-                evidence.credentials(),
-            );
-            return Box::new(
-                error
-                    .screen_api(&|value| evidence.text_reflects(value))
-                    .with_outer_detail(RecoveryAdvice::new(message.as_str())),
-            );
+            return self.empty(evidence);
         }
-        let Some(api) = error
-            .api_error()
-            .filter(|api| self.sensitive && api.status().is_some())
-        else {
-            return Box::new(error.screen_api(&|value| evidence.text_reflects(value)));
+        if !self.sensitive || error.is_body_too_large() {
+            return Box::new(evidence.screen_error(error));
+        }
+        let Some(api) = error.api_error() else {
+            return Box::new(evidence.screen_error(error));
         };
-        let status = api.status();
+        let Some(status) = api.observed_response_status() else {
+            return Box::new(evidence.screen_error(error));
+        };
         let code = match api.code() {
             code @ ("112"
             | "114"
@@ -251,16 +220,11 @@ impl Read {
             | "503"
             | "IAM_PERMISSION_DENIED"
             | "EmptyResponse") => code,
-            _ => "",
+            _ => ApiError::fallback_code(Some(status)),
         };
-        let api = ApiError::new(
-            self.id,
-            status,
-            SafeText::new(code, &[]),
-            SafeText::new("key response withheld", &[]),
-            api.retryable(),
-        );
-        Box::new(Error::from_api(api).screen_api(&|value| evidence.text_reflects(value)))
+        let code = SafeText::new(code, &[]);
+        let error = error.with_api_diagnostic(code, SafeText::new("key response withheld", &[]));
+        Box::new(evidence.screen_error(error))
     }
 
     fn empty(self, evidence: &Evidence) -> Box<Error> {
@@ -311,6 +275,8 @@ pub(super) struct Envelope {
     is_next: Option<bool>,
     #[serde(skip)]
     fields: Fields,
+    #[serde(skip)]
+    clean_request: Option<CleanRequest>,
 }
 
 impl Envelope {
@@ -357,14 +323,10 @@ impl Envelope {
             .as_deref()
             .and_then(parse_code)
             .unwrap_or_default();
-        let class = match code.parse::<u16>() {
-            Ok(112) => Some(ErrorClass::InvalidInput),
-            Ok(401) => Some(ErrorClass::Auth),
-            Ok(403) => Some(ErrorClass::PermissionDenied),
-            Ok(404) => Some(ErrorClass::NotFound),
-            Ok(429) => Some(ErrorClass::RateLimited),
-            _ => None,
-        };
+        let class = self
+            .clean_request
+            .as_ref()
+            .and_then(|_| storage_refusal_class(code.parse().ok()));
         let message = self.error_msg.as_deref().unwrap_or_default();
         let sanitized = sanitize_error_text(message, evidence.credentials());
         let text = sanitized.as_str();
@@ -396,21 +358,23 @@ fn check_pagination(
 ) -> Result<(), Box<Error>> {
     let fail = |message| error(op, "", message, evidence);
     for (key, raw) in fields {
-        if matches!(
-            key.to_ascii_lowercase().as_str(),
-            "page"
-                | "paging"
-                | "pagination"
-                | "pagesize"
-                | "totalpage"
-                | "totalpages"
-                | "totalitem"
-                | "total"
-                | "next"
-                | "nextpage"
-                | "hasmore"
-                | "continuationtoken"
-        ) {
+        if [
+            "page",
+            "paging",
+            "pagination",
+            "pagesize",
+            "totalpage",
+            "totalpages",
+            "totalitem",
+            "total",
+            "next",
+            "nextpage",
+            "hasmore",
+            "continuationtoken",
+        ]
+        .into_iter()
+        .any(|name| key.chars().map(go_lower_ascii).eq(name.bytes().map(Some)))
+        {
             return Err(fail("list has unsupported pagination"));
         }
         if field_matches("isNext", key)
@@ -463,20 +427,6 @@ pub(super) fn invalid_input(message: &str) -> Box<Error> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn iam_signin_retains_status_and_captcha_hint() {
-        let source = Error::new(ErrorClass::Auth).with_login(crate::LoginError::new(
-            "sign-in refused",
-            Some(401),
-            true,
-        ));
-        let result = Read::get("storage.ListRegions", "").http_error(source, &Evidence::new());
-        assert_eq!(
-            result.detail::<RecoveryAdvice>().unwrap().message(),
-            "sign-in refused (status 401); a captcha may be required"
-        );
-    }
 
     #[test]
     fn input_error_screens_discovered_credentials() {

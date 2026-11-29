@@ -188,6 +188,28 @@ impl Response {
         )
     }
 
+    pub(crate) fn classify_strict_json(
+        &self,
+        operation: &'static str,
+        success: &[http::StatusCode],
+        rules: (bool, bool, redirect::Retry),
+        fields: &[crate::wire::strict_json::Field<'_>],
+    ) -> Result<(), Box<crate::Error>> {
+        if success.contains(&self.status) {
+            return Ok(());
+        }
+        let body = if self.work.charge(self.body.len().saturating_mul(2)) {
+            crate::wire::product::lossy::with_normalized(&self.body, |text| {
+                crate::wire::strict_json::validate(text.as_bytes(), fields, text.len())
+                    .map(|()| Bytes::copy_from_slice(text.as_bytes()))
+                    .unwrap_or_default()
+            })
+        } else {
+            Bytes::new()
+        };
+        self.classify_body(operation, success, rules, &body, response::classify)
+    }
+
     pub(crate) fn classify_billing_transport(
         &self,
         operation: &'static str,

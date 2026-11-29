@@ -48,13 +48,20 @@ fn run_with_options(
     server: &Server,
     options: ConfigOptions,
 ) -> (ExitCode, Vec<u8>, Vec<u8>) {
-    let (context, _) = RequestContext::new();
-    let mut stdin = std::io::empty();
-    let (mut stdout, mut stderr) = (Vec::new(), Vec::new());
     let options = options.with_endpoint_overrides(EndpointOverrides {
         storage: Some(server.origin.clone()),
         ..Default::default()
     });
+    run_configured(
+        args,
+        with_product_loopback(Product::Storage, options, server),
+    )
+}
+
+fn run_configured(args: &[&str], options: ConfigOptions) -> (ExitCode, Vec<u8>, Vec<u8>) {
+    let (context, _) = RequestContext::new();
+    let mut stdin = std::io::empty();
+    let (mut stdout, mut stderr) = (Vec::new(), Vec::new());
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
@@ -65,7 +72,7 @@ fn run_with_options(
             .map(OsString::from)
             .collect(),
         source: &Source,
-        config_options: with_product_loopback(Product::Storage, options, server),
+        config_options: options,
         stdin: &mut stdin,
         stdout: &mut stdout,
         stderr: &mut stderr,
@@ -187,6 +194,61 @@ fn storage_read_error_stderr_and_exit_match_go() {
         assert!(stdout.is_empty());
         assert!(stderr == expected, "storage stderr differs from golden");
     }
+}
+
+#[test]
+fn storage_key_inventory_publishes_only_when_all_secrets_are_admitted() {
+    for count in [256, 257] {
+        let keys = serde_json::json!({"success":true,"datas":(0..count).map(|i| serde_json::json!({"secretKey":format!("toy-issued-{i}")})).collect::<Vec<_>>()}).to_string();
+        let server = Server::start(vec![response(REGIONS), response(&keys)]);
+        let (status, stdout, stderr) = run(
+            &[
+                "--output",
+                "json",
+                "--query",
+                "{Items: length(Items)}",
+                "storage",
+                "list-s3-keys",
+                "--project-id",
+                "project-1",
+            ],
+            &server,
+        );
+        if count == 256 {
+            assert_eq!(status, ExitCode::SUCCESS);
+            assert!(stdout == b"{\n  \"Items\": 256\n}\n");
+        } else {
+            assert_eq!(status, ExitCode::from(1));
+            assert!(stdout.is_empty());
+        }
+        assert!(stderr.is_empty());
+        assert_eq!(server.requests(), 2);
+    }
+}
+
+#[test]
+fn storage_dial_and_tls_stderr_match_go() {
+    let server = Server::start(Vec::new());
+    let options = || {
+        ConfigOptions::default()
+            .with_static_token(Secret::new("toy-storage-token"))
+            .with_endpoint_overrides(EndpointOverrides {
+                storage: Some(server.origin.clone()),
+                ..Default::default()
+            })
+    };
+    let trusted = with_product_loopback(Product::Storage, options(), &server);
+    let args = ["storage", "list-regions"];
+    let (status, stdout, stderr) = run_configured(&args, options());
+    assert_eq!(status, ExitCode::from(1));
+    assert!(stdout.is_empty());
+    assert!(stderr == include_bytes!("fixtures/storage/tls.stderr.golden"));
+    assert_eq!(server.requests(), 0);
+    drop(server);
+    let (status, stdout, stderr) = run_configured(&args, trusted);
+    assert_eq!(status, ExitCode::from(1));
+    assert!(stdout.is_empty());
+    assert!(stderr == include_bytes!("fixtures/storage/failed-dial.stderr.golden"));
 }
 
 #[cfg(debug_assertions)]

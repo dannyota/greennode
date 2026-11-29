@@ -269,7 +269,7 @@ async fn incomplete_or_ambiguous_region_catalog_is_never_cached() {
 }
 
 #[tokio::test]
-async fn key_inventory_limits_matcher_construction_work() {
+async fn key_inventory_accepts_clean_rows_under_shared_work_budget() {
     let rows = std::iter::once(format!(r#"{{"secretKey":"{}"}}"#, "x".repeat(32_000)))
         .chain(std::iter::repeat_n("{}".to_owned(), 400))
         .collect::<Vec<_>>()
@@ -280,7 +280,7 @@ async fn key_inventory_limits_matcher_construction_work() {
     let result = client(&server)
         .list_s3_keys(&ctx, ListS3KeysInput::new("project-1"))
         .await;
-    assert!(result.is_err());
+    assert_eq!(result.unwrap().items.len(), 401);
 }
 
 #[tokio::test]
@@ -328,6 +328,58 @@ async fn scoped_reads_accept_catalog_id_and_empty_shapes() {
 }
 
 #[tokio::test]
+async fn storage_catalog_indexes_unicode_names_using_go_uppercase() {
+    let server = Server::start(vec![
+        response(
+            r#"{"success":true,"datas":[{"regionId":"r1","regionName":"straße"},{"regionId":"r2","regionName":"STRASSE"}]}"#,
+        ),
+        response(PROJECTS),
+        response(PROJECTS),
+    ]);
+    let (ctx, _) = RequestContext::new();
+    let client = client(&server);
+    for region in ["straße", "strasse"] {
+        let input = ListProjectsInput {
+            region: region.into(),
+        };
+        assert!(client.list_projects(&ctx, input).await.is_ok());
+    }
+    let heads = server.heads();
+    assert_eq!(heads.len(), 3);
+    assert!(String::from_utf8_lossy(&heads[1]).contains("region: r1\r\n"));
+    assert!(String::from_utf8_lossy(&heads[2]).contains("region: r2\r\n"));
+}
+
+#[tokio::test]
+async fn storage_catalog_rejects_pagination_using_go_lowercase() {
+    let server = Server::start(vec![
+        response(
+            r#"{"success":true,"datas":[{"regionId":"r1","regionName":"HCM04"}],"pagİnation":{}}"#,
+        ),
+        response(REGIONS),
+        response(PROJECTS),
+    ]);
+    let (ctx, _) = RequestContext::new();
+    let client = client(&server);
+    let failure = client
+        .list_projects(&ctx, ListProjectsInput::default())
+        .await
+        .unwrap_err();
+    assert_eq!(
+        failure.error().api_error().unwrap().message(),
+        "list has unsupported pagination"
+    );
+    assert_eq!(server.requests(), 1);
+    assert!(
+        client
+            .list_projects(&ctx, ListProjectsInput::default())
+            .await
+            .is_ok()
+    );
+    assert_eq!(server.requests(), 3);
+}
+
+#[tokio::test]
 async fn storage_envelope_refusal_exposes_safe_status_and_provider_code() {
     let server = Server::start(vec![response(include_str!(
         "fixtures/storage/error_envelope.json"
@@ -342,6 +394,31 @@ async fn storage_envelope_refusal_exposes_safe_status_and_provider_code() {
     assert_eq!(api.status(), Some(200));
     assert_eq!(api.code(), "114");
     assert_eq!(api.message(), "<message>");
+}
+
+#[tokio::test]
+async fn storage_envelope_identity_requires_a_clean_direct_reply() {
+    let server = Server::start(vec![
+        response(r#"{"success":false,"code":404,"errorMsg":"storage project missing"}"#),
+        response(r#"{"success":false,"code":404,"errorMsg":"toy-storage-token"}"#),
+    ]);
+    let (ctx, _) = RequestContext::new();
+    let client = client(&server);
+    for clean in [true, false] {
+        let failure = client
+            .list_regions(&ctx, ListRegionsInput {})
+            .await
+            .unwrap_err();
+        let error = failure.error();
+        assert_eq!(error.has_class(ErrorClass::NotFound), clean);
+        assert_eq!(error.api_error().unwrap().code(), "404");
+        assert!(!greennode_sdk::confirms_absence(
+            error,
+            "storage.ListRegions",
+            "GET",
+            "internal/v1/regions"
+        ));
+    }
 }
 
 #[tokio::test]
@@ -386,20 +463,40 @@ async fn key_read_refuses_ambiguous_secret_containers_before_errors_or_output() 
 }
 
 #[tokio::test]
-async fn key_read_rejects_encoded_numbers_and_bounds_secret_inventory() {
-    let encoded = r#"{"success":true,"datas":[{"status":4142,"secretKey":"AB"}]}"#;
-    let many = serde_json::json!({"success":true,"datas":(0..257).map(|i| serde_json::json!({"secretKey":format!("toy-issued-{i}")})).collect::<Vec<_>>()}).to_string();
-    for body in [encoded, &many] {
-        let server = Server::start(vec![response(REGIONS), response(body)]);
+async fn key_read_rejects_encoded_numbers() {
+    let body = r#"{"success":true,"datas":[{"status":4142,"secretKey":"AB"}]}"#;
+    let server = Server::start(vec![response(REGIONS), response(body)]);
+    let (ctx, _) = RequestContext::new();
+    let failure = client(&server)
+        .list_s3_keys(&ctx, ListS3KeysInput::new("project-1"))
+        .await
+        .unwrap_err();
+    assert_eq!(
+        failure.error().api_error().unwrap().code(),
+        "InvalidResponse"
+    );
+}
+
+#[tokio::test]
+async fn key_inventory_honors_shared_received_secret_limit() {
+    for count in [256, 257] {
+        let body = serde_json::json!({"success":true,"datas":(0..count).map(|i| serde_json::json!({"secretKey":format!("toy-issued-{i}")})).collect::<Vec<_>>()}).to_string();
+        let server = Server::start(vec![response(REGIONS), response(&body)]);
         let (ctx, _) = RequestContext::new();
-        let failure = client(&server)
+        let result = client(&server)
             .list_s3_keys(&ctx, ListS3KeysInput::new("project-1"))
-            .await
-            .unwrap_err();
-        assert_eq!(
-            failure.error().api_error().unwrap().code(),
-            "InvalidResponse"
-        );
+            .await;
+        if count == 256 {
+            let output = result.unwrap();
+            assert_eq!(output.items.len(), count);
+            assert!(output.items.iter().all(|row| row == &Default::default()));
+        } else {
+            let failure = result.unwrap_err();
+            assert_eq!(failure.error().class(), ErrorClass::InvalidInput);
+            assert!(failure.error().api_error().is_none());
+            assert!(failure.error().to_string() == "greennode: InvalidInput");
+            assert!(failure.partial().is_none());
+        }
     }
 }
 
@@ -497,6 +594,26 @@ Content-Length: 90
     let api = failure.error().api_error().unwrap();
     assert_eq!(api.status(), None);
     assert_ne!(api.message(), "key response withheld");
+}
+
+#[tokio::test]
+async fn key_http_refusal_keeps_the_status_fallback_code() {
+    let server = Server::start(vec![
+        response(REGIONS),
+        status_response(
+            "400 Bad Request",
+            r#"{"code":"UNKNOWN_CODE","message":"untrusted key response"}"#,
+        ),
+    ]);
+    let (ctx, _) = RequestContext::new();
+    let failure = client(&server)
+        .list_s3_keys(&ctx, ListS3KeysInput::new("project-1"))
+        .await
+        .unwrap_err();
+    let api = failure.error().api_error().unwrap();
+    assert_eq!(api.status(), Some(400));
+    assert_eq!(api.code(), "BadRequest");
+    assert_eq!(api.message(), "key response withheld");
 }
 
 #[tokio::test]
@@ -649,6 +766,34 @@ async fn region_headers_refuse_encoded_refreshed_token_before_resend() {
         .await
         .unwrap_err();
     assert_eq!(failure.error().class(), ErrorClass::InvalidInput);
+    assert_eq!(server.requests(), 2);
+}
+
+#[tokio::test]
+async fn storage_catalog_receipt_is_rechecked_before_a_scoped_retry() {
+    let regions = r#"{"success":true,"datas":[{"regionId":"r1","regionName":"HCM04"},{"regionId":"r2","regionName":"HAN02","description":"prior abc receipt"}]}"#;
+    let server = Server::start(vec![
+        response(regions),
+        status_response("401 Unauthorized", ""),
+        response(PROJECTS),
+    ]);
+    let options = ConfigOptions::default()
+        .with_region("hcm-3".into())
+        .with_credentials_provider(Arc::new(StorageRefresh(AtomicBool::new(false))))
+        .with_endpoint_overrides(EndpointOverrides {
+            storage: Some(server.origin.clone()),
+            ..Default::default()
+        });
+    let client = Client::new(
+        &Config::new(with_product_loopback(Product::Storage, options, &server)).unwrap(),
+    );
+    let (ctx, _) = RequestContext::new();
+    assert!(
+        client
+            .list_projects(&ctx, ListProjectsInput::default())
+            .await
+            .is_err()
+    );
     assert_eq!(server.requests(), 2);
 }
 

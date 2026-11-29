@@ -5,10 +5,13 @@ use zeroize::Zeroizing;
 
 use super::wire::{Envelope, Read, error, invalid_input_with_evidence};
 use super::{Client, Project, Region, S3Key};
+use crate::go_text::go_upper;
 use crate::model::wire::{Field, WireField};
 use crate::output_number::{self, Style};
 use crate::quote::catalog::{StorageRegion, storage_region_name};
-use crate::wire::product::{evidence::Evidence, options::PathIds};
+use crate::wire::product::{
+    evidence::Evidence, operation::unsafe_guard_response, options::PathIds, response::BodyMatcher,
+};
 use crate::wire::strict_json::{Shape, ShapeField, validate_canonical_shape, validate_exact_shape};
 use crate::{Error, Failure, List, RequestContext, Secret, WriteDispatch};
 
@@ -20,30 +23,36 @@ const KEYS: Read = Read {
 };
 
 /// Input for reading the account's vStorage regions.
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Copy, Default)]
 pub struct ListRegionsInput {}
+
+crate::error::debug_record!(ListRegionsInput {});
 
 /// The account's vStorage regions.
 pub type ListRegionsOutput = List<Region>;
 
 /// Input for reading projects in one vStorage region.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Default)]
 pub struct ListProjectsInput {
     /// A catalog name or ID. Empty uses the configured region's default.
     pub region: String,
 }
 
+crate::error::debug_record!(ListProjectsInput { region });
+
 /// The vStorage projects in a region.
 pub type ListProjectsOutput = List<Project>;
 
 /// Input for reading a project's S3 key metadata.
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct ListS3KeysInput {
     /// A catalog name or ID. Empty uses the configured region's default.
     pub region: String,
     /// The vStorage project identifier.
     pub project_id: String,
 }
+
+crate::error::debug_record!(ListS3KeysInput { region, project_id });
 
 impl ListS3KeysInput {
     /// Selects a project in the configured region by default.
@@ -69,24 +78,25 @@ impl Client {
         ctx: &RequestContext,
         _: ListRegionsInput,
     ) -> Result<ListRegionsOutput, Failure<ListRegionsOutput>> {
-        let mut evidence = Evidence::new();
-        let found = REGIONS
-            .send(self, ctx, None, &[], &mut evidence)
-            .await
-            .map_err(|error| read_failure(*error))?;
-        found
-            .require_success(REGIONS.id, &evidence)
-            .map_err(|error| read_failure(*error))?;
-        list(
-            &found,
-            REGIONS.id,
-            &evidence,
-            &REGION_FIELDS,
-            |row: &mut Region| {
-                redact_id(&mut row.id, &evidence) && !integer_reflects(row.status, false, &evidence)
-            },
-        )
-        .map_err(|error| read_failure(*error))
+        crate::wire::product::exit::finish!(async {
+            let mut evidence = Evidence::new();
+            REGIONS
+                .send(self, ctx, None, &[], &mut evidence, |found, evidence| {
+                    found.require_success(REGIONS.id, evidence)?;
+                    list(
+                        &found,
+                        REGIONS.id,
+                        evidence,
+                        &REGION_FIELDS,
+                        |row: &mut Region| {
+                            redact_id(&mut row.id, evidence)
+                                && !integer_reflects(row.status, false, evidence)
+                        },
+                    )
+                })
+                .await
+                .map_err(|error| read_failure(*error))
+        })
     }
 
     /// Lists projects in the selected vStorage region.
@@ -95,26 +105,33 @@ impl Client {
         ctx: &RequestContext,
         input: ListProjectsInput,
     ) -> Result<ListProjectsOutput, Failure<ListProjectsOutput>> {
-        let mut evidence = Evidence::new();
-        let region = self
-            .resolve_region(ctx, PROJECTS.id, &input.region, &mut evidence)
-            .await
-            .map_err(|error| read_failure(*error))?;
-        let found = PROJECTS
-            .send(self, ctx, Some(&region.region_id), &[], &mut evidence)
-            .await
-            .map_err(|error| read_failure(*error))?;
-        found
-            .require_success(PROJECTS.id, &evidence)
-            .map_err(|error| read_failure(*error))?;
-        list(
-            &found,
-            PROJECTS.id,
-            &evidence,
-            &PROJECT_FIELDS,
-            |row: &mut Project| screen_project(row, &evidence),
-        )
-        .map_err(|error| read_failure(*error))
+        crate::wire::product::exit::finish!(async {
+            let mut evidence = Evidence::new();
+            let region = self
+                .resolve_region(ctx, PROJECTS.id, &input.region, &mut evidence)
+                .await
+                .map_err(|error| read_failure(*error))?;
+            PROJECTS
+                .send(
+                    self,
+                    ctx,
+                    Some(&region.region_id),
+                    &[],
+                    &mut evidence,
+                    |found, evidence| {
+                        found.require_success(PROJECTS.id, evidence)?;
+                        list(
+                            &found,
+                            PROJECTS.id,
+                            evidence,
+                            &PROJECT_FIELDS,
+                            |row: &mut Project| screen_project(row, evidence),
+                        )
+                    },
+                )
+                .await
+                .map_err(|error| read_failure(*error))
+        })
     }
 
     /// Lists a vStorage project's S3 keys without exposing secrets.
@@ -123,9 +140,11 @@ impl Client {
         ctx: &RequestContext,
         input: ListS3KeysInput,
     ) -> Result<ListS3KeysOutput, Failure<ListS3KeysOutput>> {
-        self.read_s3_keys(ctx, input)
-            .await
-            .map_err(|error| read_failure(*error))
+        crate::wire::product::exit::finish!(async {
+            self.read_s3_keys(ctx, input)
+                .await
+                .map_err(|error| read_failure(*error))
+        })
     }
 
     async fn read_s3_keys(
@@ -156,86 +175,15 @@ impl Client {
         let region = self
             .resolve_region(ctx, KEYS.id, &input.region, &mut evidence)
             .await?;
-        let found = KEYS
-            .send(
-                self,
-                ctx,
-                Some(&region.region_id),
-                &[("projectId", &input.project_id)],
-                &mut evidence,
-            )
-            .await?;
-        let invalid = |evidence: &Evidence| {
-            error(
-                KEYS.id,
-                "InvalidResponse",
-                "invalid key response; body withheld",
-                evidence,
-            )
-        };
-        let rows = found
-            .list()
-            .map(|raw| {
-                let rows = serde_json::from_str::<Vec<&RawValue>>(raw.get())
-                    .map_err(|_| invalid(&evidence))?;
-                let row_count = rows.len();
-                let row_cost = raw
-                    .get()
-                    .len()
-                    .saturating_add(rows.len().saturating_mul(64));
-                let mut secret_count = 0usize;
-                let mut secret_bytes = 0usize;
-                for row in rows {
-                    const SECRET: Shape<'static> = Shape::Object(&[ShapeField {
-                        name: "secretKey",
-                        shape: Shape::Any,
-                    }]);
-                    validate_canonical_shape(row.get().as_bytes(), &SECRET, row.get().len())
-                        .map_err(|_| invalid(&evidence))?;
-                    let value = serde_json::from_str::<Option<KeyMaterial>>(row.get())
-                        .map_err(|_| invalid(&evidence))?;
-                    if let Some(value) = value
-                        .and_then(|row| row.secret_key)
-                        .filter(|value| !value.is_empty())
-                    {
-                        let value = Zeroizing::new(value);
-                        secret_count += 1;
-                        secret_bytes = secret_bytes.saturating_add(value.len());
-                        if secret_count > 256 || secret_bytes > 64 << 10 {
-                            return Err(invalid(&evidence));
-                        }
-                        evidence.add_redaction(&Secret::new(value.as_str()));
-                    }
-                }
-                let credential_bytes = evidence
-                    .credentials()
-                    .values()
-                    .iter()
-                    .fold(0usize, |total, secret| {
-                        total.saturating_add(secret.expose_secret().len())
-                    });
-                let matcher_cost = credential_bytes
-                    .saturating_mul(row_count)
-                    .saturating_mul(16);
-                if row_cost.saturating_mul(evidence.credentials().values().len()) > 64 << 20
-                    || matcher_cost > 64 << 20
-                {
-                    return Err(invalid(&evidence));
-                }
-                decode::<S3Key>(raw).map_err(|_| invalid(&evidence))
-            })
-            .transpose()?;
-        if !found.screen_key_metadata(&evidence)
-            || rows
-                .as_ref()
-                .is_some_and(|rows| rows.iter().any(|row| key_reflects(row, &evidence)))
-        {
-            return Err(invalid(&evidence));
-        }
-        found.require_success(KEYS.id, &evidence)?;
-        Ok(List {
-            items: rows.unwrap_or_default(),
-        })
+        KEYS.send(
+            self,
+            ctx,
+            Some(&region.region_id),
+            &[("projectId", &input.project_id)],
+            &mut evidence,
+            decode_keys,
+        )
+        .await
     }
 
     pub(super) async fn resolve_region(
@@ -269,32 +217,54 @@ impl Client {
             .filter(|row| usable(row, evidence))
             .cloned()
         {
+            let cached = row.clone();
+            evidence.keep_cached_check(
+                cached.region_id.len() + cached.region_name.len(),
+                move |credentials, budget| {
+                    let matcher = BodyMatcher::shared(credentials, budget);
+                    (matcher.reflects(cached.region_id.as_bytes(), true)
+                        || matcher.reflects(cached.region_name.as_bytes(), false))
+                    .then(|| {
+                        Box::new(
+                            Error::new(crate::ErrorClass::InvalidInput)
+                                .with_cause(unsafe_guard_response(REGIONS.id)),
+                        )
+                    })
+                },
+            );
             return Ok(row);
         }
         let request = Read {
             catalog_guard: Some(op),
             ..REGIONS
         };
-        let found = request.send(self, ctx, None, &[], evidence).await?;
-        found.require_success(REGIONS.id, evidence)?;
-        found.complete(op, evidence)?;
-        let invalid = || {
-            error(
-                op,
-                "InvalidResponse",
-                "invalid list response; body withheld",
-                evidence,
-            )
-        };
-        let rows = found
-            .list()
-            .map(|raw| {
+        let rows = request
+            .send(self, ctx, None, &[], evidence, |found, evidence| {
+                found.require_success(REGIONS.id, evidence)?;
+                found.complete(op, evidence)?;
+                let Some(raw) = found.list() else {
+                    return Ok(Vec::new());
+                };
                 validate_canonical_shape(raw.get().as_bytes(), &REGION_FIELDS, raw.get().len())
-                    .map_err(|_| invalid())?;
+                    .map_err(|_| {
+                        error(
+                            op,
+                            "InvalidResponse",
+                            "invalid list response; body withheld",
+                            evidence,
+                        )
+                    })?;
                 decode::<Region>(raw).map_err(|_| decode_error(op, evidence))
             })
-            .transpose()?
-            .unwrap_or_default();
+            .await?;
+        evidence.keep_decoded_operands(REGIONS.id, &rows)?;
+        evidence.recheck_read_proofs()?;
+        if !region.is_empty() && evidence.id_reflects(region) {
+            return Err(invalid_input_with_evidence(
+                &format!("{op} requires Region"),
+                evidence,
+            ));
+        }
         let invalid_identity = || {
             error(
                 op,
@@ -309,8 +279,8 @@ impl Client {
                 region_id: region.id,
                 region_name: region.name,
             };
-            let id = row.region_id.to_uppercase();
-            let name = row.region_name.to_uppercase();
+            let id = go_upper(&row.region_id);
+            let name = go_upper(&row.region_name);
             if id.is_empty() || name.is_empty() {
                 return Err(invalid_input_with_evidence(
                     &format!("{op}: invalid vStorage region catalog"),
@@ -339,6 +309,56 @@ impl Client {
             invalid_input_with_evidence(&format!("{op}: unknown vStorage region"), evidence)
         })
     }
+}
+
+fn decode_keys(found: Envelope, evidence: &mut Evidence) -> Result<ListS3KeysOutput, Box<Error>> {
+    let invalid = |evidence: &Evidence| {
+        error(
+            KEYS.id,
+            "InvalidResponse",
+            "invalid key response; body withheld",
+            evidence,
+        )
+    };
+    let rows = found
+        .list()
+        .map(|raw| {
+            let rows =
+                serde_json::from_str::<Vec<&RawValue>>(raw.get()).map_err(|_| invalid(evidence))?;
+            for row in rows {
+                const SECRET: Shape<'static> = Shape::Object(&[ShapeField {
+                    name: "secretKey",
+                    shape: Shape::Any,
+                }]);
+                validate_canonical_shape(row.get().as_bytes(), &SECRET, row.get().len())
+                    .map_err(|_| invalid(evidence))?;
+                let value = serde_json::from_str::<Option<KeyMaterial>>(row.get())
+                    .map_err(|_| invalid(evidence))?;
+                if let Some(value) = value
+                    .and_then(|row| row.secret_key)
+                    .filter(|value| !value.is_empty())
+                {
+                    let value = Zeroizing::new(value);
+                    evidence.add_received_redaction(&Secret::new(value.as_str()));
+                    if crate::wire::product::exit::admission_exhausted() {
+                        return Err(invalid(evidence));
+                    }
+                }
+            }
+            decode::<S3Key>(raw).map_err(|_| invalid(evidence))
+        })
+        .transpose()?;
+    if !found.screen_key_metadata(evidence)
+        || rows
+            .as_ref()
+            .is_some_and(|rows| rows.iter().any(|row| key_reflects(row, evidence)))
+    {
+        return Err(invalid(evidence));
+    }
+    found.require_success(KEYS.id, evidence)?;
+    Ok(List {
+        items: rows.unwrap_or_default(),
+    })
 }
 
 const PROJECT_FIELDS: Shape<'static> = Shape::Array(&Shape::Object(&[

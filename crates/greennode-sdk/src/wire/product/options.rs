@@ -83,6 +83,7 @@ pub(crate) struct Options<'a> {
     pub(crate) password_slot: Option<PasswordSlot<'a>>,
     pub(crate) headers: &'a [(&'static str, &'a str)],
     pub(crate) attempt_check: Option<AttemptCheck<'a>>,
+    pub(crate) recheck_guard_reads: bool,
     pub(crate) receipt_policy: super::guard::ReceiptPolicy,
 }
 
@@ -99,6 +100,7 @@ impl Options<'_> {
         password_slot: None,
         headers: &[],
         attempt_check: None,
+        recheck_guard_reads: false,
         receipt_policy: super::guard::ReceiptPolicy::All,
     };
 

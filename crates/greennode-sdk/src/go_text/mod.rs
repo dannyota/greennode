@@ -20,6 +20,14 @@ pub(crate) fn go_simple_fold(ch: char) -> char {
     tables::simple_fold(ch)
 }
 
+pub(crate) fn go_lower_ascii(ch: char) -> Option<u8> {
+    if ch.is_ascii() {
+        Some(ch.to_ascii_lowercase() as u8)
+    } else {
+        tables::ascii_lower(ch)
+    }
+}
+
 pub(crate) fn go_upper(text: &str) -> String {
     if text.is_ascii() {
         return text.to_ascii_uppercase();

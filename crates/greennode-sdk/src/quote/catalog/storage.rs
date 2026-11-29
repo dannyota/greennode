@@ -35,7 +35,7 @@ pub(crate) fn storage_region<'a>(
 ) -> Option<&'a StorageRegion> {
     regions
         .iter()
-        .find(|row| go_upper(&row.region_name) == name || row.region_id.eq_ignore_ascii_case(name))
+        .find(|row| go_upper(&row.region_name) == name || go_upper(&row.region_id) == name)
 }
 
 pub(crate) fn storage_data<'a>(
@@ -75,14 +75,7 @@ pub(crate) fn storage_data<'a>(
                 "storage request refused; body withheld",
                 false,
             );
-            if let Some(class) = match code {
-                Some(112) => Some(ErrorClass::InvalidInput),
-                Some(401) => Some(ErrorClass::Auth),
-                Some(403) => Some(ErrorClass::PermissionDenied),
-                Some(404) => Some(ErrorClass::NotFound),
-                Some(429) => Some(ErrorClass::RateLimited),
-                _ => None,
-            } {
+            if let Some(class) = storage_refusal_class(code) {
                 error = error.with_cause(Error::new(class));
             }
             return Err(Box::new(error));
@@ -95,6 +88,17 @@ pub(crate) fn storage_data<'a>(
         obj.get("data")
     })
     .ok_or_else(|| invalid(op, 200))
+}
+
+pub(crate) fn storage_refusal_class(code: Option<u64>) -> Option<ErrorClass> {
+    match code {
+        Some(112) => Some(ErrorClass::InvalidInput),
+        Some(401) => Some(ErrorClass::Auth),
+        Some(403) => Some(ErrorClass::PermissionDenied),
+        Some(404) => Some(ErrorClass::NotFound),
+        Some(429) => Some(ErrorClass::RateLimited),
+        _ => None,
+    }
 }
 
 #[derive(Clone, Default, Deserialize, serde::Serialize)]
@@ -212,7 +216,7 @@ impl Catalog<'_> {
         }
         for row in &rows {
             if aliases
-                .insert(row.region_id.to_ascii_uppercase(), &row.region_id)
+                .insert(go_upper(&row.region_id), &row.region_id)
                 .is_some_and(|id| id != &row.region_id)
             {
                 return Err(invalid(REGIONS, 200));

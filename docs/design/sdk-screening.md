@@ -86,14 +86,15 @@ the transport credentials.
 ## Decisions
 
 A read whose value decides whether a write is sent, retried, classified or
-settled is a guard read: it refuses any reflection and returns proofs. A proof
-keeps its response receipt and its decoded operands with their roles, and is
-rechecked against current credentials after the last read of a decision, at
-every write attempt, and before a typed refusal or outcome is built. Settlement
-loops share one guarded polling step that retires superseded receipts. Every
-read after a write's dispatch is a guard read. A guard read answered from a
-redirected URL proves nothing, unlike Go, which follows same-origin redirects:
-its decision is refused or left unconfirmed.
+settled, or chooses a later request's route or headers, is a guard read: it
+refuses any reflection and returns proofs. A proof keeps its response receipt
+and its decoded operands with their roles, and is rechecked against current
+credentials after the last read of a decision, at every write attempt, and
+before a typed refusal or outcome is built. Settlement loops share one guarded
+polling step that retires superseded receipts. Every read after a write's
+dispatch is a guard read. A guard read answered from a redirected URL proves
+nothing, unlike Go, which follows same-origin redirects: its decision is refused
+or left unconfirmed.
 
 A value Go screens in its serialized form, such as the floating IP quote Go
 marshals before its order, is retained as those Go-compatible bytes in Go's

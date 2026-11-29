@@ -397,6 +397,12 @@ async fn send_route<T>(
             .or(unsafe_guard)
             .or_else(|| {
                 options
+                    .recheck_guard_reads
+                    .then(|| evidence.check_read_proofs_with(credentials))
+                    .flatten()
+            })
+            .or_else(|| {
+                options
                     .attempt_check
                     .and_then(|check| (check.0)(credentials))
             })
@@ -461,13 +467,7 @@ async fn send_route<T>(
     }
     let response = match response {
         Ok(response) => response,
-        Err(mut failure) => {
-            if let sender::Error::Provider(error) = &mut failure.error
-                && let Some(sent) = error.detail::<super::sender::SentCredentials>()
-            {
-                failure.credentials.extend(sent);
-                error.remove_details::<super::sender::SentCredentials>(|_| true);
-            }
+        Err(failure) => {
             evidence.absorb(&failure.credentials);
             if let Some(error) = credential_error(operation, &failure.credentials) {
                 let error = evidence.screen_error(*error);
