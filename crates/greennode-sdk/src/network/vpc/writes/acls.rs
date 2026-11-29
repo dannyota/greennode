@@ -146,7 +146,7 @@ impl Client {
 impl Write<'_> {
     fn acl_busy(&self, error: &Error) -> Option<Error> {
         let api = error.api_error()?;
-        let message = api.message().to_ascii_lowercase();
+        let message = crate::go_text::go_lower(api.message());
         ["is busy doing something", "is being updated"]
             .into_iter()
             .any(|phrase| message.contains(phrase))

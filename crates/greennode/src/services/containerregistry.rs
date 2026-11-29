@@ -57,10 +57,10 @@ macro_rules! string_field {
             flag: Some($flag),
             secret: false,
             nullable: false,
-            set_json: |input: &mut Input, value| {
+            set_json: crate::cli::input::JsonSetter::Value(|input: &mut Input, value| {
                 input.$member = value.as_str().ok_or(())?.to_owned();
                 Ok(())
-            },
+            }),
             set_flag: Some(|input: &mut Input, matches| {
                 input.$member = matches.get_one::<String>($flag.name).ok_or(())?.clone();
                 Ok(())
@@ -76,10 +76,10 @@ macro_rules! number_field {
             flag: Some($flag),
             secret: false,
             nullable: false,
-            set_json: |input: &mut Input, value| {
+            set_json: crate::cli::input::JsonSetter::Value(|input: &mut Input, value| {
                 input.$member = value.as_i64().ok_or(())?;
                 Ok(())
-            },
+            }),
             set_flag: Some(|input: &mut Input, matches| {
                 input.$member = *matches.get_one::<i64>($flag.name).ok_or(())?;
                 Ok(())

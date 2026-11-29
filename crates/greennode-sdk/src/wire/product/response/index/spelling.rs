@@ -36,6 +36,10 @@ pub(super) enum Lane {
 }
 
 impl Lane {
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "sdk-matcher.md specifies ASCII folding for literal and hex lanes"
+    )]
     pub(super) const fn normalize(self, byte: u8) -> u8 {
         match self {
             Self::Folded => byte.to_ascii_lowercase(),
@@ -264,6 +268,10 @@ impl DoubleEndedIterator for Escape {
     }
 }
 
+#[expect(
+    clippy::disallowed_methods,
+    reason = "sdk-matcher.md preserves the credential Unicode folding lane"
+)]
 pub(super) fn fold(ch: char) -> char {
     let mut lower = ch.to_lowercase();
     let first = lower.next().unwrap_or(ch);

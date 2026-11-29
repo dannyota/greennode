@@ -37,10 +37,10 @@ const ALERT_INPUT: InputDescriptor<AlertInput> = InputDescriptor {
             flag: Some(BUDGET_UUID),
             secret: false,
             nullable: false,
-            set_json: |input, value| {
+            set_json: crate::cli::input::JsonSetter::Value(|input, value| {
                 input.budget_uuid = json_string(value)?;
                 Ok(())
-            },
+            }),
             set_flag: Some(|input, matches| {
                 input.budget_uuid = matches
                     .get_one::<String>(BUDGET_UUID.name)
@@ -55,10 +55,10 @@ const ALERT_INPUT: InputDescriptor<AlertInput> = InputDescriptor {
             flag: Some(PERIOD_KEY),
             secret: false,
             nullable: false,
-            set_json: |input, value| {
+            set_json: crate::cli::input::JsonSetter::Value(|input, value| {
                 input.period_key = json_string(value)?;
                 Ok(())
-            },
+            }),
             set_flag: Some(|input, matches| {
                 input.period_key = matches
                     .get_one::<String>(PERIOD_KEY.name)

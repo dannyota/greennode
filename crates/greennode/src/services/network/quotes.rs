@@ -56,10 +56,10 @@ const NAT_INPUT: InputDescriptor<QuoteCreateNatInstanceInput> = InputDescriptor 
             flag: None,
             secret: false,
             nullable: false,
-            set_json: |input, value| {
+            set_json: crate::cli::input::JsonSetter::Value(|input, value| {
                 input.max_price = value.as_f64().ok_or(())?;
                 Ok(())
-            },
+            }),
             set_flag: None,
             requirement: Requirement::Optional,
         },
@@ -135,10 +135,10 @@ const ENDPOINT_INPUT: InputDescriptor<QuoteCreateEndpointInput> = InputDescripto
             flag: None,
             secret: false,
             nullable: false,
-            set_json: |input, value| {
+            set_json: crate::cli::input::JsonSetter::Value(|input, value| {
                 input.max_price = value.as_f64().ok_or(())?;
                 Ok(())
-            },
+            }),
             set_flag: None,
             requirement: Requirement::Optional,
         },

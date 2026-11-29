@@ -453,3 +453,72 @@ async fn user_info_preserves_number_spelling_without_creating_credential_text() 
     assert!(!json.contains(NUMERIC_BEARER));
     assert_eq!(json, r#"{"UserInfo":{"count":1E02,"zero":-0}}"#);
 }
+
+#[tokio::test]
+async fn quota_lookup_uses_go_unicode_simple_fold() {
+    let server = Server::start(vec![response(
+        "200 OK",
+        r#"{"quotas":[{"name":"Key","used":2}]}"#.as_bytes(),
+    )]);
+    let client = client(&server);
+    let output = client
+        .get_quota(
+            &RequestContext::new().0,
+            GetQuotaInput { name: "key".into() },
+        )
+        .await
+        .unwrap();
+    assert_eq!(output.quota.fields["used"], 2);
+}
+
+#[tokio::test]
+async fn quota_lookup_formats_json_values_like_go_sprint() {
+    let mut failed = Vec::new();
+    for (value, expected) in [
+        ("1000000", "1e+06"),
+        ("0.00001", "1e-05"),
+        ("true", "true"),
+        ("null", "<nil>"),
+        (r#"["K",1]"#, "[k 1]"),
+        (r#"{"b":false,"a":"K"}"#, "map[a:k b:false]"),
+    ] {
+        let body = format!(r#"{{"quotas":[{{"name":{value},"used":2}}]}}"#);
+        let server = Server::start(vec![response("200 OK", body.as_bytes())]);
+        let output = client(&server)
+            .get_quota(
+                &RequestContext::new().0,
+                GetQuotaInput {
+                    name: expected.into(),
+                },
+            )
+            .await;
+        if output.is_err() {
+            failed.push(value);
+        }
+    }
+    assert!(failed.is_empty(), "failed for {failed:?}");
+}
+
+#[test]
+fn sensitive_keys_screen_unicode_case_variants() {
+    assert!(super::sensitive("APİ_KEY"));
+    assert!(super::sensitive("API_KEY"));
+    assert!(super::sensitive("ſecret"));
+    assert!(!super::sensitive("public"));
+}
+
+#[test]
+fn nested_portal_maps_serialize_in_sorted_order() {
+    let mut nested = serde_json::Map::new();
+    nested.insert("z".into(), Value::from(1));
+    nested.insert("a".into(), Value::from(2));
+    let info = UserInfo {
+        fields: [("data".into(), Value::Object(nested))]
+            .into_iter()
+            .collect(),
+    };
+    assert_eq!(
+        serde_json::to_string(&info).unwrap(),
+        r#"{"data":{"a":2,"z":1}}"#
+    );
+}

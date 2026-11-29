@@ -297,6 +297,10 @@ mod tests {
     }
 
     #[tokio::test]
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "Go encoding/json and RFC 9110 fixtures here use ASCII"
+    )]
     async fn page_and_password_callback() {
         let server = Server::start(vec![
             response(
@@ -327,6 +331,10 @@ mod tests {
     }
 
     #[tokio::test]
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "Go encoding/json and RFC 9110 fixtures here use ASCII"
+    )]
     async fn quoted_cookie_reaches_password_post() {
         let server = Server::start(vec![
             response(

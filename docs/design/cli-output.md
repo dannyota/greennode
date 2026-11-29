@@ -77,14 +77,15 @@ explicit typed redaction and withholding, including monitor channel reads and
 writes. Run it before queries and every renderer, also on partial output. Raw
 fragments and a `--secret-file` diagnostic are not redaction bypasses.
 
-For the baseline's [dynamic-map rule][map-redaction], lowercase each key
-character with `char::to_lowercase` and retain only ASCII letters and digits for
-matching. Keep the original key. Replace sensitive-key values with `<redacted>`;
-recurse through other values, arrays and objects. This drops non-ASCII
-characters Go keeps and can mask additional keys. Do not add a Unicode data
-dependency. Use the baseline's sensitive-name match list. The SDK's
-credential-marker checks use the same normalization: peer error text, quote line
-names and billing history text.
+For the baseline's [dynamic-map rule][map-redaction], a key matches when either
+of two forms matches, each keeping only ASCII letters and digits: every
+character lowercased with `char::to_lowercase`, or the key under Go's simple
+lowercase and folding (U+017F to `s`, U+212A to `k`). Keep the original key.
+Replace sensitive-key values with `<redacted>`; recurse through other values,
+arrays and objects. This drops non-ASCII characters Go keeps and can mask
+additional keys. Do not add a Unicode data dependency. Use the baseline's
+sensitive-name match list. The SDK's credential-marker checks use the same
+normalization: peer error text, quote line names and billing history text.
 
 Requested resource data is not the CLI's own credential material. Keep the
 baseline behavior for the following typed fields; do not run the dynamic-map

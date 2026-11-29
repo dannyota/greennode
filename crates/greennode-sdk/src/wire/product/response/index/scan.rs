@@ -425,6 +425,10 @@ impl Mode {
         }
     }
 
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "sdk-matcher.md specifies ASCII folding for credential lanes"
+    )]
     fn matches(
         self,
         input: &[u8],

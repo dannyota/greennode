@@ -95,6 +95,10 @@ impl<const LIMIT: usize> Pages<LIMIT> {
         self.equal(offset, bytes, false)
     }
 
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "sdk-matcher.md specifies ASCII-folded credential byte matching"
+    )]
     pub(super) fn equal(&self, mut offset: usize, mut bytes: &[u8], folded: bool) -> bool {
         while !bytes.is_empty() {
             let start = offset % PAGE_SIZE;

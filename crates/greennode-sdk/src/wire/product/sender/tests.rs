@@ -192,6 +192,10 @@ async fn once_no_retry() {
     assert_eq!(sleeper.0.load(Ordering::SeqCst), 0);
 }
 #[tokio::test]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "RFC 9110 section 5.1 defines ASCII HTTP header names"
+)]
 async fn unauthorized_recovers() {
     let server = Server::start(vec![
         response("401 Unauthorized", &[]),
@@ -285,6 +289,10 @@ async fn second_unauthorized_stops() {
     assert!(source.rejected.lock().unwrap().as_slice() == ["toy-first"]);
 }
 #[tokio::test]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "RFC 9110 section 5.1 defines ASCII HTTP header names"
+)]
 async fn same_origin_redirect() {
     let server = Server::start(vec![
         response("302 Found", &[("Location", "/next")]),

@@ -240,7 +240,7 @@ impl Client {
                 {
                     break Settlement::Unknown("create detail does not match");
                 }
-                match detail.status.0.to_ascii_uppercase().as_str() {
+                match crate::go_text::go_upper(&detail.status.0).as_str() {
                     "ACTIVE" => {
                         let output = create_output(detail.into(), &write.evidence);
                         if write.safe_output(&output) {
@@ -286,10 +286,8 @@ impl Client {
                 .map_err(|error| not_sent(*error))?;
             if detail.id.0 != *id
                 || detail.kind.0 != LAYER_FOUR
-                || !matches!(
-                    detail.status.0.to_ascii_uppercase().as_str(),
-                    "ACTIVE" | "ERROR"
-                )
+                || !(crate::go_text::go_equal_fold(&detail.status.0, "ACTIVE")
+                    || crate::go_text::go_equal_fold(&detail.status.0, "ERROR"))
             {
                 return Err(not_sent(invalid_input(
                     "preflight resource is not eligible for deletion".into(),

@@ -15,10 +15,10 @@ macro_rules! field {
             flag: Some($flag),
             secret: false,
             nullable: false,
-            set_json: |input, value| {
+            set_json: crate::cli::input::JsonSetter::Value(|input, value| {
                 input.$field = ($json_value)(value)?;
                 Ok(())
-            },
+            }),
             set_flag: Some(|input, matches| {
                 input.$field = ($flag_value)(matches, $flag.name)?;
                 Ok(())

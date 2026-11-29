@@ -370,7 +370,10 @@ impl Client {
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             *guard = Some((credentials.detached(), status));
         };
-        let data = body.map(|value| value as &dyn crate::monitor::mutation::SerializeBody);
+        let sorted = body.map(crate::model::sorted_value::sorted);
+        let data = sorted
+            .as_ref()
+            .map(|value| value as &dyn crate::monitor::mutation::SerializeBody);
         let sent = self
             .mutate_guarded::<()>(
                 ctx,
@@ -565,6 +568,10 @@ pub(super) fn validate_cap(op: &str, cap: f64) -> Result<(), Error> {
     }
     Ok(())
 }
+#[expect(
+    clippy::disallowed_methods,
+    reason = "Go monitor/quotas_lifecycle.go:111 compares ASCII true and false"
+)]
 pub(super) fn validate_profile(client: &Client, op: &'static str) -> Result<(), Error> {
     match client
         .quota_read_only

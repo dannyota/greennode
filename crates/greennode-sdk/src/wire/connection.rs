@@ -129,6 +129,10 @@ enum TestHost {
 }
 
 #[cfg(any(test, feature = "test-support"))]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "RFC 6761 section 6.3 defines the ASCII localhost name"
+)]
 fn test_host(host: &str) -> Option<TestHost> {
     let host = host
         .strip_prefix('[')
@@ -185,6 +189,10 @@ pub(crate) struct Trust(
 );
 
 #[cfg(any(test, feature = "test-support"))]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "RFC 6761 section 6.3 defines the ASCII localhost name"
+)]
 fn fixture_host(address: std::net::SocketAddr, host: &str, port: u16) -> bool {
     let host = host
         .strip_prefix('[')

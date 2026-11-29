@@ -35,6 +35,10 @@ crate::error::debug_record!(DecodeError; MalformedJson, InvalidShape, ReflectedC
 #[derive(Debug)]
 pub(super) struct PoolInUseRefusal(pub(super) SafeText);
 
+#[expect(
+    clippy::disallowed_methods,
+    reason = "sdk-screening.md withholds non-ASCII authenticated error messages"
+)]
 pub(super) fn pool_in_use_refusal(
     receipt: &crate::wire::product::guard::CleanReceipt<'_>,
     evidence: &Evidence,

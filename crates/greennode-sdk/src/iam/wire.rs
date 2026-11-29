@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 
-use serde::ser::{SerializeMap, SerializeSeq};
+use serde::ser::SerializeMap;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::{Number, Value, value::RawValue};
 
@@ -97,21 +97,7 @@ struct ConditionValue<'a>(&'a Value);
 
 impl Serialize for ConditionValue<'_> {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        match self.0 {
-            Value::Object(fields) => ConditionMap(fields.iter()).serialize(serializer),
-            Value::Array(items) => {
-                let mut list = serializer.serialize_seq(Some(items.len()))?;
-                for value in items {
-                    list.serialize_element(&ConditionValue(value))?;
-                }
-                list.end()
-            }
-            Value::Number(number) => number
-                .as_f64()
-                .ok_or_else(|| serde::ser::Error::custom("invalid condition number"))?
-                .serialize(serializer),
-            other => other.serialize(serializer),
-        }
+        crate::model::sorted_value::floats(self.0).serialize(serializer)
     }
 }
 
@@ -609,4 +595,20 @@ fn decode_error(operation: &Operation, detail: super::DecodeError) -> Error {
         api = api.with_formatted_message();
     }
     Error::from_api(api).with_detail(detail)
+}
+
+#[cfg(test)]
+mod condition_order_tests {
+    use super::*;
+
+    #[test]
+    fn nested_condition_objects_serialize_in_sorted_key_order() {
+        let mut object = serde_json::Map::new();
+        object.insert("z".into(), Value::from(1));
+        object.insert("a".into(), Value::from(2));
+        assert_eq!(
+            serde_json::to_string(&ConditionValue(&Value::Object(object))).unwrap(),
+            r#"{"a":2.0,"z":1.0}"#
+        );
+    }
 }

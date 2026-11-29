@@ -22,10 +22,10 @@ macro_rules! input_field {
             flag: Some($flag),
             secret: false,
             nullable: false,
-            set_json: |input, value| {
+            set_json: crate::cli::input::JsonSetter::Value(|input, value| {
                 input.$field = value.$extract().ok_or(())?.to_owned();
                 Ok(())
-            },
+            }),
             set_flag: Some(|input, flags| {
                 input.$field = flags.get_one::<$type>($flag.name).ok_or(())?.to_owned();
                 Ok(())
@@ -93,10 +93,10 @@ const DELETE_INPUT: InputDescriptor<DeleteProjectInput> = InputDescriptor {
                 flag: None,
                 secret: false,
                 nullable: false,
-                set_json: |input, value| {
+                set_json: crate::cli::input::JsonSetter::Value(|input, value| {
                     input.project_id = value.as_str().ok_or(())?.to_owned();
                     Ok(())
-                },
+                }),
                 set_flag: None,
                 requirement: Requirement::Nonzero(|input| !input.project_id.is_empty()),
             },

@@ -1,3 +1,5 @@
+mod case_tests;
+
 use super::{client, response};
 use crate::volume::*;
 use crate::wire::test_server::{Response, Server};
@@ -712,6 +714,10 @@ mod guard_tests {
     }
 
     #[tokio::test]
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "Go encoding/json and RFC 9110 fixtures here use ASCII"
+    )]
     async fn volume_mutation_guards_reject_lone_folded_operand_names() {
         for field in ["serverId", "status"] {
             let variant = AVAILABLE.replace(

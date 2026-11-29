@@ -520,11 +520,11 @@ fn matches_update(record: &Record, zone: &HostedZone, input: &UpdateRecordInput)
         } else {
             format!("{label}.{}", zone.domain_name)
         };
-        record.sub_domain.eq_ignore_ascii_case(&full)
+        crate::go_text::go_equal_fold(&record.sub_domain, &full)
     }) && input
         .record_type
         .as_ref()
-        .is_none_or(|kind| record.record_type.eq_ignore_ascii_case(kind))
+        .is_none_or(|kind| crate::go_text::go_equal_fold(&record.record_type, kind))
         && input.ttl.is_none_or(|ttl| record.ttl == Field::Value(ttl))
         && input
             .routing_policy
@@ -543,8 +543,54 @@ fn match_values(actual: &[RecordValue], expected: &[RecordValue], kind: &str) ->
     actual.len() == expected.len()
         && actual.iter().zip(expected).all(|(actual, expected)| {
             (actual.value == expected.value
-                || (kind == "MX" && actual.value.eq_ignore_ascii_case(&expected.value)))
+                || (kind == "MX" && crate::go_text::go_equal_fold(&actual.value, &expected.value)))
                 && actual.location == expected.location
                 && actual.weight == expected.weight
         })
+}
+
+#[cfg(test)]
+mod case_tests {
+    use super::*;
+
+    #[test]
+    fn record_update_uses_go_simple_fold() {
+        let record = Record {
+            record_type: "K".into(),
+            ..Record::default()
+        };
+        let mut input = UpdateRecordInput::new("zone", "record");
+        input.record_type = Some("k".into());
+        assert!(matches_update(&record, &HostedZone::default(), &input));
+    }
+    #[test]
+    fn subdomain_update_uses_go_simple_fold() {
+        let record = Record {
+            sub_domain: "K.example".into(),
+            ..Record::default()
+        };
+        let zone = HostedZone {
+            domain_name: "example".into(),
+            ..HostedZone::default()
+        };
+        let mut input = UpdateRecordInput::new("zone", "record");
+        input.sub_domain = Some("k".into());
+        assert!(matches_update(&record, &zone, &input));
+    }
+
+    #[test]
+    fn mx_value_uses_go_simple_fold() {
+        let actual = [RecordValue {
+            value: "K.example".into(),
+            location: None,
+            weight: None,
+        }];
+        let expected = [RecordValue {
+            value: "k.example".into(),
+            location: None,
+            weight: None,
+        }];
+        assert!(match_values(&actual, &expected, "MX"));
+        assert!(!match_values(&actual, &expected, "TXT"));
+    }
 }

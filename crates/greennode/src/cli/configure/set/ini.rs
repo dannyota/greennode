@@ -79,10 +79,7 @@ impl<'a> Edit<'a> {
                 let current = current.ok_or_else(|| fail("key before any section"))?;
                 if current == section {
                     insertion = Some((next, ending));
-                    let matches = name_trimmed
-                        .chars()
-                        .map(|ch| ch.to_lowercase().next().unwrap_or(ch))
-                        .eq(key.chars());
+                    let matches = greennode_sdk::go_case::go_lower(name_trimmed) == key;
                     if matches {
                         let terminator = if old_value.ends_with("\r\n") {
                             "\r\n"

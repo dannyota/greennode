@@ -57,6 +57,10 @@ pub(crate) fn default_directory(home: Option<&Path>) -> Option<PathBuf> {
 }
 
 #[allow(dead_code)]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "security.md requires conservative OS path comparison without UTF-8 conversion"
+)]
 pub(crate) fn checked_directory(
     home: Option<&Path>,
     path: &Path,

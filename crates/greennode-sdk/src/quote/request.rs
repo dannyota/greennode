@@ -364,7 +364,7 @@ async fn exchange_validated_with_attempt(
     };
     let body = req
         .body
-        .map(serde_json::to_vec)
+        .map(crate::model::sorted_value::to_vec)
         .transpose()
         .map_err(|_| Box::new(Error::new(ErrorClass::InvalidInput)))?
         .map_or_else(Bytes::new, Bytes::from);

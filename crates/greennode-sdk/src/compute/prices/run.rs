@@ -264,7 +264,7 @@ impl Run<'_> {
                     data_type: "",
                     encrypted: false,
                 });
-                let slot = *lookups.entry(body.to_string()).or_insert_with(|| {
+                let slot = *lookups.entry(body.clone()).or_insert_with(|| {
                     let pos = groups.len();
                     groups.push((body, Vec::new()));
                     pos

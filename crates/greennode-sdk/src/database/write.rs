@@ -168,6 +168,13 @@ pub(super) fn not_sent<T>(error: Error) -> Failure<T> {
 
 pub(super) fn preflight<T, O>(failure: Failure<T>, operation: &'static str) -> Failure<O> {
     let (error, _, _) = failure.into_parts();
+    if error.class() == ErrorClass::InvalidInput
+        && error
+            .api_error()
+            .is_none_or(|api| api.observed_status().is_none())
+    {
+        return not_sent(error);
+    }
     if let Some(api) = error.api_error()
         && api.code() == "InvalidResponse"
     {

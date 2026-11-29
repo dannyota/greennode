@@ -351,9 +351,9 @@ model! { struct AlarmEnvelope {data: Alarm => "data", "Alarm";} }
 impl<'de> Deserialize<'de> for Alarm {
     fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
         let wire = AlarmWire::deserialize(d)?;
-        let kind = if wire.kind.eq_ignore_ascii_case("log") {
+        let kind = if crate::go_text::go_equal_fold(&wire.kind, "log") {
             "Log"
-        } else if wire.kind.eq_ignore_ascii_case("metric") {
+        } else if crate::go_text::go_equal_fold(&wire.kind, "metric") {
             "Metric"
         } else {
             ""

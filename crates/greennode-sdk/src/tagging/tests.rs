@@ -193,6 +193,24 @@ async fn untag_noop_sends_no_write() {
     assert_eq!(server.heads().len(), 1);
 }
 
+#[tokio::test]
+async fn untag_noop_screens_canonical_dynamic_output() {
+    let server = Server::start(vec![http_response("[]")]);
+    let (ctx, _) = RequestContext::new();
+    let result = test_client(&server, r#"Changed":false,"Previous"#)
+        .untag_resource(
+            &ctx,
+            UntagResourceInput {
+                resource_id: "res-1".into(),
+                resource_type: "SERVER".into(),
+                key: "absent".into(),
+            },
+        )
+        .await;
+    assert!(result.is_err(), "untag published a reflected output");
+    assert_eq!(server.requests(), 1);
+}
+
 struct Rotating(std::sync::atomic::AtomicUsize);
 impl crate::CredentialsProvider for Rotating {
     fn token<'a>(

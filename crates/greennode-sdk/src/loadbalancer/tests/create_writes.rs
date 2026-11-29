@@ -186,6 +186,10 @@ async fn resize_skips_the_current_package_and_requires_a_complete_acceptance() {
 }
 
 #[tokio::test]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "sdk-matcher.md specifies ASCII-folded hexadecimal credentials"
+)]
 async fn regression_import_screens_hex_passphrase_in_metadata_and_error_code() {
     let encoded = data_encoding::HEXLOWER.encode(PASSPHRASE.as_bytes());
     let mixed_case = encoded.replacen('f', "F", 1);

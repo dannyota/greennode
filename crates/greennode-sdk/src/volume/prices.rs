@@ -344,7 +344,7 @@ impl Discovery<'_> {
                 &item.encryption_type_id,
             );
             let next = groups.len();
-            let group = *group_indexes.entry(body.to_string()).or_insert(next);
+            let group = *group_indexes.entry(body.clone()).or_insert(next);
             if group == next {
                 groups.push((body, Vec::new()));
             }

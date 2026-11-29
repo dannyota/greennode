@@ -257,7 +257,7 @@ impl Client {
             .as_ref()
             .ok_or_else(|| not_sent(Error::new(ErrorClass::InvalidConfig)))?;
         let body = match body {
-            Some(body) => serde_json::to_vec(&body)
+            Some(body) => crate::model::sorted_value::to_vec(&body)
                 .map(Bytes::from)
                 .map_err(|_| not_sent(Error::new(ErrorClass::InvalidInput)))?,
             None => Bytes::new(),

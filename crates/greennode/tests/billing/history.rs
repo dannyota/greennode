@@ -99,7 +99,7 @@ fn history_query_uses_full_output_and_withholds_runtime_failure() {
         "synthetic-description",
         &format!(
             r#"synthetic-description {}\u001b\u009b\u202e"#,
-            BEARER.to_uppercase()
+            greennode_sdk::go_case::go_upper(BEARER)
         ),
     );
     let server = Server::start(vec![

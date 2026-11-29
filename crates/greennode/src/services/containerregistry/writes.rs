@@ -1,7 +1,10 @@
 use super::check_input_source;
 use crate::cli::dispatch::{self, ExecutionResult, FutureResult, OperationFailure};
 use crate::cli::errors::{Rule, RuleExit, RuleName, RuleOperation};
-use crate::cli::input::{InputDescriptor, InputError, InputField, Requirement};
+use crate::cli::input::{
+    InputDescriptor, InputError, InputField, JsonSetter, NestedField, Requirement, decode_list,
+    decode_member, decode_strings, decode_struct,
+};
 use crate::cli::op::{Field, Handler, Kind, Operation};
 use crate::cli::{render, secret_file};
 use clap::ArgMatches;
@@ -11,7 +14,7 @@ use greennode_sdk::containerregistry::{
 };
 use greennode_sdk::{Config, RequestContext, Secret};
 use serde::Serialize;
-use serde_json::Value;
+use serde_json::value::RawValue;
 use std::{cell::OnceCell, path::Path};
 
 const NAME: Field = Field {
@@ -103,10 +106,10 @@ macro_rules! string_field {
             flag: Some($flag),
             secret: false,
             nullable: false,
-            set_json: |input, value| {
+            set_json: JsonSetter::Value(|input, value| {
                 input.$member = value.as_str().ok_or(())?.to_owned();
                 Ok(())
-            },
+            }),
             set_flag: Some(|input, matches| {
                 input.$member = matches.get_one::<String>($flag.name).ok_or(())?.clone();
                 Ok(())
@@ -127,10 +130,10 @@ const NO_WAIT_FIELD: InputField<Input> = InputField {
     flag: Some(NO_WAIT),
     secret: false,
     nullable: false,
-    set_json: |input, value| {
+    set_json: JsonSetter::Value(|input, value| {
         input.no_wait = value.as_bool().ok_or(())?;
         Ok(())
-    },
+    }),
     set_flag: Some(|input, flags| {
         input.no_wait = *flags.get_one::<bool>(NO_WAIT.name).ok_or(())?;
         Ok(())
@@ -146,10 +149,10 @@ const CREATE_REPOSITORY_INPUT: InputDescriptor<Input> = InputDescriptor {
             flag: Some(QUOTA),
             secret: false,
             nullable: false,
-            set_json: |input, value| {
+            set_json: JsonSetter::Value(|input, value| {
                 input.quota = value.as_i64().ok_or(())?;
                 Ok(())
-            },
+            }),
             set_flag: Some(|input, flags| {
                 input.quota = *flags.get_one::<i64>(QUOTA.name).ok_or(())?;
                 Ok(())
@@ -199,14 +202,14 @@ const CREATE_USER_INPUT: InputDescriptor<Input> = InputDescriptor {
             flag: Some(DURATION),
             secret: false,
             nullable: true,
-            set_json: |input, value| {
+            set_json: JsonSetter::Value(|input, value| {
                 input.duration = if value.is_null() {
                     None
                 } else {
                     Some(value.as_i64().ok_or(())?)
                 };
                 Ok(())
-            },
+            }),
             set_flag: Some(|input, flags| {
                 input.duration = flags.get_one::<i64>(DURATION.name).copied();
                 Ok(())
@@ -218,15 +221,10 @@ const CREATE_USER_INPUT: InputDescriptor<Input> = InputDescriptor {
             flag: None,
             secret: false,
             nullable: false,
-            set_json: |input, value| {
-                input.permissions = value
-                    .as_array()
-                    .ok_or(())?
-                    .iter()
-                    .map(permission)
-                    .collect::<Result<_, _>>()?;
+            set_json: JsonSetter::Raw(|input, raw| {
+                input.permissions = decode_list(raw, permission)?;
                 Ok(())
-            },
+            }),
             set_flag: None,
             requirement: Requirement::Nonzero(|input| !input.permissions.is_empty()),
         },
@@ -235,7 +233,7 @@ const CREATE_USER_INPUT: InputDescriptor<Input> = InputDescriptor {
             flag: Some(SECRET_FILE),
             secret: false,
             nullable: true,
-            set_json: |_, _| Err(()),
+            set_json: JsonSetter::Value(|_, _| Err(())),
             set_flag: Some(|input, flags| {
                 input.secret_file = flags.get_one::<String>(SECRET_FILE.name).ok_or(())?.clone();
                 Ok(())
@@ -247,29 +245,21 @@ const CREATE_USER_INPUT: InputDescriptor<Input> = InputDescriptor {
     ..CREATE_REPOSITORY_INPUT
 };
 
-fn permission(value: &Value) -> Result<UserPermission, ()> {
-    let mut permission = UserPermission::new("", Vec::new());
-    for (key, value) in value.as_object().ok_or(())? {
-        if key.eq_ignore_ascii_case("RepositoryID") {
-            if !value.is_null() {
-                permission.repository_id = value.as_str().ok_or(())?.to_owned();
-            }
-        } else if key.eq_ignore_ascii_case("Actions") {
-            permission.actions = if value.is_null() {
-                Vec::new()
-            } else {
-                value
-                    .as_array()
-                    .ok_or(())?
-                    .iter()
-                    .map(|action| action.as_str().map(str::to_owned).ok_or(()))
-                    .collect::<Result<_, _>>()?
-            };
-        } else {
-            return Err(());
-        }
-    }
-    Ok(permission)
+fn permission(raw: &RawValue) -> Result<UserPermission, ()> {
+    decode_struct(
+        raw,
+        UserPermission::new("", Vec::new()),
+        &[
+            NestedField::scalar("RepositoryID", |permission, raw| {
+                permission.repository_id = decode_member(raw)?;
+                Ok(())
+            }),
+            NestedField::collection("Actions", |permission, raw| {
+                permission.actions = decode_strings(raw)?;
+                Ok(())
+            }),
+        ],
+    )
 }
 
 fn check_secret_file(input: &Input, _: &ArgMatches) -> Result<(), InputError> {
@@ -448,4 +438,34 @@ fn create_user<'a>(
             }
         }
     })
+}
+
+#[cfg(test)]
+mod case_tests {
+    use super::*;
+
+    #[test]
+    fn permission_fields_use_go_simple_fold() {
+        let value = serde_json::from_str(r#"{"Actionſ":["pull"]}"#).unwrap();
+        assert_eq!(permission(value).unwrap().actions, vec!["pull"]);
+        let unknown = serde_json::from_str(r#"{"Actionß":[]}"#).unwrap();
+        assert!(permission(unknown).is_err());
+    }
+    #[test]
+    fn null_permission_action_decodes_as_the_go_zero_string() {
+        let raw = serde_json::from_str(r#"{"Actions":["pull",null]}"#).unwrap();
+        let actions = permission(raw).unwrap().actions;
+        assert!(
+            actions == ["pull", ""],
+            "null action did not decode as the zero string"
+        );
+    }
+
+    #[test]
+    fn permission_repository_id_uses_go_simple_fold() {
+        let value = serde_json::from_str(r#"{"RepoſitoryID":"repo-1"}"#).unwrap();
+        assert_eq!(permission(value).unwrap().repository_id, "repo-1");
+        let unknown = serde_json::from_str(r#"{"RepoßitoryID":"repo-1"}"#).unwrap();
+        assert!(permission(unknown).is_err());
+    }
 }

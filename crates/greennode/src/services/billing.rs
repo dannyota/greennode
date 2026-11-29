@@ -50,10 +50,10 @@ const LIST_INPUT: InputDescriptor<ListInput> = InputDescriptor {
         flag: Some(STATUS),
         secret: false,
         nullable: false,
-        set_json: |input, value| {
+        set_json: crate::cli::input::JsonSetter::Value(|input, value| {
             input.status = json_string(value)?;
             Ok(())
-        },
+        }),
         set_flag: Some(|input, matches| {
             input.status = matches.get_one::<String>(STATUS.name).ok_or(())?.clone();
             Ok(())
@@ -79,10 +79,10 @@ const GET_INPUT: InputDescriptor<GetInput> = InputDescriptor {
         flag: Some(BUDGET_UUID),
         secret: false,
         nullable: false,
-        set_json: |input, value| {
+        set_json: crate::cli::input::JsonSetter::Value(|input, value| {
             input.budget_uuid = json_string(value)?;
             Ok(())
-        },
+        }),
         set_flag: Some(|input, matches| {
             input.budget_uuid = matches
                 .get_one::<String>(BUDGET_UUID.name)

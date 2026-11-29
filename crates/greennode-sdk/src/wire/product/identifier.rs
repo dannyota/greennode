@@ -249,20 +249,19 @@ mod tests {
             field
                 .split('_')
                 .filter(|word| !word.is_empty())
-                .map(|word| word[..1].to_ascii_uppercase() + &word[1..])
+                .map(|word| crate::go_text::go_upper(&word[..1]) + &word[1..])
                 .collect::<String>()
         };
         match style {
             None | Some("lowercase" | "snake_case") => field.to_owned(),
-            Some("UPPERCASE" | "SCREAMING_SNAKE_CASE") => field.to_ascii_uppercase(),
+            Some("UPPERCASE" | "SCREAMING_SNAKE_CASE") => crate::go_text::go_upper(field),
             Some("PascalCase") => pascal(),
             Some("camelCase") => {
-                let mut name = pascal();
-                name[..1].make_ascii_lowercase();
-                name
+                let name = pascal();
+                crate::go_text::go_lower(&name[..1]) + &name[1..]
             }
             Some("kebab-case") => field.replace('_', "-"),
-            Some("SCREAMING-KEBAB-CASE") => field.to_ascii_uppercase().replace('_', "-"),
+            Some("SCREAMING-KEBAB-CASE") => crate::go_text::go_upper(field).replace('_', "-"),
             Some(style) => panic!("unknown Serde rename rule {style}"),
         }
     }

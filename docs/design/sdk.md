@@ -346,17 +346,17 @@ a typed field.
 Paths below are relative to `crates/greennode-sdk/`. The integration owner alone
 edits shared registrations, the workspace manifests and lockfile, and gates.
 
-| Path                                                                  | Owner and contract                                                                                                         |
-| --------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------- |
-| `Cargo.toml`, `README.md`, `src/lib.rs`                               | Core integration: package metadata, top-level docs, public re-exports and service registration.                            |
-| `src/config/`, `src/context.rs`, `src/secret.rs`, `src/error.rs`      | Core: local resolution and options; cancellation and runtime seams; secret and error types.                                |
-| `src/session/`, `src/cache/`, `src/discovery/`                        | Core: credential sources and gates; safe cache files; project selection and common discovery.                              |
-| `src/wire/`, `src/endpoint/`                                          | Core: socket/TLS and policy-specific senders; trusted base endpoints, route assembly and origin checks.                    |
-| `src/model/`                                                          | Core: public re-exports' shared definitions, paging, exact wire values and projection helpers.                             |
-| `src/<service>/mod.rs`, `src/<service>/*.rs`                          | That service: client, exports, models, operations, local error mapping. Split by concern; one writer per overlapping path. |
-| `src/storage/object/`                                                 | Storage: object methods, XML validation and public stream types. The S3 sender and signer remain in core `wire/s3/`.       |
-| `tests/core_*.rs`, `tests/support/`, `tests/fixtures/core/`           | Core: shared harness and tests for config, session, wire and error invariants.                                             |
-| `tests/<service>.rs`, `tests/<service>/`, `tests/fixtures/<service>/` | That service: loopback operations, sanitized API fixtures and projection goldens.                                          |
+| Path                                                                  | Owner and contract                                                                                                                                                                          |
+| --------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `Cargo.toml`, `README.md`, `src/lib.rs`                               | Core integration: package metadata, top-level docs, public re-exports, service registration, and the hidden `go_float` and `go_case` modules the CLI uses, which are not supported SDK API. |
+| `src/config/`, `src/context.rs`, `src/secret.rs`, `src/error.rs`      | Core: local resolution and options; cancellation and runtime seams; secret and error types.                                                                                                 |
+| `src/session/`, `src/cache/`, `src/discovery/`                        | Core: credential sources and gates; safe cache files; project selection and common discovery.                                                                                               |
+| `src/wire/`, `src/endpoint/`                                          | Core: socket/TLS and policy-specific senders; trusted base endpoints, route assembly and origin checks.                                                                                     |
+| `src/model/`                                                          | Core: public re-exports' shared definitions, paging, exact wire values and projection helpers.                                                                                              |
+| `src/<service>/mod.rs`, `src/<service>/*.rs`                          | That service: client, exports, models, operations, local error mapping. Split by concern; one writer per overlapping path.                                                                  |
+| `src/storage/object/`                                                 | Storage: object methods, XML validation and public stream types. The S3 sender and signer remain in core `wire/s3/`.                                                                        |
+| `tests/core_*.rs`, `tests/support/`, `tests/fixtures/core/`           | Core: shared harness and tests for config, session, wire and error invariants.                                                                                                              |
+| `tests/<service>.rs`, `tests/<service>/`, `tests/fixtures/<service>/` | That service: loopback operations, sanitized API fixtures and projection goldens.                                                                                                           |
 
 Register a service once in `src/lib.rs`; map a previously unknown product base
 in `src/endpoint/` if needed. Register no operation in core. Before each wave

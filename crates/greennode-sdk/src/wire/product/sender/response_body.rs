@@ -367,12 +367,13 @@ impl Response {
         };
         let mut names = Vec::new();
         for entry in fields.entries.iter().take(20) {
-            let field = FIELD_INDEX
-                .as_ref()
-                .map_or(std::borrow::Cow::Borrowed(entry.field.as_str()), |index| {
-                    index.replace_all(&entry.field, "")
-                })
-                .to_ascii_lowercase();
+            let field = crate::go_text::go_lower(
+                &FIELD_INDEX
+                    .as_ref()
+                    .map_or(std::borrow::Cow::Borrowed(entry.field.as_str()), |index| {
+                        index.replace_all(&entry.field, "")
+                    }),
+            );
             let name = match field.as_str() {
                 "name" => "Name",
                 "password" | "user.password" => "Password",

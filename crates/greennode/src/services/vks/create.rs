@@ -36,10 +36,10 @@ macro_rules! required {
             flag: Some($flag),
             secret: false,
             nullable: false,
-            set_json: |input, value| {
+            set_json: crate::cli::input::JsonSetter::Value(|input, value| {
                 input.$field = ($from_json)(&value).ok_or(())?;
                 Ok(())
-            },
+            }),
             set_flag: Some(|input, matches| {
                 input.$field = matches.get_one::<$ty>($flag.name).cloned().ok_or(())?;
                 Ok(())
@@ -109,7 +109,7 @@ const INPUT: InputDescriptor<CreateClusterInput> = InputDescriptor {
             flag: Some(SECURITY_GROUP_ID),
             secret: false,
             nullable: false,
-            set_json: |input, value| {
+            set_json: crate::cli::input::JsonSetter::Value(|input, value| {
                 input.security_group_ids = value
                     .as_array()
                     .ok_or(())?
@@ -120,7 +120,7 @@ const INPUT: InputDescriptor<CreateClusterInput> = InputDescriptor {
                     })
                     .collect::<Result<_, _>>()?;
                 Ok(())
-            },
+            }),
             set_flag: Some(|input, matches| {
                 input.security_group_ids = matches
                     .get_many::<String>(SECURITY_GROUP_ID.name)
@@ -137,10 +137,10 @@ const INPUT: InputDescriptor<CreateClusterInput> = InputDescriptor {
             flag: Some(NO_WAIT),
             secret: false,
             nullable: false,
-            set_json: |input, value| {
+            set_json: crate::cli::input::JsonSetter::Value(|input, value| {
                 input.no_wait = value.as_bool().ok_or(())?;
                 Ok(())
-            },
+            }),
             set_flag: Some(|input, matches| {
                 input.no_wait = *matches.get_one::<bool>(NO_WAIT.name).ok_or(())?;
                 Ok(())

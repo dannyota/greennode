@@ -133,8 +133,9 @@ impl Client {
             if quoted > input.max_price {
                 return Err(not_sent(Error::new(ErrorClass::PriceAboveMax).with_outer_detail(format!("vngcloud: quoted price is above MaxPrice: {}: quote {formatted_quote} VND exceeds MaxPrice {formatted_cap} VND",ORDER.id))));
             }
+            let sorted = crate::model::sorted_value::sorted(&terms.body);
             let body = GuardedBody {
-                value: &terms.body,
+                value: &sorted,
                 ids: &[&terms.class_id, &terms.package_id],
             };
             let reply = self

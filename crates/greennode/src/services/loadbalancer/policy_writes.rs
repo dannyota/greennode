@@ -1,5 +1,6 @@
 use super::*;
-use serde_json::Value;
+use crate::cli::input::{JsonSetter, NestedField, decode_list, decode_member, decode_struct};
+use serde_json::{Value, value::RawValue};
 
 const POLICY_NAME: Field = flag("name", "string", true);
 const ACTION: Field = flag("action", "string", true);
@@ -11,10 +12,10 @@ macro_rules! option_field {
             flag: Some($flag),
             secret: false,
             nullable: false,
-            set_json: |input: &mut _, value| {
+            set_json: JsonSetter::Value(|input: &mut _, value| {
                 input.$field = Some(($decode)(value).ok_or(())?);
                 Ok(())
-            },
+            }),
             set_flag: Some(|input: &mut _, matches| {
                 input.$field = Some(matches.get_one::<$ty>($flag.name).ok_or(())?.clone());
                 Ok(())
@@ -31,58 +32,37 @@ macro_rules! json_list {
             flag: None,
             secret: false,
             nullable: false,
-            set_json: |input: &mut _, value| {
+            set_json: JsonSetter::Raw(|input: &mut _, value| {
                 input.$field = ($into)($decode(value)?);
                 Ok(())
-            },
+            }),
             set_flag: None,
             requirement: Requirement::Optional,
         }
     };
 }
 
-fn rules(value: Value) -> Result<Vec<sdk::PolicyRuleInput>, ()> {
-    let Value::Array(items) = value else {
-        return Err(());
-    };
-    items
-        .into_iter()
-        .map(|item| {
-            if item.is_null() {
-                return Ok(sdk::PolicyRuleInput::default());
-            }
-            let Value::Object(object) = item else {
-                return Err(());
-            };
-            let mut rule_type = None;
-            let mut compare = None;
-            let mut value = None;
-            for (key, item) in object {
-                let field = if key.eq_ignore_ascii_case("Type") {
-                    &mut rule_type
-                } else if key.eq_ignore_ascii_case("CompareType") {
-                    &mut compare
-                } else if key.eq_ignore_ascii_case("Value") {
-                    &mut value
-                } else {
-                    return Err(());
-                };
-                if field.is_some() {
-                    return Err(());
-                }
-                *field = Some(if item.is_null() {
-                    String::new()
-                } else {
-                    item.as_str().ok_or(())?.to_owned()
-                });
-            }
-            Ok(sdk::PolicyRuleInput {
-                r#type: rule_type.unwrap_or_default(),
-                compare_type: compare.unwrap_or_default(),
-                value: value.unwrap_or_default(),
-            })
-        })
-        .collect()
+fn rules(raw: &RawValue) -> Result<Vec<sdk::PolicyRuleInput>, ()> {
+    decode_list(raw, |item| {
+        decode_struct(
+            item,
+            sdk::PolicyRuleInput::default(),
+            &[
+                NestedField::scalar("Type", |rule, raw| {
+                    rule.r#type = decode_member(raw)?;
+                    Ok(())
+                }),
+                NestedField::scalar("CompareType", |rule, raw| {
+                    rule.compare_type = decode_member(raw)?;
+                    Ok(())
+                }),
+                NestedField::scalar("Value", |rule, raw| {
+                    rule.value = decode_member(raw)?;
+                    Ok(())
+                }),
+            ],
+        )
+    })
 }
 
 const UPDATE_ACTION: Field = flag("action", "*string", false);

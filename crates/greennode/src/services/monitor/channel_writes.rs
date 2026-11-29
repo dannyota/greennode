@@ -45,11 +45,11 @@ macro_rules! text {
             flag: Some($flag),
             secret: false,
             nullable: false,
-            set_json: |input, value| {
+            set_json: crate::cli::input::JsonSetter::Value(|input, value| {
                 let text = serde_json::from_value::<String>(value).map_err(|_| ())?;
                 input.$field = ($wrap)(text);
                 Ok(())
-            },
+            }),
             set_flag: Some(|input, matches| {
                 let text = matches.get_one::<String>($flag.name).cloned().ok_or(())?;
                 input.$field = ($wrap)(text);
@@ -129,7 +129,7 @@ const HEADERS_INPUT: InputField<Input> = InputField {
     nullable: false,
     set_flag: None,
     requirement: Requirement::Optional,
-    set_json: |input, value| {
+    set_json: crate::cli::input::JsonSetter::Value(|input, value| {
         let headers: Vec<Header> = serde_json::from_value(value).map_err(|_| ())?;
         input.headers = Some(
             headers
@@ -141,7 +141,7 @@ const HEADERS_INPUT: InputField<Input> = InputField {
                 .collect(),
         );
         Ok(())
-    },
+    }),
 };
 
 const fn descriptor(
@@ -197,8 +197,8 @@ fn literal_fields(matches: &ArgMatches) -> (bool, bool) {
         json.and_then(|json| serde_json::from_str::<BTreeMap<String, &RawValue>>(json).ok());
     fields.as_ref().map_or((flag, false), |fields| {
         (
-            flag || fields.keys().any(|key| key.eq_ignore_ascii_case("address")),
-            fields.keys().any(|key| key.eq_ignore_ascii_case("headers")),
+            flag || fields.contains_key("Address"),
+            fields.contains_key("Headers"),
         )
     })
 }
@@ -210,7 +210,7 @@ fn guard_creation(input: &Input, matches: &ArgMatches) -> Result<(), InputError>
     if address
         && !["Email", "SMS", "Telegram"]
             .iter()
-            .any(|kind| kind.eq_ignore_ascii_case(&input.r#type))
+            .any(|kind| greennode_sdk::go_case::go_equal_fold(kind, &input.r#type))
     {
         return Err(InputError(match input.r#type.as_str() {
             "Slack" => {
@@ -369,3 +369,39 @@ pub(super) const SEND: Operation = write!(
     ],
     "send-channel-otp --type Email --address <address>"
 );
+
+#[cfg(test)]
+mod case_tests {
+    use super::*;
+
+    fn matches(json: &str) -> ArgMatches {
+        clap::Command::new("test")
+            .arg(clap::Arg::new("address").long("address"))
+            .arg(clap::Arg::new("cli-input-json").long("cli-input-json"))
+            .get_matches_from(["test", "--cli-input-json", json])
+    }
+
+    #[test]
+    fn folded_literal_address_is_not_detected() {
+        assert_eq!(
+            literal_fields(&matches(r#"{"Addreſſ":"toy"}"#)),
+            (false, false)
+        );
+        assert_eq!(
+            literal_fields(&matches(r#"{"Addreß":"toy"}"#)),
+            (false, false)
+        );
+    }
+
+    #[test]
+    fn folded_literal_headers_are_not_detected() {
+        assert_eq!(
+            literal_fields(&matches(r#"{"Headerſ":[]}"#)),
+            (false, false)
+        );
+        assert_eq!(
+            literal_fields(&matches(r#"{"Headerß":[]}"#)),
+            (false, false)
+        );
+    }
+}

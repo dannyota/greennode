@@ -180,15 +180,14 @@ impl CreateLogAlarmInput {
             ..Default::default()
         };
         let threshold_type = default(self.threshold_type, "frequency");
-        let condition = default(
+        let condition = crate::go_text::go_lower(&default(
             self.condition,
             if threshold_type == "flatline" {
                 "lt"
             } else {
                 "gt"
             },
-        )
-        .to_ascii_lowercase();
+        ));
         let (query_string, filter) = if self.query_string.is_empty() && self.filter.0.is_none() {
             (
                 "*".into(),
@@ -256,7 +255,7 @@ impl UpdateLogAlarmInput {
         if detail.resend.statuses.is_empty() {
             detail.resend.statuses.push("ALARM".into());
         }
-        detail.condition.make_ascii_lowercase();
+        detail.condition = crate::go_text::go_lower(&detail.condition);
         Ok(())
     }
 }
@@ -271,3 +270,26 @@ fn default(value: String, fallback: &str) -> String {
 crate::wire::product::output::public_fields!(CreateLogAlarmOutput { alarm_id, alarm });
 crate::wire::product::output::public_fields!(UpdateLogAlarmOutput { alarm });
 crate::wire::product::output::public_fields!(DeleteLogAlarmOutput {});
+
+#[cfg(test)]
+mod case_tests {
+    use super::*;
+
+    #[test]
+    fn create_condition_uses_go_lowercase() {
+        let mut input = CreateLogAlarmInput::new("alarm", "project", 1.0);
+        input.condition = "İK".into();
+        let (_, detail, _) = input.resolved().unwrap();
+        assert_eq!(detail.condition, "ik");
+    }
+
+    #[test]
+    fn update_condition_uses_go_lowercase() {
+        let mut input = UpdateLogAlarmInput::new("alarm");
+        input.condition = Some("İK".into());
+        let mut alarm = Alarm::default();
+        let mut detail = LogAlarmDetail::default();
+        input.apply(&mut alarm, &mut detail, None).unwrap();
+        assert_eq!(detail.condition, "ik");
+    }
+}

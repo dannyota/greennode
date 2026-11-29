@@ -43,13 +43,13 @@ const QUOTA_INPUT: InputDescriptor<GetQuotaInput> = InputDescriptor {
         flag: Some(NAME),
         secret: false,
         nullable: false,
-        set_json: |input, value| {
+        set_json: crate::cli::input::JsonSetter::Value(|input, value| {
             let serde_json::Value::String(value) = value else {
                 return Err(());
             };
             input.name = value;
             Ok(())
-        },
+        }),
         set_flag: Some(|input, matches| {
             input.name = matches.get_one::<String>("name").ok_or(())?.clone();
             Ok(())

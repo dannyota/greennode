@@ -2,9 +2,7 @@ use std::{collections::HashMap, net::Ipv4Addr};
 
 use super::alias::{fold, same_alias};
 use super::model::{Package, Parent, Region, Server, Subnet, Vpc};
-use super::{
-    Child, DecodeError, Error, Guarded, PACKAGES, RequestContext, State, ids, refuse, state,
-};
+use super::{Child, DecodeError, Error, Guarded, PACKAGES, RequestContext, active, ids, refuse};
 use crate::wire::product::options::PathIds;
 
 impl Child<'_> {
@@ -65,7 +63,7 @@ impl Child<'_> {
         if region
             .status
             .as_ref()
-            .is_none_or(|status| !status.is_empty() && state(status) != State::Active)
+            .is_none_or(|status| !status.is_empty() && !active(status))
             || region.endpoint != endpoint
         {
             return Err(refuse("the configured region is not eligible"));
@@ -139,12 +137,12 @@ impl Child<'_> {
         let vpc_row = vpc_row.recheck(evidence)?;
         let subnet_row = subnet_row.recheck(evidence)?;
         if server_row.data.id != server
-            || state(&server_row.data.status) != State::Active
+            || !active(&server_row.data.status)
             || vpc_row.id != vpc
-            || state(&vpc_row.status) != State::Active
+            || !active(&vpc_row.status)
             || subnet_row.id != subnet
             || subnet_row.vpc != vpc
-            || state(&subnet_row.status) != State::Active
+            || !active(&subnet_row.status)
         {
             return Err(refuse(
                 "the backend server, VPC and subnet are not an exact eligible match",

@@ -253,7 +253,12 @@ impl Client {
                     .append_bounded(ALL_RULES, &mut retained, &mut items, rows)
                     .map_err(failure)?;
             }
-            reads.protected_output(ALL_RULES, &items).map_err(failure)?;
+            let wire = List {
+                items: items.iter().map(GoSecurityGroupRule).collect(),
+            };
+            reads
+                .protected_output(ALL_RULES, &items, &wire)
+                .map_err(failure)?;
             let items = reads.sanitize(ALL_RULES, items).map_err(failure)?;
             Ok(List { items })
         })
@@ -447,9 +452,12 @@ pub(crate) fn exposure_invalid(evidence: &Evidence) -> Box<Error> {
 }
 
 #[cfg(test)]
-mod bounded_rules_tests {
+mod rule_tests {
     use super::*;
+    use crate::testing::Server;
     use serde::de::DeserializeSeed;
+
+    use super::super::tests::{client_with_token, reply};
 
     #[test]
     fn refuses_at_rule_cap_before_decoding_malformed_tail() {
@@ -457,5 +465,46 @@ mod bounded_rules_tests {
         let mut decoder = serde_json::Deserializer::from_str(&input);
         let error = BoundedRules(4096).deserialize(&mut decoder).unwrap_err();
         assert!(error.to_string().contains("too many rules"));
+    }
+
+    #[tokio::test]
+    async fn rule_aggregate_screens_the_complete_go_wire_projection() {
+        for (token, refused) in [
+            (r#"Items":[{"id":"rule-1","securityGroupId"#, true),
+            (r#"CreatedAt":"","Description":"safe"#, false),
+        ] {
+            let server = Server::start(vec![
+                reply(
+                    "200 OK",
+                    r#"{"listData":[{"id":"sg-1"}],"page":1,"pageSize":1,"totalPage":1,"totalItem":1}"#,
+                ),
+                reply(
+                    "200 OK",
+                    r#"{"data":[{"id":"rule-1","description":"safe"}]}"#,
+                ),
+            ]);
+            let (ctx, _) = RequestContext::new();
+            let result = client_with_token(&server, token)
+                .list_all_security_group_rules(&ctx, ListAllSecurityGroupRulesInput::default())
+                .await;
+            if refused {
+                let Err(error) = result else {
+                    panic!("aggregate admitted a reflected credential")
+                };
+                assert!(error.partial().is_none());
+                assert!(
+                    error
+                        .error()
+                        .api_error()
+                        .is_some_and(|error| error.code() == "InvalidResponse")
+                );
+            } else {
+                assert!(
+                    result.is_ok(),
+                    "aggregate screened a field order Go does not use"
+                );
+            }
+            assert_eq!(server.requests(), 2);
+        }
     }
 }

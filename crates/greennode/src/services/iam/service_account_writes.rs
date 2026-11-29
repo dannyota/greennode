@@ -23,14 +23,14 @@ const LIFE_SPAN_FIELD: InputField<sdk::UpdateServiceAccountInput> = InputField {
     flag: Some(LIFE_SPAN),
     secret: false,
     nullable: true,
-    set_json: |input, value| {
+    set_json: crate::cli::input::JsonSetter::Value(|input, value| {
         input.access_token_life_span = if value.is_null() {
             None
         } else {
             Some(value.as_i64().ok_or(())?)
         };
         Ok(())
-    },
+    }),
     set_flag: Some(|input, matches| {
         input.access_token_life_span = matches.get_one::<i64>(LIFE_SPAN.name).copied();
         Ok(())
@@ -64,7 +64,7 @@ const SECRET_PATH: InputField<Input> = InputField {
     flag: Some(SECRET_FILE),
     secret: false,
     nullable: false,
-    set_json: |_, _| Err(()),
+    set_json: crate::cli::input::JsonSetter::Value(|_, _| Err(())),
     set_flag: Some(|input, matches| {
         input.path = matches
             .get_one::<String>(SECRET_FILE.name)

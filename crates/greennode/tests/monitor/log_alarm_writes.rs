@@ -171,6 +171,100 @@ fn superseded_filter_value_is_ignored() {
 }
 
 #[test]
+fn equivalent_caller_filters_send_the_same_go_marshaled_bytes() {
+    let mut sent = Vec::new();
+    for input in [
+        r#"{"Filter":{ "match" : "<sample>" },"QueryString":"search"}"#,
+        r#"{"Filter":{"match":"\u003csample\u003e"},"QueryString":"search"}"#,
+    ] {
+        let server = Server::start(vec![
+            response_with_status("200 OK", ALARM),
+            response_with_status("200 OK", ""),
+        ]);
+        let (status, _, _) = invoke(
+            &[
+                "update-log-alarm",
+                "--alarm-id",
+                "alarm-1",
+                "--no-wait",
+                "--cli-input-json",
+                input,
+            ],
+            &server,
+        );
+        assert_eq!(status, ExitCode::SUCCESS);
+        assert_eq!(server.requests(), 2);
+        sent.push(server.bodies().pop().unwrap());
+    }
+    assert!(
+        sent[0] == sent[1],
+        "equivalent filters produced different request bytes"
+    );
+    assert!(
+        std::str::from_utf8(&sent[0])
+            .unwrap()
+            .contains(r#""filter":{"match":"\u003csample\u003e"}"#),
+        "filter bytes differ from Go"
+    );
+}
+
+#[test]
+fn caller_filter_preserves_go_raw_escape_spelling() {
+    let server = Server::start(vec![
+        response_with_status("200 OK", ALARM),
+        response_with_status("200 OK", ""),
+    ]);
+    let (status, _, _) = invoke(
+        &[
+            "update-log-alarm",
+            "--alarm-id",
+            "alarm-1",
+            "--no-wait",
+            "--cli-input-json",
+            r#"{"Filter":{"\uD800":"\u0041\uD800\u00aF\uD834\uDd1e\/"},"QueryString":"search"}"#,
+        ],
+        &server,
+    );
+    assert_eq!(status, ExitCode::SUCCESS);
+    assert_eq!(server.requests(), 2);
+    let bodies = server.bodies();
+    let wire = std::str::from_utf8(&bodies[1]).unwrap();
+    assert!(
+        wire.contains(r#""filter":{"\uD800":"\u0041\uD800\u00aF\uD834\uDd1e\/"}"#),
+        "raw filter escapes differed from Go"
+    );
+}
+
+#[test]
+fn duplicate_members_in_caller_filter_are_refused_before_requests() {
+    let server = Server::start(vec![
+        response_with_status("200 OK", ALARM),
+        response_with_status("200 OK", ""),
+    ]);
+    let (status, stdout, stderr) = invoke(
+        &[
+            "update-log-alarm",
+            "--alarm-id",
+            "alarm-1",
+            "--no-wait",
+            "--cli-input-json",
+            r#"{"Filter":{"match":"sample","match":"sample"},"QueryString":"search"}"#,
+        ],
+        &server,
+    );
+    assert_eq!(status, ExitCode::from(2));
+    assert!(stdout.is_empty());
+    let error: serde_json::Value = serde_json::from_slice(&stderr).unwrap();
+    assert!(
+        error["error"]["message"]
+            .as_str()
+            .is_some_and(|text| text.contains("Filter must be a JSON object")),
+        "wrong filter refusal"
+    );
+    assert_eq!(server.requests(), 0);
+}
+
+#[test]
 fn create_alarm_rejects_explicit_null_filter_before_name_lookup() {
     let server = Server::start(vec![
         response_with_status("200 OK", PAGE),

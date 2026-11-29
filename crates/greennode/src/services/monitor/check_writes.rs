@@ -80,10 +80,10 @@ const ID_INPUT: InputField<Input> = InputField {
     flag: Some(ID),
     secret: false,
     nullable: false,
-    set_json: |input, value| {
+    set_json: crate::cli::input::JsonSetter::Value(|input, value| {
         input.check_id = serde_json::from_value(value).map_err(|_| ())?;
         Ok(())
-    },
+    }),
     set_flag: Some(|input, matches| {
         input.check_id = matches.get_one::<String>(ID.name).cloned().ok_or(())?;
         Ok(())
@@ -97,10 +97,10 @@ macro_rules! optional {
             flag: Some($flag),
             secret: false,
             nullable: false,
-            set_json: |input, value| {
+            set_json: crate::cli::input::JsonSetter::Value(|input, value| {
                 input.$field = Some(serde_json::from_value(value).map_err(|_| ())?);
                 Ok(())
-            },
+            }),
             set_flag: Some(|input, matches| {
                 input.$field = matches.get_one::<$rust>($flag.name).cloned();
                 Ok(())
@@ -128,7 +128,7 @@ const LOCATIONS_INPUT: InputField<Input> = InputField {
     flag: Some(LOCATIONS),
     secret: false,
     nullable: false,
-    set_json: |input, value| {
+    set_json: crate::cli::input::JsonSetter::Value(|input, value| {
         let locations: Vec<Option<String>> = serde_json::from_value(value).map_err(|_| ())?;
         input.locations = Some(
             locations
@@ -137,7 +137,7 @@ const LOCATIONS_INPUT: InputField<Input> = InputField {
                 .collect(),
         );
         Ok(())
-    },
+    }),
     set_flag: Some(|input, matches| {
         let values = matches.get_many::<String>(LOCATIONS.name).ok_or(())?;
         input.locations = Some(values.cloned().collect());
@@ -155,10 +155,10 @@ macro_rules! json_only {
             nullable: false,
             set_flag: None,
             requirement: Requirement::Optional,
-            set_json: |input, value| {
+            set_json: crate::cli::input::JsonSetter::Value(|input, value| {
                 input.$field = Some(($map)(serde_json::from_value(value).map_err(|_| ())?));
                 Ok(())
-            },
+            }),
         }
     };
 }
@@ -191,7 +191,7 @@ struct Assertion {
     target: String,
 }
 const ASSERTIONS_INPUT: InputField<Input> = InputField {
-    set_json: |input, value| {
+    set_json: crate::cli::input::JsonSetter::Value(|input, value| {
         let assertions: Vec<Assertion> = serde_json::from_value(value).map_err(|_| ())?;
         input.assertions = Some(
             assertions
@@ -204,15 +204,15 @@ const ASSERTIONS_INPUT: InputField<Input> = InputField {
                 .collect(),
         );
         Ok(())
-    },
+    }),
     ..json_only!(assertions, "Assertions", std::convert::identity)
 };
 const NOTIFICATIONS_INPUT: InputField<Input> = InputField {
-    set_json: |input, value| {
+    set_json: crate::cli::input::JsonSetter::Value(|input, value| {
         let notifications: Notifications = serde_json::from_value(value).map_err(|_| ())?;
         input.notifications = Some(notifications.into());
         Ok(())
-    },
+    }),
     ..json_only!(notifications, "Notifications", |value: Notifications| value
         .into())
 };
@@ -225,7 +225,7 @@ macro_rules! occurrence {
             secret: false,
             nullable: false,
             requirement: Requirement::Optional,
-            set_json: |_, _| Err(()),
+            set_json: crate::cli::input::JsonSetter::Value(|_, _| Err(())),
             set_flag: Some(|input, matches| {
                 input.$member = matches
                     .get_many::<String>($flag.name)

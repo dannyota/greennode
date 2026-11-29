@@ -66,10 +66,10 @@ macro_rules! field {
             }),
             secret: false,
             nullable: false,
-            set_json: |input, value| {
+            set_json: crate::cli::input::JsonSetter::Value(|input, value| {
                 input.$field = serde_json::from_value(value).map_err(|_| ())?;
                 Ok(())
-            },
+            }),
             set_flag: Some(|input, matches| {
                 input.$field = matches.get_one::<$rust>($flag).ok_or(())?.to_owned();
                 Ok(())
@@ -111,10 +111,10 @@ const CAP: InputField<Input> = InputField {
     secret: false,
     nullable: false,
     requirement: Requirement::Optional,
-    set_json: |input, value| {
+    set_json: crate::cli::input::JsonSetter::Value(|input, value| {
         input.max_price = Some(serde_json::from_value(value).map_err(|_| ())?);
         Ok(())
-    },
+    }),
     set_flag: Some(|input, matches| {
         input.max_price = matches.get_one::<f64>("max-price").copied();
         Ok(())
@@ -151,7 +151,7 @@ const fn ignored(name: &'static str) -> InputField<Input> {
         flag: None,
         secret: false,
         nullable: false,
-        set_json: |_, _| Ok(()),
+        set_json: crate::cli::input::JsonSetter::Value(|_, _| Ok(())),
         set_flag: None,
         requirement: Requirement::Optional,
     }

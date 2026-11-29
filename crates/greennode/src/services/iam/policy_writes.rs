@@ -2,13 +2,13 @@ use std::collections::BTreeMap;
 use std::fs::File;
 use std::io::{self, Read};
 
-use serde::de::{MapAccess, Visitor};
-use serde::{Deserialize, Deserializer};
 use serde_json::{Value, value::RawValue};
 
 use super::*;
 use crate::cli::dispatch::LocalError;
-use crate::cli::input::{JsonChecks, document_text};
+use crate::cli::input::{
+    JsonChecks, JsonSetter, NestedField, decode_list, decode_struct, document_text, raw_members,
+};
 use crate::cli::render::decode_string;
 
 const DOCUMENT_FILE: Field = flag("document-file", "string", false);
@@ -35,7 +35,7 @@ const fn document_file<T>() -> InputField<PolicyInput<T>> {
         flag: Some(DOCUMENT_FILE),
         secret: false,
         nullable: false,
-        set_json: |_, _| Err(()),
+        set_json: JsonSetter::Value(|_, _| Err(())),
         set_flag: Some(|input, matches| {
             input.document_file = matches
                 .get_one::<String>(DOCUMENT_FILE.name)
@@ -54,13 +54,13 @@ macro_rules! policy_field {
             flag: Some($flag),
             secret: false,
             nullable: false,
-            set_json: |input: &mut PolicyInput<sdk::$input>, value| {
+            set_json: JsonSetter::Value(|input: &mut PolicyInput<sdk::$input>, value| {
                 let Value::String(value) = value else {
                     return Err(());
                 };
                 input.sdk.$member = $wrap(value);
                 Ok(())
-            },
+            }),
             set_flag: Some(|input, matches| {
                 input.sdk.$member = $wrap(matches.get_one::<String>($flag.name).ok_or(())?.clone());
                 Ok(())
@@ -77,11 +77,10 @@ macro_rules! statements_field {
             flag: None,
             secret: false,
             nullable: false,
-            set_json: |input: &mut PolicyInput<sdk::$input>, value| {
-                let raw = serde_json::value::to_raw_value(&value).map_err(|_| ())?;
-                input.sdk.statements = $wrap(statements(&raw)?);
+            set_json: JsonSetter::Raw(|input: &mut PolicyInput<sdk::$input>, raw| {
+                input.sdk.statements = $wrap(statements(raw)?);
                 Ok(())
-            },
+            }),
             set_flag: None,
             requirement: Requirement::Optional,
         }
@@ -277,14 +276,23 @@ fn read_document(path: &str) -> Result<Vec<sdk::Statement>, LocalError> {
         return Err(LocalError::usage("--document-file: file exceeds 64 KiB"));
     }
     let invalid = |_| LocalError::usage("--document-file: invalid policy document");
-    let text = document_text(&bytes).map_err(invalid)?;
-    let fields = serde_json::from_str::<Option<RawFields<'_>>>(&text)
-        .map_err(|_| invalid(()))?
-        .unwrap_or_default();
-    let fields = fields.named(&["statements"]).map_err(invalid)?;
-    fields
-        .get("statements")
-        .map_or_else(|| Ok(Vec::new()), |raw| statements(raw).map_err(invalid))
+    let text = document_text(&bytes);
+    let raw: Option<&RawValue> = serde_json::from_str(&text).map_err(|_| invalid(()))?;
+    raw.map_or_else(
+        || Ok(Vec::new()),
+        |raw| policy_document(raw).map_err(invalid),
+    )
+}
+
+fn policy_document(raw: &RawValue) -> Result<Vec<sdk::Statement>, ()> {
+    decode_struct(
+        raw,
+        Vec::new(),
+        &[NestedField::collection("statements", |target, raw| {
+            *target = statements(raw)?;
+            Ok(())
+        })],
+    )
 }
 
 #[cfg(unix)]
@@ -303,50 +311,6 @@ fn open_document(path: &str) -> io::Result<File> {
     File::open(path)
 }
 
-#[derive(Default)]
-struct RawFields<'a>(BTreeMap<String, &'a RawValue>);
-
-impl<'de> Deserialize<'de> for RawFields<'de> {
-    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        struct Fields;
-        impl<'de> Visitor<'de> for Fields {
-            type Value = RawFields<'de>;
-
-            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-                f.write_str("a JSON object")
-            }
-
-            fn visit_map<M: MapAccess<'de>>(self, mut map: M) -> Result<Self::Value, M::Error> {
-                let mut fields = BTreeMap::new();
-                while let Some((name, value)) = map.next_entry()? {
-                    if fields.insert(name, value).is_some() {
-                        return Err(serde::de::Error::custom("duplicate field"));
-                    }
-                }
-                Ok(RawFields(fields))
-            }
-        }
-        deserializer.deserialize_map(Fields)
-    }
-}
-
-impl<'a> RawFields<'a> {
-    fn named(self, names: &[&'static str]) -> Result<BTreeMap<&'static str, &'a RawValue>, ()> {
-        let mut fields = BTreeMap::new();
-        for (name, value) in self.0 {
-            let name = names
-                .iter()
-                .copied()
-                .find(|field| field.eq_ignore_ascii_case(&name))
-                .ok_or(())?;
-            if fields.insert(name, value).is_some() {
-                return Err(());
-            }
-        }
-        Ok(fields)
-    }
-}
-
 fn check_input_json(bytes: &[u8]) -> Result<(), InputError> {
     let invalid = InputError("--cli-input-json: invalid policy input");
     let fields: Option<BTreeMap<String, &RawValue>> =
@@ -358,49 +322,52 @@ fn check_input_json(bytes: &[u8]) -> Result<(), InputError> {
 }
 
 fn statements(raw: &RawValue) -> Result<Vec<sdk::Statement>, ()> {
-    let rows: Option<Vec<&RawValue>> = serde_json::from_str(raw.get()).map_err(|_| ())?;
-    rows.unwrap_or_default()
-        .into_iter()
-        .map(statement)
-        .collect()
+    decode_list(raw, statement)
 }
 
 fn statement(raw: &RawValue) -> Result<sdk::Statement, ()> {
-    let fields: Option<RawFields<'_>> = serde_json::from_str(raw.get()).map_err(|_| ())?;
-    let mut fields =
-        fields
-            .unwrap_or_default()
-            .named(&["effect", "actions", "resources", "condition"])?;
-    let mut statement = sdk::Statement::default();
-    statement.effect = fields
-        .remove("effect")
-        .map_or_else(|| Ok(String::new()), string)?;
-    statement.actions = fields
-        .remove("actions")
-        .map_or_else(|| Ok(Vec::new()), strings)?;
-    statement.resources = fields
-        .remove("resources")
-        .map_or_else(|| Ok(Vec::new()), strings)?;
-    if let Some(raw) = fields.remove("condition").filter(|raw| raw.get() != "null") {
-        let fields: RawFields<'_> = serde_json::from_str(raw.get()).map_err(|_| ())?;
-        let condition = fields
-            .0
-            .into_iter()
-            .map(|(key, raw)| {
-                if !matches!(raw.get().as_bytes().first(), Some(b'{' | b'n')) {
-                    return Err(());
-                }
-                Ok((key, condition_value(raw, 0)?))
-            })
-            .collect::<Result<_, ()>>()?;
-        statement.condition = Some(condition);
-    }
-    Ok(statement)
+    decode_struct(
+        raw,
+        sdk::Statement::default(),
+        &[
+            NestedField::scalar("effect", |statement, raw| {
+                statement.effect = string(raw)?;
+                Ok(())
+            }),
+            NestedField::collection("actions", |statement, raw| {
+                statement.actions = strings(raw)?;
+                Ok(())
+            }),
+            NestedField::collection("resources", |statement, raw| {
+                statement.resources = strings(raw)?;
+                Ok(())
+            }),
+            NestedField::collection("condition", |statement, raw| {
+                statement.condition = if raw.get() == "null" {
+                    None
+                } else {
+                    Some(condition(raw)?)
+                };
+                Ok(())
+            }),
+        ],
+    )
+}
+
+fn condition(raw: &RawValue) -> Result<BTreeMap<String, Value>, ()> {
+    raw_members(raw)?
+        .into_iter()
+        .map(|(key, raw)| {
+            if !matches!(raw.get().as_bytes().first(), Some(b'{' | b'n')) {
+                return Err(());
+            }
+            Ok((key, condition_value(raw, 0)?))
+        })
+        .collect()
 }
 
 fn strings(raw: &RawValue) -> Result<Vec<String>, ()> {
-    let rows: Option<Vec<&RawValue>> = serde_json::from_str(raw.get()).map_err(|_| ())?;
-    rows.unwrap_or_default().into_iter().map(string).collect()
+    decode_list(raw, string)
 }
 
 fn string(raw: &RawValue) -> Result<String, ()> {
@@ -416,20 +383,11 @@ fn condition_value(raw: &RawValue, depth: u8) -> Result<Value, ()> {
         return Err(());
     }
     match raw.get().as_bytes().first() {
-        Some(b'{') => {
-            let fields: RawFields<'_> = serde_json::from_str(raw.get()).map_err(|_| ())?;
-            fields
-                .0
-                .into_iter()
-                .map(|(key, raw)| {
-                    if key == "$serde_json::private::Number" {
-                        return Err(());
-                    }
-                    Ok((key, condition_value(raw, depth + 1)?))
-                })
-                .collect::<Result<_, ()>>()
-                .map(Value::Object)
-        }
+        Some(b'{') => raw_members(raw)?
+            .into_iter()
+            .map(|(key, raw)| Ok((key, condition_value(raw, depth + 1)?)))
+            .collect::<Result<_, ()>>()
+            .map(Value::Object),
         Some(b'[') => {
             let rows: Vec<&RawValue> = serde_json::from_str(raw.get()).map_err(|_| ())?;
             rows.into_iter()
@@ -444,5 +402,20 @@ fn condition_value(raw: &RawValue, depth: u8) -> Result<Value, ()> {
             .map(Value::Number)
             .ok_or(()),
         _ => serde_json::from_str(raw.get()).map_err(|_| ()),
+    }
+}
+
+#[cfg(test)]
+mod case_tests {
+    use super::*;
+
+    #[test]
+    fn policy_fields_use_go_simple_fold() {
+        let document = serde_json::from_str(r#"{"ſtatementſ":[]}"#).unwrap();
+        assert!(policy_document(document).is_ok());
+        let raw = serde_json::from_str(r#"{"actionſ":[],"reſourceſ":[]}"#).unwrap();
+        assert!(statement(raw).is_ok());
+        let unknown = serde_json::from_str(r#"{"actionß":[]}"#).unwrap();
+        assert!(statement(unknown).is_err());
     }
 }

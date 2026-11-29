@@ -261,6 +261,10 @@ impl SentCredentials {
             .map_or(usize::MAX, |(_, roots)| roots.count())
     }
 
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "sdk-matcher.md specifies ASCII folding for credential matching"
+    )]
     pub(crate) fn contains_exact(&self, text: &str, folded: bool) -> bool {
         let eq = |value: &str| {
             if folded {

@@ -1,5 +1,6 @@
 pub(crate) mod pricing;
 pub(crate) mod server;
+pub(crate) mod sorted_value;
 pub(crate) mod wire;
 
 use serde::de::{IgnoredAny, MapAccess, Visitor};

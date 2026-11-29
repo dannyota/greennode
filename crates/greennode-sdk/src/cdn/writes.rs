@@ -359,8 +359,8 @@ fn outcome(detail: ErrorDetail, message: String) -> Error {
         .with_outer_detail(message)
 }
 
-fn encode<T>(body: &impl Serialize) -> Result<Bytes, Failure<T>> {
-    serde_json::to_vec(body)
+fn encode<T>(body: &Value) -> Result<Bytes, Failure<T>> {
+    crate::model::sorted_value::to_vec(body)
         .map(Bytes::from)
         .map_err(|_| invalid("the CDN write body could not be encoded"))
 }

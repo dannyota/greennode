@@ -115,11 +115,7 @@ pub(super) fn parse_profile_checked(
             let current = section
                 .as_ref()
                 .ok_or_else(|| error("key before any section"))?;
-            let key: String = key
-                .trim()
-                .chars()
-                .map(|ch| ch.to_lowercase().next().unwrap_or(ch))
-                .collect();
+            let key = crate::go_text::go_lower(key.trim());
             if key.is_empty() {
                 return Err(error("empty key"));
             }
@@ -227,11 +223,7 @@ fn parse_checked_inner(
             let current = section
                 .as_ref()
                 .ok_or_else(|| error("key before any section"))?;
-            let key: String = key
-                .trim()
-                .chars()
-                .map(|ch| ch.to_lowercase().next().unwrap_or(ch))
-                .collect();
+            let key = crate::go_text::go_lower(key.trim());
             if key.is_empty() {
                 return Err(error("empty key"));
             }
@@ -256,6 +248,20 @@ fn parse_checked_inner(
 #[cfg(test)]
 mod tests {
     use super::{Slot, parse};
+
+    #[test]
+    fn ini_keys_use_go_simple_lowercase() {
+        let parsed = parse(Slot::Config, "[default]\n꟝=value\n".as_bytes()).unwrap();
+        assert!(parsed["default"].contains_key("꟝"));
+        assert!(!parsed["default"].contains_key("ɷ"));
+    }
+
+    #[test]
+    fn secret_ini_keys_use_go_simple_lowercase() {
+        let parsed = super::parse_secrets("[default]\n꟝=value\n".as_bytes()).unwrap();
+        assert!(parsed.0["default"].contains_key("꟝"));
+        assert!(!parsed.0["default"].contains_key("ɷ"));
+    }
 
     #[test]
     fn parsers_stop_during_line_and_section_processing() {

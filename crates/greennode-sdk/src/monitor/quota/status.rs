@@ -206,7 +206,7 @@ impl Client {
     ) -> Result<GetQuotaStatusOutput, Failure<GetQuotaStatusOutput>> {
         crate::wire::product::exit::finish!(async {
             let all = [Kind::Synthetic, Kind::Email, Kind::Sms];
-            let kinds = match input.kind.to_ascii_lowercase().as_str() {
+            let kinds = match crate::go_text::go_lower(&input.kind).as_str() {
                 "" => &all[..],
                 "synthetic" => &all[..1],
                 "email" => &all[1..2],

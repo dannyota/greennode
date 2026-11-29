@@ -3,12 +3,14 @@ use greennode_sdk::dns::{
     Field as DnsField, RecordValue, UpdateHostedZoneInput, UpdateRecordInput,
 };
 use greennode_sdk::{Config, RequestContext};
-use serde::Deserialize;
-use serde_json::{Map, Value};
+use serde_json::value::RawValue;
 
 use super::{HOSTED_ZONE_ID, RECORD_ID, check_input_source};
 use crate::cli::dispatch::{self, ExecutionResult, FutureResult};
-use crate::cli::input::{InputDescriptor, InputField, Requirement};
+use crate::cli::input::{
+    InputDescriptor, InputField, JsonSetter, NestedField, Requirement, decode_integer, decode_list,
+    decode_member, decode_struct,
+};
 use crate::cli::op::{Field, Handler, Kind, Operation};
 
 const fn field(name: &'static str, go_type: &'static str, required: bool) -> Field {
@@ -44,10 +46,10 @@ macro_rules! input_field {
             flag: Some($flag),
             secret: false,
             nullable: false,
-            set_json: |input, value| {
+            set_json: JsonSetter::Value(|input, value| {
                 input.$member = input_field!(@wrap $shape, serde_json::from_value(value).map_err(|_| ())?);
                 Ok(())
-            },
+            }),
             set_flag: Some(|input, matches| {
                 input.$member = input_field!(@wrap $shape, input_field!(@flag $shape, matches, $flag));
                 Ok(())
@@ -173,10 +175,10 @@ const CREATE_RECORD_INPUT: InputDescriptor<CreateRecordInput> = descriptor(
             flag: None,
             secret: false,
             nullable: false,
-            set_json: |input, value| {
-                input.values = values(value)?;
+            set_json: JsonSetter::Raw(|input, raw| {
+                input.values = decode_list(raw, record_value)?;
                 Ok(())
-            },
+            }),
             set_flag: None,
             requirement: Requirement::Presence,
         },
@@ -238,10 +240,10 @@ const UPDATE_RECORD_INPUT: InputDescriptor<UpdateRecordInput> = descriptor(
             flag: None,
             secret: false,
             nullable: false,
-            set_json: |input, value| {
-                input.values = Some(values(value)?);
+            set_json: JsonSetter::Raw(|input, raw| {
+                input.values = Some(decode_list(raw, record_value)?);
                 Ok(())
-            },
+            }),
             set_flag: None,
             requirement: Requirement::Optional,
         },
@@ -261,43 +263,29 @@ const DELETE_RECORD_INPUT: InputDescriptor<DeleteRecordInput> = descriptor(
     &[zone_id!(), record_id!(), no_wait!()],
 );
 
-#[derive(Default, Deserialize)]
-#[serde(default, deny_unknown_fields)]
-struct JsonRecordValue {
-    value: Option<String>,
-    location: Option<String>,
-    weight: Option<i64>,
-}
-
-fn values(value: Value) -> Result<Vec<RecordValue>, ()> {
-    let Value::Array(items) = value else {
-        return Err(());
-    };
-    items.into_iter().map(record_value).collect()
-}
-
-fn record_value(value: Value) -> Result<RecordValue, ()> {
-    let fields = match value {
-        Value::Null => return Ok(RecordValue::default()),
-        Value::Object(fields) => fields,
-        _ => return Err(()),
-    };
-    let mut normalized = Map::new();
-    for (name, value) in fields {
-        if normalized
-            .insert(name.to_ascii_lowercase(), value)
-            .is_some()
-        {
-            return Err(());
-        }
-    }
-    let value: JsonRecordValue =
-        serde_json::from_value(Value::Object(normalized)).map_err(|_| ())?;
-    Ok(RecordValue {
-        value: value.value.unwrap_or_default(),
-        location: value.location,
-        weight: value.weight.map(DnsField::Value),
-    })
+fn record_value(raw: &RawValue) -> Result<RecordValue, ()> {
+    decode_struct(
+        raw,
+        RecordValue::default(),
+        &[
+            NestedField::scalar("value", |record, raw| {
+                record.value = decode_member(raw)?;
+                Ok(())
+            }),
+            NestedField::pointer("location", |record, raw| {
+                record.location = decode_member(raw)?;
+                Ok(())
+            }),
+            NestedField::pointer("weight", |record, raw| {
+                record.weight = if raw.get() == "null" {
+                    None
+                } else {
+                    Some(DnsField::Value(decode_integer(raw)?))
+                };
+                Ok(())
+            }),
+        ],
+    )
 }
 
 const WAIT_NOTE: &str = "Each readiness or settlement wait shares the earlier of the caller's deadline and 60 seconds. Sends the write once. Read the current state before another write if the outcome is uncertain.";
@@ -449,3 +437,17 @@ write!(
     "greennode dns delete-record --hosted-zone-id <hosted-zone-id> --record-id <record-id> --yes",
     &[WAIT_NOTE]
 );
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn nested_record_weight_accepts_negative_zero_as_an_integer() {
+        let raw = serde_json::from_str(r#"{"weight":-0}"#).unwrap();
+        assert!(matches!(
+            record_value(raw).unwrap().weight,
+            Some(DnsField::Value(0))
+        ));
+    }
+}

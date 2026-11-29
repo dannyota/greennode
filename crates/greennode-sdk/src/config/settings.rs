@@ -46,6 +46,10 @@ crate::error::debug_record!(Settings => |self, formatter| {
     formatter.write_str("Settings([REDACTED])")
 });
 
+#[expect(
+    clippy::disallowed_methods,
+    reason = "Go internal/cli/readonly.go accepts only ASCII true and false"
+)]
 pub(super) fn parse_latch(value: Option<&str>, validate: bool) -> Result<bool, SettingsError> {
     match value.unwrap_or("").trim().to_ascii_lowercase().as_str() {
         "" | "0" | "false" => Ok(false),

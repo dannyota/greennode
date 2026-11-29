@@ -42,10 +42,10 @@ macro_rules! input {
     ($name:expr, $flag:ident, $extract:ident, $ty:ty, $($member:ident).+, $required:expr) => {
         InputField {
             json_name: $name, flag: Some($flag), secret: false, nullable: false,
-            set_json: |input, value| {
+            set_json: crate::cli::input::JsonSetter::Value(|input, value| {
                 input.$($member).+ = value.$extract().ok_or(())?.to_owned();
                 Ok(())
-            },
+            }),
             set_flag: Some(|input, matches| {
                 input.$($member).+ = matches.get_one::<$ty>($flag.name).ok_or(())?.to_owned();
                 Ok(())
@@ -56,10 +56,10 @@ macro_rules! input {
     ($name:literal, $extract:ident, $member:ident) => {
         InputField {
             json_name: $name, flag: None, secret: false, nullable: false,
-            set_json: |input, value| {
+            set_json: crate::cli::input::JsonSetter::Value(|input, value| {
                 input.$member = value.$extract().ok_or(())?.to_owned();
                 Ok(())
-            },
+            }),
             set_flag: None,
             requirement: Requirement::Optional,
         }
@@ -129,10 +129,10 @@ const PRICES: InputDescriptor<Prices> = InputDescriptor {
                 flag: None,
                 secret: false,
                 nullable: false,
-                set_json: |input, value| {
+                set_json: crate::cli::input::JsonSetter::Value(|input, value| {
                     input.sdk.region = value.as_str().ok_or(())?.to_owned();
                     Ok(())
-                },
+                }),
                 set_flag: None,
                 requirement: Requirement::Optional,
             },

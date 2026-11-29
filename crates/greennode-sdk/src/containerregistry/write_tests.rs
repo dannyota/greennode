@@ -1,3 +1,5 @@
+mod case_tests;
+
 use super::*;
 use crate::wire::test_server::{Response, Server};
 use crate::{ConfigOptions, EndpointOverrides, Secret};
@@ -104,6 +106,10 @@ async fn repository_confirmation_failure_keeps_clean_partial_and_refuses_reflect
     let partial = error.partial().unwrap();
     assert_eq!(partial.repository.id, "repo-1");
     assert_eq!(partial.repository.name, "app-images");
+    assert!(
+        server.bodies()[0] == br#"{"isPublic":false,"quotaLimit":4,"repoName":"app-images"}"#,
+        "repository request keys are out of order"
+    );
     let body: serde_json::Value = serde_json::from_slice(&server.bodies()[0]).unwrap();
     assert_eq!(
         body,

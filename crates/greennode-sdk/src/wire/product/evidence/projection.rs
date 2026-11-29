@@ -86,7 +86,7 @@ impl Evidence {
         };
         original.redact(value, identifier)
             && !kept.reflects(value, identifier, identifier, &|_| false)
-            && !self.serialized_with_budget(value, &budget)
+            && !self.serialized_with_budget(&crate::model::sorted_value::sorted(value), &budget)
     }
 }
 

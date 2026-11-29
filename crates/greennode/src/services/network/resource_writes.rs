@@ -68,10 +68,10 @@ macro_rules! text {
             flag: Some($flag),
             secret: false,
             nullable: false,
-            set_json: |input, value| {
+            set_json: crate::cli::input::JsonSetter::Value(|input, value| {
                 input.$field = Some(value.as_str().ok_or(())?.to_owned());
                 Ok(())
-            },
+            }),
             set_flag: Some(|input, matches| {
                 input.$field = Some(matches.get_one::<String>($flag.name).ok_or(())?.clone());
                 Ok(())
@@ -88,10 +88,10 @@ macro_rules! boolean {
             flag: Some($flag),
             secret: false,
             nullable: false,
-            set_json: |input, value| {
+            set_json: crate::cli::input::JsonSetter::Value(|input, value| {
                 input.$field = value.as_bool().ok_or(())?;
                 Ok(())
-            },
+            }),
             set_flag: Some(|input, matches| {
                 input.$field = *matches.get_one::<bool>($flag.name).ok_or(())?;
                 Ok(())
@@ -108,10 +108,10 @@ macro_rules! max_price {
             flag: Some($flag),
             secret: false,
             nullable: false,
-            set_json: |input, value| {
+            set_json: crate::cli::input::JsonSetter::Value(|input, value| {
                 input.max_price = value.as_f64().ok_or(())?;
                 Ok(())
-            },
+            }),
             set_flag: Some(|input, matches| {
                 input.max_price = *matches.get_one::<f64>($flag.name).ok_or(())?;
                 Ok(())
@@ -156,7 +156,7 @@ fn world_open(
     matches: &ArgMatches,
 ) -> Result<(), InputError> {
     if matches.get_one::<bool>("yes") == Some(&true)
-        || input.direction.eq_ignore_ascii_case("egress")
+        || greennode_sdk::go_case::go_equal_fold(&input.direction, "egress")
     {
         return Ok(());
     }
@@ -628,3 +628,23 @@ pub(super) const DELETE_ENDPOINT: Operation = operation!(
 
 mod nat;
 pub(super) use nat::{CREATE_NAT_INSTANCE, DELETE_NAT_INSTANCE};
+
+#[cfg(test)]
+mod case_tests {
+    use super::*;
+
+    #[test]
+    fn egress_guard_uses_go_simple_fold() {
+        let matches = clap::Command::new("test")
+            .arg(
+                clap::Arg::new("yes")
+                    .long("yes")
+                    .action(clap::ArgAction::SetTrue),
+            )
+            .get_matches_from(["test"]);
+        let egress = CreateSecurityGroupRuleInput::new("group", "egreſſ", "tcp", "0.0.0.0/0");
+        let ingress = CreateSecurityGroupRuleInput::new("group", "ingreſſ", "tcp", "0.0.0.0/0");
+        assert!(world_open(&egress, &matches).is_ok());
+        assert!(world_open(&ingress, &matches).is_err());
+    }
+}

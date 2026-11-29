@@ -187,8 +187,8 @@ impl Client {
             let result = self.poll_instance(ctx, crate::wire::product::guard::ConfirmationTarget::Acknowledged(&acknowledged), &mut evidence, INTERRUPTED, |instance| {
                 match instance {
                     None => Poll::Pending,
-                    Some(instance) => match instance.status.to_ascii_uppercase().as_str() {
-                        "ACTIVE" if instance.datastore_type.eq_ignore_ascii_case(&engine)
+                    Some(instance) => match crate::go_text::go_upper(&instance.status).as_str() {
+                        "ACTIVE" if crate::go_text::go_equal_fold(&instance.datastore_type, &engine)
                             && instance.datastore_version == VERSION
                             && instance.quota_package_id == package
                             && instance.backup_auto == Some(false)
@@ -244,7 +244,7 @@ impl Client {
         let mut engines = versions
             .items
             .iter()
-            .filter(|v| v.r#type.eq_ignore_ascii_case("mysql") && v.version == VERSION);
+            .filter(|v| crate::go_text::go_equal_fold(&v.r#type, "mysql") && v.version == VERSION);
         let engine = engines.next().ok_or_else(|| {
             not_sent(bad_field(
                 "engine",

@@ -1,9 +1,10 @@
+use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::fs::OpenOptions;
 use std::io::Read;
 
 use clap::{ArgMatches, parser::ValueSource};
-use serde_json::Value;
+use serde_json::{Value, value::RawValue};
 
 use super::op::Field;
 use super::render::decode_string;
@@ -32,9 +33,25 @@ pub struct InputField<T> {
     pub flag: Option<Field>,
     pub secret: bool,
     pub nullable: bool,
-    pub set_json: fn(&mut T, Value) -> Result<(), ()>,
+    pub set_json: JsonSetter<T>,
     pub set_flag: Option<FlagSetter<T>>,
     pub requirement: Requirement<T>,
+}
+
+pub enum JsonSetter<T> {
+    Value(fn(&mut T, Value) -> Result<(), ()>),
+    Raw(fn(&mut T, &RawValue) -> Result<(), ()>),
+}
+
+impl<T> JsonSetter<T> {
+    fn set(&self, target: &mut T, raw: &RawValue) -> Result<(), InputError> {
+        const INVALID: InputError = InputError("--cli-input-json: invalid field");
+        match self {
+            Self::Value(set) => set(target, raw_value(raw).map_err(|_| INVALID)?),
+            Self::Raw(set) => set(target, raw),
+        }
+        .map_err(|_| INVALID)
+    }
 }
 
 pub struct InputDescriptor<T: 'static> {
@@ -103,29 +120,27 @@ pub(crate) fn merge_checked<T>(
         let bytes = match checks {
             Some(checks) => {
                 let bytes = read_input(raw).map_err(checks.read_error)?;
-                let bytes = match normalized(&bytes) {
-                    Ok(bytes) => bytes,
-                    Err(error) => {
-                        (checks.validate)(&bytes)?;
-                        return Err(error);
+                let text = document_text(&bytes);
+                let typed = match typed_document_text(&text) {
+                    Ok(typed) => typed,
+                    Err(()) => {
+                        (checks.validate)(text.as_bytes())?;
+                        return Err(InputError("--cli-input-json: invalid JSON object"));
                     }
                 };
-                (checks.validate)(&bytes)?;
+                (checks.validate)(typed.as_bytes())?;
                 if let Some(normalize) = checks.normalize {
-                    normalize(&bytes)?
+                    normalize(text.as_bytes())?
                 } else {
-                    bytes
+                    text.into_bytes()
                 }
             }
-            None => normalized(&read_input(raw)?)?,
+            None => document_text(&read_input(raw)?).into_bytes(),
         };
-        let input: Option<HashMap<String, &serde_json::value::RawValue>> =
-            serde_json::from_slice(&bytes)
-                .map_err(|_| InputError("--cli-input-json: invalid JSON object"))?;
+        let input = document_fields(&bytes)
+            .map_err(|_| InputError("--cli-input-json: invalid JSON object"))?;
         if let Some(input) = input {
             for (name, raw) in input {
-                let item =
-                    raw_value(raw).map_err(|_| InputError("--cli-input-json: invalid field"))?;
                 let field = descriptor
                     .fields
                     .iter()
@@ -134,14 +149,11 @@ pub(crate) fn merge_checked<T>(
                 if field.secret {
                     return Err(InputError("--cli-input-json: secret field is forbidden"));
                 }
-                if item.is_null() {
-                    if field.nullable {
-                        (field.set_json)(&mut value, item)
-                            .map_err(|_| InputError("--cli-input-json: invalid field"))?;
-                    }
-                } else {
-                    (field.set_json)(&mut value, item)
-                        .map_err(|_| InputError("--cli-input-json: invalid field"))?;
+                let is_null = raw.get() == "null";
+                if field.nullable || !is_null {
+                    field.set_json.set(&mut value, raw)?;
+                }
+                if !is_null {
                     present.insert(field.json_name);
                 }
             }
@@ -233,6 +245,148 @@ pub fn check_required<T: 'static>(
     Ok(())
 }
 
+struct RawMembers<'a>(Vec<(String, &'a serde_json::value::RawValue)>);
+
+impl<'de> serde::Deserialize<'de> for RawMembers<'de> {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct Members;
+        impl<'de> serde::de::Visitor<'de> for Members {
+            type Value = RawMembers<'de>;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("a JSON object")
+            }
+
+            fn visit_map<M: serde::de::MapAccess<'de>>(
+                self,
+                mut map: M,
+            ) -> Result<Self::Value, M::Error> {
+                let mut members = Vec::new();
+                while let Some((key, value)) = map.next_entry::<&RawValue, &RawValue>()? {
+                    let key = input_string(key.get()).map_err(serde::de::Error::custom)?;
+                    members.push((key, value));
+                }
+                Ok(RawMembers(members))
+            }
+        }
+        deserializer.deserialize_map(Members)
+    }
+}
+
+pub(crate) fn raw_members(raw: &RawValue) -> Result<Vec<(String, &RawValue)>, ()> {
+    let RawMembers(members) = serde_json::from_str(raw.get()).map_err(|_| ())?;
+    Ok(members)
+}
+
+pub(crate) fn document_fields(
+    bytes: &[u8],
+) -> serde_json::Result<Option<HashMap<String, &RawValue>>> {
+    let document: Option<RawMembers<'_>> = serde_json::from_slice(bytes)?;
+    Ok(document.map(|RawMembers(members)| members.into_iter().collect()))
+}
+
+type NestedSetter<T> = fn(&mut T, &RawValue) -> Result<(), ()>;
+
+pub(crate) struct NestedField<T> {
+    name: &'static str,
+    set: NestedSetter<T>,
+    kind: NestedKind,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum NestedKind {
+    Scalar,
+    Pointer,
+    Collection,
+}
+
+impl<T> NestedField<T> {
+    pub(crate) const fn scalar(name: &'static str, set: NestedSetter<T>) -> Self {
+        Self {
+            name,
+            set,
+            kind: NestedKind::Scalar,
+        }
+    }
+
+    pub(crate) const fn pointer(name: &'static str, set: NestedSetter<T>) -> Self {
+        Self {
+            name,
+            set,
+            kind: NestedKind::Pointer,
+        }
+    }
+
+    pub(crate) const fn collection(name: &'static str, set: NestedSetter<T>) -> Self {
+        Self {
+            name,
+            set,
+            kind: NestedKind::Collection,
+        }
+    }
+}
+
+pub(crate) fn decode_struct<T>(
+    raw: &RawValue,
+    mut target: T,
+    fields: &[NestedField<T>],
+) -> Result<T, ()> {
+    if raw.get() == "null" {
+        return Ok(target);
+    }
+    let mut first_error = Ok(());
+    let mut collections = HashSet::new();
+    for (key, raw) in raw_members(raw)? {
+        let matched = fields.iter().find(|field| field.name == key).or_else(|| {
+            fields
+                .iter()
+                .find(|field| greennode_sdk::go_case::go_equal_fold(&key, field.name))
+        });
+        let result = matched.ok_or(()).and_then(|field| {
+            if field.kind == NestedKind::Collection && !collections.insert(field.name) {
+                return Err(());
+            }
+            if field.kind == NestedKind::Scalar && raw.get() == "null" {
+                return Ok(());
+            }
+            (field.set)(&mut target, raw)
+        });
+        first_error = first_error.and(result);
+    }
+    first_error.map(|()| target)
+}
+
+pub(crate) fn decode_list<T>(
+    raw: &RawValue,
+    decode: impl Fn(&RawValue) -> Result<T, ()>,
+) -> Result<Vec<T>, ()> {
+    let items: Option<Vec<&RawValue>> = serde_json::from_str(raw.get()).map_err(|_| ())?;
+    items.unwrap_or_default().into_iter().map(decode).collect()
+}
+
+pub(crate) fn decode_strings(raw: &RawValue) -> Result<Vec<String>, ()> {
+    decode_list(raw, |item| {
+        Ok(decode_member::<Option<String>>(item)?.unwrap_or_default())
+    })
+}
+
+pub(crate) fn decode_member<T: serde::de::DeserializeOwned>(raw: &RawValue) -> Result<T, ()> {
+    if let Ok(value) = serde_json::from_str(raw.get()) {
+        return Ok(value);
+    }
+    if let Cow::Owned(typed) = typed_document_text(raw.get())? {
+        return serde_json::from_str(&typed).map_err(|_| ());
+    }
+    Err(())
+}
+
+pub(crate) fn decode_integer(raw: &RawValue) -> Result<i64, ()> {
+    if raw.get() == "-0" {
+        return Ok(0);
+    }
+    decode_member(raw)
+}
+
 fn raw_value(raw: &serde_json::value::RawValue) -> Result<Value, serde_json::Error> {
     raw_value_at(raw, 128)
 }
@@ -246,28 +400,35 @@ fn raw_value_at(
     }
     match raw.get().as_bytes().first() {
         Some(b'{') => {
-            serde_json::from_str::<HashMap<String, &serde_json::value::RawValue>>(raw.get())?
-                .into_iter()
-                .map(|(key, value)| Ok((key, raw_value_at(value, depth - 1)?)))
-                .collect::<Result<_, _>>()
-                .map(Value::Object)
+            let RawMembers(members) = serde_json::from_str(raw.get())?;
+            let mut last = HashMap::new();
+            for (position, (name, _)) in members.iter().enumerate() {
+                last.insert(name.as_str(), position);
+            }
+            let mut object = serde_json::Map::with_capacity(last.len());
+            for (position, (name, raw)) in members.iter().enumerate() {
+                let value = raw_value_at(raw, depth - 1)?;
+                if last.get(name.as_str()) == Some(&position) {
+                    object.insert(name.clone(), value);
+                }
+            }
+            Ok(Value::Object(object))
         }
         Some(b'[') => serde_json::from_str::<Vec<&serde_json::value::RawValue>>(raw.get())?
             .into_iter()
             .map(|value| raw_value_at(value, depth - 1))
             .collect::<Result<_, _>>()
             .map(Value::Array),
+        Some(b'"') => input_string(raw.get()).map(Value::String),
         _ => serde_json::from_str(raw.get()),
     }
 }
 
-fn normalized(bytes: &[u8]) -> Result<Vec<u8>, InputError> {
-    document_text(bytes)
-        .map(String::into_bytes)
-        .map_err(|()| InputError("--cli-input-json: invalid JSON object"))
+fn input_string(raw: &str) -> serde_json::Result<String> {
+    serde_json::from_str(raw).or_else(|error| decode_string(raw).map_err(|_| error))
 }
 
-pub(crate) fn document_text(bytes: &[u8]) -> Result<String, ()> {
+pub(crate) fn document_text(bytes: &[u8]) -> String {
     let mut text = String::new();
     for chunk in bytes.utf8_chunks() {
         text.push_str(chunk.valid());
@@ -276,6 +437,10 @@ pub(crate) fn document_text(bytes: &[u8]) -> Result<String, ()> {
             chunk.invalid().len(),
         ));
     }
+    text
+}
+
+fn typed_document_text(text: &str) -> Result<Cow<'_, str>, ()> {
     let mut normalized = String::new();
     let mut copied = 0;
     let mut quoted = None;
@@ -288,7 +453,7 @@ pub(crate) fn document_text(bytes: &[u8]) -> Result<String, ()> {
         } else if byte == b'"' {
             if let Some(start) = quoted.take() {
                 let raw = text.get(start..=index).ok_or(())?;
-                if raw.contains("\\u") {
+                if raw.contains("\\u") && serde_json::from_str::<String>(raw).is_err() {
                     let value = decode_string(raw).map_err(|_| ())?;
                     normalized.push_str(text.get(copied..start).ok_or(())?);
                     normalized.push_str(&serde_json::to_string(&value).map_err(|_| ())?);
@@ -300,10 +465,10 @@ pub(crate) fn document_text(bytes: &[u8]) -> Result<String, ()> {
         }
     }
     if copied == 0 {
-        return Ok(text);
+        return Ok(Cow::Borrowed(text));
     }
     normalized.push_str(text.get(copied..).ok_or(())?);
-    Ok(normalized)
+    Ok(Cow::Owned(normalized))
 }
 
 fn read_input(raw: &str) -> Result<Vec<u8>, InputError> {
@@ -368,7 +533,7 @@ mod tests {
             }),
             secret: false,
             nullable: false,
-            set_json: json_name,
+            set_json: JsonSetter::Value(json_name),
             set_flag: Some(flag_name),
             requirement: Requirement::Optional,
         },
@@ -377,7 +542,7 @@ mod tests {
             flag: None,
             secret: true,
             nullable: false,
-            set_json: json_name,
+            set_json: JsonSetter::Value(json_name),
             set_flag: None,
             requirement: Requirement::Optional,
         },
@@ -399,6 +564,68 @@ mod tests {
             .try_get_matches_from(args)
             .unwrap()
     }
+    #[test]
+    fn nested_folded_fields_keep_the_last_source_member() {
+        for (json, expected) in [
+            (r#"{"RepoſitoryID":"a","RepositoryID":"b"}"#, "b"),
+            (r#"{"RepositoryID":"a","RepoſitoryID":"b"}"#, "b"),
+            (
+                r#"{"RepositoryID":"a","RepoſitoryID":"b","RepositoryID":"c"}"#,
+                "c",
+            ),
+        ] {
+            let raw: &serde_json::value::RawValue = serde_json::from_str(json).unwrap();
+            let value = raw_value(raw).unwrap();
+            let actual = value
+                .as_object()
+                .unwrap()
+                .iter()
+                .rfind(|(key, _)| greennode_sdk::go_case::go_equal_fold(key, "RepositoryID"))
+                .and_then(|(_, value)| value.as_str());
+            assert_eq!(actual, Some(expected));
+        }
+    }
+
+    #[test]
+    fn many_grouped_duplicates_keep_their_last_source_positions() {
+        use std::fmt::Write;
+
+        const MEMBERS: usize = 20_000;
+        let mut json = String::from("{");
+        for (position, key) in (0..MEMBERS).chain((0..MEMBERS).rev()).enumerate() {
+            if position != 0 {
+                json.push(',');
+            }
+            write!(json, "\"k{key}\":{position}").unwrap();
+        }
+        json.push('}');
+        let raw = serde_json::from_str(&json).unwrap();
+        let value = raw_value(raw).unwrap();
+        let keys = value.as_object().unwrap().iter();
+        assert!(keys.zip((0..MEMBERS).rev()).all(|((name, value), key)| {
+            name == &format!("k{key}") && value.as_u64() == Some((2 * MEMBERS - 1 - key) as u64)
+        }));
+        assert_eq!(value.as_object().unwrap().len(), MEMBERS);
+    }
+
+    #[test]
+    fn nested_exact_match_takes_precedence_over_first_folded_field() {
+        let raw =
+            serde_json::from_str(r#"{"Teſt":"first folded field","TEST":"exact field"}"#).unwrap();
+        let fields: &[NestedField<(String, String)>] = &[
+            NestedField::scalar("test", |pair, raw| {
+                pair.0 = decode_member(raw)?;
+                Ok(())
+            }),
+            NestedField::scalar("TEST", |pair, raw| {
+                pair.1 = decode_member(raw)?;
+                Ok(())
+            }),
+        ];
+        let (first, second) = decode_struct(raw, (String::new(), String::new()), fields).unwrap();
+        assert!(first == "first folded field" && second == "exact field");
+    }
+
     #[test]
     fn raw_json_conversion_rejects_excessive_nesting() {
         let nested = format!("{}0{}", "[".repeat(256), "]".repeat(256));
@@ -479,10 +706,10 @@ mod tests {
             flag: None,
             secret: false,
             nullable: false,
-            set_json: |input, value| {
+            set_json: JsonSetter::Value(|input, value| {
                 input.page = value.as_i64().ok_or(())?;
                 Ok(())
-            },
+            }),
             set_flag: None,
             requirement: Requirement::Optional,
         }];
@@ -598,7 +825,7 @@ mod tests {
             }),
             secret: false,
             nullable: false,
-            set_json: json_name,
+            set_json: JsonSetter::Value(json_name),
             set_flag: Some(flag_name),
             requirement: Requirement::Presence,
         }];

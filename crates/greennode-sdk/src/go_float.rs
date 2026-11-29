@@ -30,6 +30,10 @@ fn valid_digits(value: &str, radix: u32) -> bool {
     })
 }
 
+#[expect(
+    clippy::disallowed_methods,
+    reason = "Go strconv.ParseFloat accepts ASCII numeric syntax"
+)]
 pub fn parse_go_float(value: &str) -> Option<f64> {
     let lower = value.to_ascii_lowercase();
     match lower.as_str() {

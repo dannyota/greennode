@@ -32,10 +32,10 @@ const ENABLED: InputField<Input> = InputField {
     secret: false,
     nullable: false,
     requirement: Requirement::Presence,
-    set_json: |input, value| {
+    set_json: crate::cli::input::JsonSetter::Value(|input, value| {
         input.enabled = Some(serde_json::from_value(value).map_err(|_| ())?);
         Ok(())
-    },
+    }),
     set_flag: Some(|input, matches| {
         input.enabled = matches.get_one::<bool>("enabled").copied();
         Ok(())

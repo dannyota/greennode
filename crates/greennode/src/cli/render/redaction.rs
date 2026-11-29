@@ -11,34 +11,41 @@ impl<T: Serialize> Serialize for DynamicMap<T> {
 }
 
 pub(super) fn sensitive(key: &str) -> bool {
-    let key: String = key
-        .chars()
-        .flat_map(char::to_lowercase)
-        .filter(char::is_ascii_alphanumeric)
-        .collect();
-    key == "auth"
-        || key == "auths"
-        || [
-            "password",
-            "passwd",
-            "passphrase",
-            "secret",
-            "token",
-            "credential",
-            "privatekey",
-            "apikey",
-            "authorization",
-            "accesskey",
-            "dockerconfig",
-        ]
-        .iter()
-        .any(|s| key.contains(s))
+    let matches = |key: &str| {
+        key == "auth"
+            || key == "auths"
+            || [
+                "password",
+                "passwd",
+                "passphrase",
+                "secret",
+                "token",
+                "credential",
+                "privatekey",
+                "apikey",
+                "authorization",
+                "accesskey",
+                "dockerconfig",
+            ]
+            .iter()
+            .any(|part| key.contains(part))
+    };
+    let (full, folded) = greennode_sdk::go_case::credential_key_forms(key.as_bytes());
+    matches(&full) || matches(&folded)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::collections::BTreeMap;
+
+    #[test]
+    fn dynamic_keys_screen_unicode_case_variants() {
+        assert!(sensitive("APİ_KEY"));
+        assert!(sensitive("API_KEY"));
+        assert!(sensitive("ſecret"));
+        assert!(!sensitive("public"));
+    }
 
     #[test]
     fn dynamic_wrappers_charge_depth() {

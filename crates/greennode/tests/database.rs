@@ -557,3 +557,26 @@ fn database_matches_baseline_goldens() {
         }
     }
 }
+
+#[test]
+fn database_unicode_engine_invalid_selection_exits_as_usage() {
+    let mut replies = create_replies(DETAIL);
+    replies[0] = http(
+        "200 OK",
+        r#"{"code":200,"data":[{"type":"MyſQL","version":"8.0"}]}"#.as_bytes(),
+    );
+    let server = Server::start(replies);
+    let line = format!("{PASSWORD}\n");
+    let (status, stdout, stderr) = invoke_using(
+        &create_args("-", "json"),
+        &server,
+        true,
+        &mut line.as_bytes(),
+    );
+    assert_eq!(status, ExitCode::from(2));
+    assert!(stdout.is_empty());
+    let error: serde_json::Value = serde_json::from_slice(&stderr).unwrap();
+    assert_eq!(error["error"]["code"], "InvalidUsage");
+    assert!(!String::from_utf8_lossy(&stderr).contains(PASSWORD));
+    assert_eq!(server.requests(), 2);
+}

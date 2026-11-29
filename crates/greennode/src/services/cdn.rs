@@ -44,10 +44,10 @@ macro_rules! string_field {
             }),
             secret: false,
             nullable: false,
-            set_json: |input, value| {
+            set_json: crate::cli::input::JsonSetter::Value(|input, value| {
                 input.$field = serde_json::from_value(value).map_err(|_| ())?;
                 Ok(())
-            },
+            }),
             set_flag: Some(|input, matches| {
                 input.$field = matches.get_one::<String>($flag).ok_or(())?.clone();
                 Ok(())
@@ -82,10 +82,10 @@ const DOMAINS: InputField<Input> = InputField {
     flag: None,
     secret: false,
     nullable: false,
-    set_json: |input, value| {
+    set_json: crate::cli::input::JsonSetter::Value(|input, value| {
         input.domains = serde_json::from_value(value).map_err(|_| ())?;
         Ok(())
-    },
+    }),
     set_flag: None,
     requirement: Requirement::Nonzero(|input| !input.domains.is_empty()),
 };

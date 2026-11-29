@@ -24,7 +24,7 @@ pub(super) const SORT_FIELD: InputField<Input> = InputField {
     flag: Some(flag("sort-by", "string", false)),
     secret: false,
     nullable: false,
-    set_json: |_, _| Err(()),
+    set_json: crate::cli::input::JsonSetter::Value(|_, _| Err(())),
     set_flag: Some(|input, matches| {
         input.sort_by = matches.get_one::<String>("sort-by").ok_or(())?.clone();
         Ok(())
@@ -37,7 +37,7 @@ pub(super) const DESCENDING_FIELD: InputField<Input> = InputField {
     flag: Some(flag("descending", "bool", false)),
     secret: false,
     nullable: false,
-    set_json: |_, _| Err(()),
+    set_json: crate::cli::input::JsonSetter::Value(|_, _| Err(())),
     set_flag: Some(|input, matches| {
         input.descending = *matches.get_one::<bool>("descending").ok_or(())?;
         Ok(())

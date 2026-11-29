@@ -9,7 +9,8 @@ use std::time::Duration;
 
 use super::inventory::{PAGE, Page, plain};
 use super::log_alarm_body::{
-    body, number, usage, validate_channels, validate_filter, validate_request, validate_threshold,
+    body, number, prepare_filter, usage, validate_channels, validate_filter, validate_request,
+    validate_threshold,
 };
 use super::mutation::{Mutation, Reply, before_write, maybe_sent, not_sent, screen_details};
 use super::settlement::{NAME_PAGE_CAP, Names, Wait, name_failure, uncertain};
@@ -53,7 +54,7 @@ impl Client {
     pub async fn create_log_alarm(
         &self,
         ctx: &RequestContext,
-        input: CreateLogAlarmInput,
+        mut input: CreateLogAlarmInput,
     ) -> Result<CreateLogAlarmOutput, Failure<CreateLogAlarmOutput>> {
         crate::wire::product::exit::finish!(async {
             if input.name.is_empty() {
@@ -63,8 +64,8 @@ impl Client {
             validate_threshold(CREATE.id, input.threshold_value)?;
             validate_channels(CREATE.id, "InAlarm", &input.in_alarm)?;
             validate_channels(CREATE.id, "OK", &input.ok)?;
-            validate_filter(CREATE.id, &input.query_string, input.filter.0.as_deref())
-                .map_err(not_sent)?;
+            validate_filter(CREATE.id, &input.query_string, &input.filter).map_err(not_sent)?;
+            prepare_filter(CREATE.id, &mut input.filter).map_err(not_sent)?;
             let mut evidence = self
                 .write_evidence(
                     ctx,
@@ -167,7 +168,7 @@ impl Client {
                 )));
             }
             if let (Some(query), Some(filter)) = (&input.query_string, &input.filter) {
-                validate_filter(UPDATE.id, query, filter.0.as_deref()).map_err(not_sent)?;
+                validate_filter(UPDATE.id, query, filter).map_err(not_sent)?;
             }
             let mut evidence = self
                 .write_evidence(
@@ -230,6 +231,7 @@ impl Client {
             input
                 .apply(&mut alarm, &mut detail, project)
                 .map_err(not_sent)?;
+            prepare_filter(UPDATE.id, &mut detail.filter).map_err(not_sent)?;
             let wire = body(&alarm, &detail, true, send_resend)
                 .ok_or_else(|| not_sent(UPDATE.invalid(200, &evidence)))?;
             validate_request(&UPDATE, &alarm, &detail, &wire, &evidence).map_err(not_sent)?;

@@ -279,7 +279,7 @@ impl Child<'_> {
         let parent = guarded.recheck(&self.0.evidence)?;
         if parent.id != glb
             || parent.kind != "Layer 4"
-            || state(&parent.status) != State::Active
+            || !active(&parent.status)
             || parent.package.is_empty()
         {
             return Err(refuse(
@@ -536,8 +536,12 @@ enum State {
     Unknown,
 }
 
+fn active(status: &str) -> bool {
+    crate::go_text::go_equal_fold(status, "ACTIVE")
+}
+
 fn state(status: &str) -> State {
-    match status.to_ascii_uppercase().as_str() {
+    match crate::go_text::go_upper(status).as_str() {
         "ACTIVE" => State::Active,
         "CREATING" | "PENDING" | "PROVISIONING" | "UPDATING" => State::Transitioning,
         "ERROR" => State::Failed,
@@ -547,7 +551,7 @@ fn state(status: &str) -> State {
 
 fn healthy(status: &str) -> bool {
     matches!(
-        status.to_ascii_uppercase().as_str(),
+        crate::go_text::go_upper(status).as_str(),
         "ONLINE" | "OFFLINE" | "HEALTHY" | "UNHEALTHY"
     )
 }
@@ -596,5 +600,22 @@ fn safe_id(id: &str, evidence: &Evidence) -> String {
         "<redacted>".into()
     } else {
         id.into()
+    }
+}
+
+#[cfg(test)]
+mod case_tests {
+    use super::*;
+
+    #[test]
+    fn child_state_uses_go_uppercase() {
+        assert!(matches!(state("creatıng"), State::Transitioning));
+        assert!(matches!(state("creatßng"), State::Unknown));
+    }
+
+    #[test]
+    fn child_health_uses_go_uppercase() {
+        assert!(healthy("onlıne"));
+        assert!(!healthy("onlßne"));
     }
 }

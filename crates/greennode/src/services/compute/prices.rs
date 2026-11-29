@@ -38,7 +38,7 @@ macro_rules! flag_only {
             flag: Some($flag),
             secret: false,
             nullable: false,
-            set_json: |_, _| Err(()),
+            set_json: crate::cli::input::JsonSetter::Value(|_, _| Err(())),
             set_flag: Some(|input: &mut Input, matches| {
                 input.$member = matches.get_one::<$type>($flag.name).ok_or(())?.to_owned();
                 Ok(())
@@ -55,10 +55,10 @@ macro_rules! field {
             flag: Some($flag),
             secret: false,
             nullable: false,
-            set_json: |input: &mut Input, value| {
+            set_json: crate::cli::input::JsonSetter::Value(|input: &mut Input, value| {
                 input.sdk.$member = ($value)(value).ok_or(())?;
                 Ok(())
-            },
+            }),
             set_flag: Some(|input: &mut Input, matches| {
                 input.sdk.$member = matches.get_one::<$type>($flag.name).ok_or(())?.to_owned();
                 Ok(())

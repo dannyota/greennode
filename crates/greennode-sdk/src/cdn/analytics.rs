@@ -318,8 +318,9 @@ impl Client {
                 period: String::new(),
             };
             let body = range.body().ok_or_else(invalid)?;
+            let body = crate::model::sorted_value::to_vec(&body).map_err(|_| invalid())?;
             let answer = self
-                .call(ctx, &REPORT, &[], body.to_string().into())
+                .call(ctx, &REPORT, &[], body.into())
                 .await
                 .map_err(convert)?;
             if empty_data(answer.data.as_deref()) {
@@ -372,7 +373,8 @@ impl Client {
         input: Range,
     ) -> Result<Vec<CacheSample>, Failure<()>> {
         let body = input.body().ok_or_else(invalid)?;
-        let answer = self.call(ctx, call, &[], body.to_string().into()).await?;
+        let body = crate::model::sorted_value::to_vec(&body).map_err(|_| invalid())?;
+        let answer = self.call(ctx, call, &[], body.into()).await?;
         if empty_data(answer.data.as_deref()) {
             return Ok(Vec::new());
         }
@@ -404,7 +406,8 @@ impl Client {
         input: Range,
     ) -> Result<Option<BTreeMap<String, Field<f64>>>, Failure<()>> {
         let body = input.body().ok_or_else(invalid)?;
-        let answer = self.call(ctx, call, &[], body.to_string().into()).await?;
+        let body = crate::model::sorted_value::to_vec(&body).map_err(|_| invalid())?;
+        let answer = self.call(ctx, call, &[], body.into()).await?;
         let malformed = || read_failure(call.unexpected(200));
         let text = answer.data.as_deref().ok_or_else(malformed)?.get();
         let decoded: String =

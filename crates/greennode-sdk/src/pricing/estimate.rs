@@ -53,8 +53,8 @@ impl QuoteRequest {
         }
     }
 
-    fn key(&self) -> (Option<&str>, String) {
-        (self.storage.as_deref(), self.body.to_string())
+    fn key(&self) -> (Option<&str>, &Value) {
+        (self.storage.as_deref(), &self.body)
     }
 
     async fn send(&self, catalog: &mut Catalog<'_>) -> Result<decode::Quote, Box<Error>> {
@@ -193,15 +193,11 @@ impl Run<'_> {
             let Some(request) = request else {
                 continue;
             };
-            let key = request.key();
-            if !memo.contains_key(&key) {
-                memo.insert(
-                    key.clone(),
-                    request.send(&mut self.catalog).await.map_err(Arc::from),
-                );
-            }
-            let Some(result) = memo.get(&key) else {
-                continue;
+            let result = match memo.entry(request.key()) {
+                std::collections::hash_map::Entry::Occupied(entry) => entry.into_mut(),
+                std::collections::hash_map::Entry::Vacant(entry) => {
+                    entry.insert(request.send(&mut self.catalog).await.map_err(Arc::from))
+                }
             };
             let Some(item) = self.output.items.get_mut(index) else {
                 continue;

@@ -278,7 +278,7 @@ impl<'a> Write<'a> {
             .collect();
         let encoded = body
             .as_ref()
-            .map(serde_json::to_vec)
+            .map(crate::model::sorted_value::to_vec)
             .transpose()
             .map_err(|_| input(request.id, "requires an encodable request body"))?
             .unwrap_or_default();

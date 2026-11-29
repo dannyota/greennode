@@ -1,6 +1,5 @@
 use std::{borrow::Cow, collections::BTreeMap};
 
-use serde::ser::{SerializeMap, SerializeSeq};
 use serde::{Deserialize, Deserializer, Serialize, Serializer, de::DeserializeOwned};
 use serde_json::{Number, Value, value::RawValue};
 
@@ -228,59 +227,11 @@ pub(crate) fn serialize_slice<T: Serialize, S: Serializer>(
     value.as_deref().unwrap_or_default().serialize(serializer)
 }
 
-pub(crate) fn serialize_dynamic<S: Serializer>(value: &Value, s: S) -> Result<S::Ok, S::Error> {
-    Detail {
-        value,
-        marked: false,
-    }
-    .serialize(s)
-}
-
-struct Detail<'a> {
-    value: &'a Value,
-    marked: bool,
-}
-
-impl Serialize for Detail<'_> {
-    fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
-        match self.value {
-            Value::Object(_) if !self.marked => s.serialize_newtype_struct(
-                "$greennode::dynamic-map",
-                &Detail {
-                    value: self.value,
-                    marked: true,
-                },
-            ),
-            Value::Object(object) => {
-                let mut map = s.serialize_map(Some(object.len()))?;
-                for (key, value) in object {
-                    map.serialize_entry(
-                        key,
-                        &Detail {
-                            value,
-                            marked: true,
-                        },
-                    )?;
-                }
-                map.end()
-            }
-            Value::Array(values) => {
-                let mut list = s.serialize_seq(Some(values.len()))?;
-                for value in values {
-                    list.serialize_element(&Detail {
-                        value,
-                        marked: self.marked,
-                    })?;
-                }
-                list.end()
-            }
-            Value::Number(number) => number
-                .as_f64()
-                .ok_or_else(|| serde::ser::Error::custom("invalid number"))?
-                .serialize(s),
-            value => value.serialize(s),
-        }
-    }
+pub(crate) fn serialize_dynamic<S: Serializer>(
+    value: &Value,
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    super::sorted_value::dynamic(value).serialize(serializer)
 }
 
 pub(crate) fn go_json(bytes: &[u8]) -> Cow<'_, str> {
@@ -604,5 +555,23 @@ mod lenient_tests {
         assert!(result.is_err());
         assert!(!lenient_decoding());
         assert!(lone().is_err());
+    }
+}
+
+#[cfg(test)]
+mod order_tests {
+    use super::*;
+
+    #[test]
+    fn dynamic_objects_serialize_in_sorted_key_order() {
+        #[derive(Serialize)]
+        struct Wrapper(#[serde(serialize_with = "super::serialize_dynamic")] Value);
+        let mut object = serde_json::Map::new();
+        object.insert("z".into(), Value::from(1));
+        object.insert("a".into(), Value::from(2));
+        assert_eq!(
+            serde_json::to_string(&Wrapper(Value::Object(object))).unwrap(),
+            r#"{"a":2.0,"z":1.0}"#
+        );
     }
 }

@@ -30,10 +30,10 @@ const INPUT: InputDescriptor<Input> = InputDescriptor {
             flag: Some(CLUSTER_ID),
             secret: false,
             nullable: false,
-            set_json: |input, value| {
+            set_json: crate::cli::input::JsonSetter::Value(|input, value| {
                 input.cluster_id = value.as_str().ok_or(())?.to_owned();
                 Ok(())
-            },
+            }),
             set_flag: Some(|input, matches| {
                 input.cluster_id = matches
                     .get_one::<String>(CLUSTER_ID.name)
@@ -48,10 +48,10 @@ const INPUT: InputDescriptor<Input> = InputDescriptor {
             flag: Some(NO_WAIT),
             secret: false,
             nullable: false,
-            set_json: |input, value| {
+            set_json: crate::cli::input::JsonSetter::Value(|input, value| {
                 input.no_wait = value.as_bool().ok_or(())?;
                 Ok(())
-            },
+            }),
             set_flag: Some(|input, matches| {
                 input.no_wait = *matches.get_one::<bool>(NO_WAIT.name).ok_or(())?;
                 Ok(())

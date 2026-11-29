@@ -254,7 +254,7 @@ async fn resolves_storage_region_by_name_and_id_and_quotes_once() {
     assert!(heads[0].starts_with(b"GET /internal/v1/regions "));
     assert!(heads[7].starts_with(b"POST /billing-api/v2/price?region_id=region-2 "));
     for head in &heads[1..] {
-        let head = String::from_utf8_lossy(head).to_ascii_lowercase();
+        let head = crate::go_text::go_lower(&String::from_utf8_lossy(head));
         assert!(head.contains("region: region-2\r\n"));
         assert!(head.contains("region_id: region-2\r\n"));
     }

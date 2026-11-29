@@ -585,6 +585,10 @@ pub(super) fn resource_in_use(_: Decision<'_>, error: Error) -> Error {
     error.with_outer_detail(WriteError::ResourceInUse)
 }
 
+#[expect(
+    clippy::disallowed_methods,
+    reason = "sdk-screening.md withholds non-ASCII authenticated error messages"
+)]
 fn certificate_in_use(message: &str) -> bool {
     [b"in use".as_slice(), b"is used"]
         .into_iter()

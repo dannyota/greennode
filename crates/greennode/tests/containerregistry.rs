@@ -445,6 +445,80 @@ fn guards_refuse_writes_before_any_request() {
 }
 
 #[cfg(unix)]
+#[test]
+fn invalid_permission_member_before_valid_duplicate_is_refused() {
+    assert_invalid_permission(
+        r#"{"Permissions":[{"RepositoryID":7,"RepositoryID":"repo-b","Actions":["Pull Images"]}]}"#,
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn invalid_permission_member_after_valid_duplicate_is_refused() {
+    assert_invalid_permission(
+        r#"{"Permissions":[{"RepositoryID":"repo-a","RepositoryID":7,"Actions":["Pull Images"]}]}"#,
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn invalid_permission_folded_alias_before_valid_canonical_is_refused() {
+    assert_invalid_permission(
+        r#"{"Permissions":[{"RepoſitoryID":7,"RepositoryID":"repo-b","Actions":["Pull Images"]}]}"#,
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn repeated_permission_actions_are_refused() {
+    assert_invalid_permission(
+        r#"{"Permissions":[{"RepositoryID":"repo-a","Actions":["Pull Images"],"Actionſ":["Pull Images"]}]}"#,
+    );
+}
+
+#[cfg(unix)]
+fn assert_invalid_permission(json: &str) {
+    let secret_path = LocalSecret::new();
+    let server = Server::start(vec![]);
+    let mut args = user_args(&secret_path.0);
+    args[4] = json;
+    let (status, stdout, stderr) = run_write(&server, &args);
+    assert_eq!(status, ExitCode::from(2));
+    assert!(stdout.is_empty());
+    assert!(stderr.contains("InvalidUsage"));
+    assert_eq!(server.requests(), 0);
+}
+
+#[cfg(unix)]
+#[test]
+fn nested_permission_uses_last_match_in_source_order() {
+    for (json, expected) in [
+        (
+            r#"{"Permissions":[{"RepoſitoryID":"repo-a","RepositoryID":"repo-b","Actions":["Pull Images"]}]}"#,
+            "repo-b",
+        ),
+        (
+            r#"{"Permissions":[{"RepositoryID":"repo-a","RepoſitoryID":"repo-b","RepositoryID":"repo-c","Actions":["Pull Images"]}]}"#,
+            "repo-c",
+        ),
+    ] {
+        let secret_path = LocalSecret::new();
+        let server = Server::start(create_user_responses(USER_SECRET));
+        let mut args = user_args(&secret_path.0);
+        args[4] = json;
+        let (status, _, _) = run_write(&server, &args);
+        assert_eq!(status, ExitCode::from(1));
+        let bodies = server.bodies();
+        let body = bodies.iter().find(|body| !body.is_empty()).unwrap();
+        let body: serde_json::Value = serde_json::from_slice(body).unwrap();
+        assert!(
+            body["permissionRequestList"][0]["repoId"].as_str() == Some(expected),
+            "wrong repository in submitted permission"
+        );
+    }
+}
+
+#[cfg(unix)]
 fn create_user_responses(secret: &str) -> Vec<Response> {
     vec![
         response(

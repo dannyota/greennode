@@ -237,7 +237,10 @@ fn require_identity<T>(
     expected: &str,
     message: &'static str,
 ) -> Result<(), Failure<T>> {
-    if Options::DEFAULT.path_ids.allows(actual) && actual.eq_ignore_ascii_case(expected) {
+    if Options::DEFAULT.path_ids.allows(actual)
+        && Options::DEFAULT.path_ids.allows(expected)
+        && crate::go_text::go_equal_fold(actual, expected)
+    {
         return Ok(());
     }
     Err(refusal(ErrorClass::Api, "", message))
@@ -382,3 +385,16 @@ macro_rules! page_input {
 }
 
 use {id_input, page_input};
+
+#[cfg(test)]
+mod identity_case_tests {
+    use super::require_identity;
+
+    #[test]
+    fn identity_checks_both_path_ids_before_folding() {
+        assert!(require_identity::<()>("Key-1", "key-1", "unproven").is_ok());
+        assert!(require_identity::<()>("Key-1", "key-2", "unproven").is_err());
+        assert!(require_identity::<()>("K", "K", "unproven").is_err());
+        assert!(require_identity::<()>("K", "K", "unproven").is_err());
+    }
+}

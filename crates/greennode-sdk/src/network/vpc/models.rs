@@ -229,6 +229,35 @@ model! {
     }
 }
 
+pub(super) struct GoSecurityGroupRule<'a>(pub(super) &'a SecurityGroupRule);
+
+impl Serialize for GoSecurityGroupRule<'_> {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        use crate::wire::product::identifier;
+        use serde::ser::SerializeStruct;
+
+        let rule = self.0;
+        let mut state = serializer.serialize_struct("SecurityGroupRule", 13)?;
+        state.serialize_field("id", &identifier::checked(&rule.id))?;
+        state.serialize_field(
+            "securityGroupId",
+            &identifier::checked(&rule.security_group_id),
+        )?;
+        state.serialize_field("ruleId", &identifier::checked(&rule.rule_id))?;
+        state.serialize_field("direction", &rule.direction)?;
+        state.serialize_field("etherType", &rule.ether_type)?;
+        state.serialize_field("protocol", &rule.protocol)?;
+        state.serialize_field("portRangeMin", &rule.port_range_min)?;
+        state.serialize_field("portRangeMax", &rule.port_range_max)?;
+        state.serialize_field("remoteIpPrefix", &rule.remote_ip_prefix)?;
+        state.serialize_field("remoteGroupId", &identifier::checked(&rule.remote_group_id))?;
+        state.serialize_field("status", &rule.status)?;
+        state.serialize_field("description", &rule.description)?;
+        state.serialize_field("createdAt", &rule.created_at)?;
+        state.end()
+    }
+}
+
 macro_rules! page_input {
     ($(#[$doc:meta])* $name:ident) => {
         $(#[$doc])*

@@ -391,8 +391,7 @@ impl Client {
         let origin = format!("https://{}-vnetwork.console.greennode.ai", self.region);
         if let Ok(regions) = self.regions(ctx, base, evidence).await {
             for region in regions {
-                if (region.name.eq_ignore_ascii_case(&self.region)
-                    || region.code.eq_ignore_ascii_case(&self.region)
+                if (region_label_matches(&region.name, &region.code, &self.region)
                     || region.dashboard_url.trim_end_matches('/') == origin
                     || region
                         .gateway_url
@@ -409,6 +408,10 @@ impl Client {
         }
         Ok((self.region.clone(), false))
     }
+}
+
+fn region_label_matches(name: &str, code: &str, region: &str) -> bool {
+    crate::go_text::go_equal_fold(name, region) || crate::go_text::go_equal_fold(code, region)
 }
 
 #[expect(clippy::result_large_err, reason = "SDK errors are returned by value")]
@@ -541,4 +544,21 @@ fn scalar(
         return Err(read.shape(evidence));
     }
     read.retain(value, evidence)
+}
+
+#[cfg(test)]
+mod case_tests {
+    use super::*;
+
+    #[test]
+    fn region_name_uses_go_simple_fold() {
+        assert!(region_label_matches("ſk", "other", "sk"));
+        assert!(!region_label_matches("ßk", "other", "sk"));
+    }
+
+    #[test]
+    fn region_code_uses_go_simple_fold() {
+        assert!(region_label_matches("other", "ſK", "sk"));
+        assert!(!region_label_matches("other", "ßk", "sk"));
+    }
 }

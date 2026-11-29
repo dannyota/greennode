@@ -41,7 +41,7 @@ async fn listener_writes_match_go_bodies_and_goldens() {
         ]);
         let args = [CREATE, &[
             "--allowed-cidrs", "10.0.0.0/24, 100.64.0.0/10", "--cli-input-json",
-            r#"{"AllowedCIDRs":["0.0.0.0/0"],"CertificateIDs":["cert-1"],"InsertHeaders":[{"HeaderName":"X-To","HeaderValue":"web"}]}"#,
+            r#"{"AllowedCIDRs":["0.0.0.0/0"],"CertificateIDs":["cert-1"],"InsertHeaders":[{"headerName":"X-To","headerValue":"web","HeaderValue":null}]}"#,
             "--output", format,
         ]].concat();
         let expected = serde_json::json!({"listenerName":"web","listenerProtocol":"HTTPS","listenerProtocolPort":443,"allowedCidrs":"10.0.0.0/24,100.64.0.0/10","timeoutClient":50,"timeoutMember":50,"timeoutConnection":5,"defaultCertificateAuthority":"cert-1","certificateAuthorities":["cert-1"],"insertHeaders":[{"headerName":"X-To","headerValue":"web"}]});
@@ -164,6 +164,32 @@ async fn listener_public_cidr_accepts_explicit_yes() {
     let value: serde_json::Value = serde_json::from_slice(&stdout).unwrap();
     assert_eq!(value["Listener"]["AllowedCIDRs"], "203.0.113.0/28");
     assert_eq!(server.requests(), 2);
+}
+
+#[tokio::test]
+async fn null_insert_header_submits_a_zero_struct() {
+    let server = Server::start(vec![
+        response("200 OK", PARENT),
+        response("202 Accepted", r#"{"uuid":"listener-1"}"#),
+    ]);
+    let args = [
+        CREATE,
+        &[
+            "--allowed-cidrs",
+            "10.0.0.0/24",
+            "--cli-input-json",
+            r#"{"InsertHeaders":[null]}"#,
+        ],
+    ]
+    .concat();
+    let (exit, _, _) = invoke(&server, &args, false).await;
+    assert_eq!(exit, ExitCode::SUCCESS);
+    assert_eq!(server.requests(), 2);
+    let body: serde_json::Value = serde_json::from_slice(&server.bodies()[1]).unwrap();
+    assert!(
+        body["insertHeaders"] == serde_json::json!([{"headerName":"","headerValue":""}]),
+        "null header did not submit the zero struct"
+    );
 }
 
 #[tokio::test]

@@ -94,6 +94,36 @@ fn all_cdn_writes_match_the_go_renderer() {
 }
 
 #[test]
+fn upstream_null_scalar_submits_go_zero_value() {
+    let server = Server::start(vec![
+        reply(ACTIVE),
+        reply(wire_fixture!("write-update.json")),
+        reply(DEPLOYING),
+    ]);
+    let (status, _, _) = invoke(
+        &[
+            "cdn",
+            "update-web-accelerator",
+            "--cdn-id",
+            "cdn-1",
+            "--no-wait",
+            "--cli-input-json",
+            r#"{"Upstreams":[{"IPAddress":"192.0.2.1","UseSSL":null}]}"#,
+        ],
+        &server,
+        false,
+        Some(KEY),
+        true,
+    );
+    assert_eq!(status, ExitCode::SUCCESS);
+    let body: serde_json::Value = serde_json::from_slice(&server.bodies()[1]).unwrap();
+    assert!(
+        body["upstreams"][0]["useSsl"].as_bool() == Some(false),
+        "upstream SSL flag differed from Go"
+    );
+}
+
+#[test]
 fn local_confirmation_and_read_only_guards_send_nothing() {
     for (operation, flags) in [
         ("delete-web-accelerator", ID),

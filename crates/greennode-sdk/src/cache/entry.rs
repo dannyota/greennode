@@ -130,16 +130,7 @@ impl<'de> Deserialize<'de> for Parsed<'de> {
     }
 }
 
-fn equal_fold(value: &str, expected: &str) -> bool {
-    value
-        .chars()
-        .map(|c| match c {
-            '\u{017f}' => 's',
-            '\u{212a}' => 'k',
-            _ => c.to_ascii_lowercase(),
-        })
-        .eq(expected.chars().map(|c| c.to_ascii_lowercase()))
-}
+use crate::go_text::go_equal_fold as equal_fold;
 
 struct Strict;
 impl<'de> Deserialize<'de> for Strict {

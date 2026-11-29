@@ -94,6 +94,24 @@ async fn policy_create_and_update_use_the_merged_action_and_go_projection() {
 }
 
 #[tokio::test]
+async fn policy_json_uses_the_last_folded_rule_value() {
+    let server = Server::start(vec![
+        response("200 OK", PARENT),
+        response("202 Accepted", r#"{"uuid":"policy-1"}"#),
+    ]);
+    let args = [CREATE, &["--name", "routing", "--action", "REDIRECT_TO_POOL", "--redirect-pool-id", "pool-1", "--cli-input-json", r#"{"Rules":[{"Type":"PATH","CompareType":"STARTS_WITH","Value":"/old","value":"/api","Value":null}]}"#][..]].concat();
+    let expected = serde_json::json!({"name":"routing","action":"REDIRECT_TO_POOL","redirectPoolId":"pool-1","rules":[{"ruleType":"PATH","compareType":"STARTS_WITH","ruleValue":"/api"}]});
+    assert_write(
+        &server,
+        &args,
+        "json",
+        &[("GET", LB), ("POST", COLLECTION)],
+        expected,
+    )
+    .await;
+}
+
+#[tokio::test]
 async fn policy_write_guards_reject_empty_rules_and_read_only() {
     let server = Server::start(vec![]);
     for (base, options, expected) in [

@@ -172,3 +172,79 @@ fn channel_input_validates_only_the_surviving_top_level_value() {
     assert_eq!(status, ExitCode::SUCCESS);
     assert_eq!(server.requests(), 1);
 }
+
+#[test]
+fn folded_literal_address_is_refused_as_an_unknown_field() {
+    let server = Server::start(vec![response("{}")]);
+    let (status, _, stderr) = invoke(
+        &[
+            "update-channel",
+            "--channel-id",
+            "channel-1",
+            "--cli-input-json",
+            r#"{"Addreſſ":"toy-value"}"#,
+        ],
+        &server,
+    );
+    assert_eq!(status, ExitCode::from(2));
+    let error: serde_json::Value = serde_json::from_slice(&stderr).unwrap();
+    assert!(error["error"]["code"] == "InvalidUsage", "wrong error code");
+    assert!(
+        error["error"]["message"] == "--cli-input-json: unknown field",
+        "wrong rejection reason"
+    );
+    assert!(
+        !String::from_utf8_lossy(&stderr).contains("toy-value"),
+        "stderr contained a secret"
+    );
+    assert_eq!(server.requests(), 0);
+}
+
+#[test]
+fn folded_literal_headers_are_refused_as_an_unknown_field() {
+    let server = Server::start(vec![response("{}")]);
+    let (status, _, stderr) = invoke(
+        &[
+            "update-channel",
+            "--channel-id",
+            "channel-1",
+            "--cli-input-json",
+            r#"{"Headerſ":[{"Key":"x","Value":"toy-value"}]}"#,
+        ],
+        &server,
+    );
+    assert_eq!(status, ExitCode::from(2));
+    let error: serde_json::Value = serde_json::from_slice(&stderr).unwrap();
+    assert!(error["error"]["code"] == "InvalidUsage", "wrong error code");
+    assert!(
+        error["error"]["message"] == "--cli-input-json: unknown field",
+        "wrong rejection reason"
+    );
+    assert!(
+        !String::from_utf8_lossy(&stderr).contains("toy-value"),
+        "stderr contained a secret"
+    );
+    assert_eq!(server.requests(), 0);
+}
+
+#[test]
+fn folded_sms_type_reaches_sdk_validation_without_requests() {
+    let server = Server::start(vec![]);
+    let (status, _, stderr) = invoke(
+        &[
+            "create-channel",
+            "--name",
+            "x",
+            "--type",
+            "ſmſ",
+            "--address",
+            "fixture@example.test",
+        ],
+        &server,
+    );
+    assert_eq!(status, ExitCode::from(2));
+    let error: serde_json::Value = serde_json::from_slice(&stderr).unwrap();
+    assert_eq!(error["error"]["code"], "InvalidUsage");
+    assert!(String::from_utf8_lossy(&stderr).contains("Type must be"));
+    assert_eq!(server.requests(), 0);
+}

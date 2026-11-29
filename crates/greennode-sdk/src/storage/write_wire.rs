@@ -133,7 +133,7 @@ impl Change {
     ) -> Result<Ack, Failure<()>> {
         let session = &client.session;
         let body = body
-            .map(serde_json::to_vec)
+            .map(crate::model::sorted_value::to_vec)
             .transpose()
             .map_err(|_| not_sent(*invalid_input(self.op)))?
             .map_or_else(Bytes::new, Bytes::from);

@@ -110,11 +110,11 @@ func letterDigit() []string {
 	return rows
 }
 
-func lowerASCII() []string {
+func simpleLowercase() []string {
 	var rows []string
-	for r := rune(0); r <= unicode.MaxRune; r++ {
-		if l := unicode.ToLower(r); l != r && l >= 'a' && l <= 'z' {
-			rows = append(rows, fmt.Sprintf("%X %X", r, l))
+	for r := rune(unicode.MaxASCII + 1); r <= unicode.MaxRune; r++ {
+		if lower := unicode.ToLower(r); lower != r {
+			rows = append(rows, fmt.Sprintf("%X %X", r, lower))
 		}
 	}
 	return rows
@@ -137,6 +137,24 @@ func write(path, header string, rows []string) {
 type pair struct {
 	In  string `json:"in"`
 	Out string `json:"out"`
+}
+
+func caseCorpus(convert func(string) string) []pair {
+	inputs := []string{"", "ASCII", "straße", "İKſ", "Σςσ", "ǅǆ", "ﬃ", "日本語"}
+	var out []pair
+	for _, in := range inputs {
+		out = append(out, pair{in, convert(in)})
+	}
+	for r := rune(0); r <= unicode.MaxRune; r++ {
+		if r >= 0xD800 && r <= 0xDFFF {
+			continue
+		}
+		if unicode.ToUpper(r) != r || unicode.ToLower(r) != r || unicode.SimpleFold(r) != r {
+			in := string(r)
+			out = append(out, pair{in, convert(in)})
+		}
+	}
+	return out
 }
 
 func htmlCorpus(dir string) []pair {
@@ -217,6 +235,22 @@ func simpleFold() []string {
 	return out
 }
 
+func equalFoldCorpus() []byte {
+	foldInputs := [][2]string{{"ſK", "Sk"}, {"ß", "ss"}, {"İ", "i"}, {"Σς", "σΣ"}, {"", ""}, {"A", "ab"}}
+	type foldCase struct {
+		Left  string `json:"left"`
+		Right string `json:"right"`
+		Equal bool   `json:"equal"`
+	}
+	var foldCases []foldCase
+	for _, p := range foldInputs {
+		foldCases = append(foldCases, foldCase{p[0], p[1], strings.EqualFold(p[0], p[1])})
+	}
+	foldJSON, err := json.MarshalIndent(foldCases, "", "  ")
+	must(err)
+	return append(foldJSON, 10)
+}
+
 func main() {
 	if len(os.Args) != 3 {
 		fmt.Fprintln(os.Stderr, "usage: go run scripts/go-text-tables/main.go <repo-root> <html-source-dir>")
@@ -226,18 +260,25 @@ func main() {
 	out := filepath.Join(root, "crates/greennode-sdk/src/go_text")
 	fixtures := filepath.Join(root, "crates/greennode-sdk/tests/fixtures/go_text")
 	must(os.MkdirAll(fixtures, 0o755))
+	must(os.WriteFile(filepath.Join(fixtures, "equal_fold.json"), equalFoldCorpus(), 0o644))
 	head := tableHeader()
 	write(filepath.Join(out, "entities.txt"), head+"\n# name codepoint [codepoint]", entities(dir))
 	write(filepath.Join(out, "replacements.txt"), head+"\n# html replacementTable for 0x80 to 0x9F", replacements(dir))
 	write(filepath.Join(out, "printable.txt"), head+"\n# strconv.IsPrint ranges, first last", printable())
 	write(filepath.Join(out, "letterdigit.txt"), head+"\n# unicode.IsLetter or unicode.IsDigit ranges, first last", letterDigit())
-	write(filepath.Join(out, "lower_ascii.txt"), head+"\n# runes whose unicode.ToLower is an ASCII letter, rune ascii", lowerASCII())
+	write(filepath.Join(out, "lower_simple.txt"), head+"\n# unicode.ToLower changes to non-ASCII input runes, rune lowercase", simpleLowercase())
 	write(filepath.Join(out, "upper_simple.txt"), head+"\n# unicode.ToUpper changes to non-ASCII input runes, rune uppercase", simpleUppercase())
 	write(filepath.Join(out, "simple_fold.txt"), head+"\n"+simpleFoldColumns, simpleFold())
 	corpora := []struct {
 		name   string
 		corpus []pair
-	}{{"html_unescape.json", htmlCorpus(dir)}, {"quote.json", quoteCorpus()}}
+	}{{"html_unescape.json", htmlCorpus(dir)}, {"quote.json", quoteCorpus()}, {"upper.json", caseCorpus(strings.ToUpper)}, {"lower.json", caseCorpus(strings.ToLower)}, {"fold.json", caseCorpus(func(s string) string {
+		var out strings.Builder
+		for _, r := range s {
+			out.WriteRune(unicode.SimpleFold(r))
+		}
+		return out.String()
+	})}}
 	for _, c := range corpora {
 		name, corpus := c.name, c.corpus
 		lines := make([]string, len(corpus))

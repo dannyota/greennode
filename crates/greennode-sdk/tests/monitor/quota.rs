@@ -487,3 +487,22 @@ async fn oversized_quota_error_keeps_http_status_and_withholds_body() {
     );
     assert_eq!(server.requests(), 1);
 }
+
+#[tokio::test]
+async fn quota_status_kind_uses_go_lowercase() {
+    let server = Server::start(
+        [QUOTA, DETAIL, CLASSES, UNITS, "[]", SETTINGS]
+            .map(|body| response("200 OK", body))
+            .into(),
+    );
+    let output = client(&server)
+        .get_quota_status(
+            &RequestContext::new().0,
+            GetQuotaStatusInput {
+                kind: "synthetİc".into(),
+            },
+        )
+        .await;
+    assert!(output.is_ok());
+    assert_eq!(server.requests(), 6);
+}

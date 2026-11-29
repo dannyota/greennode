@@ -109,6 +109,10 @@ fn present_string<'de, D: serde::Deserializer<'de>>(
     <String as serde::Deserialize>::deserialize(deserializer).map(Some)
 }
 
+#[expect(
+    clippy::disallowed_methods,
+    reason = "RFC 6749 section 7.1 defines an ASCII case-insensitive token type"
+)]
 fn decode(body: &[u8], start: OffsetDateTime, elapsed: Duration) -> Option<Token> {
     use crate::wire::strict_json::{Field, validate};
     let fields = [

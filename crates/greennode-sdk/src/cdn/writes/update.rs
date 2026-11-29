@@ -1,5 +1,6 @@
 use std::collections::{BTreeMap, HashSet};
 
+use bytes::Bytes;
 use http::Method;
 use serde::{Deserialize, Serialize};
 use serde_json::{
@@ -8,10 +9,11 @@ use serde_json::{
 };
 
 use super::{
-    Call, Client, WebAccelerator, WriteKind, encode, invalid, possibly_applied,
+    Call, Client, WebAccelerator, WriteKind, invalid, possibly_applied,
     settle::{Poll, Target, finish},
 };
 use crate::cdn::wire::convert;
+use crate::quote::go_marshal::GoMarshal;
 use crate::wire::product::{lossy, options::PathIds};
 use crate::{Failure, RequestContext};
 
@@ -207,7 +209,13 @@ impl Client {
             let malformed = |_| invalid("the merged CDN detail is not valid JSON");
             let original: Value =
                 lossy::from_slice(initial.raw.get().as_bytes()).map_err(malformed)?;
-            let body = encode(&merged)?;
+            let mut body = Vec::new();
+            merged
+                .serialize(&mut serde_json::Serializer::with_formatter(
+                    &mut body, GoMarshal,
+                ))
+                .map_err(|_| invalid("the CDN write body could not be encoded"))?;
+            let body = Bytes::from(body);
             let projected = lossy::from_slice(&body).map_err(malformed)?;
             let output = |web_accelerator| UpdateWebAcceleratorOutput { web_accelerator };
             if original == projected {
@@ -321,27 +329,38 @@ fn merge_actions(
 fn merge_upstreams(
     current: Option<&RawValue>,
     upstreams: &[UpstreamInput],
-) -> Result<Vec<Value>, Failure<()>> {
+) -> Result<Vec<Object>, Failure<()>> {
     let existing = collection(current)?;
-    upstreams.iter().map(|upstream| {
-        let origin_type = if upstream.upstream_type.is_empty() { "httpOrigin" } else { &upstream.upstream_type };
-        let mut entry = json!({
-            "priority": upstream.priority, "ipaddress": upstream.ip_address, "upstreamType": origin_type,
-            "originValue": upstream.origin_value, "useSsl": upstream.use_ssl,
-        });
-        if !upstream.id.is_empty() {
-            let id = existing.iter().filter_map(|origin| origin.get("cdnUpstreamId"))
-                .filter_map(|raw| lossy::from_slice::<Value>(raw.get().as_bytes()).ok())
-                .find(|raw| match raw {
-                    Value::String(id) => *id == upstream.id,
-                    Value::Number(id) => id.as_str() == upstream.id,
-                    _ => false,
-                })
-                .ok_or_else(|| invalid("cdn.UpdateWebAccelerator: the CDN has no upstream with that ID"))?;
-            if let Some(object) = entry.as_object_mut() {
-                object.insert("cdnUpstreamId".into(), id);
+    upstreams
+        .iter()
+        .map(|upstream| {
+            let origin_type = if upstream.upstream_type.is_empty() {
+                "httpOrigin"
+            } else {
+                &upstream.upstream_type
+            };
+            let mut entry = Object::new();
+            set(&mut entry, "priority", &upstream.priority)?;
+            set(&mut entry, "ipaddress", &upstream.ip_address)?;
+            set(&mut entry, "upstreamType", &origin_type)?;
+            set(&mut entry, "originValue", &upstream.origin_value)?;
+            set(&mut entry, "useSsl", &upstream.use_ssl)?;
+            if !upstream.id.is_empty() {
+                let id = existing
+                    .iter()
+                    .filter_map(|origin| origin.get("cdnUpstreamId"))
+                    .find(|raw| match raw.get().as_bytes().first() {
+                        Some(b'"') => lossy::from_slice::<String>(raw.get().as_bytes())
+                            .is_ok_and(|id| id == upstream.id),
+                        Some(b'-' | b'0'..=b'9') => raw.get() == upstream.id,
+                        _ => false,
+                    })
+                    .ok_or_else(|| {
+                        invalid("cdn.UpdateWebAccelerator: the CDN has no upstream with that ID")
+                    })?;
+                entry.insert("cdnUpstreamId".into(), id.clone());
             }
-        }
-        Ok(entry)
-    }).collect()
+            Ok(entry)
+        })
+        .collect()
 }

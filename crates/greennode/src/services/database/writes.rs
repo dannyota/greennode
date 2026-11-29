@@ -65,10 +65,10 @@ macro_rules! integer_field {
             flag: Some($flag),
             secret: false,
             nullable: false,
-            set_json: |input, value| {
+            set_json: crate::cli::input::JsonSetter::Value(|input, value| {
                 input.$member = value.as_i64().ok_or(())?;
                 Ok(())
-            },
+            }),
             set_flag: Some(|input, matches| {
                 input.$member = *matches.get_one::<i64>($flag.name).ok_or(())?;
                 Ok(())
@@ -95,7 +95,7 @@ const INPUT: InputDescriptor<CreateInput> = InputDescriptor {
             flag: None,
             secret: true,
             nullable: false,
-            set_json: |_, _| Err(()),
+            set_json: crate::cli::input::JsonSetter::Value(|_, _| Err(())),
             set_flag: None,
             requirement: Requirement::Optional,
         },

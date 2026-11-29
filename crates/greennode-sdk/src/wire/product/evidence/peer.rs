@@ -15,6 +15,10 @@ pub(super) fn decoded_reflects(matcher: &BodyMatcher<'_>, body: &[u8]) -> Screen
     )
 }
 
+#[expect(
+    clippy::disallowed_methods,
+    reason = "Go net/http.NotFound uses an ASCII 404 body"
+)]
 pub(super) fn not_found_body_screen(matcher: &BodyMatcher<'_>, body: &[u8]) -> Screen {
     if !matcher.budget().charge(body.len()) {
         return Screen::Indeterminate;

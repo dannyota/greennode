@@ -43,10 +43,10 @@ const HISTORY_INPUT: InputDescriptor<ListTransactionsInput> = InputDescriptor {
             flag: Some(START_DATE),
             secret: false,
             nullable: false,
-            set_json: |input, value| {
+            set_json: crate::cli::input::JsonSetter::Value(|input, value| {
                 input.start_date = json_string(value)?;
                 Ok(())
-            },
+            }),
             set_flag: Some(|input, matches| {
                 input.start_date = matches
                     .get_one::<String>(START_DATE.name)
@@ -61,10 +61,10 @@ const HISTORY_INPUT: InputDescriptor<ListTransactionsInput> = InputDescriptor {
             flag: Some(END_DATE),
             secret: false,
             nullable: false,
-            set_json: |input, value| {
+            set_json: crate::cli::input::JsonSetter::Value(|input, value| {
                 input.end_date = json_string(value)?;
                 Ok(())
-            },
+            }),
             set_flag: Some(|input, matches| {
                 input.end_date = matches.get_one::<String>(END_DATE.name).ok_or(())?.clone();
                 Ok(())
@@ -76,10 +76,10 @@ const HISTORY_INPUT: InputDescriptor<ListTransactionsInput> = InputDescriptor {
             flag: Some(PAGE),
             secret: false,
             nullable: false,
-            set_json: |input, value| {
+            set_json: crate::cli::input::JsonSetter::Value(|input, value| {
                 input.page = value.as_i64().ok_or(())?;
                 Ok(())
-            },
+            }),
             set_flag: Some(|input, matches| {
                 input.page = *matches.get_one::<i64>(PAGE.name).ok_or(())?;
                 Ok(())
@@ -91,10 +91,10 @@ const HISTORY_INPUT: InputDescriptor<ListTransactionsInput> = InputDescriptor {
             flag: Some(SIZE),
             secret: false,
             nullable: false,
-            set_json: |input, value| {
+            set_json: crate::cli::input::JsonSetter::Value(|input, value| {
                 input.size = value.as_i64().ok_or(())?;
                 Ok(())
-            },
+            }),
             set_flag: Some(|input, matches| {
                 input.size = *matches.get_one::<i64>(SIZE.name).ok_or(())?;
                 Ok(())
@@ -106,10 +106,10 @@ const HISTORY_INPUT: InputDescriptor<ListTransactionsInput> = InputDescriptor {
             flag: Some(ALL),
             secret: false,
             nullable: false,
-            set_json: |input, value| {
+            set_json: crate::cli::input::JsonSetter::Value(|input, value| {
                 input.all = value.as_bool().ok_or(())?;
                 Ok(())
-            },
+            }),
             set_flag: Some(|input, matches| {
                 input.all = *matches.get_one::<bool>(ALL.name).ok_or(())?;
                 Ok(())

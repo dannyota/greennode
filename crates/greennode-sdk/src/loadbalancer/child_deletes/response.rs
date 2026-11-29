@@ -5,6 +5,10 @@ pub(super) fn busy(progress: &str, parent: bool) -> bool {
         || (parent && progress == "CREATING-BILLING")
 }
 
+#[expect(
+    clippy::disallowed_methods,
+    reason = "sdk-screening.md withholds non-ASCII authenticated error messages"
+)]
 pub(super) fn message_has_phrase(message: &str, phrases: &[&[u8]]) -> bool {
     phrases.iter().any(|phrase| {
         message

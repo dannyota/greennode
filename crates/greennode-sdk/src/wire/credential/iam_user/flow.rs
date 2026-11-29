@@ -326,6 +326,10 @@ mod tests {
         }
         assert_eq!(signin.requests(), 4);
         assert_eq!(token.requests(), 1);
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "Go encoding/json and RFC 9110 fixtures here use ASCII"
+        )]
         fn header<'a>(head: &'a str, name: &str) -> Option<&'a str> {
             head.lines()
                 .filter_map(|line| line.split_once(':'))

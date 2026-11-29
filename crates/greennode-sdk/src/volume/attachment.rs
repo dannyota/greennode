@@ -367,7 +367,7 @@ impl Client {
                 ),
             ));
         }
-        if !allow_running && !status.eq_ignore_ascii_case("STOPPED") {
+        if !allow_running && !crate::go_text::go_equal_fold(status, "STOPPED") {
             return Err(refusal(
                 WriteRefusal::ServerRunning,
                 &format!(
@@ -415,7 +415,7 @@ impl Client {
                 )));
             }
             if !attachment_known
-                || (!available(volume) && !volume.status.eq_ignore_ascii_case("ERROR"))
+                || (!available(volume) && !crate::go_text::go_equal_fold(&volume.status, "ERROR"))
             {
                 return Err(not_sent(shape(DELETE.id, DETAIL_SHAPE)));
             }

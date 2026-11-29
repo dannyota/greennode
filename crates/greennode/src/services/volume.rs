@@ -29,10 +29,10 @@ macro_rules! field {
             flag: Some($flag),
             secret: false,
             nullable: false,
-            set_json: |input, value| {
+            set_json: crate::cli::input::JsonSetter::Value(|input, value| {
                 input.$($member).+ = value.$method().ok_or(())?.to_owned();
                 Ok(())
-            },
+            }),
             set_flag: Some(|input, matches| {
                 input.$($member).+ = <$ty as ToOwned>::to_owned(matches.get_one::<$ty>($flag.name).ok_or(())?);
                 Ok(())
@@ -43,10 +43,10 @@ macro_rules! field {
     ($json:literal, $method:ident, $member:ident) => {
         InputField {
             json_name: $json, flag: None, secret: false, nullable: false,
-            set_json: |input, value| {
+            set_json: crate::cli::input::JsonSetter::Value(|input, value| {
                 input.$member = value.$method().ok_or(())?;
                 Ok(())
-            },
+            }),
             set_flag: None, requirement: Requirement::Optional,
         }
     };

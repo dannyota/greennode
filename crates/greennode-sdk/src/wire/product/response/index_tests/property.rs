@@ -39,6 +39,14 @@ struct Spelling {
     kind: Acceptance,
 }
 
+fn ascii_fold(byte: u8) -> u8 {
+    if byte.is_ascii_uppercase() {
+        byte + 32
+    } else {
+        byte
+    }
+}
+
 fn expanded(values: &[&str]) -> Vec<Spelling> {
     let mut forms = Vec::new();
     for &value in values {
@@ -49,7 +57,7 @@ fn expanded(values: &[&str]) -> Vec<Spelling> {
                 .filter(|line| line.len() >= 8 && *line != value),
         ) {
             forms.push(Spelling {
-                bytes: part.as_bytes().to_ascii_lowercase(),
+                bytes: part.bytes().map(ascii_fold).collect(),
                 kind: Acceptance::Literal,
             });
             forms.push(Spelling {
@@ -101,7 +109,11 @@ fn exhaustive(input: &[u8], forms: &[Spelling], decoded: bool, strict: bool) -> 
         };
         input.windows(width).enumerate().any(|(begin, candidate)| {
             let equal = if folded {
-                candidate.eq_ignore_ascii_case(&spelling.bytes)
+                candidate.iter().copied().map(ascii_fold).eq(spelling
+                    .bytes
+                    .iter()
+                    .copied()
+                    .map(ascii_fold))
             } else {
                 candidate == spelling.bytes
             };
@@ -120,6 +132,10 @@ fn exhaustive(input: &[u8], forms: &[Spelling], decoded: bool, strict: bool) -> 
 }
 
 #[test]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "sdk-matcher.md tests ASCII-folded credential byte inputs"
+)]
 fn random_insertions_agree_with_exhaustively_expanded_spellings() {
     let mut rng = Rand(0x32a7_4981_be42_fdf1);
     for trial in 0..40 {

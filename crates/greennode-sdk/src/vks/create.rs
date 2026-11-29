@@ -286,7 +286,7 @@ impl Client {
                 format!("greennode: invalid input: {CREATE}: {field} {rule}"),
             )));
         }
-        let body = serde_json::to_vec(&input.body())
+        let body = crate::model::sorted_value::to_vec(&input.body())
             .map_err(|_| not_sent(Error::new(ErrorClass::InvalidInput)))?;
         let mut evidence = Evidence::for_write();
         let mut jitter = || self.session.retry_jitter();

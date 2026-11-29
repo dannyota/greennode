@@ -1,9 +1,11 @@
-use std::{collections::HashMap, fmt};
+use std::collections::HashMap;
 
-use serde::de::{Deserializer, MapAccess, Visitor};
-use serde_json::{Value, value::RawValue};
+use serde_json::{Map, Value, value::RawValue};
 
-use crate::cli::input::{InputError, JsonChecks, JsonNormalization};
+use crate::cli::input::{
+    InputError, JsonChecks, JsonNormalization, NestedField, decode_integer, decode_list,
+    decode_member, decode_strings, decode_struct, document_fields,
+};
 
 const INVALID: InputError = InputError("--cli-input-json: invalid nested Monitor input");
 
@@ -14,27 +16,42 @@ enum Field {
     TextList,
 }
 
-const HEADERS: &[(&str, Field)] = &[("Key", Field::Text), ("Value", Field::Text)];
-const ASSERTIONS: &[(&str, Field)] = &[
-    ("type", Field::Text),
-    ("operator", Field::Text),
-    ("target", Field::Text),
+type ObjectFields = &'static [NestedField<Map<String, Value>>];
+
+macro_rules! field {
+    ($name:literal, TextList) => {
+        NestedField::collection($name, |output, raw| {
+            set_field(output, $name, Field::TextList, raw)
+        })
+    };
+    ($name:literal, $kind:ident) => {
+        NestedField::scalar($name, |output, raw| {
+            set_field(output, $name, Field::$kind, raw)
+        })
+    };
+}
+
+const HEADERS: ObjectFields = &[field!("Key", Text), field!("Value", Text)];
+const ASSERTIONS: ObjectFields = &[
+    field!("type", Text),
+    field!("operator", Text),
+    field!("target", Text),
 ];
-const NOTIFICATIONS: &[(&str, Field)] = &[
-    ("In-alarm", Field::TextList),
-    ("Up", Field::TextList),
-    ("Undetermined", Field::TextList),
+const NOTIFICATIONS: ObjectFields = &[
+    field!("In-alarm", TextList),
+    field!("Up", TextList),
+    field!("Undetermined", TextList),
 ];
-const RESEND: &[(&str, Field)] = &[
-    ("Enabled", Field::Bool),
-    ("Statuses", Field::TextList),
-    ("Period", Field::Integer),
-    ("Times", Field::Integer),
+const RESEND: ObjectFields = &[
+    field!("Enabled", Bool),
+    field!("Statuses", TextList),
+    field!("Period", Integer),
+    field!("Times", Integer),
 ];
 
 enum Shape {
-    Object(&'static [(&'static str, Field)]),
-    List(&'static [(&'static str, Field)]),
+    Object(ObjectFields),
+    List(ObjectFields),
     TextMap,
     Integer,
 }
@@ -77,28 +94,25 @@ const fn checks(normalize: JsonNormalization) -> JsonChecks {
 type FieldShape = (&'static str, Shape);
 
 fn normalize(bytes: &[u8], shapes: &[FieldShape]) -> Result<Vec<u8>, InputError> {
-    let mut root: Option<HashMap<String, Box<RawValue>>> =
-        serde_json::from_slice(bytes).map_err(|_| INVALID)?;
+    let mut root = document_fields(bytes).map_err(|_| INVALID)?.map(|fields| {
+        fields
+            .into_iter()
+            .map(|(name, raw)| (name, raw.to_owned()))
+            .collect::<HashMap<_, _>>()
+    });
     if let Some(root) = &mut root {
         for (name, shape) in shapes {
             if let Some(raw) = root.get_mut(*name).filter(|raw| raw.get() != "null") {
                 let decoded = match shape {
-                    Shape::List(fields) => {
-                        let items: Vec<&RawValue> =
-                            serde_json::from_str(raw.get()).map_err(|_| INVALID)?;
-                        Value::Array(
-                            items
-                                .into_iter()
-                                .map(|item| object(item, fields))
-                                .collect::<Result<_, _>>()?,
-                        )
-                    }
-                    Shape::Object(fields) => object(raw, fields)?,
+                    Shape::List(fields) => Value::Array(
+                        decode_list(raw, |item| object(item, fields)).map_err(|_| INVALID)?,
+                    ),
+                    Shape::Object(fields) => object(raw, fields).map_err(|_| INVALID)?,
                     Shape::Integer if raw.get() == "-0" => Value::from(0),
                     Shape::Integer => continue,
                     Shape::TextMap => {
                         let fields: HashMap<String, Option<String>> =
-                            serde_json::from_str(raw.get()).map_err(|_| INVALID)?;
+                            decode_member(raw).map_err(|_| INVALID)?;
                         Value::Object(
                             fields
                                 .into_iter()
@@ -116,71 +130,31 @@ fn normalize(bytes: &[u8], shapes: &[FieldShape]) -> Result<Vec<u8>, InputError>
     serde_json::to_vec(&root).map_err(|_| INVALID)
 }
 
-fn object(raw: &RawValue, fields: &[(&str, Field)]) -> Result<Value, InputError> {
-    let mut output = serde_json::Map::new();
+fn object(raw: &RawValue, fields: ObjectFields) -> Result<Value, ()> {
+    decode_struct(raw, Map::new(), fields).map(Value::Object)
+}
+
+fn set_field(
+    output: &mut Map<String, Value>,
+    name: &str,
+    kind: Field,
+    raw: &RawValue,
+) -> Result<(), ()> {
     if raw.get() == "null" {
-        return Ok(Value::Object(output));
+        output.remove(name);
+        return Ok(());
     }
-    let ordered = serde_json::Deserializer::from_str(raw.get())
-        .deserialize_map(Ordered)
-        .map_err(|_| INVALID)?;
-    for (key, raw) in ordered {
-        let (name, kind) = fields
-            .iter()
-            .find(|(name, _)| go_field_eq(&key, name))
-            .ok_or(INVALID)?;
-        let text = raw.get();
-        if text == "null" {
-            if matches!(kind, Field::TextList) {
-                output.remove(*name);
-            }
-            continue;
-        }
-        let value = match kind {
-            Field::Text => Value::String(serde_json::from_str(text).map_err(|_| INVALID)?),
-            Field::Bool => Value::Bool(serde_json::from_str(text).map_err(|_| INVALID)?),
-            Field::Integer => Value::from(
-                serde_json::from_str::<i64>(if text == "-0" { "0" } else { text })
-                    .map_err(|_| INVALID)?,
-            ),
-            Field::TextList => Value::Array(
-                serde_json::from_str::<Vec<Option<String>>>(text)
-                    .map_err(|_| INVALID)?
-                    .into_iter()
-                    .map(|value| Value::String(value.unwrap_or_default()))
-                    .collect(),
-            ),
-        };
-        output.insert((*name).to_owned(), value);
-    }
-    Ok(Value::Object(output))
-}
-
-fn go_field_eq(key: &str, ascii_name: &str) -> bool {
-    fn fold(character: char) -> char {
-        match character {
-            'ſ' => 'S',
-            'K' => 'K',
-            character => character.to_ascii_uppercase(),
-        }
-    }
-    key.chars().map(fold).eq(ascii_name.chars().map(fold))
-}
-
-struct Ordered;
-
-impl<'de> Visitor<'de> for Ordered {
-    type Value = Vec<(String, &'de RawValue)>;
-
-    fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter.write_str("a Monitor input object")
-    }
-
-    fn visit_map<M: MapAccess<'de>>(self, mut object: M) -> Result<Self::Value, M::Error> {
-        let mut fields = Vec::new();
-        while let Some(field) = object.next_entry()? {
-            fields.push(field);
-        }
-        Ok(fields)
-    }
+    let value = match kind {
+        Field::Text => Value::String(decode_member(raw)?),
+        Field::Bool => Value::Bool(decode_member(raw)?),
+        Field::Integer => Value::from(decode_integer(raw)?),
+        Field::TextList => Value::Array(
+            decode_strings(raw)?
+                .into_iter()
+                .map(Value::String)
+                .collect(),
+        ),
+    };
+    output.insert(name.to_owned(), value);
+    Ok(())
 }

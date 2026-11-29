@@ -28,10 +28,12 @@ macro_rules! optional_text {
             flag: Some($flag),
             secret: false,
             nullable: false,
-            set_json: |input: &mut sdk::UpdateServerGroupInput, value| {
-                input.$field = Some(value.as_str().ok_or(())?.to_owned());
-                Ok(())
-            },
+            set_json: crate::cli::input::JsonSetter::Value(
+                |input: &mut sdk::UpdateServerGroupInput, value| {
+                    input.$field = Some(value.as_str().ok_or(())?.to_owned());
+                    Ok(())
+                },
+            ),
             set_flag: Some(|input, matches| {
                 input.$field = Some(matches.get_one::<String>($flag.name).ok_or(())?.clone());
                 Ok(())

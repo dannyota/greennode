@@ -618,6 +618,10 @@ fn validate_guard_string(
     Ok(())
 }
 
+#[expect(
+    clippy::disallowed_methods,
+    reason = "sdk-screening.md withholds non-ASCII authenticated error messages"
+)]
 fn busy_message(message: &str) -> bool {
     [
         b"is not ready".as_slice(),

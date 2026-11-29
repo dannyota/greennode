@@ -28,13 +28,13 @@ macro_rules! string_field {
             flag: Some($flag),
             secret: false,
             nullable: false,
-            set_json: |input, value| {
+            set_json: crate::cli::input::JsonSetter::Value(|input, value| {
                 let serde_json::Value::String(value) = value else {
                     return Err(());
                 };
                 input.$field = value;
                 Ok(())
-            },
+            }),
             set_flag: Some(|input, matches| {
                 input.$field = matches.get_one::<String>($flag.name).ok_or(())?.clone();
                 Ok(())
@@ -51,10 +51,10 @@ macro_rules! int_field {
             flag: Some($flag),
             secret: false,
             nullable: false,
-            set_json: |input, value| {
+            set_json: crate::cli::input::JsonSetter::Value(|input, value| {
                 input.$field = value.as_i64().ok_or(())?;
                 Ok(())
-            },
+            }),
             set_flag: Some(|input, matches| {
                 input.$field = *matches.get_one::<i64>($flag.name).ok_or(())?;
                 Ok(())

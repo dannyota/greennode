@@ -56,6 +56,10 @@ async fn prior_bearer_remains_available_for_response_reflection() {
 }
 
 #[tokio::test]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "RFC 9110 section 5.1 defines ASCII HTTP header names"
+)]
 async fn typed_key_header_is_attached_and_recorded() {
     let server = Server::start(vec![
         response("429 Too Many Requests", &[]),

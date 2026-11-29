@@ -16,7 +16,7 @@ crate::error::debug_record!(ListQuotaUsedInput {});
 /// Selects a project quota by name.
 #[derive(Clone, Default)]
 pub struct GetQuotaInput {
-    /// Quota name, matched without ASCII case distinctions.
+    /// Quota name, matched with Go's simple case folding.
     pub name: String,
 }
 
@@ -342,8 +342,10 @@ impl Client {
                         .fields
                         .get(*key)
                         .is_some_and(|value| match value.as_str() {
-                            Some(text) => text.eq_ignore_ascii_case(&input.name),
-                            None => value.to_string().eq_ignore_ascii_case(&input.name),
+                            Some(text) => crate::go_text::go_equal_fold(text, &input.name),
+                            None => super::go_value::sprint(value).is_some_and(|text| {
+                                crate::go_text::go_equal_fold(&text, &input.name)
+                            }),
                         })
                 })
             });
