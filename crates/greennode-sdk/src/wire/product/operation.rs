@@ -252,6 +252,7 @@ async fn send_route<T>(
         clock: runtime.clock,
         deadline: runtime.deadline,
         sleeper: runtime.sleeper,
+        discovery: runtime.discovery,
         jitter: runtime.jitter,
     };
     let dispatch = if matches!(operation.class, redirect::Classification::Write) {
@@ -434,6 +435,11 @@ async fn send_route<T>(
             interval: operation.retry_config.interval,
         },
     };
+    let discovery_rechecked = (matches!(operation.class, redirect::Classification::Write)
+        || options.recheck_guards)
+        && runtime
+            .discovery
+            .is_some_and(|discovery| discovery.proof_retained(evidence));
     let response = sender::run(
         runtime,
         &policy,
@@ -458,6 +464,7 @@ async fn send_route<T>(
                 }
                 _ => options.receipt_policy,
             },
+            discovery_rechecked,
         },
     )
     .await;
@@ -496,7 +503,10 @@ async fn send_route<T>(
         })?;
     let guard = operation.reflection == Reflection::Guard
         || (catalogue_guard && operation.success.contains(&response.status));
-    if guard && !keep_read_receipt(evidence, &response) {
+    if guard
+        && !(options.project_discovery && !operation.success.contains(&response.status))
+        && !keep_read_receipt(evidence, &response, options.project_discovery)
+    {
         return Err(crate::Failure::new(
             unsafe_guard_response(operation.id),
             None,
@@ -506,10 +516,18 @@ async fn send_route<T>(
     Ok(response)
 }
 
-fn keep_read_receipt(evidence: &mut Evidence, response: &sender::Response) -> bool {
-    response
-        .clean_receipt()
-        .is_some_and(|receipt| evidence.keep_proof(receipt.into_proof()))
+fn keep_read_receipt(
+    evidence: &mut Evidence,
+    response: &sender::Response,
+    discovery: bool,
+) -> bool {
+    response.clean_receipt().is_some_and(|receipt| {
+        let mut proof = receipt.into_proof();
+        if discovery {
+            proof.discovery_stream();
+        }
+        evidence.keep_proof(proof)
+    })
 }
 
 pub(crate) fn decode_response<T: Output>(
@@ -750,6 +768,7 @@ mod tests {
                 clock: &clock,
                 deadline,
                 sleeper: &Immediate,
+                discovery: None,
                 jitter: &mut || 0,
             },
             &base,

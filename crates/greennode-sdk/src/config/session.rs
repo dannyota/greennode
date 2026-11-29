@@ -319,6 +319,7 @@ impl Session {
             clock: self.clock.as_ref(),
             deadline,
             sleeper: self,
+            discovery: Some(&self.discovery),
             jitter,
         })
     }

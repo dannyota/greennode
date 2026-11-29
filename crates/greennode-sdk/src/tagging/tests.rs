@@ -222,6 +222,112 @@ impl crate::CredentialsProvider for Rotating {
 }
 
 #[tokio::test]
+async fn tagging_refuses_discovery_receipt_reflecting_later_bearer() {
+    let server = Server::start(vec![
+        http_response(
+            r#"{"projects":[{"projectId":"project-1"},{"projectId":"project-2","region":"other","name":"new-toy-bearer"}]}"#,
+        ),
+        http_response("[]"),
+        http_response("[]"),
+    ]);
+    let config = Config::new(
+        ConfigOptions::default()
+            .with_region("hcm-3".into())
+            .with_credentials_provider(Arc::new(Rotating(std::sync::atomic::AtomicUsize::new(0))))
+            .with_endpoint_overrides(EndpointOverrides {
+                vserver: Some(server.origin.clone()),
+                ..Default::default()
+            }),
+    )
+    .unwrap();
+    config
+        .session()
+        .set_test_product_root(server.root_der.clone());
+    let client = Client::new(&config);
+    let ctx = RequestContext::new().0;
+    for _ in 0..2 {
+        let failure = client
+            .list_resource_tags(&ctx, ListResourceTagsInput::new("res-1"))
+            .await
+            .err()
+            .unwrap();
+        assert!(!format!("{failure:?} {}", failure.error()).contains("new-toy-bearer"));
+    }
+    assert_eq!(server.requests(), 1);
+}
+
+#[tokio::test]
+async fn tagging_accepts_clean_discovery_after_bearer_changes() {
+    let server = Server::start(vec![
+        http_response(r#"{"projects":[{"projectId":"project-1"}]}"#),
+        http_response("[]"),
+        http_response("[]"),
+    ]);
+    let config = Config::new(
+        ConfigOptions::default()
+            .with_region("hcm-3".into())
+            .with_credentials_provider(Arc::new(Rotating(std::sync::atomic::AtomicUsize::new(0))))
+            .with_endpoint_overrides(EndpointOverrides {
+                vserver: Some(server.origin.clone()),
+                ..Default::default()
+            }),
+    )
+    .unwrap();
+    config
+        .session()
+        .set_test_product_root(server.root_der.clone());
+    let client = Client::new(&config);
+    let ctx = RequestContext::new().0;
+    for _ in 0..2 {
+        assert!(
+            client
+                .list_resource_tags(&ctx, ListResourceTagsInput::new("res-1"))
+                .await
+                .is_ok()
+        );
+    }
+    assert_eq!(server.requests(), 3);
+}
+
+#[tokio::test]
+async fn catalog_refuses_discovery_receipt_reflecting_later_bearer() {
+    let server = Server::start(vec![
+        http_response(
+            r#"{"projects":[{"projectId":"project-1"},{"projectId":"project-2","region":"other","name":"new-toy-bearer"}]}"#,
+        ),
+        http_response("[]"),
+    ]);
+    let config = Config::new(
+        ConfigOptions::default()
+            .with_region("hcm-3".into())
+            .with_credentials_provider(Arc::new(Rotating(std::sync::atomic::AtomicUsize::new(0))))
+            .with_endpoint_overrides(EndpointOverrides {
+                vserver: Some(server.origin.clone()),
+                ..Default::default()
+            }),
+    )
+    .unwrap();
+    config
+        .session()
+        .set_test_product_root(server.root_der.clone());
+    let ctx = RequestContext::new().0;
+    let mut catalog = crate::quote::catalog::Catalog::new(config.session(), &ctx, 10);
+    let project = catalog.project().await.unwrap();
+    let error = catalog
+        .regional(
+            "portal.ListZones",
+            "portal.ListZones",
+            "v1/{}/zones",
+            &[&project],
+            &[],
+        )
+        .await
+        .unwrap_err();
+    assert!(!format!("{error:?} {error}").contains("new-toy-bearer"));
+    assert_eq!(server.requests(), 1);
+}
+
+#[tokio::test]
 async fn tagging_refuses_a_snapshot_that_reflects_the_discovery_bearer() {
     let before = r#"[{"key":"env","value":"old-toy-bearer","systemTag":false}]"#;
     let after = r#"[{"key":"env","value":"new","systemTag":false},{"key":"other","value":"old-toy-bearer","systemTag":true}]"#;

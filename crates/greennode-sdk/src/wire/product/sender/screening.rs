@@ -17,6 +17,7 @@ pub(in crate::wire::product) struct RouteInputs<'a> {
     pub(in crate::wire::product) dispatch_observer:
         Option<super::super::options::DispatchObservation<'a>>,
     pub(in crate::wire::product) receipt_policy: super::super::guard::ReceiptPolicy,
+    pub(in crate::wire::product) discovery_rechecked: bool,
 }
 
 impl RouteInputs<'_> {
@@ -58,6 +59,39 @@ impl RouteInputs<'_> {
     }
 }
 
+pub(super) fn validate_discovery(
+    discovery: Option<&crate::discovery::Discovery>,
+    url: &url::Url,
+    headers: &http::HeaderMap,
+    request: &Request,
+    route_inputs: RouteInputs<'_>,
+    credentials: &SentCredentials,
+    budget: &crate::wire::product::response::ScanBudget,
+) -> Result<(), Error> {
+    if route_inputs.discovery_rechecked {
+        return Ok(());
+    }
+    let Some(discovery) = discovery else {
+        return Ok(());
+    };
+    let mut inputs = vec![url.path().as_bytes(), request.body.as_ref()];
+    if let Some(query) = url.query() {
+        inputs.push(query.as_bytes());
+    }
+    inputs.extend(route_inputs.path.iter().map(|value| value.as_bytes()));
+    for (key, value) in route_inputs.query {
+        inputs.push(key.as_bytes());
+        inputs.push(value.as_bytes());
+    }
+    for (name, value) in headers {
+        inputs.push(name.as_str().as_bytes());
+        inputs.push(value.as_bytes());
+    }
+    discovery
+        .project_guard(&inputs, url, &request.body, credentials, budget)
+        .map_or(Ok(()), |error| Err(Error::Provider(error)))
+}
+
 pub(super) fn validate_attempt(
     op: &super::Operation<'_>,
     request: &Request,
@@ -65,9 +99,30 @@ pub(super) fn validate_attempt(
     auth: Auth<'_>,
     credentials: &SentCredentials,
     outgoing: &SentCredentials,
+    (discovery, url, headers, redirected): (
+        Option<&crate::discovery::Discovery>,
+        &url::Url,
+        &http::HeaderMap,
+        bool,
+    ),
 ) -> Result<(), Error> {
-    let work = crate::wire::product::response::ScanBudget::new(input_bytes(request, route_inputs));
+    let work = crate::wire::product::response::ScanBudget::new(input_bytes(
+        request,
+        route_inputs,
+        url,
+        headers,
+        redirected,
+    ));
     crate::wire::product::response::with_budget(&work, || {
+        validate_discovery(
+            discovery,
+            url,
+            headers,
+            request,
+            route_inputs,
+            credentials,
+            &work,
+        )?;
         if let Some(check) = op.attempt_check
             && let Some(error) = (check.0)(credentials)
         {
@@ -77,12 +132,23 @@ pub(super) fn validate_attempt(
     })
 }
 
-fn input_bytes(request: &Request, route_inputs: RouteInputs<'_>) -> usize {
+fn input_bytes(
+    request: &Request,
+    route_inputs: RouteInputs<'_>,
+    url: &url::Url,
+    headers: &http::HeaderMap,
+    redirected: bool,
+) -> usize {
+    let original_url = if redirected {
+        request.url.as_str().len()
+    } else {
+        0
+    };
     request.body.len()
         + route_inputs.input_bytes()
-        + request.url.as_str().len()
-        + request
-            .headers
+        + url.as_str().len()
+        + original_url
+        + headers
             .iter()
             .map(|(name, value)| name.as_str().len() + value.as_bytes().len())
             .sum::<usize>()

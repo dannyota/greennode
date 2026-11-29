@@ -305,6 +305,7 @@ impl Client {
                         query: &[("resourceUuid", &input.endpoint_id)],
                         options: Options {
                             headers,
+                            recheck_guards: true,
                             ..Options::DEFAULT
                         },
                     },

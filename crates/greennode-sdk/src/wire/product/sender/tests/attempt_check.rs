@@ -63,6 +63,7 @@ async fn known_route_reflection_refuses_before_signin() {
             clock: &clock,
             deadline,
             sleeper: &Immediate::default(),
+            discovery: None,
             jitter: &mut || 0,
         },
         &Operation {
@@ -270,6 +271,7 @@ async fn capped_guard_and_outbound_body_allow_a_loopback_write() {
             clock: &clock,
             deadline,
             sleeper: &Immediate::default(),
+            discovery: None,
             jitter: &mut || 0,
         },
         &write(AttemptCheck(&check)),
@@ -324,6 +326,7 @@ async fn capped_password_body_uses_the_same_index_for_both_views() {
             clock: &clock,
             deadline,
             sleeper: &Immediate::default(),
+            discovery: None,
             jitter: &mut || 0,
         },
         &Operation {
@@ -404,6 +407,7 @@ async fn seed_failure_refuses_a_product_write_before_dispatch() {
             clock: &clock,
             deadline,
             sleeper: &Immediate::default(),
+            discovery: None,
             jitter: &mut || 0,
         },
         &Operation {
@@ -447,6 +451,7 @@ async fn post_receipt_refusal_revokes_the_projection_and_private_delivery() {
                 clock: &clock,
                 deadline,
                 sleeper: &Immediate::default(),
+                discovery: None,
                 jitter: &mut || 0,
             },
             &Operation {
@@ -583,6 +588,7 @@ async fn rotating_bearer_checks_every_registered_request_role() {
                 clock: &clock,
                 deadline,
                 sleeper: &Immediate::default(),
+                discovery: None,
                 jitter: &mut || 0,
             },
             &operation(Method::POST, redirect::Retry::Repeatable),
@@ -610,6 +616,7 @@ async fn previous_response_receipt_is_revoked_by_new_admission() {
                 clock: &clock,
                 deadline,
                 sleeper: &Immediate::default(),
+                discovery: None,
                 jitter: &mut || 0,
             },
             &operation(Method::GET, redirect::Retry::Once),
@@ -674,6 +681,7 @@ async fn write_checks_and_outbound_use_the_same_last_work_unit() {
                 clock: &clock,
                 deadline,
                 sleeper: &Immediate::default(),
+                discovery: None,
                 jitter: &mut || 0,
             },
             &write(AttemptCheck(&check)),

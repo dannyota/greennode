@@ -77,7 +77,7 @@ pub(crate) use budget::{ScanBudget, ScanWriter, active_budget, monitor_projectio
 pub(super) use budget::{note_indeterminate_projection, reply_budget};
 use http::StatusCode;
 pub(crate) use marker::has_credential_marker;
-pub(crate) use matching::{BodyMatcher, PreparedSelection};
+pub(crate) use matching::{BodyMatcher, PreparedSelection, percent_decode};
 use matching::{MatchContext, matches_credential_forms};
 use serde::de::{IgnoredAny, MapAccess, Visitor};
 use serde::{Deserialize, Deserializer};

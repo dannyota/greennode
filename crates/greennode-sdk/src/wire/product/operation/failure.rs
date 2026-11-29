@@ -42,7 +42,9 @@ pub(super) fn classify_failure(operation: &Operation, failure: sender::Failure) 
     if let SenderError::Send(error) = &failure.error
         && matches!(error.kind(), send::Error::BodyTooLarge)
     {
-        if operation.reflection == super::Reflection::Guard {
+        if operation.reflection == super::Reflection::Guard
+            && operation.id != "project.ListProjects"
+        {
             let error = Error::bare_body_limit().with_outer_detail(super::RefusedGuard);
             return match status {
                 Some(status) => error.with_http_status(status),

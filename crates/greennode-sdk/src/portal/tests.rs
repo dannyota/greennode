@@ -2,6 +2,71 @@ use super::*;
 use crate::wire::test_server::{Response, Server};
 use crate::{ConfigOptions, EndpointOverrides, Secret};
 
+struct Rotating(std::sync::atomic::AtomicUsize);
+
+impl crate::CredentialsProvider for Rotating {
+    fn token<'a>(
+        &'a self,
+        _: &'a RequestContext,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<crate::Token, Error>> + Send + 'a>>
+    {
+        Box::pin(async move {
+            let count = self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Ok(crate::Token::new(
+                Secret::new(if count == 0 {
+                    "old-toy-bearer"
+                } else {
+                    "new-toy-bearer"
+                }),
+                None,
+            ))
+        })
+    }
+
+    fn invalidate<'a>(
+        &'a self,
+        _: &'a RequestContext,
+        _: &'a Secret,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), Error>> + Send + 'a>> {
+        Box::pin(async { Ok(()) })
+    }
+}
+
+#[tokio::test]
+async fn portal_refuses_discovery_receipt_reflecting_later_bearer() {
+    let server = Server::start(vec![
+        response("200 OK", br#"{"projects":[{"projectId":"project-1"},{"projectId":"project-2","region":"other","name":"new-toy-bearer"}]}"#),
+        response("200 OK", b"[]"),
+        response("200 OK", b"[]"),
+    ]);
+    let config = Config::new(
+        ConfigOptions::default()
+            .with_region("hcm-3".into())
+            .with_credentials_provider(std::sync::Arc::new(Rotating(
+                std::sync::atomic::AtomicUsize::new(0),
+            )))
+            .with_endpoint_overrides(EndpointOverrides {
+                vserver: Some(server.origin.clone()),
+                ..Default::default()
+            }),
+    )
+    .unwrap();
+    config
+        .session()
+        .set_test_product_root(server.root_der.clone());
+    let client = Client::new(&config);
+    let ctx = RequestContext::new().0;
+    for _ in 0..2 {
+        let failure = client
+            .list_zones(&ctx, ListZonesInput::default())
+            .await
+            .err()
+            .unwrap();
+        assert!(!format!("{failure:?} {}", failure.error()).contains("new-toy-bearer"));
+    }
+    assert_eq!(server.requests(), 1);
+}
+
 const USER: &[u8] = include_bytes!("../../tests/fixtures/portal/get_user_info.json");
 const BEARER: &str = "synthetic-portal-bearer";
 
