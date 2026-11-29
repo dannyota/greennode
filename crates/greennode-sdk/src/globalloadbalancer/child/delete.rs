@@ -397,7 +397,7 @@ fn stable(pool: &PoolWire) -> bool {
 fn deleting(status: &str) -> bool {
     healthy(status)
         || matches!(
-            status.to_ascii_uppercase().as_str(),
+            crate::go_text::go_upper(status).as_str(),
             "ACTIVE" | "DELETING" | "PENDING"
         )
 }
@@ -410,6 +410,12 @@ mod tests {
         child::{child_fixture, empty, ok, servers_with_auth},
         response,
     };
+
+    #[test]
+    fn deleting_uses_go_uppercase() {
+        assert!(deleting("deletıng"));
+        assert!(!deleting("deletßng"));
+    }
 
     #[tokio::test]
     async fn glb_pool_absence_rechecks_the_preflight_group_before_comparison() {

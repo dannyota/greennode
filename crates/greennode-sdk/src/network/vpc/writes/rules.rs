@@ -85,11 +85,11 @@ fn new_rule(
         }
         None => return Err(super::wire::input(op, "requires CIDR to be a CIDR prefix")),
     };
-    let protocol = match input.protocol.to_ascii_lowercase().as_str() {
-        "any" => "ANY",
-        "tcp" => "tcp",
-        "udp" => "udp",
-        "icmp" => "icmp",
+    let protocol = match crate::go_text::go_upper(&input.protocol).as_str() {
+        "ANY" => "ANY",
+        "TCP" => "tcp",
+        "UDP" => "udp",
+        "ICMP" => "icmp",
         _ => {
             return Err(super::wire::input(
                 op,
@@ -191,12 +191,13 @@ impl Client {
             let rule = new_rule(&settings)?;
             let acl = write.active_acl(op, id).await.map_err(not_sent)?;
             if let Some(existing) = acl.rules.iter().find(|row| {
-                row.direction.eq_ignore_ascii_case(&rule.direction) && row.priority == rule.priority
+                crate::go_text::go_equal_fold(&row.direction, &rule.direction)
+                    && row.priority == rule.priority
             }) {
                 if existing.protocol == rule.protocol
                     && existing.port == rule.port
                     && canonical_cidr(&existing.cidr) == rule.cidr
-                    && existing.action.eq_ignore_ascii_case(&rule.action)
+                    && crate::go_text::go_equal_fold(&existing.action, &rule.action)
                 {
                     return write.unchanged(
                         op,
@@ -239,7 +240,7 @@ impl Client {
             }
             let acl = write.active_acl(op, id).await.map_err(not_sent)?;
             let Some((index, row)) = acl.rules.iter().enumerate().find(|(_, row)| {
-                row.direction.eq_ignore_ascii_case(direction) && row.priority == priority
+                crate::go_text::go_equal_fold(&row.direction, direction) && row.priority == priority
             }) else {
                 return Err(not_sent(write.local(ErrorClass::NotFound, &format!("vngcloud: resource not found: {op}: network ACL {id} has no {direction} rule at priority {priority}"))));
             };
@@ -306,5 +307,20 @@ impl Write<'_> {
             },
         )
         .await
+    }
+}
+
+#[cfg(test)]
+mod case_tests {
+    use super::*;
+
+    #[test]
+    fn icmp_protocol_uses_go_uppercase() {
+        let input =
+            AddNetworkAclRuleInput::new("acl", "ingress", 1, "ıcmp", "192.0.2.0/24", "allow");
+        assert!(new_rule(&input).is_ok());
+        let input =
+            AddNetworkAclRuleInput::new("acl", "ingress", 1, "ßcmp", "192.0.2.0/24", "allow");
+        assert!(new_rule(&input).is_err());
     }
 }

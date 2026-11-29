@@ -102,7 +102,7 @@ impl Client {
                     ),
                 ));
             }
-            if caller.user_id.eq_ignore_ascii_case(id) {
+            if crate::go_text::go_equal_fold(&caller.user_id, id) {
                 return Err(guard_refusal(
                     &format!("iam: refused: target is the caller: {op}"),
                     Some(WriteError::SelfChange),

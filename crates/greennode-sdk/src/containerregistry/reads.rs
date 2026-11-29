@@ -260,15 +260,7 @@ impl Output for Users {
                 .map(|u| u.number_of_repositories),
         )
         .any(|v| response.credentials.integer_output_reflects(v));
-        if reflected
-            || keys
-                .keys()
-                .filter(|key| {
-                    key.eq_ignore_ascii_case("data") || key.eq_ignore_ascii_case("listData")
-                })
-                .count()
-                != 1
-        {
+        if reflected || !collection_keys::valid(&keys) {
             return Err(Box::new(Error::new(ErrorClass::Api)));
         }
         Ok(result)

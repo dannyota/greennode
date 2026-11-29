@@ -13,6 +13,10 @@ static RESPONSE_TIME: LazyLock<Result<Regex, regex_lite::Error>> = LazyLock::new
     )
 });
 
+#[expect(
+    clippy::disallowed_methods,
+    reason = "Go time.Parse accepts ASCII RFC3339 timestamps"
+)]
 pub(super) fn parse_timestamp(text: &str, layout: Layout) -> Option<OffsetDateTime> {
     let normalized = match layout {
         Layout::Rfc3339 => normalize_rfc3339(text)?,

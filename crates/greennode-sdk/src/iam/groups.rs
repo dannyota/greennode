@@ -514,7 +514,7 @@ impl GroupAttachments {
             .iam_users
             .ok_or_else(|| refusal("a group response had no iamUsers field"))?;
         if !Options::DEFAULT.path_ids.allows(&self.id)
-            || !self.id.eq_ignore_ascii_case(id)
+            || !crate::go_text::go_equal_fold(&self.id, id)
             || evidence.id_reflects(&self.id)
             || evidence.id_reflects(id)
         {
@@ -532,5 +532,25 @@ impl GroupAttachments {
         }
 
         Ok((policies, users))
+    }
+}
+
+#[cfg(test)]
+mod case_tests {
+    use super::*;
+
+    #[test]
+    fn group_identity_requires_ascii_path_id_and_matching_case_fold() {
+        let group = |id: &str| GroupAttachments {
+            id: id.into(),
+            mode: "iam".into(),
+            iam_users: Some(Vec::new()),
+            policies: Some(Vec::new()),
+            unrecognized: false,
+        };
+        let evidence = Evidence::new();
+        assert!(group("K").checked::<()>("test", "k", &evidence).is_ok());
+        assert!(group("K").checked::<()>("test", "j", &evidence).is_err());
+        assert!(group("K").checked::<()>("test", "K", &evidence).is_err());
     }
 }

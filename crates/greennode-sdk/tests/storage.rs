@@ -69,7 +69,7 @@ async fn storage_regions_projects_and_keys_route_and_decode() {
     assert!(heads[2].starts_with(b"GET /internal/v1/projects "));
     assert!(heads[3].starts_with(b"GET /internal/v1/users/s3_keys?projectId=project-1 "));
     for head in &heads[2..] {
-        let head = String::from_utf8_lossy(head).to_ascii_lowercase();
+        let head = greennode_sdk::go_case::go_lower(&String::from_utf8_lossy(head));
         assert!(head.contains("\r\nregion: region-id-2\r\n"));
         assert!(head.contains("\r\nregion_id: region-id-2\r\n"));
     }

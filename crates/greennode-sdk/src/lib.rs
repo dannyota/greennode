@@ -25,7 +25,13 @@ pub mod globalloadbalancer;
 #[allow(missing_docs)]
 pub mod go_float;
 mod go_json;
+#[allow(missing_docs)]
 mod go_text;
+#[doc(hidden)]
+#[allow(missing_docs)]
+pub mod go_case {
+    pub use crate::go_text::{credential_key_forms, go_equal_fold, go_lower, go_upper};
+}
 pub mod iam;
 pub mod loadbalancer;
 mod model;

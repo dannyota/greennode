@@ -365,3 +365,56 @@ async fn glb_guarded_detail_reports_lone_case_variant_as_invalid_response() {
     );
     assert_eq!(server.requests(), 1);
 }
+
+#[tokio::test]
+async fn create_accepts_go_uppercase_active_status() {
+    let server = Server::start(vec![
+        response("202 Accepted", ACCEPTED),
+        response("200 OK", DETAIL.replace("ACTIVE", "ACTıVE")),
+    ]);
+    assert!(
+        write_client(&server, TOKEN)
+            .create_load_balancer(
+                &RequestContext::new().0,
+                CreateLoadBalancerInput::new("demo", "pkg-1")
+            )
+            .await
+            .is_ok()
+    );
+    assert_eq!(server.requests(), 2);
+}
+
+#[tokio::test]
+async fn delete_accepts_go_uppercase_active_status() {
+    let server = Server::start(vec![
+        response("200 OK", DETAIL.replace("ACTIVE", "ACTıVE")),
+        response("202 Accepted", ""),
+        response("404 Not Found", "{}"),
+    ]);
+    assert!(
+        write_client(&server, TOKEN)
+            .delete_load_balancer(&RequestContext::new().0, DeleteLoadBalancerInput::new(GLB))
+            .await
+            .is_ok()
+    );
+    assert_eq!(server.requests(), 3);
+}
+
+#[tokio::test]
+async fn provider_message_screen_uses_go_simple_fold() {
+    let server = Server::start(vec![response(
+        "402 Payment Required",
+        r#"{"meſſage":"order-12345","message":"insufficient credits"}"#,
+    )]);
+    let failure = write_client(&server, TOKEN)
+        .create_load_balancer(
+            &RequestContext::new().0,
+            CreateLoadBalancerInput::new("demo", "pkg-1"),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(
+        failure.error().api_error().unwrap().message(),
+        "provider response withheld"
+    );
+}

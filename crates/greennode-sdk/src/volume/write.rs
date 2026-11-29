@@ -296,7 +296,7 @@ impl Settlement<'_> {
             Ok(volume) => {
                 screen_state(evidence, &volume)?;
                 *latest = volume;
-                if latest.status.eq_ignore_ascii_case("ERROR") {
+                if crate::go_text::go_equal_fold(&latest.status, "ERROR") {
                     Err(Box::new(Error::new(ErrorClass::Failed)))
                 } else {
                     Ok(self.matches(latest))
@@ -366,14 +366,14 @@ impl Settlement<'_> {
         match self {
             Self::Attached(server) => in_use(volume) && attached(volume, server),
             Self::Detached | Self::Created(_) => available(volume),
-            Self::Deleted => volume.status.eq_ignore_ascii_case("DELETED"),
+            Self::Deleted => crate::go_text::go_equal_fold(&volume.status, "DELETED"),
             Self::Resized(size) => volume.size == *size && (available(volume) || in_use(volume)),
         }
     }
 }
 
 pub(super) fn available(volume: &Volume) -> bool {
-    volume.status.eq_ignore_ascii_case("AVAILABLE")
+    crate::go_text::go_equal_fold(&volume.status, "AVAILABLE")
 }
 
 pub(super) fn in_use(volume: &Volume) -> bool {

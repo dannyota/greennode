@@ -209,6 +209,10 @@ pub(crate) fn field_matches(left: &str, right: &str) -> bool {
     fold(left).eq(fold(right))
 }
 
+#[expect(
+    clippy::disallowed_methods,
+    reason = "sdk-requests.md defines ASCII, long-s and Kelvin field folding"
+)]
 fn fold(value: &str) -> impl Iterator<Item = char> + '_ {
     value.chars().map(|c| match c {
         '\u{017f}' => 's',

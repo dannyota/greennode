@@ -442,7 +442,8 @@ fn provider_message<'a>(
         crate::wire::product::lossy::from_slice::<serde_json::Map<String, Value>>(receipt.body())
             .is_ok_and(|fields| {
                 fields.iter().any(|(key, value)| {
-                    key.eq_ignore_ascii_case("message") && value.as_str().is_some_and(unsafe_text)
+                    crate::go_text::go_equal_fold(key, "message")
+                        && value.as_str().is_some_and(unsafe_text)
                 })
             })
     });

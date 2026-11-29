@@ -232,14 +232,15 @@ model! {
 impl Server {
     /// Returns whether the server has ACTIVE status.
     pub fn is_running(&self) -> bool {
-        self.status.eq_ignore_ascii_case("ACTIVE")
+        crate::go_text::go_equal_fold(&self.status, "ACTIVE")
     }
 
     /// Returns whether the reported status permits deletion.
     pub fn can_delete(&self) -> bool {
-        ["ACTIVE", "ERROR", "STOPPED"]
-            .iter()
-            .any(|status| self.status.eq_ignore_ascii_case(status))
+        matches!(
+            crate::go_text::go_upper(&self.status).as_str(),
+            "ACTIVE" | "ERROR" | "STOPPED"
+        )
     }
 }
 
@@ -275,4 +276,22 @@ fn public_ip(interfaces: &[NetworkInterface]) -> String {
     public
         .map(|address| address.to_string())
         .unwrap_or_default()
+}
+
+#[cfg(test)]
+mod case_tests {
+    use super::*;
+
+    #[test]
+    #[expect(
+        clippy::field_reassign_with_default,
+        reason = "Server has private generated fields"
+    )]
+    fn server_deletion_status_uses_go_uppercase() {
+        let mut server = Server::default();
+        server.status = "ſtopped".into();
+        assert!(server.can_delete());
+        server.status = "ßTOPPED".into();
+        assert!(!server.can_delete());
+    }
 }

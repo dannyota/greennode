@@ -240,7 +240,7 @@ impl Client {
                 {
                     break Settlement::Unknown("create detail does not match");
                 }
-                match detail.status.0.to_ascii_uppercase().as_str() {
+                match crate::go_text::go_upper(&detail.status.0).as_str() {
                     "ACTIVE" => {
                         let output = create_output(detail.into(), &write.evidence);
                         if write.safe_output(&output) {
@@ -287,7 +287,7 @@ impl Client {
             if detail.id.0 != *id
                 || detail.kind.0 != LAYER_FOUR
                 || !matches!(
-                    detail.status.0.to_ascii_uppercase().as_str(),
+                    crate::go_text::go_upper(&detail.status.0).as_str(),
                     "ACTIVE" | "ERROR"
                 )
             {

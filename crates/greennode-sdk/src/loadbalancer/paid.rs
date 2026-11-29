@@ -324,7 +324,7 @@ impl Client {
                         receipt.body(),
                         evidence.credentials(),
                         |message| {
-                            let message = message.to_ascii_lowercase();
+                            let message = crate::go_text::go_lower(message);
                             ["is not ready", "is updating", "is creating", "is deleting"]
                                 .iter()
                                 .any(|part| message.contains(part))

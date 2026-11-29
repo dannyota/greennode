@@ -119,6 +119,10 @@ fn rfc850_zone(value: &str) -> bool {
         && (value.len() == 3 || ((value.len() == 4 || value.len() == 5) && value.ends_with('T')))
 }
 
+#[expect(
+    clippy::disallowed_methods,
+    reason = "RFC 9110 section 5.6.7 defines ASCII HTTP dates"
+)]
 fn parse_http_date(value: &str) -> Option<time::OffsetDateTime> {
     if value.starts_with(' ')
         || value.ends_with(' ')

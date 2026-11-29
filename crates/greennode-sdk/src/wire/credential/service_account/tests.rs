@@ -361,6 +361,10 @@ async fn redirect() {
 }
 
 #[tokio::test]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "Go encoding/json and RFC 9110 fixtures here use ASCII"
+)]
 async fn valid_exchange() {
     let (server, result) = attempt(
         "200 OK",

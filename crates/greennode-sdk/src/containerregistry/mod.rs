@@ -1,5 +1,6 @@
 //! Manage container registry repositories, users, and permissions.
 
+mod collection_keys;
 mod reads;
 pub use reads::*;
 
@@ -206,12 +207,7 @@ impl Output for Repositories {
                 crate::wire::product::lossy::from_slice(body)
                     .map_err(|_| Box::new(Error::new(ErrorClass::Api)))
             })?;
-        if keys
-            .keys()
-            .filter(|key| key.eq_ignore_ascii_case("data") || key.eq_ignore_ascii_case("listData"))
-            .count()
-            != 1
-        {
+        if !collection_keys::valid(&keys) {
             return Err(Box::new(Error::new(ErrorClass::Api)));
         }
         let credentials = &response.credentials;
@@ -381,10 +377,10 @@ impl Client {
         query: &[(&str, &str)],
         evidence: &mut Evidence,
     ) -> Result<crate::wire::product::guard::Guarded<T>, Failure<O>> {
-        let op = Operation {
+        let op = crate::wire::product::guard::GuardOperation::new(Operation {
             cap: 4 << 20,
             ..read_operation(operation, route)
-        };
+        });
         let inventory: InventoryReceipt<T> = self
             .request(ctx, &op, &[], query, bytes::Bytes::new(), evidence)
             .await?;

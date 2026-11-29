@@ -169,7 +169,7 @@ impl Client {
                 return Err(not_sent(write.in_use(&message)));
             }
             let _ = write.send(DELETE, &[id], None).await.map_err(|failure: Failure<DeleteVpcOutput>| {
-            if failure.error().api_error().is_some_and(|api| api.message().to_ascii_lowercase().contains("contains the subnet")) {
+            if failure.error().api_error().is_some_and(|api| crate::go_text::go_lower(api.message()).contains("contains the subnet")) {
                 let (error, _, dispatch) = failure.into_parts();
                 let message = format!("{}: {resource}: {}; a subnet deleted in the last 15 minutes can still block this delete, a rerun is safe",
                     DELETE.id, error.api_error().map_or("", crate::ApiError::message));

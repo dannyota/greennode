@@ -161,16 +161,7 @@ impl Client {
                     crate::wire::product::guard::ConfirmationTarget::Explicit(&id),
                     &mut evidence,
                     INTERRUPTED,
-                    |instance| match instance {
-                        None => Poll::Ready(Ok(())),
-                        Some(instance) => match instance.status.to_ascii_uppercase().as_str() {
-                            "DELETED" => Poll::Ready(Ok(())),
-                            "ACTIVE" | "DELETING" => Poll::Pending,
-                            _ => Poll::Ready(Err(Settlement::NotSettled(
-                                "vngcloud: write outcome not confirmed: delete status unrecognized",
-                            ))),
-                        },
-                    },
+                    delete_progress,
                 )
                 .await;
             match result {
@@ -203,10 +194,10 @@ impl Client {
             .get_instance::<()>(ctx, id, evidence)
             .await
             .map_err(|failure| preflight(failure, "GetDatabaseInstance"))?;
-        if !instance.datastore_type.eq_ignore_ascii_case("mysql") {
+        if !crate::go_text::go_equal_fold(&instance.datastore_type, "mysql") {
             return Err(refuse("the instance is not MySQL"));
         }
-        if !instance.status.eq_ignore_ascii_case("ACTIVE") {
+        if !crate::go_text::go_equal_fold(&instance.status, "ACTIVE") {
             return Err(refuse("the instance is not in the stable ACTIVE state"));
         }
         if instance.owner == Some(false) {
@@ -414,3 +405,38 @@ const SUCCESS_2XX: [StatusCode; 100] = {
     }
     statuses
 };
+
+fn delete_progress(instance: Option<super::Instance>) -> Poll<Result<(), Settlement>> {
+    match instance {
+        None => Poll::Ready(Ok(())),
+        Some(instance) => match crate::go_text::go_upper(&instance.status).as_str() {
+            "DELETED" => Poll::Ready(Ok(())),
+            "ACTIVE" | "DELETING" => Poll::Pending,
+            _ => Poll::Ready(Err(Settlement::NotSettled(
+                "vngcloud: write outcome not confirmed: delete status unrecognized",
+            ))),
+        },
+    }
+}
+
+#[cfg(test)]
+mod case_tests {
+    use super::*;
+
+    #[test]
+    fn delete_progress_uses_go_uppercase() {
+        let mut instance = super::super::Instance::default();
+        for status in ["ACTıVE", "DELETıNG"] {
+            instance.status = status.into();
+            assert!(matches!(
+                delete_progress(Some(instance.clone())),
+                Poll::Pending
+            ));
+        }
+        instance.status = "ACTßVE".into();
+        assert!(matches!(
+            delete_progress(Some(instance)),
+            Poll::Ready(Err(_))
+        ));
+    }
+}

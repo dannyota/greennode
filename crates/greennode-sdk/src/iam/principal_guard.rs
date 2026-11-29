@@ -273,8 +273,8 @@ fn policy_has_write_actions(policy: &Policy, actions: &[String]) -> bool {
     policy.statements.is_empty()
         || policy.statements.iter().any(|statement| {
             let effect = &statement.effect;
-            !effect.eq_ignore_ascii_case("deny")
-                && (!effect.eq_ignore_ascii_case("allow")
+            !crate::go_text::go_equal_fold(effect, "deny")
+                && (!crate::go_text::go_equal_fold(effect, "allow")
                     || statement.actions.is_empty()
                     || statement
                         .actions
@@ -306,7 +306,11 @@ pub(super) fn require_safe<O>(
 fn write_action_names(actions: &[Action]) -> Option<Vec<String>> {
     let mut names = Vec::new();
     for action in actions {
-        let name = action.action.to_ascii_lowercase();
+        let raw = &action.action;
+        if !raw.is_ascii() {
+            return None;
+        }
+        let name = crate::go_text::go_lower(raw);
         let name = name.strip_prefix("iam:").unwrap_or(&name);
         if name.is_empty() || !name.bytes().all(|byte| byte.is_ascii_alphanumeric()) {
             return None;
@@ -327,7 +331,7 @@ fn matches_write_action(pattern: &str, actions: &[String]) -> bool {
     {
         return true;
     }
-    let pattern = pattern.to_ascii_lowercase();
+    let pattern = crate::go_text::go_lower(pattern);
     if matches!(pattern.as_str(), "*" | "*:*" | "iam:*") {
         return true;
     }
@@ -335,4 +339,30 @@ fn matches_write_action(pattern: &str, actions: &[String]) -> bool {
     Regex::new(&pattern).map_or(true, |regex| {
         actions.iter().any(|action| regex.is_match(action))
     })
+}
+
+#[cfg(test)]
+mod folding_tests {
+    use super::*;
+
+    #[test]
+    fn catalog_rejects_non_ascii_before_go_lowercase() {
+        let action = |name: &str| {
+            let mut action = Action::default();
+            action.action = name.into();
+            action.label = "Write".into();
+            action
+        };
+        assert!(write_action_names(&[action("İAM:Create")]).is_none());
+        assert!(write_action_names(&[action("Key")]).is_none());
+        assert!(write_action_names(&[action("IAM:Create")]).is_some());
+    }
+
+    #[test]
+    fn action_patterns_refuse_unrecognized_unicode() {
+        let names = vec!["iam:create".into()];
+        assert!(matches_write_action("İAM:*", &names));
+        assert!(matches_write_action("iam:create", &names));
+        assert!(!matches_write_action("iam:read", &names));
+    }
 }

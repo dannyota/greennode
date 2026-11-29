@@ -226,6 +226,10 @@ mod tests {
     }
 
     #[tokio::test]
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "Go encoding/json and RFC 9110 fixtures here use ASCII"
+    )]
     async fn token_exchange_succeeds_once() {
         let server = Server::start(vec![response(
             "200 OK",

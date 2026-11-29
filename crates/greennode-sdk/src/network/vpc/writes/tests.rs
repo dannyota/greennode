@@ -1,3 +1,5 @@
+mod case_tests;
+
 use crate::testing::{Response, Server};
 use crate::{RequestContext, WriteDispatch};
 use std::future::Future;

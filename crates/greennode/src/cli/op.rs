@@ -170,6 +170,10 @@ fn parse_int(value: &str) -> Result<i64, &'static str> {
     i64::try_from(if negative { -number } else { number }).map_err(|_| "invalid integer")
 }
 
+#[expect(
+    clippy::disallowed_methods,
+    reason = "Go strconv.ParseFloat accepts ASCII infinity spellings"
+)]
 fn parse_float(value: &str) -> Result<f64, &'static str> {
     let number: f64 = value.parse().map_err(|_| "invalid number")?;
     let spelling = value.strip_prefix(['+', '-']).unwrap_or(value);

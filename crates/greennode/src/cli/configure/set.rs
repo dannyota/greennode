@@ -204,6 +204,10 @@ fn report(invocation: &mut Invocation<'_>, result: Result<()>) -> ExitCode {
 }
 
 #[cfg(not(windows))]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "Go internal/cli/readonly.go parses ASCII booleans"
+)]
 fn latch(value: &str) -> Option<bool> {
     match value.trim().to_ascii_lowercase().as_str() {
         "" | "0" | "false" => Some(false),

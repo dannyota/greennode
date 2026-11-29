@@ -85,6 +85,10 @@ fn valid_userinfo(value: &str) -> bool {
         && valid_percent(value)
 }
 
+#[expect(
+    clippy::disallowed_methods,
+    reason = "RFC 3986 section 3.1 defines ASCII URL schemes"
+)]
 fn valid_host(host: &str, scheme: Option<&str>) -> bool {
     match host.rfind('[') {
         Some(0) => {

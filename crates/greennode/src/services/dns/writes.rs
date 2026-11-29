@@ -285,7 +285,14 @@ fn record_value(value: Value) -> Result<RecordValue, ()> {
     let mut normalized = Map::new();
     for (name, value) in fields {
         if normalized
-            .insert(name.to_ascii_lowercase(), value)
+            .insert(
+                ["value", "location", "weight"]
+                    .into_iter()
+                    .find(|field| greennode_sdk::go_case::go_equal_fold(&name, field))
+                    .ok_or(())?
+                    .to_owned(),
+                value,
+            )
             .is_some()
         {
             return Err(());

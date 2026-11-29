@@ -272,7 +272,10 @@ async fn walk_sanitizes_previous_rows_with_later_credentials() {
         }
     }
 
-    let first = payment_row(1, &format!("prefix {} suffix", LATER.to_uppercase()));
+    let first = payment_row(
+        1,
+        &format!("prefix {} suffix", crate::go_text::go_upper(LATER)),
+    );
     let second = payment_row(2, "ordinary");
     let server = Server::start(vec![
         response("200 OK", page_body(1, 2, &first).as_bytes()),

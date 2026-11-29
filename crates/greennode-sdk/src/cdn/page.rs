@@ -136,6 +136,10 @@ fn page_format<T>(reason: &str, evidence: &Evidence) -> Failure<T> {
     read_failure(Error::from_api(api).with_outer_detail(ErrorDetail::PageFormat))
 }
 
+#[expect(
+    clippy::disallowed_methods,
+    reason = "RFC 9110 section 8.3.1 makes media types ASCII case-insensitive"
+)]
 fn is_html(content_type: &str) -> bool {
     let (media, parameters) = content_type.split_once(';').unwrap_or((content_type, ""));
     media.trim().eq_ignore_ascii_case("text/html")
@@ -201,12 +205,20 @@ fn page_parts(mut rest: &str) -> impl Iterator<Item = Part<'_>> {
     })
 }
 
+#[expect(
+    clippy::disallowed_methods,
+    reason = "Go cdn/parse.go:481 compares a fixed ASCII-byte-length tag"
+)]
 fn hidden_element(name: &str) -> Option<&'static str> {
     ["script", "style", "noscript", "template", "svg"]
         .into_iter()
         .find(|hidden| name.eq_ignore_ascii_case(hidden))
 }
 
+#[expect(
+    clippy::disallowed_methods,
+    reason = "Go cdn/parse.go:505 compares a fixed ASCII-byte-length tag"
+)]
 fn raw_element_end<'a>(rest: &'a str, name: &str) -> Option<&'a str> {
     let content = rest.strip_prefix('/')?;
     let (tag, end) = content.split_at_checked(name.len())?;
@@ -260,12 +272,13 @@ fn level(name: &str) -> Option<u8> {
 }
 
 fn heading_matches(text: &str) -> bool {
-    crate::go_text::unescape_html(text)
-        .split_whitespace()
-        .collect::<Vec<_>>()
-        .join(" ")
-        .to_ascii_lowercase()
-        .contains("cdn ip range")
+    crate::go_text::go_lower(
+        &crate::go_text::unescape_html(text)
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" "),
+    )
+    .contains("cdn ip range")
 }
 
 fn ranges(html: &str) -> Result<Vec<String>, String> {
@@ -386,4 +399,15 @@ fn prefix(token: &str) -> Option<(IpAddr, u8)> {
         _ => false,
     };
     canonical.then_some((address, length))
+}
+
+#[cfg(test)]
+mod case_tests {
+    use super::*;
+
+    #[test]
+    fn heading_uses_go_lowercase() {
+        assert!(heading_matches("CDN İP range"));
+        assert!(!heading_matches("CDN ßP range"));
+    }
 }

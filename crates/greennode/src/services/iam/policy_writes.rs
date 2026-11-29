@@ -337,7 +337,7 @@ impl<'a> RawFields<'a> {
             let name = names
                 .iter()
                 .copied()
-                .find(|field| field.eq_ignore_ascii_case(&name))
+                .find(|field| greennode_sdk::go_case::go_equal_fold(field, &name))
                 .ok_or(())?;
             if fields.insert(name, value).is_some() {
                 return Err(());
@@ -444,5 +444,24 @@ fn condition_value(raw: &RawValue, depth: u8) -> Result<Value, ()> {
             .map(Value::Number)
             .ok_or(()),
         _ => serde_json::from_str(raw.get()).map_err(|_| ()),
+    }
+}
+
+#[cfg(test)]
+mod case_tests {
+    use super::*;
+
+    #[test]
+    fn policy_fields_use_go_simple_fold() {
+        for (json, field) in [
+            (r#"{"ſtatementſ":[]}"#, "statements"),
+            (r#"{"actionſ":[]}"#, "actions"),
+            (r#"{"reſourceſ":[]}"#, "resources"),
+        ] {
+            let fields: RawFields<'_> = serde_json::from_str(json).unwrap();
+            assert!(fields.named(&[field]).is_ok());
+        }
+        let fields: RawFields<'_> = serde_json::from_str(r#"{"actionß":[]}"#).unwrap();
+        assert!(fields.named(&["actions"]).is_err());
     }
 }

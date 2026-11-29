@@ -271,6 +271,10 @@ fn valid_path(path: &str) -> bool {
 }
 
 impl Base {
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "RFC 3986 sections 3.1 and 2.1 define ASCII schemes and percent escapes"
+    )]
     pub(crate) fn parse(input: &str) -> Result<Self, BaseError> {
         if input
             .bytes()

@@ -279,6 +279,10 @@ async fn settlement_returns_the_latest_safe_read_on_unexpected_status() {
 }
 
 #[tokio::test]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "RFC 9110 HTTP fixtures here use ASCII"
+)]
 async fn settlement_refuses_a_reflected_reply_and_retains_the_last_safe_read() {
     let unexpected =
         r#"{"success":true,"data":{"cdnId":"cdn-1","status":42,"domainName":"TOY-CDN-KEY"}}"#;

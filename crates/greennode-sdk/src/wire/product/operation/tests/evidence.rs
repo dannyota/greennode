@@ -1,3 +1,5 @@
+mod unicode_suffix;
+
 use super::*;
 use crate::wire::product::options::PathIds;
 use crate::{ErrorClass, Failure, Secret, WriteDispatch};
@@ -412,7 +414,7 @@ async fn fixed_header_is_sent_and_invalid_declarations_are_refused() {
             .await
             .is_ok()
     );
-    let head = String::from_utf8_lossy(&server.heads()[0]).to_ascii_lowercase();
+    let head = crate::go_text::go_lower(&String::from_utf8_lossy(&server.heads()[0]));
     assert!(head.contains("user-type: iam_user"));
     assert!(head.contains("region: r-1"));
     assert!(head.contains("region_id: r-1"));
@@ -607,10 +609,7 @@ async fn key_routes_send_only_the_cdn_key_and_record_reflection() {
     );
     let heads = server.heads();
     let req = String::from_utf8_lossy(&heads[0]);
-    assert!(
-        req.to_ascii_lowercase()
-            .contains("authorization: bearer toy-cdn-key")
-    );
+    assert!(crate::go_text::go_lower(&req).contains("authorization: bearer toy-cdn-key"));
     assert!(!req.contains("toy-configured"));
 }
 
@@ -622,7 +621,7 @@ async fn public_routes_send_no_credentials() {
         .unwrap();
     assert_eq!(reply.clean_receipt().unwrap().body(), b"<html></html>");
     let heads = server.heads();
-    let req = String::from_utf8_lossy(&heads[0]).to_ascii_lowercase();
+    let req = crate::go_text::go_lower(&String::from_utf8_lossy(&heads[0]));
     assert!(req.contains("accept: text/html"));
     assert!(!req.contains("authorization:"));
     assert!(!req.contains("toy-configured"));

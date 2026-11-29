@@ -52,20 +52,21 @@ one work allowance per input.
 One shared screener checks a peer body: its bytes as received (spanning a key,
 delimiter or raw escape), numbers as received, and each decoded string, with the
 identifier check for everything under a key whose last word (split at `_`, `-`
-or a lower-to-upper case change) is `id`, `ids`, `uuid` or `uuids` in any case;
-typed models declare their identifier fields by wire name so a rename keeps the
-role. Ordinary authenticated responses must be one JSON value, and opaque
-responses get a byte scan. Price catalogue reads take Go's leading JSON value
-and screen the whole body as a stream of values, as Go's catalogue decoders
-accept trailing values. Project discovery screens an error body as a stream of
-JSON values before any retry; one that starts as structured JSON and breaks is
-indeterminate, while plain text and HTML are text. The result is clean,
-reflected or indeterminate, and only clean permits a decision; budget or depth
-exhaustion is indeterminate. A 404 proves absence only when its body screens
-clean: before a write an unclean 404 refuses with nothing sent, after acceptance
-it leaves the outcome `NotSettled`. A safe status stays visible as a diagnostic
-(`HttpStatus`) but is never itself proof. A proof is bound to the request it
-answered. Plain-text and HTML 404 bodies that screen clean are clean.
+or a lower-to-upper case change) is `id`, `ids`, `uuid` or `uuids` in any case,
+compared with Go's simple folding (ASCII case, plus U+017F to `s` and U+212A to
+`k`); typed models declare their identifier fields by wire name so a rename
+keeps the role. Ordinary authenticated responses must be one JSON value, and
+opaque responses get a byte scan. Price catalogue reads take Go's leading JSON
+value and screen the whole body as a stream of values, as Go's catalogue
+decoders accept trailing values. Project discovery screens an error body as a
+stream of JSON values before any retry; one that starts as structured JSON and
+breaks is indeterminate, while plain text and HTML are text. The result is
+clean, reflected or indeterminate, and only clean permits a decision; budget or
+depth exhaustion is indeterminate. A 404 proves absence only when its body
+screens clean: before a write an unclean 404 refuses with nothing sent, after
+acceptance it leaves the outcome `NotSettled`. A safe status stays visible as a
+diagnostic (`HttpStatus`) but is never itself proof. A proof is bound to the
+request it answered. Plain-text and HTML 404 bodies that screen clean are clean.
 
 Credentials are of three kinds. Transport credentials (bearers, client IDs and
 secrets, Basic and Cookie headers, CSRF values, one-time codes) make a guard

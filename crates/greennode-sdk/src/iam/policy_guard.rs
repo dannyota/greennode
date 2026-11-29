@@ -318,7 +318,10 @@ impl<'a> Guard<'a> {
         }
         self.check_response(self.op, &self.caller)?;
         self.check_ids([self.caller.user_id.as_str(), id])?;
-        if !self.is_service_account() && id.eq_ignore_ascii_case(&self.caller.user_id) {
+        if !PathIds::Strict.allows(id) {
+            return Err(self.refusal("unsafe guard identity"));
+        }
+        if !self.is_service_account() && crate::go_text::go_equal_fold(id, &self.caller.user_id) {
             return Ok(Protection::Caller);
         }
         let attached = self
@@ -413,8 +416,8 @@ impl<'a> Guard<'a> {
         self.check_response(GET_POLICY, &statements)?;
         Ok(statements.is_empty()
             || statements.iter().any(|statement| {
-                !statement.effect.eq_ignore_ascii_case("deny")
-                    && (!statement.effect.eq_ignore_ascii_case("allow")
+                !crate::go_text::go_equal_fold(&statement.effect, "deny")
+                    && (!crate::go_text::go_equal_fold(&statement.effect, "allow")
                         || statement.actions.is_empty()
                         || statement
                             .actions
@@ -478,7 +481,7 @@ fn action_is_privileged(pattern: &str, actions: &[String]) -> bool {
     if !VALID.as_ref().is_ok_and(|valid| valid.is_match(pattern)) {
         return true;
     }
-    let pattern = pattern.to_ascii_lowercase();
+    let pattern = crate::go_text::go_lower(pattern);
     if matches!(pattern.as_str(), "*" | "*:*" | "iam:*") {
         return true;
     }
@@ -667,5 +670,68 @@ impl Client {
         let mut policy = self.policy_snapshot(ctx, id, evidence).await?.policy;
         policy.screen(evidence);
         Ok(policy)
+    }
+}
+
+#[cfg(test)]
+mod folding_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn caller_comparison_requires_valid_attachment_id() {
+        use crate::wire::test_server::{Response, Server};
+        let server = Server::start(vec![Response::Http {
+            status: "404 Not Found".into(),
+            headers: vec![("Content-Length".into(), "0".into())],
+            body: Vec::new(),
+        }]);
+        let config = crate::Config::new(
+            crate::ConfigOptions::default()
+                .with_region("han-1".into())
+                .with_project_id("unscoped".into())
+                .with_static_token(crate::Secret::new("toy-bearer"))
+                .with_endpoint_overrides(crate::EndpointOverrides {
+                    dashboard: Some(format!("{}/dashboard/", server.origin)),
+                    iam: Some(format!("{}/iam/", server.origin)),
+                    ..Default::default()
+                }),
+        )
+        .unwrap();
+        config
+            .session()
+            .set_test_product_root(server.root_der.clone());
+        let client = Client::new(&config);
+        let (ctx, _) = RequestContext::new();
+        let mut evidence = Evidence::new();
+        let mut caller = GetCallerIdentityOutput::default();
+        caller.user_id = "K".into();
+        caller.user_type = "iam-user".into();
+        let mut guard = Guard {
+            client: &client,
+            ctx: &ctx,
+            op: "test",
+            evidence: &mut evidence,
+            caller,
+            actions: Vec::new(),
+            policies: BTreeMap::new(),
+        };
+        assert!(matches!(
+            guard.user::<()>("k").await,
+            Ok(Protection::Caller)
+        ));
+        assert!(guard.user::<()>("K").await.is_err());
+        assert_eq!(server.requests(), 0);
+        assert!(!matches!(
+            guard.user::<()>("other").await,
+            Ok(Protection::Caller)
+        ));
+    }
+
+    #[test]
+    fn action_patterns_refuse_unrecognized_unicode() {
+        let names = vec!["iam:create".into()];
+        assert!(action_is_privileged("İAM:*", &names));
+        assert!(action_is_privileged("iam:create", &names));
+        assert!(!action_is_privileged("iam:read", &names));
     }
 }

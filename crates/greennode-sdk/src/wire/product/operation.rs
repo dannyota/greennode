@@ -842,6 +842,10 @@ mod tests {
     }
 
     #[tokio::test]
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "Go encoding/json and RFC 9110 fixtures here use ASCII"
+    )]
     async fn json_headers_match_body_presence() {
         let server = Server::start(vec![
             response("200 OK", br#"{"id":"one"}"#),

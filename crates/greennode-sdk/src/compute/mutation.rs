@@ -59,7 +59,7 @@ pub(super) enum Settlement<'a> {
 
 impl Settlement<'_> {
     pub(super) fn matches(&self, server: &Server, now: tokio::time::Instant) -> bool {
-        let has_status = |status| server.status.eq_ignore_ascii_case(status);
+        let has_status = |status| crate::go_text::go_equal_fold(&server.status, status);
         match self {
             Self::Created(_) => has_status("ACTIVE"),
             Self::FloatingAddress(_) => false,
@@ -331,7 +331,7 @@ impl Client {
                         return Err(invalid(evidence));
                     }
                     *latest = server;
-                    if latest.status.eq_ignore_ascii_case("ERROR") {
+                    if crate::go_text::go_equal_fold(&latest.status, "ERROR") {
                         return Err(Box::new(Error::new(ErrorClass::Failed)));
                     }
                     if mode.matches(latest, clock.monotonic_now())
@@ -494,4 +494,23 @@ pub(super) fn invalid_mutation_response(mutation: &Mutation, evidence: &Evidence
         "invalid server response; body withheld",
         evidence,
     )
+}
+
+#[cfg(test)]
+mod case_tests {
+    use super::*;
+
+    #[test]
+    #[expect(
+        clippy::field_reassign_with_default,
+        reason = "Server has private generated fields"
+    )]
+    fn settlement_matches_go_simple_fold() {
+        let mut server = Server::default();
+        server.status = "ſtopped".into();
+        let now = tokio::time::Instant::now();
+        assert!(Settlement::Status("STOPPED").matches(&server, now));
+        server.status = "ßtopped".into();
+        assert!(!Settlement::Status("STOPPED").matches(&server, now));
+    }
 }

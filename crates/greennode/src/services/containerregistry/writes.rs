@@ -250,11 +250,11 @@ const CREATE_USER_INPUT: InputDescriptor<Input> = InputDescriptor {
 fn permission(value: &Value) -> Result<UserPermission, ()> {
     let mut permission = UserPermission::new("", Vec::new());
     for (key, value) in value.as_object().ok_or(())? {
-        if key.eq_ignore_ascii_case("RepositoryID") {
+        if greennode_sdk::go_case::go_equal_fold(key, "RepositoryID") {
             if !value.is_null() {
                 permission.repository_id = value.as_str().ok_or(())?.to_owned();
             }
-        } else if key.eq_ignore_ascii_case("Actions") {
+        } else if greennode_sdk::go_case::go_equal_fold(key, "Actions") {
             permission.actions = if value.is_null() {
                 Vec::new()
             } else {
@@ -448,4 +448,22 @@ fn create_user<'a>(
             }
         }
     })
+}
+
+#[cfg(test)]
+mod case_tests {
+    use super::*;
+
+    #[test]
+    fn permission_fields_use_go_simple_fold() {
+        let value = serde_json::json!({"Actionſ": ["pull"]});
+        assert_eq!(permission(&value).unwrap().actions, vec!["pull"]);
+        assert!(permission(&serde_json::json!({"Actionß": []})).is_err());
+    }
+    #[test]
+    fn permission_repository_id_uses_go_simple_fold() {
+        let value = serde_json::json!({"RepoſitoryID": "repo-1"});
+        assert_eq!(permission(&value).unwrap().repository_id, "repo-1");
+        assert!(permission(&serde_json::json!({"RepoßitoryID": "repo-1"})).is_err());
+    }
 }

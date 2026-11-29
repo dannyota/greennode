@@ -452,7 +452,7 @@ impl Client {
                 .filter(|_| !evidence.output_reflects(&json!(changed)))
                 .map(|server| projection(server, changed))
         };
-        if server.status.eq_ignore_ascii_case(target) {
+        if crate::go_text::go_equal_fold(&server.status, target) {
             return output(server, false, &evidence)
                 .ok_or_else(|| not_sent(invalid_preflight(&evidence)));
         }
@@ -502,7 +502,7 @@ fn require_status(
     }
     if allowed
         .iter()
-        .any(|status| server.status.eq_ignore_ascii_case(status))
+        .any(|status| crate::go_text::go_equal_fold(&server.status, status))
     {
         return Ok(());
     }
@@ -573,4 +573,23 @@ fn ambiguous<O>(
         partial,
         dispatch,
     )
+}
+
+#[cfg(test)]
+mod case_tests {
+    use super::*;
+
+    #[test]
+    #[expect(
+        clippy::field_reassign_with_default,
+        reason = "Server has private generated fields"
+    )]
+    fn status_guard_matches_go_simple_fold() {
+        let mut server = Server::default();
+        server.status = "ſtopped".into();
+        let evidence = Evidence::new();
+        assert!(require_status(&STOP, "server-1", &server, &["STOPPED"], &evidence).is_ok());
+        server.status = "ßtopped".into();
+        assert!(require_status(&STOP, "server-1", &server, &["STOPPED"], &evidence).is_err());
+    }
 }

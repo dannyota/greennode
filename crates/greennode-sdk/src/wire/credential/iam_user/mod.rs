@@ -55,6 +55,10 @@ impl CookieJar {
         }
     }
 
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "RFC 6265 section 5.1.3 defines ASCII domain matching"
+    )]
     fn store(&mut self, url: &url::Url, header: &str, clock: &dyn crate::Clock) {
         let now = clock.utc_now();
         if url.origin() != self.origin {

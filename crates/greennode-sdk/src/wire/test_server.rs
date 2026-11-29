@@ -86,6 +86,10 @@ impl Server {
         Self::start_inner(responses, None)
     }
 
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "RFC 9110 sections 5.1 and 7.6.1 define ASCII HTTP fields and tokens"
+    )]
     fn start_inner(
         responses: impl FnOnce(SocketAddr) -> Vec<Response>,
         stop_after: Option<usize>,

@@ -291,6 +291,10 @@ pub(crate) fn decision_text(
     (!safe.as_str().is_empty() && text.starts_with(safe.as_str())).then_some(safe)
 }
 
+#[expect(
+    clippy::disallowed_methods,
+    reason = "sdk-screening.md defines the ASCII www address marker"
+)]
 fn contains_address_marker(text: &str) -> bool {
     text.contains(['/', '@', '\\'])
         || text.to_ascii_lowercase().contains("www.")
@@ -440,16 +444,7 @@ fn parse_raw(raw: &str, restricted: bool) -> Option<Envelope> {
         serde_json::from_str::<Envelope>(raw).ok()
     }
 }
-fn equal_fold(value: &str, expected: &str) -> bool {
-    value
-        .chars()
-        .map(|c| match c {
-            '\u{017f}' => 's',
-            '\u{212a}' => 'k',
-            _ => c.to_ascii_lowercase(),
-        })
-        .eq(expected.chars())
-}
+use crate::go_text::go_equal_fold as equal_fold;
 pub(super) fn billing_envelope_fields(text: &str) -> Option<(String, String)> {
     let entry = parse_raw(text, true)?;
     if entry.invalid

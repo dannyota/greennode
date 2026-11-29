@@ -81,6 +81,10 @@ fn string(matches: &ArgMatches, name: &str) -> Option<String> {
     matches.get_one::<String>(name).cloned()
 }
 
+#[expect(
+    clippy::disallowed_methods,
+    reason = "Go internal/cli/readonly.go parses ASCII booleans"
+)]
 fn latch(value: Option<&str>) -> Result<bool, LocalError> {
     match value
         .unwrap_or_default()

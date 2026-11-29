@@ -335,6 +335,10 @@ async fn ssh_file_cleanup_requires_clean_absence_even_when_delete_operation_is_w
 }
 
 #[tokio::test]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "RFC 9110 section 5.1 defines ASCII HTTP header names"
+)]
 async fn rotated_cleanup_bearer_is_withheld_from_final_stderr() {
     let directory = TestDirectory::new();
     let path = directory.0.join("toy.key");

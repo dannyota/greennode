@@ -148,6 +148,10 @@ fn nested_fields<T: DeserializeOwned>(value: Value, names: &[&str]) -> Result<Ve
         .collect()
 }
 
+#[expect(
+    clippy::disallowed_methods,
+    reason = "Go encoding/json v1 folds ASCII field names plus long s and Kelvin"
+)]
 fn fold_field_char(character: char) -> char {
     match character {
         '\u{017f}' => 's',

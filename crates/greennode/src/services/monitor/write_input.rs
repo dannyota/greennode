@@ -157,14 +157,7 @@ fn object(raw: &RawValue, fields: &[(&str, Field)]) -> Result<Value, InputError>
 }
 
 fn go_field_eq(key: &str, ascii_name: &str) -> bool {
-    fn fold(character: char) -> char {
-        match character {
-            'ſ' => 'S',
-            'K' => 'K',
-            character => character.to_ascii_uppercase(),
-        }
-    }
-    key.chars().map(fold).eq(ascii_name.chars().map(fold))
+    greennode_sdk::go_case::go_equal_fold(key, ascii_name)
 }
 
 struct Ordered;

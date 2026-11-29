@@ -49,6 +49,10 @@ fn configured_client(server: &Server, region: &str, options: ConfigOptions) -> C
 }
 
 #[tokio::test]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "Go encoding/json and RFC 9110 fixtures here use ASCII"
+)]
 async fn reads_use_regional_backup_center_without_project_scope() {
     for region in ["hcm-3", "han-1"] {
         let server = Server::start(vec![

@@ -380,6 +380,10 @@ pub(crate) async fn once_with_expected(
     .await
 }
 
+#[expect(
+    clippy::disallowed_methods,
+    reason = "RFC 9110 sections 7.6.1 and 8.4 define ASCII HTTP tokens"
+)]
 async fn once_inner(
     client: &Client,
     Attempt {

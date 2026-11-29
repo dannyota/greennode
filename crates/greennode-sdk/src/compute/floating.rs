@@ -200,8 +200,8 @@ fn check_exposure<'a>(
         {
             return Err(unsupported());
         }
-        let any = rule.protocol.eq_ignore_ascii_case("any");
-        if !any && !rule.protocol.eq_ignore_ascii_case("tcp") {
+        let any = crate::go_text::go_equal_fold(&rule.protocol, "any");
+        if !any && !crate::go_text::go_equal_fold(&rule.protocol, "tcp") {
             let mut bytes = rule.protocol.bytes();
             if rule.protocol.len() <= 16
                 && bytes.next().is_some_and(|byte| byte.is_ascii_alphabetic())
@@ -298,7 +298,7 @@ fn open_login(reason: &str, evidence: &Evidence) -> Box<Error> {
 }
 
 pub(super) fn address_settled(server: &Server, evidence: &Evidence) -> bool {
-    if !server.status.eq_ignore_ascii_case("ACTIVE") || server.public_ip.is_empty() {
+    if !crate::go_text::go_equal_fold(&server.status, "ACTIVE") || server.public_ip.is_empty() {
         return false;
     }
     let interfaces = server.internal_interfaces.as_deref().unwrap_or_default();

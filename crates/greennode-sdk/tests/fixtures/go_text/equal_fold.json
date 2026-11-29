@@ -1,0 +1,32 @@
+[
+  {
+    "left": "ſK",
+    "right": "Sk",
+    "equal": true
+  },
+  {
+    "left": "ß",
+    "right": "ss",
+    "equal": false
+  },
+  {
+    "left": "İ",
+    "right": "i",
+    "equal": false
+  },
+  {
+    "left": "Σς",
+    "right": "σΣ",
+    "equal": true
+  },
+  {
+    "left": "",
+    "right": "",
+    "equal": true
+  },
+  {
+    "left": "A",
+    "right": "ab",
+    "equal": false
+  }
+]

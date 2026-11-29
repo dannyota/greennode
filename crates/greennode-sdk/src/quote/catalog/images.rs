@@ -18,7 +18,7 @@ pub(crate) struct Image {
 
 impl Image {
     pub(crate) fn unlicensed_ubuntu(&self) -> bool {
-        self.image_type.eq_ignore_ascii_case("ubuntu")
+        crate::go_text::go_equal_fold(&self.image_type, "ubuntu")
             && self.licence.as_ref().and_then(Value::as_bool) == Some(false)
     }
 

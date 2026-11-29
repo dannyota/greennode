@@ -45,6 +45,10 @@ fn client_with_docs_path(server: &Server, key: Option<&str>, docs_path: &str) ->
 }
 
 #[tokio::test]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "RFC 9110 HTTP fixtures here use ASCII"
+)]
 async fn public_page_without_a_key_has_canonical_ranges() {
     let server = Server::start(vec![response(
         include_str!("fixtures/cdn/faq-vcdn.html"),
@@ -119,6 +123,10 @@ async fn typed_reflection_is_redacted_in_output() {
 }
 
 #[tokio::test]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "RFC 9110 HTTP fixtures here use ASCII"
+)]
 async fn analytics_posts_are_reads_and_preserve_the_report_shape() {
     let server = Server::start(vec![response(
         include_str!("fixtures/cdn/analytics-traffic-report.json"),

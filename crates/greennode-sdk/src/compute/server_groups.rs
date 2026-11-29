@@ -350,9 +350,7 @@ impl Client {
                 .map_err(|failure| {
                     let (error, _, dispatch) = failure.into_parts();
                     let error = if let Some(api) = error.api_error()
-                        && api
-                            .message()
-                            .to_ascii_lowercase()
+                        && crate::go_text::go_lower(api.message())
                             .contains("server group is in use")
                     {
                         let message = format!("compute: server group in use: {}", api.message());

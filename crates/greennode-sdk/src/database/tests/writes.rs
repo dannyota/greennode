@@ -1,3 +1,5 @@
+mod case_tests;
+
 use super::*;
 use crate::testing::{Product, with_write_loopback};
 
@@ -47,6 +49,10 @@ fn catalogs() -> Vec<Response> {
 }
 
 #[tokio::test]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "Go encoding/json and RFC 9110 fixtures here use ASCII"
+)]
 async fn create_checks_catalogs_sends_once_and_settles() {
     let mut responses = catalogs();
     responses.push(response(

@@ -8,6 +8,10 @@ pub(super) fn same_alias(left: &str, right: &str) -> bool {
     fold(left).eq(fold(right))
 }
 
+#[expect(
+    clippy::disallowed_methods,
+    reason = "Go globalloadbalancer/child_states.go foldAlias folds ASCII directly"
+)]
 fn fold_char(value: char) -> char {
     if value.is_ascii() {
         return value.to_ascii_uppercase();

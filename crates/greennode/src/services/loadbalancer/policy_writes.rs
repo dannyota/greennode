@@ -58,11 +58,11 @@ fn rules(value: Value) -> Result<Vec<sdk::PolicyRuleInput>, ()> {
             let mut compare = None;
             let mut value = None;
             for (key, item) in object {
-                let field = if key.eq_ignore_ascii_case("Type") {
+                let field = if greennode_sdk::go_case::go_equal_fold(&key, "Type") {
                     &mut rule_type
-                } else if key.eq_ignore_ascii_case("CompareType") {
+                } else if greennode_sdk::go_case::go_equal_fold(&key, "CompareType") {
                     &mut compare
-                } else if key.eq_ignore_ascii_case("Value") {
+                } else if greennode_sdk::go_case::go_equal_fold(&key, "Value") {
                     &mut value
                 } else {
                     return Err(());

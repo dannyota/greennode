@@ -439,10 +439,10 @@ impl Client {
                 .map_err(|failure: Failure<DeleteChannelOutput>| {
                     let (error, _, dispatch) = failure.into_parts();
                     let matched = error.api_error().is_some_and(|api| {
-                        let text = api.message().to_ascii_lowercase();
+                        let text = crate::go_text::go_lower(api.message());
                         api.observed_status() == Some(400)
                             && text.contains("notification with id")
-                            && text.contains(&input.channel_id.to_ascii_lowercase())
+                            && text.contains(&crate::go_text::go_lower(&input.channel_id))
                     });
                     if matched {
                         Failure::new(

@@ -197,8 +197,12 @@ fn literal_fields(matches: &ArgMatches) -> (bool, bool) {
         json.and_then(|json| serde_json::from_str::<BTreeMap<String, &RawValue>>(json).ok());
     fields.as_ref().map_or((flag, false), |fields| {
         (
-            flag || fields.keys().any(|key| key.eq_ignore_ascii_case("address")),
-            fields.keys().any(|key| key.eq_ignore_ascii_case("headers")),
+            flag || fields
+                .keys()
+                .any(|key| greennode_sdk::go_case::go_equal_fold(key, "address")),
+            fields
+                .keys()
+                .any(|key| greennode_sdk::go_case::go_equal_fold(key, "headers")),
         )
     })
 }
@@ -210,7 +214,7 @@ fn guard_creation(input: &Input, matches: &ArgMatches) -> Result<(), InputError>
     if address
         && !["Email", "SMS", "Telegram"]
             .iter()
-            .any(|kind| kind.eq_ignore_ascii_case(&input.r#type))
+            .any(|kind| greennode_sdk::go_case::go_equal_fold(kind, &input.r#type))
     {
         return Err(InputError(match input.r#type.as_str() {
             "Slack" => {
@@ -369,3 +373,36 @@ pub(super) const SEND: Operation = write!(
     ],
     "send-channel-otp --type Email --address <address>"
 );
+
+#[cfg(test)]
+mod case_tests {
+    use super::*;
+
+    fn matches(json: &str) -> ArgMatches {
+        clap::Command::new("test")
+            .arg(clap::Arg::new("address").long("address"))
+            .arg(clap::Arg::new("cli-input-json").long("cli-input-json"))
+            .get_matches_from(["test", "--cli-input-json", json])
+    }
+
+    #[test]
+    fn folded_literal_address_is_detected() {
+        assert_eq!(
+            literal_fields(&matches(r#"{"Addreſſ":"toy"}"#)),
+            (true, false)
+        );
+        assert_eq!(
+            literal_fields(&matches(r#"{"Addreß":"toy"}"#)),
+            (false, false)
+        );
+    }
+
+    #[test]
+    fn folded_literal_headers_are_detected() {
+        assert_eq!(literal_fields(&matches(r#"{"Headerſ":[]}"#)), (false, true));
+        assert_eq!(
+            literal_fields(&matches(r#"{"Headerß":[]}"#)),
+            (false, false)
+        );
+    }
+}

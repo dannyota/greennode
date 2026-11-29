@@ -78,20 +78,20 @@ pub(super) fn is_letter_or_digit(ch: char) -> bool {
     table.get(at).is_some_and(|&(first, _)| first <= value)
 }
 
-pub(super) fn ascii_lower(ch: char) -> Option<u8> {
-    static TABLE: OnceLock<Vec<(u32, u8)>> = OnceLock::new();
+pub(super) fn simple_lowercase(ch: char) -> char {
+    static TABLE: OnceLock<Vec<(char, char)>> = OnceLock::new();
     let table = TABLE.get_or_init(|| {
-        rows(include_str!("lower_ascii.txt"))
+        rows(include_str!("lower_simple.txt"))
             .filter_map(|row| {
-                let (rune, lower) = row.split_once(' ')?;
-                Some((scalar(rune), u8::try_from(scalar(lower)).ok()?))
+                let (source, lower) = row.split_once(' ')?;
+                Some((code(source), code(lower)))
             })
             .collect()
     });
     table
-        .binary_search_by_key(&u32::from(ch), |&(rune, _)| rune)
+        .binary_search_by_key(&ch, |&(source, _)| source)
         .ok()
-        .map(|at| table[at].1)
+        .map_or(ch, |at| table[at].1)
 }
 
 pub(super) fn simple_uppercase(ch: char) -> char {
@@ -110,6 +110,10 @@ pub(super) fn simple_uppercase(ch: char) -> char {
         .map_or(ch, |at| table[at].1)
 }
 
+#[expect(
+    clippy::disallowed_methods,
+    reason = "Go unicode.SimpleFold maps ASCII to the least folded rune"
+)]
 pub(super) fn simple_fold(ch: char) -> char {
     if ch.is_ascii() {
         return ch.to_ascii_uppercase();

@@ -425,3 +425,18 @@ async fn group_delete_rechecks_an_earlier_guard_with_the_final_read_credential()
     );
     assert_eq!(server.requests(), 2);
 }
+
+#[tokio::test]
+async fn non_ascii_provider_error_is_withheld_before_in_use_classification() {
+    let (server, client, ctx) = session(vec![
+        response("200 OK", r#"{"data":{"id":"sg-1","system":false}}"#),
+        response("200 OK", r#"{"data":[]}"#),
+        response("409 Conflict", r#"{"message":"SecurİtyGroupInUse"}"#),
+    ]);
+    let error = client
+        .delete_security_group(&ctx, DeleteSecurityGroupInput::new("sg-1"))
+        .await
+        .unwrap_err();
+    assert!(error.error().detail::<SecurityGroupInUse>().is_none());
+    assert_eq!(server.requests(), 3);
+}

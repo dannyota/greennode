@@ -1,5 +1,9 @@
 use crate::Secret;
 
+#[expect(
+    clippy::disallowed_methods,
+    reason = "Go internal/core/totp.go:67 compares the ASCII otpauth scheme"
+)]
 pub(crate) fn normalized_seed(seed: &Secret) -> Secret {
     use zeroize::Zeroizing;
     let raw = seed.expose_secret().trim();
@@ -13,11 +17,9 @@ pub(crate) fn normalized_seed(seed: &Secret) -> Secret {
     {
         *normalized = value.into_owned();
     }
-    *normalized = normalized
-        .replace([' ', '-'], "")
-        .trim_end_matches('=')
-        .to_uppercase()
-        .replace(['\r', '\n'], "");
+    *normalized =
+        crate::go_text::go_upper(normalized.replace([' ', '-'], "").trim_end_matches('='))
+            .replace(['\r', '\n'], "");
     Secret::new(std::mem::take(&mut *normalized))
 }
 
@@ -562,6 +564,12 @@ mod tests {
     }
 
     #[test]
+    fn non_ascii_seed_is_not_expanded_to_base32() {
+        assert!(normalized_seed(&Secret::new("ß")).expose_secret() == "ß");
+        assert!(code(&rfc_seed(), 59).is_ok());
+    }
+
+    #[test]
     fn rfc_6238_sha1_vectors_six_digit() {
         let seed = rfc_seed();
         for (time, expected) in [
@@ -612,6 +620,10 @@ mod tests {
     }
 
     #[test]
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "RFC 4648 section 6 defines the ASCII Base32 fixture"
+    )]
     fn otpauth_and_normalized_seed_match() {
         let raw = rfc_seed();
         let value = raw.expose_secret().to_ascii_lowercase();

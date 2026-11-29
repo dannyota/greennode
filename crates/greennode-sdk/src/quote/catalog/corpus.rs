@@ -326,7 +326,7 @@ fn normalize_items(value: &Value) -> Value {
         Value::Object(fields) => Value::Object(
             fields
                 .iter()
-                .map(|(key, value)| (key.to_ascii_lowercase(), normalize_items(value)))
+                .map(|(key, value)| (crate::go_text::go_lower(key), normalize_items(value)))
                 .collect(),
         ),
         Value::Number(number) => crate::output_number::format(

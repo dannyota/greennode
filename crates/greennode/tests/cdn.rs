@@ -144,6 +144,10 @@ fn web_accelerator_refuses_when_redaction_would_publish_the_key() {
 }
 
 #[test]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "RFC 9110 HTTP fixtures here use ASCII"
+)]
 fn all_cdn_reads_match_the_go_renderer() {
     let cases = [
         fixture!("get-cache-status", "analytics-cache-status.json", DOMAIN),

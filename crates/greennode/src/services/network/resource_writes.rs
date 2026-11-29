@@ -156,7 +156,7 @@ fn world_open(
     matches: &ArgMatches,
 ) -> Result<(), InputError> {
     if matches.get_one::<bool>("yes") == Some(&true)
-        || input.direction.eq_ignore_ascii_case("egress")
+        || greennode_sdk::go_case::go_equal_fold(&input.direction, "egress")
     {
         return Ok(());
     }
@@ -628,3 +628,23 @@ pub(super) const DELETE_ENDPOINT: Operation = operation!(
 
 mod nat;
 pub(super) use nat::{CREATE_NAT_INSTANCE, DELETE_NAT_INSTANCE};
+
+#[cfg(test)]
+mod case_tests {
+    use super::*;
+
+    #[test]
+    fn egress_guard_uses_go_simple_fold() {
+        let matches = clap::Command::new("test")
+            .arg(
+                clap::Arg::new("yes")
+                    .long("yes")
+                    .action(clap::ArgAction::SetTrue),
+            )
+            .get_matches_from(["test"]);
+        let egress = CreateSecurityGroupRuleInput::new("group", "egreſſ", "tcp", "0.0.0.0/0");
+        let ingress = CreateSecurityGroupRuleInput::new("group", "ingreſſ", "tcp", "0.0.0.0/0");
+        assert!(world_open(&egress, &matches).is_ok());
+        assert!(world_open(&ingress, &matches).is_err());
+    }
+}

@@ -307,6 +307,14 @@ fn append_operation(writer: &mut dyn Write, envelope: &Envelope<'_>) {
 #[cfg(test)]
 mod tests {
     #[test]
+    fn local_invalid_input_is_invalid_usage_exit_two() {
+        let error = greennode_sdk::testing::identity(greennode_sdk::ErrorClass::InvalidInput);
+        let result = super::classify(&error, &[]);
+        assert_eq!(result.envelope.code, "InvalidUsage");
+        assert_eq!(result.exit, 2);
+    }
+
+    #[test]
     fn peer_code_cannot_add_metadata_to_a_typed_outcome() {
         use greennode_sdk::testing::{api, cause, identity};
         let mut mismatches = Vec::new();

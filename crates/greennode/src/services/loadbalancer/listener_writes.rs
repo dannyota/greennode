@@ -127,9 +127,9 @@ fn headers(value: Value) -> Result<Vec<sdk::ListenerInsertHeader>, ()> {
             let mut name = None;
             let mut value = None;
             for (key, item) in object {
-                let field = if key.eq_ignore_ascii_case("HeaderName") {
+                let field = if greennode_sdk::go_case::go_equal_fold(&key, "HeaderName") {
                     &mut name
-                } else if key.eq_ignore_ascii_case("HeaderValue") {
+                } else if greennode_sdk::go_case::go_equal_fold(&key, "HeaderValue") {
                     &mut value
                 } else {
                     return Err(());

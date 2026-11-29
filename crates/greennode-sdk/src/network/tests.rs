@@ -430,6 +430,10 @@ async fn metadata_discovery_records_its_bearer_in_caller_evidence() {
 }
 
 #[tokio::test]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "Go encoding/json and RFC 9110 fixtures here use ASCII"
+)]
 async fn endpoint_tags_use_numeric_project_metadata_on_the_vnetwork_origin() {
     let project = Server::start(vec![response(
         "200 OK",

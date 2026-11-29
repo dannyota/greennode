@@ -485,3 +485,18 @@ catalogue_operands!(StorageRegion {
     region_id: true,
     region_name: false
 });
+
+#[cfg(test)]
+mod case_tests {
+    use super::*;
+
+    #[test]
+    fn region_id_uses_go_uppercase() {
+        let regions = [StorageRegion {
+            region_id: "ſouth".into(),
+            region_name: "other".into(),
+        }];
+        assert!(storage_region(&regions, "SOUTH").is_some());
+        assert!(storage_region(&regions, "SSOUTH").is_none());
+    }
+}

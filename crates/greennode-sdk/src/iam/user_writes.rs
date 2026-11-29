@@ -506,7 +506,7 @@ impl Client {
             {
                 return Err(lookup_failure("invalid user lookup row"));
             }
-            if !ids.insert(user.id.to_ascii_lowercase()) || !names.insert(&user.username) {
+            if !ids.insert(crate::go_text::go_lower(&user.id)) || !names.insert(&user.username) {
                 return Err(lookup_failure("ambiguous user lookup page"));
             }
             if user.username == username {
@@ -688,5 +688,54 @@ fn retain_password<T>(failure: Failure<T>, password: Option<Secret>) -> Failure<
     match password.filter(crate::wire::product::exit::private_safe) {
         Some(password) => failure.with_private_delivery(password),
         None => failure,
+    }
+}
+
+#[cfg(test)]
+mod case_tests {
+    use super::*;
+    use crate::wire::test_server::{Response, Server};
+
+    #[tokio::test]
+    async fn lookup_rejects_folded_duplicates_and_non_ascii_ids() {
+        for (second, should_confirm) in [("k", false), ("Kx", false), ("J", true)] {
+            let body = format!(
+                r#"{{"data":[{{"id":"K","username":"target"}},{{"id":"{second}","username":"other"}}],"pageNumber":0,"pageSize":2,"totalItems":2,"totalPages":1}}"#
+            );
+            let reply = Response::Http {
+                status: "200 OK".into(),
+                headers: vec![("Content-Length".into(), body.len().to_string())],
+                body: body.into_bytes(),
+            };
+            let server = Server::start(vec![
+                reply,
+                Response::Http {
+                    status: "404 Not Found".into(),
+                    headers: vec![("Content-Length".into(), "0".into())],
+                    body: Vec::new(),
+                },
+            ]);
+            let config = crate::Config::new(
+                crate::ConfigOptions::default()
+                    .with_region("han-1".into())
+                    .with_project_id("unscoped".into())
+                    .with_static_token(crate::Secret::new("toy-bearer"))
+                    .with_endpoint_overrides(crate::EndpointOverrides {
+                        dashboard: Some(format!("{}/dashboard/", server.origin)),
+                        iam: Some(format!("{}/iam/", server.origin)),
+                        ..Default::default()
+                    }),
+            )
+            .unwrap();
+            config
+                .session()
+                .set_test_product_root(server.root_der.clone());
+            let client = Client::new(&config);
+            let mut evidence = Evidence::new();
+            let _ = client
+                .lookup_created_user(&RequestContext::new().0, "target", &mut evidence)
+                .await;
+            assert_eq!(server.requests(), if should_confirm { 2 } else { 1 });
+        }
     }
 }

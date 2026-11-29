@@ -364,3 +364,21 @@ async fn confirmed_create_withholds_password_reused_as_the_confirmation_bearer()
     assert_eq!(output.created_id, "user-1");
     assert!(output.generated_password().is_none());
 }
+
+#[tokio::test]
+async fn caller_guard_checks_valid_ascii_identity_before_deletion() {
+    for (id, expected_reads) in [("k", 1), ("K", 0), ("J", 2)] {
+        let server = Server::start(vec![
+            response("200 OK", br#"{"userId":"K","userType":"iam-user"}"#),
+            response("404 Not Found", b"{}"),
+        ]);
+        let result = client(&server, "toy-bearer")
+            .delete_user(
+                &RequestContext::new().0,
+                crate::iam::DeleteUserInput::new(id),
+            )
+            .await;
+        assert!(result.is_err());
+        assert_eq!(server.requests(), expected_reads);
+    }
+}

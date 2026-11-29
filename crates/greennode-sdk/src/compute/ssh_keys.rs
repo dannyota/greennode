@@ -397,8 +397,7 @@ pub(super) fn key_already_gone(
 }
 
 fn provider_key_absent(message: &str, id: &str) -> bool {
-    message
-        .to_ascii_lowercase()
+    crate::go_text::go_lower(message)
         .split_once("cannot get ssh key with id")
         .is_some_and(|(_, tail)| {
             tail.trim_start_matches(|c: char| {
@@ -406,7 +405,7 @@ fn provider_key_absent(message: &str, id: &str) -> bool {
             })
             .split(|c: char| !(c.is_ascii_alphanumeric() || matches!(c, '_' | '-')))
             .next()
-            .is_some_and(|value| value.eq_ignore_ascii_case(id))
+            .is_some_and(|value| crate::go_text::go_equal_fold(value, id))
         })
 }
 
@@ -627,5 +626,22 @@ fn matches_raw_tokens(
             Ok(value_matches(&value))
         }
         _ => Ok(value_matches(text)),
+    }
+}
+
+#[cfg(test)]
+mod case_tests {
+    use super::*;
+
+    #[test]
+    fn absent_key_message_uses_go_lowercase() {
+        assert!(provider_key_absent(
+            "cannot get ssh Key with id key-1",
+            "key-1"
+        ));
+        assert!(!provider_key_absent(
+            "cannot get ssh ßey with id key-1",
+            "key-1"
+        ));
     }
 }

@@ -427,9 +427,7 @@ impl Client {
             let _ = result.map_err(|failure| {
                 let (error, partial, dispatch) = failure.into_parts();
                 let error = if error.api_error().is_some_and(|api| {
-                    api.message()
-                        .to_ascii_lowercase()
-                        .contains("securitygroupinuse")
+                    crate::go_text::go_lower(api.message()).contains("securitygroupinuse")
                 }) {
                     let message = format!(
                         "network: security group in use: {}",
@@ -608,7 +606,7 @@ fn rule_shape(input: &CreateSecurityGroupRuleInput) -> Result<(&'static str, i64
     if min > port_max {
         return Err(invalid(": PortRangeMin is above PortRangeMax"));
     }
-    if input.protocol.eq_ignore_ascii_case("icmp") && (min != 0 || max != 0) {
+    if crate::go_text::go_equal_fold(&input.protocol, "icmp") && (min != 0 || max != 0) {
         return Err(invalid(
             ": Protocol icmp takes no port range; leave PortRangeMin and PortRangeMax at 0, an icmp rule covers all ICMP types and codes",
         ));
@@ -616,7 +614,7 @@ fn rule_shape(input: &CreateSecurityGroupRuleInput) -> Result<(&'static str, i64
     if min == 0
         && ["tcp", "udp"]
             .iter()
-            .any(|proto| input.protocol.eq_ignore_ascii_case(proto))
+            .any(|proto| crate::go_text::go_equal_fold(&input.protocol, proto))
     {
         return Err(invalid(
             ": Protocol requires PortRangeMin at least 1; write \"all ports\" as PortRangeMin 1, PortRangeMax 65535",

@@ -490,3 +490,22 @@ async fn no_wait_reboot_checks_discarded_transport_credentials() {
     );
     assert_eq!(server.requests(), 2);
 }
+
+#[tokio::test]
+async fn stop_recognizes_go_folded_stopped_status_without_write() {
+    let server = TestServer::start(vec![response(
+        r#"{"data":{"uuid":"server-1","status":"ſtopped"}}"#,
+    )]);
+    let output = client(&server)
+        .stop_server(
+            &RequestContext::new().0,
+            StopServerInput {
+                server_id: "server-1".into(),
+                no_wait: false,
+            },
+        )
+        .await
+        .unwrap();
+    assert!(!output.changed);
+    assert_eq!(server.heads().len(), 1);
+}

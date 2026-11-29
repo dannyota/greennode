@@ -1,6 +1,7 @@
 //! Read account information from the GreenNode portal.
 
 mod envelope;
+mod go_value;
 mod project_reads;
 pub use project_reads::*;
 #[cfg(test)]
@@ -70,28 +71,27 @@ impl Serialize for UserInfo {
 }
 
 fn sensitive(key: &str) -> bool {
-    let key: String = key
-        .chars()
-        .flat_map(char::to_lowercase)
-        .filter(char::is_ascii_alphanumeric)
-        .collect();
-    key == "auth"
-        || key == "auths"
-        || [
-            "password",
-            "passwd",
-            "passphrase",
-            "secret",
-            "token",
-            "credential",
-            "privatekey",
-            "apikey",
-            "authorization",
-            "accesskey",
-            "dockerconfig",
-        ]
-        .iter()
-        .any(|part| key.contains(part))
+    let matches = |key: &str| {
+        key == "auth"
+            || key == "auths"
+            || [
+                "password",
+                "passwd",
+                "passphrase",
+                "secret",
+                "token",
+                "credential",
+                "privatekey",
+                "apikey",
+                "authorization",
+                "accesskey",
+                "dockerconfig",
+            ]
+            .iter()
+            .any(|part| key.contains(part))
+    };
+    let (full, folded) = crate::go_text::credential_key_forms(key.as_bytes());
+    matches(&full) || matches(&folded)
 }
 
 fn redacted(value: &Value) -> Value {

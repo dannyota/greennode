@@ -170,10 +170,10 @@ pub(super) fn notification_kind(op: &'static str, kind: &str) -> Result<Notifica
             "vngcloud: invalid input: {op} requires Kind"
         )));
     }
-    if kind.eq_ignore_ascii_case("email") {
+    if crate::go_text::go_equal_fold(kind, "email") {
         return Ok(NotificationKind::Email);
     }
-    if kind.eq_ignore_ascii_case("sms") {
+    if crate::go_text::go_equal_fold(kind, "sms") {
         return Ok(NotificationKind::Sms);
     }
     Err(usage(op, "Kind must be Email or SMS"))
@@ -241,6 +241,12 @@ mod tests {
         response::{ScanBudget, with_budget},
     };
     use std::collections::BTreeMap;
+
+    #[test]
+    fn notification_kind_accepts_go_simple_fold() {
+        assert!(super::notification_kind("test", "ſmſ").is_ok());
+        assert!(super::notification_kind("test", "unknown").is_err());
+    }
 
     #[test]
     fn indeterminate_description_key_refuses_the_map() {

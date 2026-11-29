@@ -106,7 +106,7 @@ pub(super) const RESIZE: Operation = paid_write!(
 );
 
 fn guard_create(input: &Create, matches: &ArgMatches) -> Result<(), InputError> {
-    if input.scheme.trim().eq_ignore_ascii_case("Internal")
+    if greennode_sdk::go_case::go_equal_fold(input.scheme.trim(), "Internal")
         || matches.get_one::<bool>("yes") == Some(&true)
     {
         return Ok(());

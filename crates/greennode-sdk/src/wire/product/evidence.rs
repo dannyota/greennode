@@ -694,7 +694,7 @@ pub(crate) fn identifier_key(key: &str) -> bool {
     let suffix = &key[start..];
     ["id", "ids", "uuid", "uuids"]
         .into_iter()
-        .any(|word| suffix.eq_ignore_ascii_case(word))
+        .any(|word| crate::go_text::go_equal_fold(suffix, word))
 }
 
 #[cfg(test)]

@@ -139,6 +139,10 @@ async fn token_exchange_failure_retains_cookie_evidence_from_signin() {
 }
 
 #[tokio::test]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "Go encoding/json and RFC 9110 fixtures here use ASCII"
+)]
 async fn service_account_records_basic_and_client_id_before_a_dropped_exchange() {
     use crate::wire::test_server::{Response, Server};
     let (sent, received) = tokio::sync::oneshot::channel();
