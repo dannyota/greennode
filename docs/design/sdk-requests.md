@@ -180,18 +180,20 @@ record.
 Product redirects also reject userinfo, fragments, cycles and a chain longer
 than nine hops. Check before attaching credentials to a newly resolved URI.
 Unlike Go, refuse every write redirect and every POST read redirect, even at the
-same origin. This includes the VPC rename and monitor log-project quote. Discard
-`Location` in public errors. A refused redirect reports its 3xx status only for
-operations whose Go request sets `Once` or `NoRedirect` and returns the redirect
-itself; elsewhere it reports no status, as Go does for the cross-host redirects
-it refuses. Body limits follow Go's per-request flags: a truncated body keeps
-its status only where Go sets `KeepObservedStatus`; an oversized 4xx or 5xx body
-is classified by status unless Go sets `BodyLimitOverridesStatus`; where Go
-reads a write's body raw (`DoRaw`), an oversized body is a status-less, possibly
-sent failure, never a definite rejection; a raw read keeps its service's mapping
-(`cdn.ListIPRanges`: oversized 200 is `PageFormat`). No status alone proves
-absence; [screening](sdk-screening.md#screening-a-body) owns that rule. Routes
-own trusted templates; validate caller path IDs before escaping and never
+same origin, and end a guard read at its first redirect response with no hop or
+retry ([request sources](sdk-sources.md#rules)). This includes the VPC rename
+and monitor log-project quote. Discard `Location` in public errors. A refused
+redirect reports its 3xx status only for operations whose Go request sets `Once`
+or `NoRedirect` and returns the redirect itself; elsewhere it reports no status,
+as Go does for the cross-host redirects it refuses. Body limits follow Go's
+per-request flags: a truncated body keeps its status only where Go sets
+`KeepObservedStatus`; an oversized 4xx or 5xx body is classified by status
+unless Go sets `BodyLimitOverridesStatus`; where Go reads a write's body raw
+(`DoRaw`), an oversized body is a status-less, possibly sent failure, never a
+definite rejection; a raw read keeps its service's mapping (`cdn.ListIPRanges`:
+oversized 200 is `PageFormat`). No status alone proves absence;
+[screening](sdk-screening.md#screening-a-body) owns that rule. Routes own
+trusted templates; validate caller path IDs before escaping and never
 interpolate them in log events.
 
 [Credential screening](sdk-screening.md) owns how responses, decisions, errors
@@ -204,10 +206,11 @@ name but equals it under this fold (ASCII case, plus U+017F to `s` and U+212A to
 `k`, as Go folds). Unlike Go, which matches keys to fields case-insensitively,
 decoding is case-sensitive, so on output reads a lone case variant is ignored.
 Guard and safety reads, whose values decide whether a write is sent or a refusal
-is reported, refuse it, because ignoring it could hide a value Go would act on.
-Where Go itself refuses any lone case variant, as the network NAT family's
-field-name check does, refuse it too. A refused case variant is
-`InvalidResponse`.
+is reported or feed a later request, refuse it, because ignoring it could hide a
+value Go would act on; raw guard decoders keep their canonical field checks, and
+a distinct wire alias a schema explicitly supports stays valid. Where Go itself
+refuses any lone case variant, as the network NAT family's field-name check
+does, refuse it too. A refused case variant is `InvalidResponse`.
 
 The IAM client caches the caller identity and the write-action names per client,
 shared by its clones and never expired, as Go does. A failed, refused, empty or
