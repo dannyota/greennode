@@ -1,7 +1,7 @@
 use std::path::Path;
 
 use clap::ArgMatches;
-use greennode_sdk::{Config, Error, ErrorClass, Failure, RequestContext, storage::*};
+use greennode_sdk::{Config, Error, RequestContext, storage::*};
 use serde::Serialize;
 use serde_json::value::RawValue;
 
@@ -16,11 +16,14 @@ use crate::cli::{
     query, render,
 };
 
+mod error;
 mod flags;
 mod help;
 mod rules;
 pub(super) use rules::RULES;
 mod transfer;
+
+use error::{CommandError, completed_error, failed, withheld_error};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Action {
@@ -250,6 +253,9 @@ async fn run(
             dispatch::local(invocation.stderr, error)
         }
         Err(CommandError::Sdk(error)) => {
+            if error.detail::<ObjectOutputWithheld>().is_some() {
+                return dispatch::local(invocation.stderr, withheld_error(action));
+            }
             let mut classified = errors::classify(&error, selected.error_rules);
             if error.detail::<ObjectUnconfirmed>() == Some(&ObjectUnconfirmed::Put)
                 && let Some(message) = error.joined_diagnostic()
@@ -392,6 +398,7 @@ impl Output {
         status: u16,
         count: i64,
     ) -> Result<Self, CommandError> {
+        crate::cli::mark_operation_completed();
         let metadata = serde_json::to_string(&value).map_err(|_| completed_error(action, false))?;
         let metadata = RawValue::from_string(flags::escape_json(&metadata))
             .map_err(|_| completed_error(action, false))?;
@@ -572,107 +579,6 @@ fn render_failure(action: Action, error: OutputError) -> CommandError {
             || action == Action::Put
                 && matches!(error, OutputError::Render(render::Error::TableLimit)),
     )
-}
-
-fn completed_error(action: Action, query: bool) -> CommandError {
-    let repeat = if action.transfer() {
-        "transfer"
-    } else {
-        "operation"
-    };
-    let suffix = if query { ": metadata query failed" } else { "" };
-    LocalError {
-        code: if query {
-            "QueryFailed"
-        } else {
-            "RequestFailed"
-        },
-        message: format!(
-            "{} completed; metadata output failed; do not retry the {repeat}{suffix}",
-            action.completed()
-        )
-        .into(),
-        exit: 1,
-    }
-    .into()
-}
-
-fn failed(message: &'static str) -> LocalError {
-    LocalError {
-        code: "RequestFailed",
-        message: message.into(),
-        exit: 1,
-    }
-}
-
-enum CommandError {
-    Local(LocalError),
-    Context(LocalError, greennode_sdk::ContextEnd),
-    Sdk(Box<Error>),
-}
-
-impl CommandError {
-    fn file(message: &'static str, error: object_files::FileFailure) -> Self {
-        match error {
-            object_files::FileFailure::Io => failed(message).into(),
-            object_files::FileFailure::Published(message) => failed(message).into(),
-            object_files::FileFailure::Context(end) => {
-                let cause = match end {
-                    greennode_sdk::ContextEnd::Cancelled => "context canceled",
-                    greennode_sdk::ContextEnd::DeadlineExceeded => "context deadline exceeded",
-                };
-                let error = LocalError {
-                    message: format!("{message}: {cause}").into(),
-                    ..failed(message)
-                };
-                Self::Context(error, end)
-            }
-        }
-    }
-    fn sdk(error: Error) -> Self {
-        Self::Sdk(Box::new(error))
-    }
-    fn status(&self) -> Option<u16> {
-        if let Self::Sdk(error) = self {
-            error.api_error().and_then(|api| api.status())
-        } else {
-            None
-        }
-    }
-    fn debug_code(&self) -> &'static str {
-        if let Self::Context(_, end) = self {
-            return match end {
-                greennode_sdk::ContextEnd::Cancelled => "Canceled",
-                greennode_sdk::ContextEnd::DeadlineExceeded => "DeadlineExceeded",
-            };
-        }
-        if let Self::Sdk(error) = self {
-            match error.detail::<ObjectUnconfirmed>() {
-                Some(ObjectUnconfirmed::Copy) => return "ObjectCopyUnconfirmed",
-                Some(ObjectUnconfirmed::Delete) => return "ObjectDeleteUnconfirmed",
-                Some(ObjectUnconfirmed::Put) => return "ObjectWriteUnconfirmed",
-                _ => {}
-            }
-            if error.has_identity(ErrorClass::Cancelled) {
-                return "Canceled";
-            }
-            if error.has_identity(ErrorClass::DeadlineExceeded) {
-                return "DeadlineExceeded";
-            }
-        }
-        "RequestFailed"
-    }
-}
-
-impl From<LocalError> for CommandError {
-    fn from(error: LocalError) -> Self {
-        Self::Local(error)
-    }
-}
-impl<T> From<Failure<T>> for CommandError {
-    fn from(failure: Failure<T>) -> Self {
-        Self::sdk(failure.into_parts().0)
-    }
 }
 
 #[cfg(all(test, any(target_os = "linux", target_os = "macos")))]

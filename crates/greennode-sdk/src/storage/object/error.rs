@@ -17,6 +17,14 @@ pub struct ObjectExists;
 
 crate::error::debug_record!(ObjectExists unit);
 
+/// An accepted object operation whose output was withheld by credential screening.
+///
+/// A mutation with this detail completed. For GET, only the response headers
+/// were accepted, and the download body was closed without being returned.
+pub struct ObjectOutputWithheld;
+
+crate::error::debug_record!(ObjectOutputWithheld unit);
+
 /// A mutation may have reached the object store without confirmed acceptance.
 #[derive(Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]

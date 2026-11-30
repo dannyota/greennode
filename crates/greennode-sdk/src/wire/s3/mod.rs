@@ -254,6 +254,10 @@ impl Sender {
         self.region
     }
 
+    pub(crate) fn check(&self, context: &RequestContext) -> Option<ContextEnd> {
+        context.check(self.clock.as_ref())
+    }
+
     pub(crate) async fn within<T>(
         &self,
         context: &RequestContext,

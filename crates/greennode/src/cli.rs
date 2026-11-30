@@ -18,6 +18,7 @@ mod stdin;
 pub use root::command_with_registry;
 #[doc(hidden)]
 pub use root::help_command;
+pub(crate) use screened_output::mark_operation_completed;
 pub use stdin::{BlockingStdin, Stdin};
 
 pub struct Invocation<'a> {

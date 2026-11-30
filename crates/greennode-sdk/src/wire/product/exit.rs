@@ -271,6 +271,13 @@ pub(crate) use finish;
 pub(crate) fn verify<T: Serialize + super::output::PublicOutput>(
     future: impl Future<Output = Result<T, Failure<T>>>,
 ) -> impl Future<Output = Result<T, Box<Failure<T>>>> {
+    verify_with_completed_error(future, Error::new)
+}
+
+pub(crate) fn verify_with_completed_error<T: Serialize + super::output::PublicOutput>(
+    future: impl Future<Output = Result<T, Failure<T>>>,
+    completed_error: fn(ErrorClass) -> Error,
+) -> impl Future<Output = Result<T, Box<Failure<T>>>> {
     let future = Box::pin(future);
     async move {
         let outer = current_index().is_none();
@@ -284,12 +291,15 @@ pub(crate) fn verify<T: Serialize + super::output::PublicOutput>(
                 Err(failure) if state.write.is_none() => failure.write_dispatch(),
                 _ => state.write.unwrap_or(WriteDispatch::NotAWrite),
             };
+            let completed = result.is_ok();
             let refused = || {
-                Err(Box::new(Failure::new(
-                    Error::new(ErrorClass::InvalidInput),
-                    None,
-                    dispatch,
-                )))
+                let class = ErrorClass::InvalidInput;
+                let error = if completed {
+                    completed_error(class)
+                } else {
+                    Error::new(class)
+                };
+                Err(Box::new(Failure::new(error, None, dispatch)))
             };
             let index = current_index();
             if admission_exhausted() {
@@ -344,11 +354,7 @@ pub(crate) fn verify<T: Serialize + super::output::PublicOutput>(
                 |text: &str| !budget.credit(text.len()) || matched.reflects(text.as_bytes(), false);
             let result = match result {
                 Ok(output) if !reflected(&output) => return finish(Ok(output)),
-                Ok(_) => Failure::new(
-                    Error::new(ErrorClass::Api),
-                    None,
-                    state.write.unwrap_or(WriteDispatch::NotAWrite),
-                ),
+                Ok(_) => Failure::new(completed_error(ErrorClass::Api), None, dispatch),
                 Err(failure) => failure,
             };
             let failure = budget.with_debug(|| {

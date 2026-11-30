@@ -14,10 +14,16 @@ pub(super) struct Budget {
     work: ResponseOutputBudget,
     remaining: Cell<usize>,
     exhausted: Cell<bool>,
+    operation_completed: Cell<bool>,
 }
 
 tokio::task_local! {
     static RENDER_BUDGET: ResponseOutputBudget;
+    static OPERATION_COMPLETED: Cell<bool>;
+}
+
+pub(crate) fn mark_operation_completed() {
+    let _ = OPERATION_COMPLETED.try_with(|completed| completed.set(true));
 }
 
 pub(super) fn render_work(units: usize) -> Result<(), crate::cli::render::Error> {
@@ -47,11 +53,22 @@ impl Budget {
             work: ResponseOutputBudget::new(),
             remaining: Cell::new(OUTPUT_CAP - WRITE_SUCCEEDED.len()),
             exhausted: Cell::new(false),
+            operation_completed: Cell::new(false),
         }
     }
 
     pub(super) async fn rendering<T>(&self, render: impl std::future::Future<Output = T>) -> T {
-        RENDER_BUDGET.scope(self.work.clone(), render).await
+        RENDER_BUDGET
+            .scope(
+                self.work.clone(),
+                OPERATION_COMPLETED.scope(Cell::new(false), async {
+                    let result = render.await;
+                    self.operation_completed
+                        .set(OPERATION_COMPLETED.with(Cell::get));
+                    result
+                }),
+            )
+            .await
     }
 
     #[cfg(test)]
@@ -120,8 +137,14 @@ pub(super) fn publish(
             .work
             .reflects(&[&output.bytes, &diagnostics.bytes])
     {
-        if withheld_approved {
-            let _ = stderr.write_all(WITHHELD);
+        let recovery = ResponseOutputBudget::new();
+        let completed = confirmed_output_failure.filter(|line| {
+            output.budget.operation_completed.get()
+                && recovery.add_chunk(line.len())
+                && !recovery.reflects(&[line])
+        });
+        if let Some(line) = completed.or(withheld_approved.then_some(WITHHELD)) {
+            let _ = stderr.write_all(line);
         }
         return 1;
     }
@@ -155,6 +178,7 @@ mod tests {
             work: ResponseOutputBudget::new(),
             remaining: Cell::new(12),
             exhausted: Cell::new(false),
+            operation_completed: Cell::new(false),
         };
         let (mut output, mut diagnostics) = (Stream::new(&budget), Stream::new(&budget));
         output.write_all(b"some output").unwrap();
@@ -183,6 +207,7 @@ mod tests {
             work: ResponseOutputBudget::new(),
             remaining: Cell::new(1),
             exhausted: Cell::new(false),
+            operation_completed: Cell::new(false),
         };
         let mut output = Stream::new(&budget);
         output.write_all(b"x").unwrap();

@@ -163,7 +163,12 @@ impl ObjectClient {
             };
             let hash = self
                 .sender
-                .within(&ctx, hash_source(input.body, length as u64))
+                .within(
+                    &ctx,
+                    hash_source(input.body, length as u64, || {
+                        self.sender.check(&ctx).is_none()
+                    }),
+                )
                 .await
                 .map_err(cancelled)?
                 .map_err(|_| invalid("object body length or seek failed", WRITE))?;
@@ -215,7 +220,11 @@ impl ObjectClient {
     }
 }
 
-async fn hash_source(body: &mut dyn ObjectSource, length: u64) -> Result<[u8; 32], ()> {
+async fn hash_source(
+    body: &mut dyn ObjectSource,
+    length: u64,
+    active: impl Fn() -> bool,
+) -> Result<[u8; 32], ()> {
     if body.seek(SeekFrom::Start(0)).await.map_err(|_| ())? != 0 {
         return Err(());
     }
@@ -223,15 +232,21 @@ async fn hash_source(body: &mut dyn ObjectSource, length: u64) -> Result<[u8; 32
     let mut sha = Sha256::new();
     let mut buffer = Zeroizing::new(vec![0; 32 * 1024]);
     while remaining != 0 {
+        if !active() {
+            return Err(());
+        }
         let bound = remaining.min(buffer.len() as u64) as usize;
         let count = body.read(&mut buffer[..bound]).await.map_err(|_| ())?;
-        if count == 0 {
+        if !active() || count == 0 {
             return Err(());
         }
         sha.update(&buffer[..count]);
         remaining -= count as u64;
+        tokio::task::consume_budget().await;
     }
-    if body.read(&mut buffer[..1]).await.map_err(|_| ())? != 0
+    if !active()
+        || body.read(&mut buffer[..1]).await.map_err(|_| ())? != 0
+        || !active()
         || body.seek(SeekFrom::Start(0)).await.map_err(|_| ())? != 0
     {
         return Err(());

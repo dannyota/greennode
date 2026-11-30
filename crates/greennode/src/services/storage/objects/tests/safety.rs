@@ -243,3 +243,109 @@ fn object_echo_redacts_signing_values_before_publication() {
         }
     }
 }
+
+#[test]
+fn digest_reflection_keeps_completed_transfer_diagnostic() {
+    let canary = "9a79683964b93334";
+    for (action, payload, completed) in [
+        (Action::Put, "", "upload completed"),
+        (Action::Get, PAYLOAD, "download completed"),
+    ] {
+        let fixture = Fixture::new();
+        fs::write(fixture.0.join("credentials"), format!("[default]\naws_access_key_id = toy-object-cli-access\naws_secret_access_key = {canary}\n")).unwrap();
+        let server = Server::start(vec![response("200 OK", payload, &[])]);
+        let (status, stdout, stderr) = invoke(&fixture, action, &server, &[], true);
+        assert!(!stdout.contains(canary) && !stderr.contains(canary));
+        assert_eq!(status, 1);
+        assert!(stdout.is_empty());
+        assert!(stderr.contains(completed) && stderr.contains("do not retry"));
+        assert_eq!(server.requests(), 1);
+        if action == Action::Get {
+            assert!(
+                fs::read_to_string(fixture.0.join("destination")).is_ok_and(|body| body == PAYLOAD)
+            );
+        }
+    }
+}
+
+#[test]
+fn duration_uses_go_fraction_rounding_and_names_its_flag() {
+    let fixture = Fixture::new();
+    let server = Server::start(vec![response("200 OK", "", &[])]);
+    assert_eq!(
+        invoke(
+            &fixture,
+            Action::Head,
+            &server,
+            &["--transfer-timeout=0.99999999999999999s"],
+            true
+        )
+        .0,
+        0
+    );
+    assert_eq!(server.requests(), 1);
+    for input in [
+        "--transfer-timeout=toy-invalid-duration",
+        "--transfer-timeout=",
+        "--transfer-timeout",
+    ] {
+        let (status, _, stderr) = invoke(&fixture, Action::Head, &server, &[input], true);
+        assert_eq!(status, 2);
+        assert!(stderr.contains("--transfer-timeout"));
+        assert!(!stderr.contains("toy-invalid-duration"));
+    }
+    assert_eq!(server.requests(), 1);
+}
+
+#[test]
+fn withheld_metadata_distinguishes_successful_operations_from_an_unpublished_get() {
+    for (action, payload, status, canary, completion) in [
+        (
+            Action::List,
+            PAGE,
+            "200 OK",
+            "CommonPrefixes",
+            "list-objects completed",
+        ),
+        (
+            Action::Head,
+            "",
+            "200 OK",
+            "VersionID",
+            "head-object completed",
+        ),
+        (
+            Action::Copy,
+            COPY_XML,
+            "200 OK",
+            "VersionID",
+            "copy completed",
+        ),
+        (
+            Action::Delete,
+            "",
+            "204 No Content",
+            "VersionID",
+            "delete completed",
+        ),
+        (
+            Action::Get,
+            PAYLOAD,
+            "200 OK",
+            "ContentLength",
+            "before file publication",
+        ),
+    ] {
+        let fixture = Fixture::new();
+        fs::write(fixture.0.join("credentials"), format!("[default]\naws_access_key_id = toy-object-cli-access\naws_secret_access_key = {canary}\n")).unwrap();
+        let server = Server::start(vec![response(status, payload, &[])]);
+        let (exit, stdout, stderr) = invoke(&fixture, action, &server, &[], true);
+        assert!(!stdout.contains(canary) && !stderr.contains(canary));
+        assert_eq!(exit, 1);
+        assert!(stdout.is_empty());
+        assert!(stderr.contains("OutputWithheld") && stderr.contains(completion));
+        assert_eq!(stderr.contains("do not retry"), action != Action::Get);
+        assert!(!fixture.0.join("destination").exists());
+        assert_eq!(server.requests(), 1);
+    }
+}

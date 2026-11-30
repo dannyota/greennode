@@ -102,6 +102,7 @@ pub(super) async fn perform(
             progress.status = 200;
             progress.count = metadata.content_length;
             if !matches!(cleanup, Ok(Ok(()))) {
+                crate::cli::mark_operation_completed();
                 return Err(failed(
                     "upload completed; private snapshot cleanup failed; do not retry the transfer",
                 )

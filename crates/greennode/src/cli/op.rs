@@ -167,13 +167,8 @@ fn parse_duration(value: &str) -> Option<i64> {
         } else {
             integer.parse::<u64>().ok()?
         };
-        let fraction = &fraction[..fraction.len().min(19)];
-        let fractional = if fraction.is_empty() {
-            0
-        } else {
-            (fraction.parse::<u128>().ok()? * u128::from(scale) / 10u128.pow(fraction.len() as u32))
-                as u64
-        };
+        let (fraction, denominator) = duration_fraction(fraction);
+        let fractional = (fraction as f64 * (scale as f64 / denominator)) as u64;
         nanos = nanos.checked_add(integer.checked_mul(scale)?.checked_add(fractional)?)?;
     }
     i64::try_from(if negative {
@@ -182,6 +177,24 @@ fn parse_duration(value: &str) -> Option<i64> {
         i128::from(nanos)
     })
     .ok()
+}
+
+fn duration_fraction(digits: &str) -> (u64, f64) {
+    const LIMIT: u64 = 1 << 63;
+    let mut fraction = 0;
+    let mut denominator = 1.0;
+    for digit in digits.bytes() {
+        if fraction > (LIMIT - 1) / 10 {
+            break;
+        }
+        let next = fraction * 10 + u64::from(digit - b'0');
+        if next > LIMIT {
+            break;
+        }
+        fraction = next;
+        denominator *= 10.0;
+    }
+    (fraction, denominator)
 }
 
 fn parse_bool(value: &str) -> Result<bool, &'static str> {

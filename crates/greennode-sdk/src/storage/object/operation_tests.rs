@@ -606,3 +606,89 @@ async fn han02_replacement_upload_uses_full_deadline_and_never_sends_create_only
             .any(|part| part == b"if-none-match")
     );
 }
+
+#[tokio::test]
+async fn put_hashing_stops_on_first_ready_read_after_cancellation() {
+    use std::{
+        io,
+        pin::Pin,
+        task::{Context, Poll},
+    };
+    use tokio::io::{AsyncRead, AsyncSeek, ReadBuf, SeekFrom};
+
+    struct CancelOnRead {
+        source: Cursor<Vec<u8>>,
+        cancel: crate::CancelHandle,
+        reads: usize,
+    }
+
+    impl AsyncRead for CancelOnRead {
+        fn poll_read(
+            mut self: Pin<&mut Self>,
+            cx: &mut Context<'_>,
+            buf: &mut ReadBuf<'_>,
+        ) -> Poll<io::Result<()>> {
+            self.reads += 1;
+            if self.reads == 1 {
+                self.cancel.cancel();
+            }
+            Pin::new(&mut self.source).poll_read(cx, buf)
+        }
+    }
+
+    impl AsyncSeek for CancelOnRead {
+        fn start_seek(mut self: Pin<&mut Self>, position: SeekFrom) -> io::Result<()> {
+            Pin::new(&mut self.source).start_seek(position)
+        }
+
+        fn poll_complete(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<u64>> {
+            Pin::new(&mut self.source).poll_complete(cx)
+        }
+    }
+
+    let (ctx, cancel) = RequestContext::new();
+    let server = Server::start(vec![]);
+    let client = client(&server);
+    let length = 128 * 1024;
+    let mut source = CancelOnRead {
+        source: Cursor::new(vec![1; length]),
+        cancel,
+        reads: 0,
+    };
+    let error = client
+        .put_object(&ctx, put(&mut source, length as i64))
+        .await
+        .unwrap_err();
+    assert!(error.error().has_identity(ErrorClass::Cancelled));
+    assert_eq!(error.write_dispatch(), WriteDispatch::NotSent);
+    assert_eq!(source.reads, 1);
+    assert_eq!(server.connections(), 0);
+}
+
+#[tokio::test]
+async fn withheld_upload_result_keeps_typed_completion_and_no_partial() {
+    let canary = "9a79683964b93334";
+    let server = Server::start(vec![response("200 OK", "")]);
+    let client = ObjectClient {
+        sender: Sender::loopback(
+            &server,
+            Secret::new("toy-withheld-access"),
+            Secret::new(canary),
+            Duration::from_secs(30),
+            Arc::new(SystemClock),
+        )
+        .unwrap(),
+    };
+    let (ctx, _) = RequestContext::new();
+    let mut body = Cursor::new(b"sample object\n");
+    let error = client
+        .put_object(&ctx, put(&mut body, 14))
+        .await
+        .unwrap_err();
+    assert!(error.error().detail::<ObjectOutputWithheld>().is_some());
+    assert!(error.error().detail::<ObjectUnconfirmed>().is_none());
+    assert!(error.partial().is_none());
+    assert_eq!(error.write_dispatch(), WriteDispatch::MayHaveBeenSent);
+    assert!(!format!("{} {error:?} {error:#?}", error.error()).contains(canary));
+    assert_eq!(server.requests(), 1);
+}

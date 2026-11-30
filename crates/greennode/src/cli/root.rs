@@ -317,7 +317,14 @@ pub(super) fn parse(
             Err(ExitCode::SUCCESS)
         }
         Err(error) => {
+            use clap::error::{ContextKind, ContextValue, ErrorKind};
             let message = match error.kind() {
+                ErrorKind::ValueValidation | ErrorKind::InvalidValue
+                    if matches!(error.get(ContextKind::InvalidArg), Some(ContextValue::String(arg))
+                        if arg.split_ascii_whitespace().next() == Some("--transfer-timeout")) =>
+                {
+                    "invalid duration for --transfer-timeout"
+                }
                 clap::error::ErrorKind::InvalidSubcommand => "unknown command",
                 clap::error::ErrorKind::UnknownArgument => "unknown argument or flag",
                 clap::error::ErrorKind::InvalidValue => "invalid flag value",

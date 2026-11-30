@@ -4,6 +4,7 @@ use serde::Serialize;
 
 use crate::{
     Error, ErrorClass, Failure, Secret, WriteDispatch,
+    storage::ObjectOutputWithheld,
     wire::product::{evidence::SentCredentials, exit, output::PublicOutput, response::BodyMatcher},
 };
 
@@ -86,7 +87,11 @@ pub(crate) async fn finish<T: Serialize + PublicOutput>(
                 )
             })
         };
-        exit::verify(result).await.map_err(|failure| *failure)
+        exit::verify_with_completed_error(result, |class| {
+            Error::new(class).with_detail(ObjectOutputWithheld)
+        })
+        .await
+        .map_err(|failure| *failure)
     };
     if scoped() {
         run.await

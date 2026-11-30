@@ -10,7 +10,7 @@ mod reads;
 mod writes;
 
 pub use body::ObjectBody;
-pub use error::{ObjectExists, ObjectUnconfirmed};
+pub use error::{ObjectExists, ObjectOutputWithheld, ObjectUnconfirmed};
 pub use models::*;
 mod metadata;
 mod xml;
