@@ -275,9 +275,13 @@ replacement for an explicitly named registry ([Cargo 1.100 registry source]). A
 gate requires exactly one upload command per crate with the proof's arguments,
 the shared config and an executable helper, and rejects any Cargo test override
 in the release workflows. CI runs the proof on the publish job's runner image,
-Ubuntu 24.04 x86_64, as a required check. Cargo rebuilds the packaged lockfile,
-so byte equality must be established by the proof. A mismatch blocks the
-affected publish path.
+Ubuntu 24.04 x86_64, as a required check. That job also dry-runs packaging for
+both workspace crates with the pinned Cargo and validates the staged archives
+with the receipt checker. Package paths must fit the tar header format the
+checker accepts. The required `ci` result on the release commit therefore covers
+the real archives before tagging. Cargo rebuilds the packaged lockfile, so byte
+equality at upload must still be established by the loopback proof. A mismatch
+blocks the affected publish path.
 
 The Mac path requires a passing macOS proof with the pinned Cargo version. The
 script passed on macOS on 2026-11-26 for both toy secret sources. The first live

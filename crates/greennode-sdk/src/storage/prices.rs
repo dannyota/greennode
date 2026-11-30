@@ -584,7 +584,7 @@ mod tests {
             [
                 "vos_billing_normal_min_quota",
                 "vos_billing_normal_max_quota",
-                "max_project_per_user_per_region",
+                "user_region_limit",
                 "enable_iam_checkout",
             ]
             .map(|key| reply(&fixture(&format!("project_configuration_{key}")))),
@@ -650,7 +650,7 @@ mod tests {
             [
                 "vos_billing_normal_min_quota",
                 "vos_billing_normal_max_quota",
-                "max_project_per_user_per_region",
+                "user_region_limit",
                 "enable_iam_checkout",
             ]
             .map(|key| reply(&fixture(&format!("project_configuration_{key}")))),

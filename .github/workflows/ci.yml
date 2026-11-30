@@ -188,6 +188,27 @@ jobs:
           test "$RUNNER_ARCH" = X64
           rustup toolchain install 1.100.0 --profile minimal
       - run: python3 -I scripts/test/loopback-registry-proof.py
+      - name: Validate workspace crate archives
+        shell: bash
+        run: |
+          root=$(mktemp -d)
+          trap 'rm -rf -- "$root"' EXIT
+          commit=$(git rev-parse HEAD)
+          version=$(python3 -I -c 'import tomllib; print(tomllib.load(open("Cargo.toml", "rb"))["workspace"]["package"]["version"])')
+          git ls-tree -rz --full-tree "$commit" > "$root/tree"
+          python3 -I scripts/check-crate-release.py tree "$root/tree"
+          export CARGO_HOME="$root/cargo" CARGO_TARGET_DIR="$root/target" CARGO_BUILD_BUILD_DIR="$root/build"
+          cargo +1.100.0 publish --workspace --dry-run --no-verify --locked --registry crates-io
+          shopt -s dotglob nullglob
+          archives=("$root/build/package/tmp-crate/"*.crate)
+          test "${#archives[@]}" -eq 2
+          mkdir "$root/staged"
+          for archive in "${archives[@]}"; do
+            test -f "$archive"
+            test ! -L "$archive"
+            cp -- "$archive" "$root/staged/"
+          done
+          python3 -I scripts/check-crate-release.py receipt "v$version" "$root/staged" "$root/receipt.json" --commit "$commit" --toolchain 1.100.0
 
   ci:
     if: ${{ always() }}

@@ -360,7 +360,7 @@ const CATALOG_CONFIG: [&str; 4] = [
         "../../greennode-sdk/tests/fixtures/storage/project_configuration_vos_billing_normal_max_quota.json"
     ),
     include_str!(
-        "../../greennode-sdk/tests/fixtures/storage/project_configuration_max_project_per_user_per_region.json"
+        "../../greennode-sdk/tests/fixtures/storage/project_configuration_user_region_limit.json"
     ),
     include_str!(
         "../../greennode-sdk/tests/fixtures/storage/project_configuration_enable_iam_checkout.json"
