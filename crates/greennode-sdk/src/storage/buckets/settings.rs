@@ -302,13 +302,13 @@ impl Client {
     ) -> Result<PutBucketCORSOutput, Failure<PutBucketCORSOutput>> {
         crate::wire::product::exit::finish!(async {
             let body = cors_body(&input.rules).map_err(|error| not_sent(*error))?;
+            let mut evidence = self.write_evidence();
             self.put_bucket_setting(
                 ctx,
                 PUT_CORS,
-                &input.region,
-                &input.project_id,
-                &input.bucket,
+                (&input.region, &input.project_id, &input.bucket),
                 &body,
+                &mut evidence,
             )
             .await
             .map_err(change_failure)?;
@@ -324,15 +324,15 @@ impl Client {
     ) -> Result<PutBucketPolicyOutput, Failure<PutBucketPolicyOutput>> {
         crate::wire::product::exit::finish!(async {
             policy::check_policy(PUT_POLICY.op, &input.policy).map_err(|error| not_sent(*error))?;
+            let mut evidence = self.write_evidence();
             self.put_bucket_setting(
                 ctx,
                 PUT_POLICY,
-                &input.region,
-                &input.project_id,
-                &input.bucket,
+                (&input.region, &input.project_id, &input.bucket),
                 &Policy {
                     policy: &input.policy,
                 },
+                &mut evidence,
             )
             .await
             .map_err(change_failure)?;
@@ -402,14 +402,12 @@ impl Client {
         &self,
         ctx: &RequestContext,
         change: Change,
-        region: &str,
-        project: &str,
-        bucket: &str,
+        (region, project, bucket): (&str, &str, &str),
         body: &impl Serialize,
+        evidence: &mut Evidence,
     ) -> Result<(), Failure<()>> {
-        let mut evidence = self.write_evidence();
         let region = self
-            .bucket_region(ctx, change.op, region, project, bucket, &mut evidence)
+            .bucket_region(ctx, change.op, region, project, bucket, evidence)
             .await
             .map_err(|error| not_sent(*error))?;
         let target = BucketTarget {
@@ -417,7 +415,7 @@ impl Client {
             project,
             bucket,
         };
-        self.change_bucket_setting(ctx, change, &target, Some(body), &mut evidence)
+        self.change_bucket_setting(ctx, change, &target, Some(body), evidence)
             .await
     }
 
