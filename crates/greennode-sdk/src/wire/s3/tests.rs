@@ -336,6 +336,7 @@ async fn untrusted_s3_tls_refuses_before_sending_http() {
         .send(
             &ctx,
             Request {
+                operation: "storage.PutObject",
                 method: Method::PUT,
                 ..request("/bucket/key", &[])
             },
@@ -347,12 +348,7 @@ async fn untrusted_s3_tls_refuses_before_sending_http() {
         panic!("untrusted TLS accepted");
     };
     assert_eq!(failure.dispatch, WriteDispatch::NotSent);
-    assert!(
-        failure
-            .error
-            .api_error()
-            .is_some_and(|api| !api.retryable())
-    );
+    assert_s3_transport_fields(&failure.error);
     assert!(
         failure
             .error
@@ -362,7 +358,7 @@ async fn untrusted_s3_tls_refuses_before_sending_http() {
 }
 
 #[tokio::test]
-async fn s3_failed_dial_is_retryable_without_a_resend() {
+async fn s3_failed_dial_reports_request_failed_without_a_resend() {
     let server = Server::start_stopping_after(
         vec![Script::Raw(
             b"HTTP/1.1 204 No Content\r\nContent-Length: 0\r\n\r\n".to_vec(),
@@ -380,6 +376,7 @@ async fn s3_failed_dial_is_retryable_without_a_resend() {
         .send(
             &ctx,
             Request {
+                operation: "storage.PutObject",
                 method: Method::PUT,
                 ..request("/bucket/key", &[])
             },
@@ -389,12 +386,7 @@ async fn s3_failed_dial_is_retryable_without_a_resend() {
         panic!("dial to stopped listener succeeded");
     };
     assert_eq!(failure.dispatch, WriteDispatch::NotSent);
-    assert!(
-        failure
-            .error
-            .api_error()
-            .is_some_and(crate::ApiError::retryable)
-    );
+    assert_s3_transport_fields(&failure.error);
     assert!(
         failure
             .error
@@ -402,6 +394,15 @@ async fn s3_failed_dial_is_retryable_without_a_resend() {
             .contains("dial: connect: connection refused")
     );
     assert_eq!(server.connections(), 1);
+}
+
+fn assert_s3_transport_fields(error: &Error) {
+    let api = error.api_error().unwrap();
+    assert_eq!(api.code(), "RequestFailed");
+    assert_eq!(api.message(), "object request failed");
+    assert_eq!(api.operation(), "storage.PutObject");
+    assert_eq!(api.status(), None);
+    assert!(!api.retryable());
 }
 
 #[tokio::test]

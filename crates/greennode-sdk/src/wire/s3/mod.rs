@@ -305,15 +305,15 @@ impl Sender {
                 let send::Error::Transport(kind, cause) = send::transport_failure(&cause) else {
                     unreachable!();
                 };
-                let retryable = kind == retry::SendFailure::FailedDial;
+                let failed_dial = kind == retry::SendFailure::FailedDial;
                 let screening = ReplyScreening::new(self, signature.clone());
                 let reflects = |value: &str| screening.reflects(value);
-                let api = ApiError::new(
+                let api = ApiError::without_fallback(
                     operation,
                     None,
-                    SafeText::new("", &[]),
-                    SafeText::new("", &[]),
-                    retryable,
+                    SafeText::screened("RequestFailed", reflects),
+                    SafeText::screened("object request failed", reflects),
+                    false,
                 )
                 .with_request_cause(SafeText::screened(cause.message(), reflects));
                 let error = Error::from_api(api)
@@ -321,7 +321,7 @@ impl Sender {
                     .screen_public(&reflects);
                 failure(
                     error,
-                    !retryable && connection.connection_metadata().is_some(),
+                    !failed_dial && connection.connection_metadata().is_some(),
                 )
             })?;
         let (parts, body) = response.into_parts();

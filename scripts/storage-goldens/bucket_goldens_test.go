@@ -124,6 +124,15 @@ func TestStorageBucketGoldens(t *testing.T) {
 		}, "--project-id", "proj-s1", "storage", "delete-bucket", "--bucket", "bucket-a", "--yes")
 		writeBucketErrorGolden(t, "delete-bucket-guard-failure", result, 1)
 	})
+	t.Run("delete-guard-incomplete-pagination", func(t *testing.T) {
+		result := runStorage(t, map[string]func(http.ResponseWriter, *http.Request){
+			details: jsonHandler(http.StatusOK, `{"code":200,"success":true,"isNext":true,"data":{"name":"bucket-a","count":0,"size":0}}`),
+		}, "--project-id", "proj-s1", "storage", "delete-bucket", "--bucket", "bucket-a", "--yes")
+		if result.fixture.requestCount() != 2 {
+			t.Fatal("incomplete bucket read allowed another request")
+		}
+		writeBucketErrorGolden(t, "delete-bucket-guard-incomplete-pagination", result, 1)
+	})
 	t.Run("create-empty-response", func(t *testing.T) {
 		result := runStorage(t, map[string]func(http.ResponseWriter, *http.Request){
 			storageBucketPath: jsonHandler(http.StatusOK, `{}`),

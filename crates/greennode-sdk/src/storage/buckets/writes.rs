@@ -160,44 +160,86 @@ impl Client {
         target: &BucketTarget<'_>,
         evidence: &mut Evidence,
     ) -> Result<(), Box<Error>> {
-        GET.bucket(self, ctx, target.wire(&target.path()), evidence, BucketRead::Guard, |reply, evidence| {
-            reply.require_success(GET.id, evidence)?;
-            let fields = reply.fields();
-            if fields.get("code").is_some_and(|raw| raw.get() != "200") {
-                return Err(error(DELETE.op, "", "response has inconsistent success code", evidence));
-            }
-            if fields.get("isNext").is_some_and(|raw| raw.get() != "false") {
-                return Err(error(DELETE.op, "", "list has incomplete or invalid pagination", evidence));
-            }
-            if fields.keys().any(|key| !matches!(key.as_str(), "code" | "success" | "data" | "isNext")) {
-                return Err(error(DELETE.op, "", "list has unsupported envelope field", evidence));
-            }
-            let raw = reply.data().ok_or_else(|| error(DELETE.op, "", "response had no bucket", evidence))?;
-            let usage = decode_field::<BucketUsage>(raw, FieldNames::Canonical)
-                .ok_or_else(|| invalid_response(DELETE.op, "invalid bucket usage; body withheld", evidence))?;
-            if usage.name != target.bucket {
-                return Err(invalid_response(DELETE.op, "bucket identity did not match; nothing was deleted", evidence));
-            }
-            evidence.keep_decoded_operands(GET.id, &usage)?;
-            let reason = match (usage.count, usage.size.unwrap_or_default(), usage.used_capacity.unwrap_or_default()) {
-                (Some(count), _, _) if count < 0 => "bucket usage is invalid; nothing was deleted".to_owned(),
-                (_, size, used) if size < 0.0 || used < 0.0 => "bucket usage is invalid; nothing was deleted".to_owned(),
-                (None, _, _) => "the bucket read did not report an object count; nothing was deleted".to_owned(),
-                (Some(count), _, _) if count > 0 => format!("bucket holds {count} objects; empty it with an S3 client first"),
-                (_, size, used) if size > 0.0 || used > 0.0 => "bucket reports stored data though the object count is 0; empty it with an S3 client first".to_owned(),
-                _ => return Ok(()),
-            };
-            Err(Box::new(Error::new(ErrorClass::Api).with_outer_detail(BucketNotEmpty).with_outer_detail(RecoveryAdvice::new(&reason))))
-        }).await.map_err(|cause| {
-            if cause.detail::<BucketNotEmpty>().is_some()
-                || cause.api_error().is_some_and(|api| api.is_for_operation(DELETE.op))
-            {
-                cause
-            } else {
-                Box::new(bucket_read_error(*cause, "storage.DeleteBucket: reading the bucket before the delete", evidence))
-            }
-        })?;
-        Guarded::latest_direct((), evidence, GET.id)?.into_checked(evidence)
+        let usage = GET
+            .bucket(
+                self,
+                ctx,
+                target.wire(&target.path()),
+                evidence,
+                BucketRead::Guard,
+                |reply, evidence| {
+                    reply.require_success(GET.id, evidence)?;
+                    let fields = reply.fields();
+                    if fields.get("code").is_some_and(|raw| raw.get() != "200") {
+                        return Err(error(
+                            DELETE.op,
+                            "",
+                            "response has inconsistent success code",
+                            evidence,
+                        ));
+                    }
+                    if fields.get("isNext").is_some_and(|raw| raw.get() != "false") {
+                        return Err(error(
+                            DELETE.op,
+                            "",
+                            "list has incomplete or invalid pagination",
+                            evidence,
+                        ));
+                    }
+                    if fields
+                        .keys()
+                        .any(|key| !matches!(key.as_str(), "code" | "success" | "data" | "isNext"))
+                    {
+                        return Err(error(
+                            DELETE.op,
+                            "",
+                            "list has unsupported envelope field",
+                            evidence,
+                        ));
+                    }
+                    let raw = reply
+                        .data()
+                        .ok_or_else(|| error(DELETE.op, "", "response had no bucket", evidence))?;
+                    let usage = decode_field::<BucketUsage>(raw, FieldNames::Canonical)
+                        .ok_or_else(|| {
+                            invalid_response(
+                                DELETE.op,
+                                "invalid bucket usage; body withheld",
+                                evidence,
+                            )
+                        })?;
+                    if usage.name != target.bucket {
+                        return Err(invalid_response(
+                            DELETE.op,
+                            "bucket identity did not match; nothing was deleted",
+                            evidence,
+                        ));
+                    }
+                    evidence.keep_decoded_operands(GET.id, &usage)?;
+                    Ok(usage)
+                },
+            )
+            .await
+            .map_err(|cause| {
+                Box::new(bucket_read_error(
+                    *cause,
+                    "storage.DeleteBucket: reading the bucket before the delete",
+                    evidence,
+                ))
+            })?;
+        let reason = match (usage.count, usage.size.unwrap_or_default(), usage.used_capacity.unwrap_or_default()) {
+            (Some(count), _, _) if count < 0 => "bucket usage is invalid; nothing was deleted".to_owned(),
+            (_, size, used) if size < 0.0 || used < 0.0 => "bucket usage is invalid; nothing was deleted".to_owned(),
+            (None, _, _) => "the bucket read did not report an object count; nothing was deleted".to_owned(),
+            (Some(count), _, _) if count > 0 => format!("bucket holds {count} objects; empty it with an S3 client first"),
+            (_, size, used) if size > 0.0 || used > 0.0 => "bucket reports stored data though the object count is 0; empty it with an S3 client first".to_owned(),
+            _ => return Guarded::latest_direct((), evidence, GET.id)?.into_checked(evidence),
+        };
+        Err(Box::new(
+            Error::new(ErrorClass::Api)
+                .with_outer_detail(BucketNotEmpty)
+                .with_outer_detail(RecoveryAdvice::new(&reason)),
+        ))
     }
 
     async fn wait_bucket_gone(

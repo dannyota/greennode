@@ -538,6 +538,12 @@ fn check_bucket_recovery(case: usize) {
             include_bytes!("../fixtures/storage/delete-bucket-server-error.stderr.golden")
                 .as_slice(),
         ),
+        (
+            "delete-bucket",
+            &["--yes"][..],
+            vec![response(r#"{"code":200,"success":true,"isNext":true,"data":{"name":"bucket-a","count":0,"size":0}}"#)],
+            include_bytes!("../fixtures/storage/delete-bucket-guard-incomplete-pagination.stderr.golden").as_slice(),
+        ),
     ]
     .into_iter()
     .nth(case)
@@ -588,6 +594,11 @@ fn create_bucket_readback_failure_matches_go() {
 #[test]
 fn delete_bucket_server_error_matches_go() {
     check_bucket_recovery(6);
+}
+
+#[test]
+fn delete_bucket_guard_incomplete_pagination_matches_go() {
+    check_bucket_recovery(7);
 }
 
 #[test]
