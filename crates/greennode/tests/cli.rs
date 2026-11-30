@@ -288,6 +288,19 @@ fn storage_s3_key_creation_requires_global_project_id_before_destination_check()
 }
 
 #[test]
+fn storage_project_auto_renew_requires_global_project_id_before_guards() {
+    assert_project_required(
+        &["storage", "get-project-auto-renew"],
+        STORAGE_PROJECT_REQUIRED,
+    );
+    for extra in [&[][..], &["--enabled=true"][..]] {
+        let mut args = vec!["--read-only", "storage", "put-project-auto-renew"];
+        args.extend_from_slice(extra);
+        assert_project_required(&args, STORAGE_PROJECT_REQUIRED);
+    }
+}
+
+#[test]
 fn storage_principal_creation_requires_global_project_id_before_read_only() {
     assert_project_required(
         &["--read-only", "storage", "ensure-service-account-principal"],
