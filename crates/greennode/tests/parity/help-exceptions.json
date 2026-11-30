@@ -299,18 +299,32 @@
     "greennode pricing get-quote": "Get a resource price quote",
     "greennode project list-projects": "List projects",
     "greennode storage attach-s3-key": "Attach S3 key",
+    "greennode storage create-bucket": "Create a bucket",
     "greennode storage create-project": "Create project",
     "greennode storage create-s3-key": "Create S3 key",
+    "greennode storage delete-bucket": "Delete an empty bucket",
+    "greennode storage delete-bucket-cors": "Delete bucket CORS rules",
+    "greennode storage delete-bucket-policy": "Delete a bucket policy",
     "greennode storage delete-project": "Delete project",
     "greennode storage delete-s3-key": "Delete S3 key",
     "greennode storage detach-s3-key": "Detach S3 key",
     "greennode storage ensure-service-account-principal": "Ensure service account principal",
+    "greennode storage get-bucket": "Get bucket details",
+    "greennode storage get-bucket-cors": "Get bucket CORS rules",
+    "greennode storage get-bucket-encryption": "Get bucket default encryption",
+    "greennode storage get-bucket-policy": "Get a bucket policy",
+    "greennode storage get-bucket-versioning": "Get bucket versioning",
     "greennode storage get-project-auto-renew": "Get project auto-renew",
+    "greennode storage list-buckets": "List buckets",
     "greennode storage list-project-types": "List project types",
     "greennode storage list-projects": "List projects",
     "greennode storage list-regions": "List regions",
     "greennode storage list-s3-keys": "List S3 keys",
     "greennode storage list-storage-prices": "List storage prices",
+    "greennode storage put-bucket-cors": "Replace bucket CORS rules",
+    "greennode storage put-bucket-encryption": "Set and confirm bucket default encryption",
+    "greennode storage put-bucket-policy": "Replace a bucket policy",
+    "greennode storage put-bucket-versioning": "Enable or suspend bucket versioning",
     "greennode storage put-project-auto-renew": "Put project auto-renew",
     "greennode storage quote-create-project": "Quote create project",
     "greennode tagging list-resource-tags": "List resource tags",
@@ -363,6 +377,7 @@
     "Network-Endpoints.md",
     "Network-NAT.md",
     "Network-VPN.md",
+    "Storage-Bucket-Policy.md",
     "VKS.md"
   ],
   "notes": [
@@ -601,9 +616,50 @@
       "commands": [
         "greennode iam update-policy"
       ],
-      "reason": "Policy guard reads precede refusal. After the managed-policy check, attachment to the caller returns SelfChange before the privileged statements or other protected attachment checks.",
+      "reason": "After the managed-policy check, Go and Rust give SelfChange precedence for a direct caller attachment, membership in an attached group, or a service-account caller when any service account is attached.",
       "baseline": "Refuses, before any request, with error code ManagedPolicy when the policy is managed, and PrivilegedChange when its current or proposed statements grant an IAM write action, or it is attached to a protected principal or group; see the IAM design's guard rules.",
-      "greennode": "Guard reads may run before the mutation. A managed policy returns ManagedPolicy. For other policies, an attachment to the caller returns SelfChange before the privileged-statement check. Otherwise, current or proposed IAM write permissions, or attachment to a protected principal or group, return PrivilegedChange."
+      "greennode": "Guard reads may run before the mutation. A managed policy returns ManagedPolicy. For other policies, SelfChange takes precedence over PrivilegedChange when the policy is attached to the caller directly, when the caller belongs to an attached group, or when the caller is a service account and the policy is attached to any service account. Otherwise, current or proposed IAM write permissions, or attachment to a protected principal or group, return PrivilegedChange."
+    },
+    {
+      "commands": [
+        "greennode storage create-bucket"
+      ],
+      "reason": "Go checks the bucket path locally before resolving the region, so a malformed name does not always reach the server.",
+      "baseline": "A name must be lowercase letters, digits, and hyphens; anything else the server refuses with error code 112.",
+      "greennode": "Use lowercase letters, digits, and hyphens. Names that fail the SDK’s local path check are refused before any request. The server may reject other names with error code 112."
+    },
+    {
+      "commands": [
+        "greennode storage delete-bucket"
+      ],
+      "reason": "Go reads the bucket before deciding whether to send DELETE. Its usage guard also checks negative counts, negative usage, and positive usage with zero objects.",
+      "baseline": "It reads the bucket first and refuses one that holds objects with error code `BucketNotEmpty` (exit 1), sending nothing; empty the bucket with an S3 client, then run it again. A null object count is refused the same way.",
+      "greennode": "It reads the bucket first. A bucket with objects returns `BucketNotEmpty` (exit 1) before sending DELETE. Empty the bucket with an S3 client, then run it again. An absent or negative object count, negative usage, or positive usage with zero objects also returns `BucketNotEmpty`."
+    },
+    {
+      "commands": [
+        "greennode storage get-bucket-cors",
+        "greennode storage put-bucket-cors"
+      ],
+      "reason": "Go never sends ExposedHeaders itself, but ExposeAllowedHeaders makes the SDK send the allowed headers as ExposeHeaders and a read can report them back.",
+      "baseline": "`ExposedHeaders` is read-only: the SDK never sends it, so rules put through the CLI read back with it empty.",
+      "greennode": "`ExposedHeaders` is a response field. Set `ExposeAllowedHeaders` to `true` in an input rule to expose its `AllowedHeaders`. The list must be non-empty when exposure is enabled."
+    },
+    {
+      "commands": [
+        "greennode storage put-bucket-cors"
+      ],
+      "reason": "Only an explicit server refusal proves the update failed. Go can also return an error after a request that may have reached the server.",
+      "baseline": "The server's own refusals are error code `114` or `400` (exit 1), and a failed put keeps the previous rules.",
+      "greennode": "The server’s own refusals are error code `114` or `400` (exit 1) and keep the previous rules. After an ambiguous failure, read get-bucket-cors to check the current rules."
+    },
+    {
+      "commands": [
+        "greennode storage put-bucket-versioning"
+      ],
+      "reason": "Go never returns an enabled bucket to Off, so a subsequent put cannot fully reverse the first enable.",
+      "baseline": "It needs no `--yes`, since another put reverses it.",
+      "greennode": "It needs no `--yes`. Another put can switch between `Enabled` and `Suspended`."
     }
   ]
 }

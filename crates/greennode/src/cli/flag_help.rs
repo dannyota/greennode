@@ -53,6 +53,9 @@ pub(super) fn operation(service: &str, operation: &str, field: &Field) -> String
         ("monitor", _, "in-alarm-channel-id" | "undetermined-channel-id" | "up-channel-id") => {
             "Channel ID; repeat for multiple IDs, or pass an empty value to clear"
         }
+        ("storage", "get-bucket-encryption" | "put-bucket-encryption", "bucket") => {
+            "bucket name; JSON field BucketName (required)"
+        }
         ("storage", "create-s3-key", "service-account-id") => {
             "IAM service account ID to restrict the key to; the key is attached before its secret is written"
         }

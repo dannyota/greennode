@@ -765,8 +765,10 @@ greennode iam update-group --group-id <group-id> --description <description>
 Kind: Write, destructive.
 
 Guard reads may run before the mutation. A managed policy returns ManagedPolicy.
-For other policies, an attachment to the caller returns SelfChange before the
-privileged-statement check. Otherwise, current or proposed IAM write
+For other policies, SelfChange takes precedence over PrivilegedChange when the
+policy is attached to the caller directly, when the caller belongs to an
+attached group, or when the caller is a service account and the policy is
+attached to any service account. Otherwise, current or proposed IAM write
 permissions, or attachment to a protected principal or group, return
 PrivilegedChange. Sends a full PUT, filling any field left unset (Name,
 Description, Statements) from the policy's own current state first, so leaving
