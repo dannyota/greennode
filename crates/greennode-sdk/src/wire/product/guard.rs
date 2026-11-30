@@ -8,8 +8,9 @@ use crate::{Error, ErrorClass};
 use bytes::Bytes;
 use http::StatusCode;
 
+pub(crate) use super::exit::{ReceiptClass, SourceSet};
 use super::operation::{Operation, Output, Reflection, execute_with_evidence};
-use super::{options::Options, redirect, sender};
+use super::{exit::SourceApproval, options::Options, redirect, sender};
 
 pub(crate) struct GuardOperation(Operation);
 
@@ -87,6 +88,7 @@ pub(super) struct Proof {
     body: Bytes,
     not_found_stream: bool,
     discovery_stream: bool,
+    classified_mode: Option<super::absence::ClassifiedMode>,
     request: Option<super::absence::CleanRequest>,
     policy: ReceiptPolicy,
     price: Option<DecisionPrice>,
@@ -102,6 +104,7 @@ impl Proof {
             body: Bytes::from_owner(zeroize::Zeroizing::new(body.to_vec())),
             not_found_stream: clean.not_found_stream,
             discovery_stream: false,
+            classified_mode: None,
             request: None,
             policy: ReceiptPolicy::Guard,
             price: None,
@@ -130,11 +133,27 @@ impl Proof {
     }
 
     pub(super) fn retained_bytes(&self) -> usize {
-        self.body.len()
-            + self
-                .operands
+        self.checked_retained_bytes().unwrap_or(usize::MAX)
+    }
+
+    pub(super) fn checked_retained_bytes(&self) -> Option<usize> {
+        self.body.len().checked_add(
+            self.operands
                 .as_deref()
-                .map_or(0, super::output::Operands::bytes)
+                .map_or(0, super::output::Operands::bytes),
+        )
+    }
+
+    pub(super) fn classified_mode(&mut self, mode: super::absence::ClassifiedMode) {
+        self.classified_mode = Some(mode);
+    }
+
+    pub(super) fn refusal(&self) -> Box<Error> {
+        guard_refusal(self.id)
+    }
+
+    pub(super) fn selection_policy(&self) -> (usize, u8) {
+        self.policy.selection()
     }
 
     pub(super) fn belongs_to(&self, id: &str) -> bool {
@@ -161,11 +180,18 @@ impl Proof {
                 .map_or(0, super::output::Operands::input_bytes)
     }
 
+    #[cfg(test)]
+    pub(super) fn checks(&self) -> usize {
+        self.checks.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
     pub(super) fn check(&self, matcher: &BodyMatcher<'_>) -> Option<Box<Error>> {
         #[cfg(test)]
         self.checks
             .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-        let screen = if self.not_found_stream {
+        let screen = if let Some(mode) = self.classified_mode {
+            mode.screen(matcher, &self.body)
+        } else if self.not_found_stream {
             Evidence::screen_not_found_with(matcher, &self.body)
         } else if self.catalogue() || self.discovery_stream {
             Evidence::screen_discovery_with(matcher, &self.body, true)
@@ -182,12 +208,12 @@ impl Proof {
                 .operands
                 .as_deref()
                 .is_some_and(|fields| !fields.screen(matcher).is_clean()))
-        .then(|| {
-            Box::new(
-                Error::new(ErrorClass::InvalidInput).with_cause(unsafe_guard_response(self.id)),
-            )
-        })
+        .then(|| self.refusal())
     }
+}
+
+pub(super) fn guard_refusal(id: &'static str) -> Box<Error> {
+    Box::new(Error::new(ErrorClass::InvalidInput).with_cause(unsafe_guard_response(id)))
 }
 
 pub(super) fn check_proofs(
@@ -233,14 +259,23 @@ pub(crate) fn decide<T>(
     proofs: &Evidence,
     evaluate: impl FnOnce(Decision<'_>) -> T,
 ) -> Result<T, Box<Error>> {
+    let credentials = proofs.credentials();
+    credentials
+        .prepare_matcher()
+        .ok_or_else(|| guard_refusal(""))?;
+    let approval =
+        SourceApproval::current(credentials.index_owner()).ok_or_else(|| guard_refusal(""))?;
     proofs.recheck_read_proofs()?;
-    Ok(evaluate(Decision(proofs)))
+    approval
+        .release(evaluate(Decision(proofs)))
+        .ok_or_else(|| guard_refusal(""))
 }
 
 #[derive(Clone)]
 pub(crate) struct Guarded<T> {
     value: T,
     proofs: Vec<Proof>,
+    sources: SourceSet,
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -287,10 +322,32 @@ impl<'a> CleanReceipt<'a> {
     }
 
     pub(crate) fn guard<T>(self, value: T) -> Guarded<T> {
-        Guarded {
-            value,
-            proofs: vec![self.into_proof()],
-        }
+        Guarded::legacy(value, vec![self.into_proof()])
+    }
+}
+
+impl CleanReceipt<'_> {
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "guarded producers migrate under docs/design/sdk-sources.md"
+        )
+    )]
+    pub(crate) fn guard_source<T: super::output::PublicOutput>(
+        self,
+        value: T,
+        class: ReceiptClass,
+        evidence: &Evidence,
+    ) -> Result<Guarded<T>, Box<Error>> {
+        let refused = || guard_refusal(self.request.operation());
+        let limit = super::exit::RECEIPT_BYTES
+            .checked_sub(self.body.len())
+            .ok_or_else(refused)?;
+        let operands = super::output::FieldScan::record(&value, limit).ok_or_else(refused)?;
+        let mut proof = self.into_proof();
+        proof.keep_operands(operands);
+        Guarded::from_source(value, proof, class, evidence)
     }
 }
 
@@ -397,13 +454,23 @@ impl<T> Acknowledgement<T> {
         self,
         select: impl FnOnce(&T) -> Option<&str>,
     ) -> Option<(T, AcknowledgedId)> {
-        let Guarded { value, mut proofs } = self.received?;
+        let Guarded {
+            value, mut proofs, ..
+        } = self.received?;
         let id = select(&value)?.to_owned();
         Some((value, AcknowledgedId::new(id, proofs.pop()?)))
     }
 }
 
 impl<T> Guarded<T> {
+    fn legacy(value: T, proofs: Vec<Proof>) -> Self {
+        Self {
+            value,
+            proofs,
+            sources: SourceSet::default(),
+        }
+    }
+
     pub(crate) fn acknowledged_id(
         &self,
         select: impl FnOnce(&T) -> Option<&str>,
@@ -447,6 +514,9 @@ impl<T> Guarded<T> {
     }
 
     pub(crate) fn retain(&self, evidence: &mut Evidence) -> Result<(), Box<Error>> {
+        if !self.sources.is_empty() {
+            return Err(guard_refusal(""));
+        }
         self.recheck(evidence)?;
         for proof in &self.proofs {
             if !evidence.keep_proof(proof.clone()) {
@@ -460,10 +530,7 @@ impl<T> Guarded<T> {
         let proof = evidence
             .last_guard()
             .ok_or_else(|| Box::new(unsafe_guard_response("")))?;
-        Ok(Self {
-            value,
-            proofs: vec![proof],
-        })
+        Ok(Self::legacy(value, vec![proof]))
     }
 
     pub(crate) fn latest_direct(
@@ -475,10 +542,7 @@ impl<T> Guarded<T> {
             .last_guard()
             .filter(|proof| proof.id == id && proof.request.is_some())
             .ok_or_else(|| Box::new(unsafe_guard_response(id)))?;
-        Ok(Self {
-            value,
-            proofs: vec![proof],
-        })
+        Ok(Self::legacy(value, vec![proof]))
     }
 
     pub(crate) fn from_checkpoint(
@@ -490,11 +554,12 @@ impl<T> Guarded<T> {
         if proofs.is_empty() {
             return Err(Box::new(unsafe_guard_response("")));
         }
-        Ok(Self { value, proofs })
+        Ok(Self::legacy(value, proofs))
     }
 
     pub(crate) fn with_proofs_of<U>(mut self, source: &Guarded<U>) -> Self {
         self.proofs.extend_from_slice(&source.proofs);
+        self.sources.extend(&source.sources);
         self
     }
 
@@ -513,28 +578,56 @@ impl<T> Guarded<T> {
         Ok(Guarded {
             value,
             proofs: self.proofs,
+            sources: self.sources,
         })
     }
 
     #[cfg(test)]
     pub(crate) fn checks(&self) -> usize {
-        self.proofs
-            .iter()
-            .map(|proof| proof.checks.load(std::sync::atomic::Ordering::SeqCst))
-            .sum()
+        self.proofs.iter().map(Proof::checks).sum::<usize>() + self.sources.checks()
     }
 
     pub(crate) fn retained_in(&self, evidence: &Evidence) -> bool {
-        self.proofs.iter().all(|proof| {
-            evidence
-                .guards_after(0)
-                .iter()
-                .any(|candidate| proof.same_receipt(candidate))
-        })
+        self.sources.is_empty()
+            && self.proofs.iter().all(|proof| {
+                evidence
+                    .guards_after(0)
+                    .iter()
+                    .any(|candidate| proof.same_receipt(candidate))
+            })
     }
 
     pub(crate) fn input_bytes(&self) -> usize {
-        self.proofs.iter().map(Proof::input_bytes).sum()
+        self.proofs.iter().map(Proof::input_bytes).sum::<usize>()
+            + self.sources.input_bytes().unwrap_or(0)
+    }
+
+    pub(super) fn from_source(
+        value: T,
+        proof: Proof,
+        class: ReceiptClass,
+        evidence: &Evidence,
+    ) -> Result<Self, Box<Error>> {
+        let receipt = super::exit::Receipt::new(proof, class);
+        let sources = SourceSet::from_receipt(receipt, evidence.credentials())?;
+        Ok(Self {
+            value,
+            proofs: Vec::new(),
+            sources,
+        })
+    }
+
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "source consumers migrate under docs/design/sdk-sources.md"
+        )
+    )]
+    pub(crate) fn sources(&self) -> Result<&SourceSet, Box<Error>> {
+        (self.proofs.is_empty() && !self.sources.is_empty())
+            .then_some(&self.sources)
+            .ok_or_else(|| guard_refusal(""))
     }
 
     pub(crate) fn recheck_with(
@@ -542,6 +635,15 @@ impl<T> Guarded<T> {
         credentials: &super::evidence::SentCredentials,
         budget: &ScanBudget,
     ) -> Result<&T, Box<Error>> {
+        if !self.sources.is_empty() {
+            let approval = super::exit::check_sources(&self.sources, credentials, budget)?;
+            if let Some(error) = check_proofs_with(&self.proofs, credentials, budget) {
+                return Err(error);
+            }
+            return approval
+                .release(&self.value)
+                .ok_or_else(|| guard_refusal(""));
+        }
         match check_proofs_with(&self.proofs, credentials, budget) {
             Some(error) => Err(error),
             None => Ok(&self.value),
@@ -549,10 +651,10 @@ impl<T> Guarded<T> {
     }
 
     pub(crate) fn recheck(&self, evidence: &Evidence) -> Result<&T, Box<Error>> {
-        match check_proofs(&self.proofs, evidence.credentials()) {
-            Some(error) => Err(error),
-            None => Ok(&self.value),
-        }
+        self.recheck_with(
+            evidence.credentials(),
+            &ScanBudget::for_decision(self.input_bytes()),
+        )
     }
 }
 
@@ -565,10 +667,7 @@ impl Guarded<(f64, f64)> {
         let proof = evidence
             .price_proof(DecisionPrice { quoted, cap })
             .ok_or_else(|| Box::new(unsafe_guard_response("pricing.GetQuote")))?;
-        Ok(Self {
-            value: (quoted, cap),
-            proofs: vec![proof],
-        })
+        Ok(Self::legacy((quoted, cap), vec![proof]))
     }
 }
 

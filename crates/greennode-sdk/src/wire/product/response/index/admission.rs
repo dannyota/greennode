@@ -69,6 +69,26 @@ impl Index {
         self.find_root(value, &digest(value)).map(|(id, _)| id)
     }
 
+    pub(in crate::wire::product) fn root_id_with_work(
+        &self,
+        value: &str,
+        work: &mut usize,
+    ) -> Option<usize> {
+        *work = work.checked_sub(value.len())?;
+        let digest = digest(value);
+        for id in 0..self.layout.roots {
+            *work = work.checked_sub(1)?;
+            let root = self.root(id);
+            if root.len() == value.len() && root.digest_is(&digest) {
+                *work = work.checked_sub(value.len())?;
+                if self.bytes.equals(root.offset(), value.as_bytes()) {
+                    return Some(id);
+                }
+            }
+        }
+        None
+    }
+
     fn find_root(&self, value: &str, digest: &[u8; 32]) -> Option<(usize, u8)> {
         (0..self.layout.roots).find_map(|id| {
             let root = self.root(id);

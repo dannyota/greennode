@@ -13,6 +13,7 @@ const SHORT_HISTORY_SPAN: usize = 8;
 #[derive(Clone, Copy, Default)]
 pub(crate) struct Selector {
     roots: [u64; MAX_ROOTS.div_ceil(64)],
+    traversal: Option<(bool, [usize; 2])>,
     #[cfg(test)]
     roles: u8,
 }
@@ -46,6 +47,14 @@ impl Selector {
         }
     }
 
+    pub(in crate::wire::product) fn with_traversal(
+        mut self,
+        traversal: (bool, [usize; 2]),
+    ) -> Self {
+        self.traversal = Some(traversal);
+        self
+    }
+
     fn allows(&self, id: usize, _root: &Root) -> bool {
         #[cfg(test)]
         if self.roles != 0 {
@@ -61,6 +70,12 @@ pub(crate) struct Selection {
     empty: bool,
 }
 
+impl Selection {
+    pub(in crate::wire::product) fn traversal(&self) -> (bool, [usize; 2]) {
+        (self.empty, self.minima)
+    }
+}
+
 pub(crate) enum HistoryMatch {
     Spans(Vec<Range<usize>>),
     WholeField,
@@ -73,6 +88,14 @@ pub(crate) struct View<'a> {
 
 impl Index {
     pub(crate) fn select(&self, selector: Selector, work: &mut usize) -> Option<Selection> {
+        if let Some((empty, minima)) = selector.traversal {
+            debit(work)?;
+            return Some(Selection {
+                selector,
+                minima,
+                empty,
+            });
+        }
         let mut minima = [0; 2];
         let mut empty = true;
         for id in 0..self.layout.roots {

@@ -6,8 +6,8 @@ mod projection;
 mod roles;
 
 pub(crate) use manifest::SigninManifest;
-pub(super) use matcher::SelectionKey;
 pub(crate) use matcher::SharedIndex;
+pub(super) use matcher::{CheckedMembership, SelectionKey, SourceSelection};
 
 #[cfg(test)]
 use outbound::body_reflects;
@@ -45,7 +45,7 @@ impl Source {
         Self::Bearer,
     ];
 
-    fn bit(self) -> u8 {
+    pub(super) const fn bit(self) -> u8 {
         1 << self as u8
     }
 }
@@ -254,7 +254,7 @@ pub(crate) fn redact_identifier(value: &mut String, credentials: &SentCredential
 
 pub(super) const REDACTED: &str = "<redacted>";
 
-const GUARD_BYTES: usize = 64 << 20;
+use super::exit::RECEIPT_BYTES as GUARD_BYTES;
 
 type CachedCheckFn =
     dyn Fn(&SentCredentials, &ScanBudget) -> Option<Box<crate::Error>> + Send + Sync;
@@ -673,6 +673,7 @@ impl Evidence {
     }
 
     pub(crate) fn screen_public_error(&self, error: crate::Error) -> crate::Error {
+        let error = error.without_response_sources();
         let matcher = BodyMatcher::new(&self.credentials, 0);
         matcher
             .budget()

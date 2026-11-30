@@ -67,7 +67,18 @@ impl Response {
             write_response: matches!(op.class, redirect::Classification::Write),
             transport_screen: std::sync::OnceLock::new(),
             request: inputs.descriptor.map(|descriptor| {
-                absence::RequestIdentity::new(descriptor, &op.method, requested, answered)
+                let mode = if absence::is_not_found_status(reply.status) {
+                    absence::ClassifiedMode::NotFound
+                } else if let Some(project) = op.project_discovery {
+                    absence::ClassifiedMode::Stream(project.accepted.contains(&reply.status))
+                } else if op.catalogue_stream {
+                    absence::ClassifiedMode::Stream(true)
+                } else if authenticated {
+                    absence::ClassifiedMode::Json
+                } else {
+                    absence::ClassifiedMode::Opaque
+                };
+                absence::RequestIdentity::new(descriptor, &op.method, requested, answered, mode)
             }),
         }
     }
@@ -181,6 +192,71 @@ impl Response {
             response::classify
         };
         self.classify_body(operation, success, rules, &self.body, classify)
+    }
+
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "classified producers migrate under docs/design/sdk-sources.md"
+        )
+    )]
+    pub(crate) fn classify_with_source(
+        &self,
+        operation: &'static str,
+        success: &[http::StatusCode],
+        rules: (bool, bool, redirect::Retry),
+        allowed_server_errors: &[http::StatusCode],
+        evidence: &super::super::evidence::Evidence,
+    ) -> Result<(), Box<crate::Error>> {
+        self.classify(operation, success, rules, false)
+            .map_err(|mut error| {
+                match self.classified_source(operation, allowed_server_errors, evidence) {
+                    Some(Ok(source)) => Box::new(error.with_classified_source(source)),
+                    Some(Err(refusal)) => {
+                        error.remove_details::<absence::CleanAbsence>(|_| true);
+                        Box::new(refusal.with_cause(*error))
+                    }
+                    None => {
+                        error.remove_details::<absence::CleanAbsence>(|_| true);
+                        error
+                    }
+                }
+            })
+    }
+
+    fn classified_source(
+        &self,
+        operation: &'static str,
+        allowed_server_errors: &[http::StatusCode],
+        evidence: &super::super::evidence::Evidence,
+    ) -> Option<Result<absence::ClassifiedSource, Box<crate::Error>>> {
+        if self.body.len() > self.body_cap
+            || !(absence::is_not_found_status(self.status)
+                || self.status.is_server_error() && allowed_server_errors.contains(&self.status))
+        {
+            return None;
+        }
+        let request = self
+            .clean_request()
+            .filter(|request| request.operation() == operation)?;
+        let policy = if matches!(self.receipt_policy, guard::ReceiptPolicy::Guard) {
+            guard::ReceiptPolicy::Guard
+        } else {
+            guard::ReceiptPolicy::All
+        };
+        let mut proof = guard::CleanReceipt::new(
+            &self.body,
+            self.reflection.clean()?,
+            request.clone(),
+            policy,
+        )
+        .into_proof();
+        proof.classified_mode(request.classified_mode());
+        Some(
+            guard::Guarded::from_source((), proof, guard::ReceiptClass::Ordinary, evidence)
+                .map(|proof| absence::ClassifiedSource::new(request, self.status, proof)),
+        )
     }
 
     pub(crate) fn classify_normalized_json(

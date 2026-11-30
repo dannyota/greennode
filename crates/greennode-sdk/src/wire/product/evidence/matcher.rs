@@ -1,17 +1,26 @@
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 
 use super::{SentCredentials, SigninManifest, Source, Sources};
-use crate::wire::product::response::index::{Candidate, Index, Selector, Source as Allowance};
+use crate::wire::product::response::ScanBudget;
+use crate::wire::product::response::index::{
+    Candidate, Index, MAX_ROOTS, Selector, Source as Allowance,
+};
 
 #[derive(Clone, Default)]
 pub(super) struct MatcherState {
     pub(super) shared: SharedIndex,
-    cached: Arc<OnceLock<CachedSelection>>,
+    cache: Arc<SelectionCache>,
+}
+
+#[derive(Default)]
+struct SelectionCache {
+    cached: OnceLock<CachedSelection>,
+    selected: Option<Box<Selector>>,
 }
 
 pub(in crate::wire::product) struct SelectionKey {
     owner: SharedIndex,
-    credentials: Arc<OnceLock<CachedSelection>>,
+    credentials: Arc<SelectionCache>,
 }
 
 impl SelectionKey {
@@ -28,6 +37,8 @@ struct CachedSelection {
 #[derive(Default)]
 struct State {
     index: Option<Index>,
+    receipts: super::super::exit::ReceiptPool,
+    admitted: Option<(Weak<SelectionCache>, Membership)>,
     generation: u64,
     exhausted: bool,
     incomplete: bool,
@@ -93,16 +104,18 @@ impl SharedIndex {
                 state.reservation = Some(Box::new(|| {}));
             }
         }
-        if state.install(credentials).is_none() {
+        let Some(membership) = state.install(credentials, true) else {
             state.exhausted = true;
             state.incomplete |= received;
             state.generation = state.generation.saturating_add(1);
             return None;
-        }
+        };
+        state.admitted =
+            membership.map(|members| (Arc::downgrade(&credentials.matcher.cache), members));
         Some(state.generation)
     }
 
-    pub(super) fn same(&self, other: &Self) -> bool {
+    pub(in crate::wire::product) fn same(&self, other: &Self) -> bool {
         Arc::ptr_eq(&self.0, &other.0)
     }
 
@@ -164,6 +177,20 @@ impl SharedIndex {
         result
     }
 
+    pub(in crate::wire::product) fn receipt_pool(&self) -> Option<super::super::exit::ReceiptPool> {
+        Some(self.0.lock().ok()?.receipts.clone())
+    }
+
+    pub(in crate::wire::product) fn at_generation<T>(
+        &self,
+        generation: u64,
+        publish: impl FnOnce() -> T,
+    ) -> Option<T> {
+        let state = self.0.lock().ok()?;
+        (!state.closed && !state.exhausted && !state.incomplete && state.generation == generation)
+            .then(publish)
+    }
+
     pub(in crate::wire::product) fn generation(&self) -> Option<u64> {
         let state = self.0.lock().ok()?;
         (!state.incomplete).then_some(state.generation)
@@ -183,7 +210,7 @@ impl SharedIndex {
         if state.closed || state.exhausted {
             return Some(());
         }
-        if state.install(credentials).is_none() {
+        if state.install(credentials, false).is_none() {
             state.exhausted = true;
             state.generation = state.generation.saturating_add(1);
             return None;
@@ -227,6 +254,7 @@ impl SharedIndex {
     pub(in crate::wire::product) fn close_at(&self, generation: Option<u64>) -> bool {
         self.0.lock().is_ok_and(|mut state| {
             state.closed = true;
+            state.admitted = None;
             !state.incomplete && !state.exhausted && generation == Some(state.generation)
         })
     }
@@ -234,6 +262,7 @@ impl SharedIndex {
     pub(crate) fn close(&self) -> bool {
         self.0.lock().is_ok_and(|mut state| {
             state.closed = true;
+            state.admitted = None;
             !state.incomplete
         })
     }
@@ -259,7 +288,11 @@ impl State {
         Some(())
     }
 
-    fn install(&mut self, credentials: &SentCredentials) -> Option<()> {
+    fn install(
+        &mut self,
+        credentials: &SentCredentials,
+        capture: bool,
+    ) -> Option<Option<Membership>> {
         let before = self.index.as_ref().map(Index::admission_count);
         if self.index.is_none() {
             #[cfg(test)]
@@ -282,18 +315,29 @@ impl State {
                     Err(crate::wire::product::response::index::AdmissionError::Allocation)
                 })
                 .ok()?;
-            return self.advance_if_published(before, false);
+            self.advance_if_published(before, false)?;
+            return Some(None);
         }
         index.append_iter(candidates).ok()?;
         let mut changed = false;
+        let mut membership = capture.then(Membership::default);
+        if let Some(membership) = &mut membership {
+            for (id, roles) in credentials.imported.iter() {
+                membership.record(id, roles.0)?;
+            }
+        }
         for (value, roles) in credentials.values.iter().zip(&credentials.sources) {
             if value.expose_secret().is_empty() {
                 continue;
             }
             let id = index.root_id(value.expose_secret())?;
             changed |= index.record_screening_roles(id, roles.0);
+            if let Some(membership) = &mut membership {
+                membership.record(id, roles.0)?;
+            }
         }
-        self.advance_if_published(before, changed)
+        self.advance_if_published(before, changed)?;
+        Some(membership)
     }
 }
 
@@ -301,7 +345,7 @@ impl MatcherState {
     pub(super) fn new_selection(&self) -> Self {
         Self {
             shared: self.shared.clone(),
-            cached: Arc::default(),
+            cache: Arc::default(),
         }
     }
 }
@@ -329,7 +373,7 @@ impl SentCredentials {
     pub(in crate::wire::product) fn selection_key(&self) -> SelectionKey {
         SelectionKey {
             owner: self.index_owner(),
-            credentials: self.matcher.cached.clone(),
+            credentials: self.matcher.cache.clone(),
         }
     }
 
@@ -340,20 +384,25 @@ impl SentCredentials {
         self.index_owner().prepare(self)
     }
 
-    pub(super) fn index_owner(&self) -> SharedIndex {
+    pub(in crate::wire::product) fn index_owner(&self) -> SharedIndex {
         super::super::exit::current_index().unwrap_or_else(|| self.matcher.shared.clone())
     }
 
     pub(in crate::wire::product) fn matcher_selection(&self) -> Option<(SharedIndex, Selector)> {
         let shared = self.index_owner();
-        let cached = self.matcher.cached.get();
+        if let Some(selector) = self.matcher.cache.selected.as_deref() {
+            return shared
+                .same(&self.matcher.shared)
+                .then_some((shared, *selector));
+        }
+        let cached = self.matcher.cache.cached.get();
         let selector = if let Some(cached) =
             cached.filter(|cached| cached.owner.as_ptr() == Arc::as_ptr(&shared.0))
         {
             cached.selector
         } else {
             let selector = self.select(&shared)?;
-            let _ = self.matcher.cached.set(CachedSelection {
+            let _ = self.matcher.cache.cached.set(CachedSelection {
                 owner: Arc::downgrade(&shared.0),
                 selector,
             });
@@ -382,6 +431,195 @@ impl SentCredentials {
             }
             Some(selector)
         })?
+    }
+}
+
+impl super::super::guard::ReceiptPolicy {
+    pub(in crate::wire::product) fn selection(self) -> (usize, u8) {
+        let local = Source::Redaction.bit() | Source::Derived.bit();
+        match self {
+            Self::All | Self::Catalogue => (0, u8::MAX),
+            Self::Guard => (1, !local),
+            Self::Transport | Self::PrivateIssuance(_) => (2, !(local | Source::Issued.bit())),
+        }
+    }
+}
+
+#[derive(Clone)]
+struct Membership {
+    masks: Box<[u8; MAX_ROOTS]>,
+    end: usize,
+}
+
+impl Default for Membership {
+    fn default() -> Self {
+        Self {
+            masks: Box::new([0; MAX_ROOTS]),
+            end: 0,
+        }
+    }
+}
+
+impl Membership {
+    fn record(&mut self, root: usize, roles: u8) -> Option<()> {
+        *self.masks.get_mut(root)? |= roles;
+        self.end = self.end.max(root + 1);
+        Some(())
+    }
+
+    fn masks(&self) -> &[u8] {
+        &self.masks[..self.end]
+    }
+
+    fn eligible(&self, mask: u8, budget: &ScanBudget) -> Option<(Box<[u8]>, Selector)> {
+        budget.charge(MAX_ROOTS).then_some(())?;
+        let mut membership: Box<[u8]> = self.masks().into();
+        let mut selector = Selector::default();
+        for (id, selected) in membership.iter_mut().enumerate() {
+            *selected &= mask;
+            if *selected != 0 {
+                selector.insert(id);
+            }
+        }
+        Some((membership, selector))
+    }
+}
+
+pub(in crate::wire::product) struct SourceSelection {
+    current: Box<[u8]>,
+    traversal: (bool, [usize; 2]),
+    full: Selector,
+}
+
+pub(in crate::wire::product) struct CheckedMembership {
+    members: Box<[u8]>,
+    traversal: (bool, [usize; 2]),
+}
+
+#[cfg(test)]
+impl CheckedMembership {
+    pub(in crate::wire::product) fn len(&self) -> usize {
+        self.members.len()
+    }
+}
+
+impl SourceSelection {
+    pub(in crate::wire::product) fn matcher(
+        &self,
+        checked: Option<&CheckedMembership>,
+        shared: &SharedIndex,
+        budget: &ScanBudget,
+    ) -> Option<Option<SentCredentials>> {
+        budget.charge(1).then_some(())?;
+        let selector = match checked.filter(|checked| checked.traversal == self.traversal) {
+            Some(checked) => {
+                budget.charge(self.current.len()).then_some(())?;
+                let mut delta = Selector::default();
+                let mut changed = false;
+                for (id, &eligible) in self.current.iter().enumerate() {
+                    if eligible & !checked.members.get(id).copied().unwrap_or_default() != 0 {
+                        delta.insert(id);
+                        changed = true;
+                    }
+                }
+                if !changed {
+                    return Some(None);
+                }
+                delta
+            }
+            None => self.full,
+        };
+        Some(Some(SentCredentials {
+            matcher: MatcherState {
+                shared: shared.clone(),
+                cache: Arc::new(SelectionCache {
+                    selected: Some(Box::new(selector.with_traversal(self.traversal))),
+                    ..SelectionCache::default()
+                }),
+            },
+            ..SentCredentials::default()
+        }))
+    }
+
+    pub(in crate::wire::product) fn checked(
+        &self,
+        previous: Option<&CheckedMembership>,
+        budget: &ScanBudget,
+    ) -> Option<CheckedMembership> {
+        let previous = previous.filter(|previous| previous.traversal == self.traversal);
+        let end = self
+            .current
+            .len()
+            .max(previous.map_or(0, |known| known.members.len()));
+        budget.charge(end).then_some(())?;
+        let mut members = vec![0; end].into_boxed_slice();
+        members[..self.current.len()].copy_from_slice(&self.current);
+        if let Some(previous) = previous {
+            budget.charge(previous.members.len()).then_some(())?;
+            for (known, checked) in members.iter_mut().zip(previous.members.iter()) {
+                *known |= checked;
+            }
+        }
+        Some(CheckedMembership {
+            members,
+            traversal: self.traversal,
+        })
+    }
+}
+
+impl SentCredentials {
+    pub(in crate::wire::product) fn receipt_membership(
+        &self,
+        shared: &SharedIndex,
+        budget: &ScanBudget,
+    ) -> Option<impl Fn(u8) -> Option<SourceSelection>> {
+        budget.charge(1).then_some(())?;
+        if !self.imported.is_empty() && !shared.same(&self.matcher.shared) {
+            return None;
+        }
+        let members = {
+            let state = shared.0.lock().ok()?;
+            if state.incomplete || state.exhausted || state.closed {
+                return None;
+            }
+            let index = state.index.as_ref()?;
+            match &state.admitted {
+                Some((owner, members)) if owner.as_ptr() == Arc::as_ptr(&self.matcher.cache) => {
+                    budget.charge(MAX_ROOTS).then_some(())?;
+                    members.clone()
+                }
+                _ => budget.spend(|work| {
+                    let mut members = Membership::default();
+                    for (id, roles) in self.imported.iter() {
+                        *work = work.checked_sub(1)?;
+                        if !index.has_screening_roles(id, roles.0) {
+                            return None;
+                        }
+                        members.record(id, roles.0)?;
+                    }
+                    for (value, roles) in self.values.iter().zip(&self.sources) {
+                        *work = work.checked_sub(1)?;
+                        let id = index.root_id_with_work(value.expose_secret(), work)?;
+                        if !index.has_screening_roles(id, roles.0) {
+                            return None;
+                        }
+                        members.record(id, roles.0)?;
+                    }
+                    Some(members)
+                })?,
+            }
+        };
+        Some(move |mask| {
+            let (current, full) = members.eligible(mask, budget)?;
+            let traversal = shared
+                .read(|index| budget.spend(|work| index.select(full, work)))??
+                .traversal();
+            Some(SourceSelection {
+                current,
+                traversal,
+                full,
+            })
+        })
     }
 }
 

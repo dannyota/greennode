@@ -1,16 +1,347 @@
 use super::{
-    evidence::{Evidence, SentCredentials},
+    evidence::{CheckedMembership, Evidence, SentCredentials, SharedIndex, SourceSelection},
+    guard::Proof,
     response::{BodyMatcher, ScanBudget, ScanWriter},
 };
 use crate::{Error, ErrorClass, Failure, WriteDispatch};
 use serde::Serialize;
-use std::{cell::RefCell, future::Future};
+use std::{
+    cell::RefCell,
+    collections::BTreeMap,
+    future::Future,
+    sync::{Arc, Mutex, Weak},
+};
 
 #[derive(Clone, Default)]
 struct Observed {
     public: SentCredentials,
     transport: SentCredentials,
     write: Option<WriteDispatch>,
+}
+
+const ORDINARY_RECEIPTS: usize = 512;
+const PAGE_RECEIPTS: usize = 1000;
+pub(super) const RECEIPT_BYTES: usize = 64 << 20;
+
+#[derive(Clone, Copy)]
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "page producers migrate under docs/design/sdk-sources.md"
+    )
+)]
+pub(crate) enum ReceiptClass {
+    Ordinary,
+    Page,
+}
+
+impl ReceiptClass {
+    fn slot(self) -> usize {
+        match self {
+            Self::Ordinary => 0,
+            Self::Page => 1,
+        }
+    }
+
+    fn limit(self) -> usize {
+        match self {
+            Self::Ordinary => ORDINARY_RECEIPTS,
+            Self::Page => PAGE_RECEIPTS,
+        }
+    }
+}
+
+pub(crate) struct Receipt {
+    proof: Proof,
+    class: ReceiptClass,
+}
+
+impl Receipt {
+    pub(super) fn new(proof: Proof, class: ReceiptClass) -> Arc<Self> {
+        Arc::new(Self { proof, class })
+    }
+
+    fn key(self: &Arc<Self>) -> usize {
+        Arc::as_ptr(self) as usize
+    }
+}
+
+#[derive(Clone, Default)]
+pub(in crate::wire::product) struct ReceiptPool(Arc<Mutex<LiveReceipts>>);
+
+#[derive(Default)]
+struct LiveReceipts {
+    entries: BTreeMap<usize, Allocation>,
+    counts: [usize; 2],
+    bytes: usize,
+}
+
+struct Allocation {
+    live: Weak<LiveReceipt>,
+    class: ReceiptClass,
+    bytes: usize,
+}
+
+struct LiveReceipt {
+    receipt: Arc<Receipt>,
+    pool: Weak<Mutex<LiveReceipts>>,
+    checked: Mutex<Option<CheckedMembership>>,
+}
+
+impl LiveReceipts {
+    fn retire(&mut self, key: usize) {
+        if let Some(entry) = self.entries.remove(&key) {
+            self.counts[entry.class.slot()] -= 1;
+            self.bytes -= entry.bytes;
+        }
+    }
+}
+
+impl Drop for LiveReceipt {
+    fn drop(&mut self) {
+        let Some(pool) = self.pool.upgrade() else {
+            return;
+        };
+        if let Ok(mut pool) = pool.lock()
+            && pool
+                .entries
+                .get(&self.receipt.key())
+                .is_some_and(|entry| std::ptr::eq(entry.live.as_ptr(), self))
+        {
+            pool.retire(self.receipt.key());
+        }
+    }
+}
+
+impl ReceiptPool {
+    fn enter(&self, receipt: Arc<Receipt>) -> Option<Arc<LiveReceipt>> {
+        let key = receipt.key();
+        let mut pool = self.0.lock().ok()?;
+        if let Some(live) = pool
+            .entries
+            .get(&key)
+            .and_then(|entry| entry.live.upgrade())
+        {
+            return Some(live);
+        }
+        pool.retire(key);
+        let class = receipt.class;
+        let bytes = receipt.proof.checked_retained_bytes()?;
+        let count = pool.counts[class.slot()].checked_add(1)?;
+        let total = pool.bytes.checked_add(bytes)?;
+        if count > class.limit() || total > RECEIPT_BYTES {
+            return None;
+        }
+        let live = Arc::new(LiveReceipt {
+            receipt,
+            pool: Arc::downgrade(&self.0),
+            checked: Mutex::default(),
+        });
+        pool.entries.insert(
+            key,
+            Allocation {
+                live: Arc::downgrade(&live),
+                class,
+                bytes,
+            },
+        );
+        pool.counts[class.slot()] = count;
+        pool.bytes = total;
+        Some(live)
+    }
+}
+
+#[derive(Clone, Default)]
+pub(crate) struct SourceSet {
+    receipts: BTreeMap<usize, Arc<LiveReceipt>>,
+    invalid: bool,
+}
+
+impl SourceSet {
+    pub(super) fn from_receipt(
+        receipt: Arc<Receipt>,
+        credentials: &SentCredentials,
+    ) -> Result<Self, Box<Error>> {
+        let pool = credentials
+            .index_owner()
+            .receipt_pool()
+            .ok_or_else(|| receipt.proof.refusal())?;
+        let key = receipt.key();
+        let live = pool
+            .enter(receipt.clone())
+            .ok_or_else(|| receipt.proof.refusal())?;
+        Ok(Self {
+            receipts: BTreeMap::from([(key, live)]),
+            invalid: false,
+        })
+    }
+
+    pub(super) fn extend(&mut self, other: &Self) {
+        if self.invalid
+            || other.invalid
+            || self
+                .receipts
+                .values()
+                .next()
+                .zip(other.receipts.values().next())
+                .is_some_and(|(left, right)| !left.pool.ptr_eq(&right.pool))
+        {
+            self.invalid = true;
+            self.receipts.clear();
+            return;
+        }
+        for (key, receipt) in &other.receipts {
+            self.receipts.entry(*key).or_insert_with(|| receipt.clone());
+        }
+    }
+
+    pub(super) fn is_empty(&self) -> bool {
+        !self.invalid && self.receipts.is_empty()
+    }
+
+    pub(super) fn input_bytes(&self) -> Option<usize> {
+        self.receipts.values().try_fold(0usize, |bytes, live| {
+            bytes.checked_add(live.receipt.proof.input_bytes())
+        })
+    }
+
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "cache migration follows docs/design/sdk-sources.md"
+        )
+    )]
+    pub(crate) fn detach(&self) -> Option<Vec<Arc<Receipt>>> {
+        (!self.invalid).then(|| {
+            self.receipts
+                .values()
+                .map(|live| live.receipt.clone())
+                .collect()
+        })
+    }
+
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "cache migration follows docs/design/sdk-sources.md"
+        )
+    )]
+    pub(crate) fn import(
+        receipts: &[Arc<Receipt>],
+        evidence: &Evidence,
+    ) -> Result<Self, Box<Error>> {
+        let mut sources = Self::default();
+        for receipt in receipts {
+            sources.extend(&Self::from_receipt(
+                receipt.clone(),
+                evidence.credentials(),
+            )?);
+        }
+        Ok(sources)
+    }
+
+    #[cfg(test)]
+    pub(super) fn checks(&self) -> usize {
+        self.receipts
+            .values()
+            .map(|live| live.receipt.proof.checks())
+            .sum()
+    }
+
+    #[cfg(test)]
+    pub(super) fn checked_bytes(&self) -> usize {
+        self.receipts
+            .values()
+            .filter_map(|live| {
+                live.checked
+                    .lock()
+                    .unwrap()
+                    .as_ref()
+                    .map(CheckedMembership::len)
+            })
+            .sum()
+    }
+
+    #[cfg(test)]
+    pub(super) fn len(&self) -> usize {
+        self.receipts.len()
+    }
+}
+
+pub(crate) struct SourceApproval(SharedIndex, u64);
+
+impl SourceApproval {
+    pub(super) fn current(index: SharedIndex) -> Option<Self> {
+        let generation = index.generation()?;
+        Some(Self(index, generation))
+    }
+
+    pub(crate) fn release<T>(self, value: T) -> Option<T> {
+        self.0.at_generation(self.1, || ()).map(|()| value)
+    }
+}
+
+pub(crate) fn check_sources(
+    sources: &SourceSet,
+    credentials: &SentCredentials,
+    budget: &ScanBudget,
+) -> Result<SourceApproval, Box<Error>> {
+    let refused = || super::guard::guard_refusal("");
+    let index = credentials.index_owner();
+    if !sources.is_empty() && credentials.is_empty() {
+        credentials.prepare_matcher().ok_or_else(refused)?;
+    }
+    let approval = SourceApproval::current(index.clone()).ok_or_else(refused)?;
+    let pool = index.receipt_pool().ok_or_else(refused)?;
+    if sources.invalid || !budget.charge(1) {
+        return Err(refused());
+    }
+    if sources.receipts.is_empty() {
+        return index
+            .at_generation(approval.1, || approval)
+            .ok_or_else(refused);
+    }
+    let select = credentials
+        .receipt_membership(&index, budget)
+        .ok_or_else(refused)?;
+    let mut selections: [Option<SourceSelection>; 3] = Default::default();
+    for live in sources.receipts.values() {
+        let proof = &live.receipt.proof;
+        if live.pool.as_ptr() != Arc::as_ptr(&pool.0) || !budget.charge(1) {
+            return Err(proof.refusal());
+        }
+        let (slot, mask) = proof.selection_policy();
+        let selection = selections.get_mut(slot).ok_or_else(|| proof.refusal())?;
+        if selection.is_none() {
+            *selection = Some(select(mask).ok_or_else(|| proof.refusal())?);
+        }
+        let selection = selection.as_ref().ok_or_else(|| proof.refusal())?;
+        let matched = {
+            let checked = live.checked.lock().map_err(|_| proof.refusal())?;
+            selection
+                .matcher(checked.as_ref(), &index, budget)
+                .ok_or_else(|| proof.refusal())?
+        };
+        if let Some(credentials) = matched {
+            if let Some(error) = proof.check(&BodyMatcher::shared(&credentials, budget)) {
+                return Err(error);
+            }
+            index
+                .at_generation(approval.1, || {
+                    let mut checked = live.checked.lock().ok()?;
+                    *checked = Some(selection.checked(checked.as_ref(), budget)?);
+                    Some(())
+                })
+                .flatten()
+                .ok_or_else(|| proof.refusal())?;
+        }
+    }
+    index
+        .at_generation(approval.1, || approval)
+        .ok_or_else(refused)
 }
 
 tokio::task_local! {
@@ -305,7 +636,14 @@ pub(crate) fn verify<T: Serialize + super::output::PublicOutput>(
                 if approved { result } else { refused() }
             };
             if state.public.is_empty() {
-                return finish(result.map_err(Box::new));
+                return finish(result.map_err(|failure| {
+                    Box::new(failure.screen_exit(
+                        Error::without_response_sources,
+                        |_| false,
+                        |_| false,
+                        |_| false,
+                    ))
+                }));
             }
             let evidence = Evidence::from_credentials(&state.public);
             let budget = ScanBudget::new(0);
@@ -340,7 +678,7 @@ pub(crate) fn verify<T: Serialize + super::output::PublicOutput>(
             };
             let failure = budget.with_debug(|| {
                 result.screen_exit(
-                    |error| error.screen_public(&diagnostic),
+                    |error| error.without_response_sources().screen_public(&diagnostic),
                     reflected,
                     |secret| {
                         let value = secret.expose_secret();
