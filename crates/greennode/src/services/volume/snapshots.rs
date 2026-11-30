@@ -16,7 +16,7 @@ pub(super) const LIST_ALL_SNAPSHOTS: Operation = read!(
     &[],
     "greennode volume list-all-snapshots",
     &[
-        "Visits up to 50 pages per inventory. Conflicting or incomplete pages fail without an aggregate."
+        "Reads every volume page and every snapshot page per volume, up to 50 pages per list. Missing lists, conflicting fields, repeated pages or IDs, unstable totals, count mismatches, and wrong parent volumes fail without partial aggregate output."
     ],
     LIST_ALL_SNAPSHOTS_INPUT,
     list_all_snapshots,
@@ -51,7 +51,9 @@ pub(super) const LIST_SNAPSHOT_BACKENDS: Operation = read!(
     &[],
     &[],
     "greennode volume list-snapshot-backends --name <name>",
-    &["Supported regions are `hcm-3` and `han-1`. Use `HCM-03` or `HAN-01` to find a backend ID."],
+    &[
+        "Works in `hcm-3` and `han-1`. Find the snapshot backend ID with\n`greennode volume list-snapshot-backends --name HCM-03` (`HAN-01` in `han-1`),\nthen pass the ID to `list-snapshot-policies --backend-id <id>`. Snapshot backend IDs are\nnot Backup Center IDs. Every list prints `{\"Items\": [...]}`, so a `--query`\nstarts with `Items`."
+    ],
     LIST_SNAPSHOT_BACKENDS_INPUT,
     list_snapshot_backends,
     DEFAULT_VIEW
@@ -108,7 +110,7 @@ pub(super) const LIST_SNAPSHOT_POLICIES: Operation = read!(
     &[],
     "greennode volume list-snapshot-policies --backend-id <backend-id>",
     &[
-        "Use a backend ID from `list-snapshot-backends`. The default page is 1 and the default size is 10."
+        "Works in `hcm-3` and `han-1`. Uses the profile's project and reads one page:\npage 1 and size 10 by default. Weekly and monthly schedule details are not\nincluded; only their enable flags are returned. Every list prints\n`{\"Items\": [...]}`, so a `--query` starts with `Items`. Find the backend ID\nwith [list-snapshot-backends](CLI-Volume.md#list-snapshot-backends)."
     ],
     LIST_SNAPSHOT_POLICIES_INPUT,
     list_snapshot_policies,
@@ -165,7 +167,9 @@ pub(super) const LIST_SNAPSHOTS: Operation = read!(
     &[],
     &[],
     "greennode volume list-snapshots --volume-id <volume-id>",
-    &[],
+    &[
+        "Unverified live: no populated response has been captured, so this output shape comes from GreenNode's official SDK."
+    ],
     LIST_SNAPSHOTS_INPUT,
     list_snapshots,
     DEFAULT_VIEW

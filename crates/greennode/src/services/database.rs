@@ -152,6 +152,8 @@ mod writes;
 
 pub(super) const SERVICE: Service = Service {
     name: "database",
+    short_help: "Relational database inventory and catalogs",
+    notes: &[],
     error_rules: &[],
     operations: &[
         writes::CREATE,

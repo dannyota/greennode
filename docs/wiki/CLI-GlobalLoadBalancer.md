@@ -6,25 +6,20 @@
 
 Kind: Write.
 
-Each write checks the configured region and the load balancer's package against
-the account catalogs. SDK IAM-user login and default GLB, vServer, and auth
-endpoints are required.
-
-Requires `--yes`. Run after `create-pool`. The only pool and its private backend
-must be settled, and the load balancer must have no listener.
-
-Repeat `--allowed-cidrs` for canonical IPv4 networks from `/8` through `/32`.
-Host bits, duplicates, and collectively unrestricted sources are refused. Use
-`/32` for one known source. Read-back verifies the CIDR configuration. Provider
-enforcement remains separate.
-
-No quote is available and the request carries no price or payment field.
-GreenNode bills child usage under the account's terms. The SDK neither selects
-nor verifies the payment source. Deleting does not promise a refund.
-
-The SDK sends one create and confirms by read-back. On `NotSettled` or
-`WriteFailed`, partial output holds only known IDs. Inspect inventory and
-billing before another mutation.
+Each child write requires an eligible region and package in the caller's
+catalogs; only hcm-3 is live-verified. Requires --yes. Step two of a Layer 4
+setup, after `create-pool`: add one TCP listener bound to the load balancer's
+only pool, which must be ACTIVE and have no listener; member health (ONLINE,
+OFFLINE, HEALTHY or UNHEALTHY) is reported, not required. `--allowed-cidrs` is
+repeatable and required. Each value is a canonical IPv4 network from /8 through
+/32 with no host bits, with no repeats and no set covering all IPv4 addresses;
+prefer a /32 for a known client. The set is confirmed by exact read-back, but
+that does not prove the provider enforces it. No quote is available, and the
+request carries no price or payment field. GreenNode bills child usage under the
+account's terms; the SDK neither selects nor verifies the payment source.
+Deleting does not promise a refund. The create is sent once and never resent. On
+NotSettled or WriteFailed the partial output on stdout holds only IDs; inspect
+inventory and billing before another mutation.
 
 | Flag                  | Type       | Required |
 | --------------------- | ---------- | -------- |
@@ -44,14 +39,11 @@ greennode globalloadbalancer create-listener --load-balancer-id <glb-id> --name 
 
 Kind: Write.
 
-Requires `--yes`, SDK IAM-user login, and default GLB and auth endpoints.
-
-Uses credits-only automated payment. A prepaid three-day hold and later
-connection and traffic charges apply.
-
-The SDK submits one create and waits up to 15 minutes for `ACTIVE`. If the write
-fails or remains unconfirmed, inspect inventory and billing before another
-mutation.
+Requires --yes. Automated payment holds credits for a prepaid three-day
+forecast; a recorded GNLB_4000 create held 176,000 VND (billing get-balances
+CashHolding), and deleting the load balancer did not release the hold within
+minutes; later connection and traffic charges apply. Delete does not promise a
+refund. On NotSettled inspect inventory and billing before another mutation.
 
 | Flag            | Type     | Required |
 | --------------- | -------- | -------- |
@@ -67,24 +59,22 @@ greennode globalloadbalancer create-load-balancer --name <name> --package-id <pa
 
 Kind: Write.
 
-Each write checks the configured region and the load balancer's package against
-the account catalogs. SDK IAM-user login and default GLB, vServer, and auth
-endpoints are required.
-
-Requires `--yes`. Create the pool before `create-listener`. The load balancer
-must have no pool or listener. The backend is the server's private fixed IP,
-verified against the VPC and subnet under `--project-id`.
-
-No quote is available and the request carries no price or payment field.
-GreenNode bills child usage under the account's terms. The SDK neither selects
-nor verifies the payment source. Deleting does not promise a refund.
-
-The pool and monitor must become `ACTIVE`. Member health is reported. A new
-backend can be `OFFLINE` or `UNHEALTHY`.
-
-The SDK sends one create and confirms by read-back. On `NotSettled` or
-`WriteFailed`, partial output holds only known IDs. Inspect inventory and
-billing before another mutation.
+Each child write requires an eligible region and package in the caller's
+catalogs; only hcm-3 is live-verified. Requires --yes. Step one of a Layer 4
+setup: create the pool first, then `create-listener`. Adds one TCP pool with one
+private member group holding one vServer backend, on an existing Layer 4 load
+balancer that has no pool and no listener. The backend address is the server's
+private fixed IP, proven from the server, VPC and subnet under `--project-id`,
+which must be the project of this client; a floating IP is never used and no raw
+address is accepted. No quote is available, and the request carries no price or
+payment field. GreenNode bills child usage under the account's terms; the SDK
+neither selects nor verifies the payment source. Deleting does not promise a
+refund. The create is sent once and never resent. Success needs exact read-back
+of one pool and its group, never traffic. The pool and its health monitor must
+be ACTIVE; member health is reported, not required, so a new backend shows
+OFFLINE until health checks pass, and UNHEALTHY if they cannot reach it. On
+NotSettled or WriteFailed the partial output on stdout holds only IDs; inspect
+inventory and billing before another mutation.
 
 | Flag                  | Type     | Required |
 | --------------------- | -------- | -------- |
@@ -105,13 +95,16 @@ greennode globalloadbalancer create-pool --load-balancer-id <glb-id> --name <nam
 
 Kind: Write, destructive.
 
-Each write checks the configured region and the load balancer's package against
-the account catalogs. SDK IAM-user login and default GLB, vServer, and auth
-endpoints are required.
-
-Requires `--yes`. Run before `delete-pool`. The SDK confirms absence from the
-complete listener list and checks that the load balancer, pool, and member group
-remain. Deleting does not promise a refund.
+Each child write requires an eligible region and package in the caller's
+catalogs; only hcm-3 is live-verified. Requires --yes. Step one of cleanup, then
+`delete-pool`, and `delete-load-balancer`. Deletes the sole listener of a Layer
+4 load balancer after re-reading it and its pool; the pool and its member group
+stay, and the listener stops receiving traffic. `Deleted` is true only after the
+complete listener list omits the ID while its pool and the load balancer remain;
+a 404 or an `internal_error` on the exact read is consistent with that, and any
+other result keeps waiting. Deleting does not promise a refund. On NotSettled
+the partial output holds the IDs; inspect inventory and billing before another
+mutation.
 
 | Flag                 | Type     | Required |
 | -------------------- | -------- | -------- |
@@ -126,11 +119,9 @@ greennode globalloadbalancer delete-listener --load-balancer-id <glb-id> --liste
 
 Kind: Write, destructive.
 
-Requires `--yes`, SDK IAM-user login, and default GLB and auth endpoints.
-Deletion does not promise a refund.
-
-The SDK submits one delete for a Layer 4 load balancer in `ACTIVE` or `ERROR`
-and waits up to 10 minutes for a detail read to confirm absence.
+Requires --yes. Deletion is not a refund promise; later connection and traffic
+charges may apply. On NotSettled inspect inventory and billing before another
+mutation.
 
 | Flag                 | Type     | Required |
 | -------------------- | -------- | -------- |
@@ -144,16 +135,21 @@ greennode globalloadbalancer delete-load-balancer --load-balancer-id <load-balan
 
 Kind: Write, destructive.
 
-Each write checks the configured region and the load balancer's package against
-the account catalogs. SDK IAM-user login and default GLB, vServer, and auth
-endpoints are required.
-
-Requires `--yes`. Run after `delete-listener` and before deleting the load
-balancer or backend server. The only pool and health monitor must be `ACTIVE`,
-and its private backend must report a health status.
-
-The SDK verifies the load balancer remains and the pool and its member group are
-absent. Deleting does not promise a refund.
+Each child write requires an eligible region and package in the caller's
+catalogs; only hcm-3 is live-verified. Requires --yes. Step two of cleanup,
+after `delete-listener` and before `delete-load-balancer`. Deletes the pool
+together with its one private member group and backend row, never the vServer.
+Refuses, sending nothing, unless the pool is the load balancer's only pool, is
+ACTIVE with an ACTIVE health monitor, has no listener, and holds exactly one
+expected private group; member health (ONLINE, OFFLINE, HEALTHY or UNHEALTHY) is
+reported, not required. Delete the pool before its backend server: the command
+refuses while the API reports the backend row as not settled, such as CREATING.
+The API refuses to delete the last group on its own, so there is no command for
+it. `Deleted` is true only after the complete pool list omits the ID while the
+load balancer remains; a 404 or an `internal_error` on the exact read is
+consistent with that, and any other result keeps waiting. Deleting does not
+promise a refund. On NotSettled the partial output holds the IDs; inspect
+inventory and billing before another mutation.
 
 | Flag                 | Type     | Required |
 | -------------------- | -------- | -------- |
@@ -168,7 +164,8 @@ greennode globalloadbalancer delete-pool --load-balancer-id <glb-id> --pool-id <
 
 Kind: Read.
 
-The response shape comes from the Go SDK and has no populated live read fixture.
+Unverified live: no populated response has been captured, so this output shape
+comes from GreenNode's official SDK.
 
 | Flag                 | Type     | Required |
 | -------------------- | -------- | -------- |
@@ -183,7 +180,8 @@ greennode globalloadbalancer get-listener --load-balancer-id <load-balancer-id> 
 
 Kind: Read.
 
-The response shape comes from the Go SDK and has no populated live read fixture.
+Unverified live: no populated response has been captured, so this output shape
+comes from GreenNode's official SDK.
 
 | Flag                 | Type     | Required |
 | -------------------- | -------- | -------- |
@@ -197,7 +195,8 @@ greennode globalloadbalancer get-load-balancer --load-balancer-id <load-balancer
 
 Kind: Read.
 
-The response shape comes from the Go SDK and has no populated live read fixture.
+Unverified live: no populated response has been captured, so this output shape
+comes from GreenNode's official SDK.
 
 | Flag                 | Type     | Required |
 | -------------------- | -------- | -------- |
@@ -213,7 +212,8 @@ greennode globalloadbalancer get-pool-member --load-balancer-id <load-balancer-i
 
 Kind: Read.
 
-The response shape comes from the Go SDK and has no populated live read fixture.
+Unverified live: no populated response has been captured, so this output shape
+comes from GreenNode's official SDK.
 
 | Flag                 | Type     | Required |
 | -------------------- | -------- | -------- |
@@ -251,7 +251,8 @@ greennode globalloadbalancer list-packages
 
 Kind: Read.
 
-The response shape comes from the Go SDK and has no populated live read fixture.
+Unverified live: no populated response has been captured, so this output shape
+comes from GreenNode's official SDK.
 
 | Flag                 | Type     | Required |
 | -------------------- | -------- | -------- |
@@ -266,7 +267,8 @@ greennode globalloadbalancer list-pool-members --load-balancer-id <load-balancer
 
 Kind: Read.
 
-The response shape comes from the Go SDK and has no populated live read fixture.
+Unverified live: no populated response has been captured, so this output shape
+comes from GreenNode's official SDK.
 
 | Flag                 | Type     | Required |
 | -------------------- | -------- | -------- |
@@ -290,10 +292,9 @@ greennode globalloadbalancer list-regions
 
 Kind: Read.
 
-The response shape comes from the Go SDK and has no populated live read fixture.
-
-The CLI passes `--from`, `--to`, and `--type` through unchecked because their
-formats and allowed values are unverified.
+Unverified live: no populated response has been captured, so this output shape
+comes from GreenNode's official SDK. The formats and allowed values of --from,
+--to, and --type are unknown; the CLI passes them through unchecked.
 
 | Flag                 | Type     | Required |
 | -------------------- | -------- | -------- |

@@ -34,7 +34,7 @@ macro_rules! operation_field {
 }
 
 macro_rules! server_operation {
-    ($constant:ident, $name:literal, $sdk:literal, $kind:ident, $help:literal, $notes:literal,
+    ($constant:ident, $name:literal, $sdk:literal, $kind:ident, $help:literal, $notes:expr,
      $input:ty, $method:ident, $flags:expr, $json:expr, $extra:expr, [$($field:expr),* $(,)?] $(,)?) => {
         pub(super) const $constant: Operation = {
             const INPUT: InputDescriptor<$input> = InputDescriptor {
@@ -44,7 +44,7 @@ macro_rules! server_operation {
             Operation {
                 name: $name, sdk_operation: $sdk, short_help: $help, example: None,
                 presence_required_fields: &[], inherited_bindings: &[], kind: Kind::$kind,
-                flags: $flags, json_fields: $json, extra_flags: $extra, notes: &[$notes],
+                flags: $flags, json_fields: $json, extra_flags: $extra, notes: $notes,
                 handler: Some(Handler::new(&INPUT, |selected, matches, invocation| {
                     Box::pin(dispatch::management(invocation, selected, matches, &INPUT, $method))
                 })),
@@ -188,7 +188,9 @@ server_operation!(
     "compute.QuoteCreateServer",
     Read,
     "Quote create server",
-    "Quotes the priced server fields without ordering. With `--attach-floating-ip`, the server quote includes the IP for monthly creates in `han-1` and `hcm-3`. In other regions the quote adds a conservative Elastic IP estimate from the same zone.",
+    &[
+        "Never orders anything: prices the server CreateServerInput describes without\nsending a create. OptimumPrice and every other price are VND a month, one\nprepaid period. Needs only the flags that set the price: --zone-id, --flavor-id,\n--image-id, --root-disk-size, --root-disk-type-id, and the data disk pair\n--data-disk-size with --data-disk-type-id when there is a data disk. --name,\n--vpc-id, --subnet-id, and --security-group-id are optional here and required by\ncreate-server. --ssh-key-id is optional here; create-server needs exactly one of\n--ssh-key-id or --user-data-file. The CLI does not send them or any other\nunpriced field to the billing gateway, but still checks the shape of each one\nthat is set, so a bad ID fails here as it will at the create. Refuses\n--cli-input-json that sets UserData, since it can hold secrets. Ignores MaxPrice\nand NoWait, which govern only an actual create. The gateway's ROOT DISK text\nshows the volume type ID where the size belongs; the size is the\n--root-disk-size value.\n\n--root-disk-encryption-type-id and --data-disk-encryption-type-id encrypt that disk. The ID comes from volume list-encryption-types: aes-xts-plain64_128 or aes-xts-plain64_256. An unknown ID is refused by the server. --data-disk-encryption-type-id needs --data-disk-size and --data-disk-type-id. Either flag sets encryptionVolume, which the billing gateway prices as a surcharge on the flavor, 85,140 VND a month on s2-general-1x2 live, not on disk size.\n\nThe command that finds each ID create-server takes is on [IDs for Create Server](https://github.com/dannyota/vngcloud/blob/v1.8.0/docs/wiki/IDs-for-Create-Server.md).\n\n--attach-floating-ip includes the IP only for monthly creates in han-1 and\nhcm-3, using the resolved region before quoting. There, MaxPrice and\nMonthlyPrice use one server quote and a FLOATING IP line priced at 0, with\nnil current price and\ndescription: Included in server order for the verified configuration.\nA 347800 VND server reference remains 347800 with the included IP.\nEvery other region quotes the server then the Elastic IP in the same zone.\nTheir sum supplies totals, MaxPrice, and MonthlyPrice: 347800 + 120000 =\n467800 VND in the reference. IP lines describe a conservative quoted charge;\nan extra create charge is unconfirmed. No runtime ledger lookup occurs.\nThe quote makes no exposure reads and has no override flag. The default\ncreate explicitly sends attachFloating false. Prices can change before send;\nMaxPrice cannot lock the final bill.\n\nPublic create checks all named groups before quoting and again before send.\nUnion coverage from anywhere on TCP 22, 234, 3389, or 3490, or unproven rule\nencodings, returns OpenLogin. Reads allow 1 to 64 groups, 4096 rules total,\n8 MiB per response, and 30 s for the guard. --allow-open-login on create\nbypasses only exposure evaluation and requires public opt-in. Permissions,\nidentity, limits, changed snapshots, and price guards still refuse.\n\nUse narrow source prefixes and consider disabling guest passwords through\nuser data or guest configuration. A later rule change can open access after\nthe final read. Public create waits up to 2 min more after ACTIVE for an\ninternal address and IP ID; --no-wait leaves settlement unobserved. Verify\nconsole detach/release controls and permissions before a live create; IP\nmanagement commands are unavailable and server delete does not prove release. Prices are VND totals that include VAT; the API gives no VAT breakdown."
+    ],
     sdk::CreateServerInput,
     quote_create_server,
     &[
@@ -375,7 +377,9 @@ server_operation!(
     "compute.QuoteResizeServer",
     Read,
     "Quote resize server",
-    "Quotes a server flavor change. A negative amount indicates a credit.",
+    &[
+        "Never sends a resize. OptimumPrice is the signed quoted adjustment in VND for the remaining period. A negative value is an expected credit, not a confirmed refund. JSON, table, and text retain the minus sign. Ignores MaxPrice and NoWait, which govern only an actual resize. Runs in read-only mode. Prices are VND totals that include VAT; the API gives no VAT breakdown."
+    ],
     sdk::ResizeServerInput,
     quote_resize_server,
     &[
@@ -415,11 +419,9 @@ server_operation!(
     "compute.CreateServer",
     Write,
     "Create server",
-    "Checks inventory and price before placing one order. Supply an SSH key or `--user-data-file` for cloud-init login.
-
-With `--attach-floating-ip`, create checks the named security groups before the quote and again before ordering. The `OpenLogin` refusal covers unrestricted TCP login on ports 22, 234, 3389, and 3490. `--allow-open-login` requires `--attach-floating-ip` and bypasses only the login-exposure check. Use narrow source prefixes and consider disabling password login in the guest. Rules can still change after the final check.
-
-The monthly server quote includes the IP in `han-1` and `hcm-3`. Other regions add a conservative Elastic IP estimate in the same zone. `--max-price` caps the estimate. After `ACTIVE`, create allows up to two more minutes to confirm the address and IP ID. With `--no-wait`, the address remains unobserved. Verify console detach/release controls and permissions before creating. IP management commands are unavailable; server deletion does not prove release.",
+    &[
+        "Orders nothing above --max-price, default 0: a bare create-server refuses with\nerror code PriceAboveMax until --max-price is raised to at least the quoted\nprice. A quote of 0 is refused as Unpriced whatever --max-price says. Refuses,\nbefore any quote or order request, a server already named --name exactly. Needs\nat least one --security-group-id; the SDK picks no default, so the project's\nown default group (open to the world on several ports) is only used when named\nexplicitly.\nSet exactly one of --ssh-key-id or --user-data-file. GreenNode refuses both\ntogether. With user data, the cloud-config must install authorized keys, for\nexample with ssh_authorized_keys. In observed creates, key-only cloud-config\nwas accepted and cloud-config with a shell runcmd got HTTP 403.\nCloud-init user data comes only from\n--user-data-file <path>, read once at most 64 KiB: it has no plain string flag,\nand an inline or file:// --cli-input-json value that sets UserData is refused\noutright, since either could put a secret on argv or in a JSON file that shell\nhistory or a process listing keeps; user data never reaches stdout, stderr, or\n--debug output. The order itself is never retried after a failure that may have\nalready reached the server; list servers by name before ordering again rather\nthan repeating this command. Without --no-wait, waits up to 15 minutes for the\nnew server to reach ACTIVE, then prints it; a timeout, or ERROR during that\nwait, is NotSettled or WriteFailed, and this create must not be repeated.\n--no-wait returns at once with only the new server's UUID and Name set.\n\n--root-disk-encryption-type-id and --data-disk-encryption-type-id encrypt that disk. The ID comes from volume list-encryption-types: aes-xts-plain64_128 or aes-xts-plain64_256. An unknown ID is refused by the server. --data-disk-encryption-type-id needs --data-disk-size and --data-disk-type-id. Either flag sets encryptionVolume, which the billing gateway prices as a surcharge on the flavor, 85,140 VND a month on s2-general-1x2 live, not on disk size.\n\nThe command that finds each ID create-server takes is on [IDs for Create Server](https://github.com/dannyota/vngcloud/blob/v1.8.0/docs/wiki/IDs-for-Create-Server.md).\n\nIf this resource is managed by OpenTofu or Terraform, a write made here drifts from that tracked state; keep such a resource's writes in the tool that manages it.\n\n--attach-floating-ip includes the IP only for monthly creates in han-1 and\nhcm-3, using the resolved region before quoting. There, MaxPrice and\nMonthlyPrice use one server quote and a FLOATING IP line priced at 0, with\nnil current price and\ndescription: Included in server order for the verified configuration.\nA 347800 VND server reference remains 347800 with the included IP.\nEvery other region quotes the server then the Elastic IP in the same zone.\nTheir sum supplies totals, MaxPrice, and MonthlyPrice: 347800 + 120000 =\n467800 VND in the reference. IP lines describe a conservative quoted charge;\nan extra create charge is unconfirmed. No runtime ledger lookup occurs.\nThe quote makes no exposure reads and has no override flag. The default\ncreate explicitly sends attachFloating false. Prices can change before send;\nMaxPrice cannot lock the final bill.\n\nPublic create checks all named groups before quoting and again before send.\nUnion coverage from anywhere on TCP 22, 234, 3389, or 3490, or unproven rule\nencodings, returns OpenLogin. Reads allow 1 to 64 groups, 4096 rules total,\n8 MiB per response, and 30 s for the guard. --allow-open-login on create\nbypasses only exposure evaluation and requires public opt-in. Permissions,\nidentity, limits, changed snapshots, and price guards still refuse.\n\nUse narrow source prefixes and consider disabling guest passwords through\nuser data or guest configuration. A later rule change can open access after\nthe final read. Public create waits up to 2 min more after ACTIVE for an\ninternal address and IP ID; --no-wait leaves settlement unobserved. Verify\nconsole detach/release controls and permissions before a live create; IP\nmanagement commands are unavailable and server delete does not prove release. Prices are VND totals that include VAT; the API gives no VAT breakdown."
+    ],
     CreateArgs,
     create_server,
     &[
@@ -627,7 +629,7 @@ mod tests {
     fn create_note_explains_floating_ip_release() {
         let note = super::CREATE_SERVER.notes.join(" ");
         assert!(note.contains("console detach/release"));
-        assert!(note.contains("server deletion does not prove release"));
+        assert!(note.contains("server delete does not prove release"));
     }
 
     #[test]
@@ -647,7 +649,9 @@ server_operation!(
     "compute.DeleteServer",
     DestructiveWrite,
     "Delete server",
-    "The boot volume is always deleted. Data volumes are retained unless `--delete-volumes` is set.",
+    &[
+        "Destroys the server; there is no undo. Without --delete-volumes, every attached data volume stays and keeps being billed. The boot volume always goes with the server, with or without --delete-volumes. Without --no-wait, this command reads each kept volume back after the delete settles and prints the still-existing ones as KeptVolumeIDs, so nothing costing money goes unnoticed; with --no-wait, KeptVolumeIDs instead names every volume the server held before the delete, unconfirmed. With --delete-volumes, every attached volume is sent for deletion with the server, data included, and DeletedVolumeIDs names them; a timeout or ERROR during the wait below still prints DeletedVolumeIDs, but only as requested for deletion, not confirmed deleted. Without --no-wait, waits up to 10 minutes for the server to reach 404 or DELETED; a timeout, or ERROR during that wait, is NotSettled or WriteFailed, but a rerun is always safe, since this command reads the server first every time.\n\nIf this resource is managed by OpenTofu or Terraform, a write made here drifts from that tracked state; keep such a resource's writes in the tool that manages it."
+    ],
     sdk::DeleteServerInput,
     delete_server,
     &[

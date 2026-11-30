@@ -125,7 +125,7 @@ const GET: InputDescriptor<Input> = descriptor![string_field!(
 const EMPTY: InputDescriptor<Input> = descriptor![];
 
 macro_rules! operation {
-    ($name:literal, $sdk:literal, $help:literal, $flags:expr, $input:ident, $call:ident) => {
+    ($name:literal, $sdk:literal, $help:literal, $flags:expr, $input:ident, $call:ident $(, $notes:expr)?) => {
         Operation {
             name: $name,
             sdk_operation: $sdk,
@@ -137,7 +137,7 @@ macro_rules! operation {
             flags: $flags,
             json_fields: &[],
             extra_flags: &[],
-            notes: &[],
+            notes: operation!(@notes $($notes)?),
             handler: Some(Handler::new(&$input, |operation, matches, invocation| {
                 Box::pin(dispatch::management(
                     invocation, operation, matches, &$input, $call,
@@ -145,9 +145,13 @@ macro_rules! operation {
             })),
         }
     };
+    (@notes) => { &[] };
+    (@notes $notes:expr) => { $notes };
 }
 pub(super) const SERVICE: Service = Service {
     name: "containerregistry",
+    short_help: "Container registry repositories",
+    notes: &[],
     error_rules: writes::ERROR_RULES,
     operations: &[
         operation!(
@@ -156,7 +160,10 @@ pub(super) const SERVICE: Service = Service {
             "List repositories",
             &[ACCESS_LEVEL, NAME],
             REPOSITORIES,
-            list_repositories
+            list_repositories,
+            &[
+                "The server applies no account prefix: a row's Name equals the create name. A response reporting more pages returns partial output and an explicit incomplete-list error, since repository continuation parameters remain unverified. Never use that partial output as a complete inventory."
+            ]
         ),
         operation!(
             "get-repository",
@@ -164,7 +171,10 @@ pub(super) const SERVICE: Service = Service {
             "Get a repository",
             &[REPOSITORY_ID],
             GET,
-            get_repository
+            get_repository,
+            &[
+                "How a missing repository reads is unconfirmed: the API reference documents only a 500 status for this call besides 401, never 404. After any other 5xx, this command lists repositories once to check whether the id is still there before deciding NotFound."
+            ]
         ),
         writes::CREATE_REPOSITORY,
         writes::DELETE_REPOSITORY,
@@ -174,7 +184,10 @@ pub(super) const SERVICE: Service = Service {
             "List users",
             &[NAME, PAGE, SIZE],
             USERS,
-            list_users
+            list_users,
+            &[
+                "The server applies no account prefix: a row's Name is exactly the value given to create-user's own --name."
+            ]
         ),
         operation!(
             "list-repository-users",
@@ -182,7 +195,10 @@ pub(super) const SERVICE: Service = Service {
             "List repository users",
             &[REPOSITORY_ID, NAME, PAGE, SIZE],
             REPOSITORY_USERS,
-            list_repository_users
+            list_repository_users,
+            &[
+                "The server applies no account prefix: a row's Name is exactly the value given to create-user's own --name."
+            ]
         ),
         operation!(
             "list-permissions",

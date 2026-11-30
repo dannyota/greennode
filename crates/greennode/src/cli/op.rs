@@ -77,6 +77,8 @@ pub struct Operation {
 #[derive(Clone, Copy, Debug)]
 pub struct Service {
     pub name: &'static str,
+    pub short_help: &'static str,
+    pub notes: &'static [&'static str],
     pub operations: &'static [Operation],
     pub error_rules: &'static [super::errors::Rule],
 }
@@ -91,9 +93,7 @@ pub(crate) fn argument(field: &Field) -> clap::Arg {
     use clap::{Arg, ArgAction};
     let arg = Arg::new(field.name).long(field.name);
     if field.name == "password-file" {
-        return arg
-            .value_parser(clap::builder::OsStringValueParser::new())
-            .help(super::password::HELP);
+        return arg.value_parser(clap::builder::OsStringValueParser::new());
     }
     match field.go_type.trim_start_matches('*') {
         "bool" => arg

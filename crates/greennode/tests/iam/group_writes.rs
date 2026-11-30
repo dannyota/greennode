@@ -29,7 +29,10 @@ struct Reply {
 
 #[tokio::test]
 async fn account_policy_docs_name_both_guard_refusals() {
-    let dir = std::env::temp_dir().join(format!("greennode-iam-guard-docs-{}", std::process::id()));
+    let dir = std::env::temp_dir()
+        .canonicalize()
+        .unwrap()
+        .join(format!("greennode-iam-guard-docs-{}", std::process::id()));
     let server = Server::start(vec![]);
     let (status, _, _) = invoke(&["gen-docs", dir.to_str().unwrap()], &server, BEARER).await;
     assert_eq!(status, ExitCode::SUCCESS);
@@ -46,8 +49,8 @@ async fn account_policy_docs_name_both_guard_refusals() {
             .split("\n## ")
             .next()
             .unwrap();
-        assert!(section.contains("`SelfChange`"));
-        assert!(section.contains("`PrivilegedChange`"));
+        assert!(section.contains("error code SelfChange"));
+        assert!(section.contains("PrivilegedChange when the policy grants an IAM write action"));
     }
 }
 

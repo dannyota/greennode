@@ -138,8 +138,8 @@ pub(super) const SERVERS_BY_GROUP: Operation = read!(
     "greennode network list-servers-by-security-group --security-group-id <security-group-id>",
     &[SECURITY_GROUP_ID],
     &[
-        "PublicIP is the floating address derived from internal interfaces. Select addresses with `--query 'Items[].PublicIP'`.",
-        "Responses are limited to 8 MiB. The SDK suppresses response captures and withholds unsafe server data.",
+        "PublicIP is the canonical floating address derived from internal interfaces.\nExternal Interfaces never supply it; empty or ambiguous values do not prove\nthat no IP is allocated. Server read and rename responses are limited to\n8 MiB and reject unsafe partial data. Guarded operations suppress response captures and recheck retained server output. The SDK limits each operation to 256 credentials and 256 KiB of credentials, 1,024 wire forms and 1 MiB, and 256 redaction values and 128 KiB.\nCLI JSON adds PublicIP; strict JSON consumers may need updates. See [Public address](https://github.com/dannyota/vngcloud/blob/v1.8.0/docs/wiki/Compute-Servers.md#public-address).",
+        "Select addresses with `--query 'Items[].PublicIP'`.",
     ],
     GROUP_INPUT,
     list_servers_by_security_group
@@ -161,7 +161,7 @@ pub(super) const REGIONS: Operation = read!(
     "greennode network list-v-network-regions",
     &[],
     &[
-        "Requests use the fixed regional gateway or the caller's explicit endpoint override. Discovered data cannot select a credential destination.",
+        "Discovery cannot choose a credential destination. Requests use the fixed\nregional gateway or the caller's explicit endpoint override; region matching\nuses exact identities."
     ],
     REGION_INPUT,
     list_v_network_regions

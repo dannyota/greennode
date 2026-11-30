@@ -48,7 +48,7 @@ pub(super) const CREATE: Operation = Operation {
     json_fields: &[],
     extra_flags: &[],
     notes: &[
-        "The order sends once and uses the same request body the SDK priced. The default --max-price 0 permits only a quote of zero VND. A negative or nonfinite cap is refused before requests. The exact name search must finish all pages with consistent counts and identities. Without --no-wait, waits up to 120 seconds for the project to become ACTIVE. If an order may have reached the server, list log projects by name before ordering again.",
+        "Orders nothing above --max-price, default 0: a bare create-log-project --name <name> only orders a free class and retention option. --max-price NaN, Inf, or negative exits 2 (InvalidUsage) before any request. The quote and the order build from one class-list read and the same order body, so the order always prices what was just quoted; a quote with a missing, null, negative, nonfinite, duplicate, or case-aliased price refuses the order. The name search must finish every page with consistent counts and identities within 1000 pages; incomplete evidence refuses the order, and an exact duplicate exits 2 (InvalidUsage). The order is sent once, including on redirects, 401, 429, and 5xx; list log projects by name before ordering again rather than repeating this command. The Basic class allows 3 orders or recoveries a month; the next one gets 409 Conflict. Without --no-wait, waits up to 120 seconds for the new project to reach ACTIVE, then prints it; a timeout, or any other failure during that wait, is NotSettled, and the write must not be repeated. The deadline bounds reads and sleeps, and a late read cannot confirm success. --no-wait returns at once with only OrderID set, from the order response's own orderId: that response carries no project fields, so LogProject stays at its zero value.",
     ],
     handler: Some(Handler::new(
         &CREATE_INPUT,
@@ -94,7 +94,8 @@ pub(super) const DELETE: Operation = Operation {
     json_fields: &[],
     extra_flags: &[],
     notes: &[
-        "Requires --yes. --purge also removes the project from trash. By default, reads the initial project and waits up to 60 seconds for a 404 or a change in its status or billing status. --no-wait skips both reads.",
+        "Moves the project to trash, stopping its billing; its logs are lost. --purge also deletes it from trash, as a second request in the same call, sent even when the first delete 404s, since the project most likely already sits in trash from an earlier call; when the purge 404s too, the command returns NotFound, the same as a plain delete of a project that never existed. Without --no-wait, reads the project first as a baseline, then waits up to 60 seconds after the delete (and purge) for a read to show the change; a timeout, or any other failure during that wait, is NotSettled, and the write must not be repeated. With --purge, when that baseline read itself 404s, the command skips the wait and returns once the delete and the purge each either succeed or 404. --purge in one call has not run live; a purge sent right after a delete returned 409 Conflict once.",
+        "Unverified live: the delete and purge responses' own shape and status have never been captured, so this command discards the response body and treats either 200 or 204 as success.",
     ],
     handler: Some(Handler::new(
         &DELETE_INPUT,

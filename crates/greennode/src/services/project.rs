@@ -36,6 +36,8 @@ const LIST_INPUT: InputDescriptor<ListProjectsInput> = InputDescriptor {
 
 pub(super) const SERVICE: Service = Service {
     name: "project",
+    short_help: "Projects in the configured region",
+    notes: &[],
     error_rules: &[],
     operations: &[Operation {
         name: "list-projects",

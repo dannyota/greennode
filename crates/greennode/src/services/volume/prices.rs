@@ -323,8 +323,7 @@ pub(super) const LIST_VOLUME_PRICES: Operation = read!(
     ],
     "greennode volume list-volume-prices",
     &[
-        "An explicitly selected catalog zone can be quoted even when disabled. Size 0 uses each type’s minimum. Sizes outside the offering bounds remain inapplicable.",
-        "Use `--sort-by name`, `--sort-by monthly-price`, or `--sort-by unit-price` with optional `--descending`. `--allow-partial` prints safe results and exits 1 when discovery is incomplete."
+        "Returns Items and Metadata for account-scoped monthly quotes. Unknown costs remain null in JSON and print unknown in table/text. Price per GB is the effective rate at the quoted size, not a marginal tariff. Table/text notes print on stderr. With --allow-partial, incomplete output prints before the error and exits 1, even with --query. Sort before queries with --sort-by name, monthly-price, or unit-price and --descending. Unknown numeric values sort last in either direction. Default MaxRequests is 500 (range 1..2000). Catalog reads and quotes run serially with a ten-minute child deadline and at least 500 ms between request starts. Quotes reserve no future price or capacity. Size 0 uses each type's minimum. Encryption defaults to all; none omits encryption from the quote, and an exact returned key selects that encryption type. Without --zone-id, catalog-disabled zones remain inapplicable. An explicitly selected catalog zone is eligible for quotes regardless of its flag. Sizes outside an offering's bounds remain inapplicable. Quotes exclude snapshots, backups, and server CES."
     ],
     LIST_VOLUME_PRICES_INPUT,
     execute,

@@ -134,9 +134,6 @@ const RESOURCES_INPUT: InputDescriptor<ListResourcesInput> = InputDescriptor {
     guard: None,
 };
 
-const HISTORY_DATES: &str = "Dates are inclusive YYYY-MM-DD in fixed UTC+07:00. An empty end date means\ntoday. Size defaults to 50 and is capped at 50. `--all` starts at page 1 and\nrejects `--page` above 1.";
-const HISTORY_OUTPUT: &str = "JSON, text, and explicit queries can contain account data. Queries use `Items`,\n`Page`, `PageSize`, `TotalPage`, and `TotalItem`.";
-const HISTORY_LIMITS: &str = "A complete walk is limited to 100 pages, 8 MiB per response, 32 MiB of JSON\nvalues, and two minutes. A walk limit or changing coverage can return\n`HistoryIncomplete` with no output.";
 const WITHHOLD: &str = "billing history query failed; result withheld";
 
 pub(super) const LIST_TRANSACTIONS: Operation = Operation {
@@ -153,10 +150,11 @@ pub(super) const LIST_TRANSACTIONS: Operation = Operation {
     json_fields: &[],
     extra_flags: &[],
     notes: &[
-        HISTORY_DATES,
-        HISTORY_OUTPUT,
-        HISTORY_LIMITS,
-        "Default table columns are CreatedAt, Type, TypeCode, Direction, Amount, and\nBalance.",
+        "Reads account history. Requests send no project or region filters.\nJSON, text, and explicit queries can contain account data, including\ndescriptions and references. These reads work with read-only profiles and\nneed no consent prompt.",
+        "Dates are inclusive YYYY-MM-DD in fixed UTC+07:00, a manager choice fitting\nobserved filtering; empty end means today. The wire end is the next calendar\nday. Size defaults to 50 and is capped at 50. --all starts at page 1 and\nrejects --page above 1. Queries use Items and the Page, PageSize, TotalPage,\nand TotalItem metadata.",
+        "A complete walk is limited to 100 pages, at most 100 times the verified page\nsize rows, 8 MiB per response, 32 MiB of decoded JSON values, and two minutes\nincluding authentication and retries. Surrounding whitespace does not count\ntoward the walk limit. Changed coverage or a walk limit returns\nHistoryIncomplete, exit 1, with no output. A complete walk is not an atomic\naccount snapshot; a narrower range may help but cannot guarantee success.",
+        "Values retain the API's monetary basis; historical VAT normalization and\nservice-account access are unverified. Runtime query failures return\nQueryFailed, exit 1, with no report.",
+        "Default table columns: CreatedAt, Type, TypeCode, Direction, Amount, Balance.",
     ],
     handler: Some(Handler::new(
         &HISTORY_INPUT,
@@ -197,10 +195,11 @@ pub(super) const LIST_PAYMENTS: Operation = Operation {
     short_help: "Read payment history. Output can contain account data.",
     example: Some("greennode billing list-payments --start-date 2024-11-01 --end-date 2024-11-30"),
     notes: &[
-        HISTORY_DATES,
-        HISTORY_OUTPUT,
-        HISTORY_LIMITS,
-        "Default table columns are CreatedAt, Gateway, Status, TypeCode, and Amount.",
+        "Reads account history. Requests send no project or region filters.\nJSON, text, and explicit queries can contain account data, including\ndescriptions and references. These reads work with read-only profiles and\nneed no consent prompt.",
+        "Dates are inclusive YYYY-MM-DD in fixed UTC+07:00, a manager choice fitting\nobserved filtering; empty end means today. The wire end is the next calendar\nday. Size defaults to 50 and is capped at 50. --all starts at page 1 and\nrejects --page above 1. Queries use Items and the Page, PageSize, TotalPage,\nand TotalItem metadata.",
+        "A complete walk is limited to 100 pages, at most 100 times the verified page\nsize rows, 8 MiB per response, 32 MiB of decoded JSON values, and two minutes\nincluding authentication and retries. Surrounding whitespace does not count\ntoward the walk limit. Changed coverage or a walk limit returns\nHistoryIncomplete, exit 1, with no output. A complete walk is not an atomic\naccount snapshot; a narrower range may help but cannot guarantee success.",
+        "Values retain the API's monetary basis; historical VAT normalization and\nservice-account access are unverified. Runtime query failures return\nQueryFailed, exit 1, with no report.",
+        "Default table columns: CreatedAt, Gateway, Status, TypeCode, Amount.\nGateway, status, and payment type codes retain unknown values.",
     ],
     handler: Some(Handler::new(
         &HISTORY_INPUT,
@@ -241,7 +240,7 @@ pub(super) const LIST_RESOURCES: Operation = Operation {
     json_fields: &[],
     extra_flags: &[],
     notes: &[
-        "Lists prepaid resource renewal state across products. Tables show billing\ntimestamps in epoch milliseconds. The currency and meaning of `Cost` are\nunverified.",
+        "Lists billing resource renewal state across products without quoting prices. Tables show raw renewal and billing timestamps in epoch milliseconds. Cost has unknown meaning and currency; it is not a price or next charge and is omitted from the table. Use storage get-project-auto-renew for a project's joined state and fresh price estimate.",
     ],
     handler: Some(Handler::new(
         &RESOURCES_INPUT,

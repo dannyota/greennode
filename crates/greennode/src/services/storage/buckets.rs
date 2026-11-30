@@ -7,13 +7,21 @@ use super::*;
 use crate::cli::dispatch::{ExecutionResult, FutureResult, LocalError};
 use crate::cli::input::{self, JsonSetter, NestedField};
 
+macro_rules! bucket_notes {
+    ($($detail:literal),* $(,)?) => {
+        &[concat!(
+            "`--project-id` is the global flag and takes a vStorage project ID from list-projects, not the account's vServer project: the environment variable and the profile setting do not fill it. Give it as --project-id or as ProjectID in --cli-input-json; the command exits 2 without either. `Region` is a vStorage region name or UUID from `storage list-regions`, set only through `--cli-input-json`. Empty maps the global `--region`: `hcm-3` to `HCM04` and `han-1` to `HAN02`."
+            $(, " ", $detail)*
+        )]
+    };
+}
+
 const BUCKET: Field = field("bucket", "string", true);
 const ENCRYPTION: Field = field("encryption", "bool", false);
 const NO_WAIT: Field = field("no-wait", "bool", false);
 const ENABLED: Field = field("enabled", "*bool", true);
 const POLICY: Field = field("policy", "string", true);
 const RULES: Field = field("Rules", "[]storage.CORSRule", true);
-const ENCRYPTION_UPLOADS: &str = "Encryption applies to uploads only; objects stored before enabling stay unencrypted, and objects written while enabled stay encrypted after disabling.";
 
 macro_rules! project_field {
     () => {
@@ -294,7 +302,9 @@ operation!(
     &[],
     &[],
     &[REGION],
-    &[REGION_NOTE],
+    bucket_notes!(
+        "The API returns every bucket in one call; a response with more fails instead of printing a partial list."
+    ),
     &[]
 );
 operation!(
@@ -308,7 +318,7 @@ operation!(
     &[BUCKET],
     &[],
     &[REGION],
-    &[REGION_NOTE],
+    bucket_notes!(),
     &[]
 );
 operation!(
@@ -322,12 +332,9 @@ operation!(
     &[BUCKET, ENCRYPTION],
     &[],
     &[REGION],
-    &[
-        REGION_NOTE,
-        "`--encryption` enables server-managed default encryption before success, also on an existing bucket. Omission or `--encryption=false` does not disable encryption.",
-        ENCRYPTION_UPLOADS,
-        "Create and enable are not atomic; delay uploads until success. `BucketEncryptionIncomplete` (exit 1) means the bucket exists but setup failed. Run get-bucket-encryption, then put-bucket-encryption --enabled=true if needed after fixing the cause. Do not upload backups until a read confirms true."
-    ],
+    bucket_notes!(
+        "Sends the console body for a bucket without object lock, then reads the bucket back and prints it. Use lowercase letters, digits, and hyphens. Names that fail the SDK’s local path check are refused before any request. The server may reject other names with error code 112. If the create fails in a way that may have reached the server, the message says the bucket may exist: check with get-bucket before running it again. `--encryption` enables server-managed default encryption before success, also on an existing bucket. Omission or `--encryption=false` does not disable encryption. Encryption applies to uploads only; objects stored before enabling stay unencrypted, and objects written while enabled stay encrypted after disabling. Create and enable are not atomic; delay uploads until success. `BucketEncryptionIncomplete` (exit 1) means the bucket exists but setup failed: run get-bucket-encryption, then put-bucket-encryption --enabled=true if needed after fixing the cause. Do not upload backups until a read confirms true."
+    ),
     &[]
 );
 operation!(
@@ -341,10 +348,9 @@ operation!(
     &[BUCKET, NO_WAIT],
     &[],
     &[REGION],
-    &[
-        REGION_NOTE,
-        "Stop all writers and empty the bucket first. `--no-wait` returns after the delete is accepted. Otherwise, polls every second for up to 30 seconds. If the result is `NotSettled`, read the bucket before taking further action and do not repeat the delete."
-    ],
+    bucket_notes!(
+        "Needs `--yes`: a deleted bucket cannot be restored. It reads the bucket first. A bucket with objects returns `BucketNotEmpty` (exit 1) before sending DELETE. Empty the bucket with an S3 client, then run it again. An absent or negative object count, negative usage, or positive usage with zero objects also returns `BucketNotEmpty`. Stop all writers first: the server deletes contents too. There is no force option. DELETE sends once without retries, auth resends, or redirects. An ambiguous result is NotSettled: read with get-bucket, never resend DELETE. A validated HTTP-200 refusal with envelope code 404 remains NotFound (exit 4). The server deletes asynchronously, so the command then reads the bucket every second for up to 30 seconds and returns when it is gone; `--no-wait` skips the wait and returns once the server accepts the delete. If the bucket is still readable when the wait ends, the error code is `NotSettled` (exit 1): the delete was accepted, so do not repeat it, and check with get-bucket later."
+    ),
     &[]
 );
 operation!(
@@ -358,7 +364,9 @@ operation!(
     &[BUCKET],
     &[],
     &[REGION],
-    &[REGION_NOTE],
+    bucket_notes!(
+        "Prints `{\"Rules\": [...]}`, and an empty list for a bucket with no rules. Each rule has `AllowedOrigins` and `AllowedMethods` (`GET`, `PUT`, `POST`, `DELETE`, `HEAD`), and optionally `AllowedHeaders` and `MaxAgeSeconds`. `ExposedHeaders` is a response field. Set `ExposeAllowedHeaders` to `true` in an input rule to expose its `AllowedHeaders`. The list must be non-empty when exposure is enabled."
+    ),
     &[]
 );
 operation!(
@@ -372,10 +380,9 @@ operation!(
     &[BUCKET],
     &[],
     &[REGION, RULES],
-    &[
-        REGION_NOTE,
-        "Provide a non-empty `Rules` array through `--cli-input-json`. To clear every rule, use `delete-bucket-cors`."
-    ],
+    bucket_notes!(
+        "`Rules` come through `--cli-input-json`, inline or `file://<path>`, and replace every rule of the bucket. Each rule has `AllowedOrigins` and `AllowedMethods` (`GET`, `PUT`, `POST`, `DELETE`, `HEAD`), and optionally `AllowedHeaders` and `MaxAgeSeconds`. `ExposedHeaders` is a response field. Set `ExposeAllowedHeaders` to `true` in an input rule to expose its `AllowedHeaders`. The list must be non-empty when exposure is enabled. The rules are checked before any request: an empty list, a rule with no origin or no method, an origin with more than one `*`, an unknown method, or a negative `MaxAgeSeconds` exits 2. The server’s own refusals are error code `114` or `400` (exit 1) and keep the previous rules. After an ambiguous failure, read get-bucket-cors to check the current rules. It needs no `--yes`, since another put or a delete-bucket-cors undoes it. To remove every rule, run delete-bucket-cors."
+    ),
     &[],
     Some(
         r#"greennode storage put-bucket-cors --project-id <project-id> --bucket <bucket> --cli-input-json '{"Rules":[{"AllowedOrigins":["https://app.example.com"],"AllowedMethods":["GET"]}]}'"#
@@ -392,7 +399,9 @@ operation!(
     &[BUCKET],
     &[],
     &[REGION],
-    &[REGION_NOTE],
+    bucket_notes!(
+        "Removes every CORS rule; a bucket with none also succeeds, so a repeat delete succeeds. It needs no `--yes`, since put-bucket-cors restores rules. A browser's next preflight is refused."
+    ),
     &[]
 );
 operation!(
@@ -406,7 +415,9 @@ operation!(
     &[BUCKET],
     &[],
     &[REGION],
-    &[REGION_NOTE],
+    bucket_notes!(
+        "Prints `{\"Policy\": \"<document as a string>\"}`, and an empty string for a bucket with no policy. The server re-serializes the document, so compare decoded documents, not bytes. The policy template, which grants object work and nothing on the bucket's settings, is on the SDK page [Bucket policy](https://github.com/dannyota/vngcloud/blob/v1.8.0/docs/wiki/Storage-Bucket-Policy.md)."
+    ),
     &[]
 );
 operation!(
@@ -420,7 +431,9 @@ operation!(
     &[BUCKET],
     &[],
     &[REGION],
-    &[REGION_NOTE],
+    bucket_notes!(
+        "Removes the bucket's policy; a bucket with no policy also succeeds, so a repeat delete succeeds. It needs no `--yes`, since put-bucket-policy restores a policy. After it, a key attached to a service account has no rights in the bucket. The data plane follows within about a second."
+    ),
     &[]
 );
 operation!(
@@ -434,10 +447,9 @@ operation!(
     &[],
     &[BUCKET],
     &[REGION, field("BucketName", "string", false)],
-    &[
-        REGION_NOTE,
-        "The input JSON field for `--bucket` is `BucketName`."
-    ],
+    bucket_notes!(
+        "Reads server-managed default encryption and prints `Enabled`. `--bucket` names the bucket; JSON uses `BucketName`."
+    ),
     &[]
 );
 operation!(
@@ -451,13 +463,9 @@ operation!(
     &[ENABLED],
     &[BUCKET],
     &[REGION, field("BucketName", "string", true)],
-    &[
-        REGION_NOTE,
-        "Set `--enabled=true` or `--enabled=false`. Omitted or null JSON `Enabled` exits 2 before any request.",
-        ENCRYPTION_UPLOADS,
-        "In `HCM04`, S3 copy of an encrypted object fails with 501 `NotImplemented`, so copy, move, and rename do not work for encrypted data there; `HAN02` is unverified.",
-        "Confirms the state with one read. On `NotSettled` (exit 1), run get-bucket-encryption before writing again. Needs no `--yes` or prompt. A read-only profile refuses the write before any request."
-    ],
+    bucket_notes!(
+        "Sets server-managed default encryption. Needs `--enabled=true` or `--enabled=false`; omitted or null JSON `Enabled` exits 2 before any request. `--bucket` names the bucket; JSON uses `BucketName`. Encryption applies to uploads only; objects stored before enabling stay unencrypted, and objects written while enabled stay encrypted after disabling. In `HCM04`, S3 copy of an encrypted object fails with 501 `NotImplemented`, so copy, move, and rename do not work for encrypted data there; `HAN02` is unverified. Confirms the state with one read. On `NotSettled` (exit 1), read get-bucket-encryption before writing again. Needs no `--yes` or prompt. A read-only profile refuses the write before any request."
+    ),
     &["enabled"],
     Some(
         "greennode storage put-bucket-encryption --project-id <project-id> --bucket <bucket> --enabled=true"
@@ -474,7 +482,9 @@ operation!(
     &[BUCKET],
     &[],
     &[REGION],
-    &[REGION_NOTE],
+    bucket_notes!(
+        "Prints `Enabled` and `Status`, the server's `Off`, `Enabled`, or `Suspended`. A bucket reads `Off` only until the first put-bucket-versioning; versioning never returns to `Off` once enabled, and a suspended bucket reads `Suspended`."
+    ),
     &[]
 );
 operation!(
@@ -488,10 +498,9 @@ operation!(
     &[BUCKET, ENABLED],
     &[],
     &[REGION],
-    &[
-        REGION_NOTE,
-        "Set `--enabled=true` or `--enabled=false`. Suspending versioning keeps existing versions."
-    ],
+    bucket_notes!(
+        "Needs `--enabled=true` or `--enabled=false`; without it the command exits 2 before any request, so it never suspends versioning by default. `false` means `Suspended`, not `Off`: the stored versions stay. While versioning is on, overwrites and deletes keep old versions, which use quota and make delete-bucket refuse the bucket. It needs no `--yes`. Another put can switch between `Enabled` and `Suspended`. The change shows on the next get-bucket-versioning."
+    ),
     &["enabled"],
     Some(
         "greennode storage put-bucket-versioning --project-id <project-id> --bucket <bucket> --enabled=true"
@@ -511,10 +520,9 @@ pub(super) const PUT_POLICY: Operation = Operation {
     flags: &[BUCKET, POLICY],
     extra_flags: &[],
     json_fields: &[REGION],
-    notes: &[
-        REGION_NOTE,
-        "Pass inline JSON or `file://` to `--policy`. A policy with a public principal requires `--yes`.",
-    ],
+    notes: bucket_notes!(
+        "`--policy` takes the document as JSON text or as `file://<path>`. A put replaces the whole policy. A document that is not a JSON object with a non-empty `Statement` array is refused with exit 2 before any request. The server refuses a document it cannot parse with error code `400` or `114` (exit 1). The server does not check principals: a policy that names no real principal is accepted and grants nothing, so copy `PrincipalARN` from ensure-service-account-principal and check access with the attached key. Needs `--yes` when an `Allow` statement's `Principal` contains `*` (the string, or the `AWS` string or list): that can let anyone on the internet use the bucket as the statement allows. A `Deny` statement with `*` needs no `--yes`. Other policies need no `--yes`, since a repeat put or a delete-bucket-policy undoes them. The data plane follows within about a second. The policy template, which grants object work and nothing on the bucket's settings, is on the SDK page [Bucket policy](https://github.com/dannyota/vngcloud/blob/v1.8.0/docs/wiki/Storage-Bucket-Policy.md)."
+    ),
     handler: Some(Handler::new(
         &PUT_POLICY_INPUT,
         |operation, matches, invocation| {

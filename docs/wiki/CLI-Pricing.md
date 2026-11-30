@@ -6,27 +6,39 @@
 
 Kind: Read.
 
-Provide a JSON setup object inline or in a regular file of at most 1 MiB. Input
-fields use exact Go names. Explicit flags override `AllowPartial` and
-`MaxRequests`.
+Prices specified recurring components without ordering resources. Read-only
+profiles can run this command. Quotes reserve neither prices nor capacity.
+Quantities project independent monthly units, without bulk discounts or shared
+allowances. All sums use VND, with VAT as returned; no extra VAT or discount is
+applied. This is an account-scoped estimate, not a commitment or a complete
+bill.
 
-Each group needs a unique `Key` and `Quantity` from 1 to 1000. A setup allows
-1000 groups and 10000 summed units. Servers require explicit zone, flavor,
-image, root disk type and size. Explicit disabled catalog zones can be quoted.
-Supported server prices use unlicensed Ubuntu. Additional volumes are counted
-independently.
+Supply one JSON object, inline or with --cli-input-json file://setup.json. Both
+forms have a 1 MiB cap. Files must be regular files; FIFOs and directories
+refuse before authentication. Duplicate, unknown, and case-mismatched fields at
+every depth, trailing values, and nesting beyond 16 levels refuse with exit 2.
+JSON cannot supply credentials, endpoints, headers, or order options. Explicit
+--allow-partial and --max-requests override valid JSON controls.
 
-Public IP groups use `Kind` and, for `public-vip`, an explicit `Type` (public,
-public-vm or public-mkp). Unknown products retain unknown prices. Storage groups
-use an exact catalog `Type`, `QuotaGB` and an optional catalog `Region` name or
-ID. The configured region defaults to HCM04 for hcm-3 and HAN02 for han-1.
+Each row needs a unique Key and Quantity from 1 to 1000. At most 1000 rows and
+10000 summed quantities are allowed. Servers need explicit zone, flavor, image,
+root size, and root type IDs. Pricing requires unlicensed Ubuntu with a usable
+minimum root size; other images can remain unknown. Explicit catalog zones are
+eligible for quotes regardless of their enabled flag. Use returned encryption
+type keys, never encryption key material. DataDiskSize and DataDiskTypeID
+specify one bundled disk per server unit, already included in its quote. Volumes
+are additional disks counted once; their Quantity is never multiplied by a
+server group's Quantity. ServerKey records intended association only, requiring
+the same zone and an encrypted server root for an encrypted associated volume.
+No attachment occurs.
 
-`DataDiskSize` and `DataDiskTypeID` add one disk per server unit. An optional
-volume `ServerKey` must reference a server in the same zone. An associated
-encrypted volume requires an encrypted server root. Encryption fields take the
-catalog's encryption type identifiers.
+PublicIPs Kind is public-vip, floating-ip, external-interface, or reservation.
+Only public-vip accepts and requires Type: public, public-vm, or public-mkp.
+Other IP products remain unknown, without a free-IP deduction. Storage uses an
+exact returned Type, positive QuotaGB per package, and optional Region. Omitted
+Region uses configured resolution, normally HCM04 for hcm-3 or HAN02 for han-1.
 
-Example `setup.json` with synthetic selectors:
+Example setup.json; replace synthetic selectors with returned catalog IDs:
 
 ```json
 {
@@ -38,7 +50,9 @@ Example `setup.json` with synthetic selectors:
       "FlavorID": "flavor-1",
       "ImageID": "image-1",
       "RootDiskSize": 20,
-      "RootDiskTypeID": "type-1"
+      "RootDiskTypeID": "type-1",
+      "DataDiskSize": 30,
+      "DataDiskTypeID": "type-1"
     }
   ],
   "Volumes": [
@@ -58,14 +72,32 @@ Example `setup.json` with synthetic selectors:
 }
 ```
 
-The estimate covers specified recurring components only. Amounts are in VND,
-with VAT as returned. `RequestedMonthlyTotal` is unknown unless every requested
-group has a quote. Table, text and queries print coverage and pricing caveats on
-stderr.
+JSON prints the full output. Table/text show unit prices, extended amounts,
+quantities, and separate per-unit breakdowns labeled included in server quote.
+Nil amounts display as unknown. Known monthly subtotal sums valid amounts;
+Requested monthly total (specified components only) stays unknown unless every
+requested row is quoted and processing completes. Display rounds to two decimals
+only. Inspect Total.RequestedComplete and Coverage in automation;
+Metadata.Complete describes processing, while Total.CostComplete is always
+false. Exit 0 includes deliberate unknown and inapplicable results.
 
-`--allow-partial` prints surviving results and returns exit 1 when processing
-fails. The request budget defaults to 500 and accepts 1 through 2000 logical
-requests. The invocation has a ten-minute deadline.
+Bandwidth packages, vServer traffic, object egress/requests, software licenses,
+NAT, load balancers, backups, snapshots, PAYG, and negotiated discounts/credits
+remain unknown or excluded. Unspecified IP costs are excluded. Table/text and
+every query, including JSON queries, print coverage and the estimate caveat on
+stderr so a query cannot hide those limits.
+
+Errors normally return no output. --allow-partial preserves surviving rows,
+prints partial output on stdout and a structured error on stderr, and uses exit
+1 even with --query. Failed rows retain unknown amounts. Authentication,
+throttling, cancellation, and runtime limits stop further work; invalid setup
+input always refuses the whole call. Arithmetic overflow also uses exit 1. The
+request budget defaults to 500, accepts 1..2000, and counts logical reads and
+quotes rather than units or authentication. One invocation shares a ten-minute
+deadline and serial request pacing. Authentication and token-cache waits honor
+the caller’s deadline and cancellation. See
+[Billing and Pricing](https://github.com/dannyota/vngcloud/blob/v1.8.0/docs/wiki/Billing-and-Pricing.md)
+for the SDK estimate.
 
 | Flag                                      | Type                         | Required |
 | ----------------------------------------- | ---------------------------- | -------- |
@@ -84,15 +116,17 @@ greennode pricing estimate --cli-input-json file://setup.json --allow-partial --
 
 Kind: Read.
 
-Prices are VND totals that include VAT. The API gives no VAT breakdown. For
-vMonitor, use the monitor service's quote commands.
-
-Empty `--action` sends `create`. Only exact `--action resize` accepts a negative
-`OptimumPrice`. A negative amount is the expected credit in VND for the
-remaining period. Zero is a valid quote.
-
-Responses are limited to 1 MiB. Quote requests refuse redirects. Malformed
-successful replies return `InvalidResponse` with the observed HTTP status.
+For vMonitor, use monitor quote-create-notification-quota, monitor
+quote-create-synthetic-quota, monitor quote-renew-synthetic-quota, or monitor
+quote-create-log-project instead. Prices are VND totals that include VAT; the
+API gives no VAT breakdown. Empty --action sends create. Only exact --action
+resize accepts a negative OptimumPrice, for any resource type. Missing, null,
+malformed, and nonfinite prices are refused; zero is a valid quote read.
+Responses are limited to 1 MiB. Quotes refuse redirects. Malformed successful
+replies return InvalidResponse with the observed HTTP status. OptimumPrice is
+the signed quoted adjustment in VND for the remaining period. A negative value
+is an expected credit, not a confirmed refund. JSON, table, and text retain the
+minus sign.
 
 | Flag                                         | Type             | Required |
 | -------------------------------------------- | ---------------- | -------- |

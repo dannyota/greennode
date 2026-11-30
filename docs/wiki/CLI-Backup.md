@@ -2,6 +2,13 @@
 
 # CLI: Backup
 
+Works in `hcm-3` and `han-1`. `--project-id` does not scope these reads. Backup
+Center is separate from `volume` snapshots; see
+[Backup Center](https://github.com/dannyota/vngcloud/blob/v1.8.0/docs/wiki/Backup.md).
+
+Every list prints `{"Items": [...]}` with page metadata beside `Items`, so a
+`--query` starts with `Items`.
+
 ## get-policy
 
 Kind: Read.
@@ -21,8 +28,6 @@ greennode backup get-policy --policy-id <policy-id> --query Policy
 
 Kind: Read.
 
-Reads token-scoped backends in `hcm-3` or `han-1`.
-
 No fields.
 
 ```sh
@@ -33,10 +38,8 @@ greennode backup list-backends
 
 Kind: Read.
 
-Reads one token-scoped page in `hcm-3` or `han-1`. `--page` defaults to 1 and
-`--size` defaults to 200.
-
-The output includes cadence enable flags and daily schedule settings.
+Reads one page. `--page` defaults to 1 and `--size` defaults to 200. Hourly,
+weekly, and monthly schedule details are not included, only their enable flags.
 
 | Flag     | Type  | Required |
 | -------- | ----- | -------- |

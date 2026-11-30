@@ -6,10 +6,28 @@
 
 Kind: Write.
 
-Pass Slack and Webhook addresses and all Headers through --cli-input-json
-file://channel.json. Email, Slack, SMS, and Telegram can validate an OTP
-supplied with its reference. Webhook refuses OTP fields. Channel credentials are
-masked before rendering or querying.
+For a negative Telegram chat ID, prefer --address=-\<id>; a group upgraded to a
+supergroup gets a new ID starting with -100, so update the channel Address
+through --cli-input-json file://channel.json with a new OTP. Refuses a literal
+--address, or an inline --cli-input-json value that sets Address, for every Type
+except Email, SMS, or Telegram, with exit code 2, since another type's address
+can carry a bearer token. Refuses an inline --cli-input-json value that sets
+Headers for every Type, since Headers has no flag of its own and a Webhook
+channel's header value can hold a secret. Pass Address (and Headers) only
+through --cli-input-json file://channel.json. The write's own Output is redacted
+the same way a channel read is.
+
+Email, Slack, SMS, and Telegram need an OTP to create or to change Address: run
+send-channel-otp first, then pass its Ref as --otp-ref and the code read from
+the address as --otp. A wrong or expired OTP exits with error code OTPRejected
+and sends no create or update; the validate step, like the create or update
+itself, is never retried after an ambiguous failure. Webhook needs neither flag.
+
+Suppresses response captures during channel and check writes, including
+prerequisite and confirmation reads. Known credentials are withheld from error
+codes, messages, and retained causes. Reflections outside documented secret
+fields make a response invalid. After a write whose response was withheld,
+confirm the result with reads before deciding on another write.
 
 | Flag                                    | Type                      | Required |
 | --------------------------------------- | ------------------------- | -------- |
@@ -28,10 +46,25 @@ greennode monitor create-channel --name <name> --type Webhook --cli-input-json f
 
 Kind: Write.
 
-Repeat --in-alarm-channel-id, --up-channel-id, and --undetermined-channel-id for
-separate channel IDs. One empty occurrence clears its list. For updates, provide
-all three flags together or use JSON Notifications with In-alarm, Up, and
-Undetermined.
+Notifications' In-alarm, Up, and Undetermined lists name channel IDs. Use
+repeatable --in-alarm-channel-id, --up-channel-id, and --undetermined-channel-id
+flags, one ID per occurrence; an empty value clears a list, but cannot be mixed
+with other values. Whitespace-only IDs are refused. On create, flags replace
+only supplied lists; on update all three flags are required together and replace
+JSON Notifications. Without flags, JSON Notifications replaces all three lists.
+JSON keys use the wire spelling In-alarm, not InAlarm; unrecognized keys are
+refused before any request.
+
+Suppresses response captures during channel and check writes, including
+prerequisite and confirmation reads. Known credentials are withheld from error
+codes, messages, and retained causes. Reflections outside documented secret
+fields make a response invalid. After a write whose response was withheld,
+confirm the result with reads before deciding on another write.
+
+Check response validation distinguishes ordinary request data from credentials
+in named header, query, and JSON fields, Bearer/Basic values, URL user info, and
+sent tokens. Ordinary values such as X-Old: 1 do not block an update, but remain
+redacted in diagnostics.
 
 | Flag                                          | Type                         | Required |
 | --------------------------------------------- | ---------------------------- | -------- |
@@ -60,12 +93,23 @@ greennode monitor create-check --name <name> --url <url> --locations <locations>
 
 Kind: Write.
 
-The exact name search must finish every page with consistent counts and
-identities before creating the alarm. A duplicate name exits 2. Supply
-QueryString and a JSON Filter together, or leave both empty for a match-all
-query. A nonfinite threshold exits 2 before requests. Without --no-wait the SDK
-polls for ACTIVE for up to 120 seconds. An unconfirmed write must be reconciled
-by reading before another create.
+Unverified live: the create response's own shape has never been captured, since
+the console ignores it; the create trusts an id at data.id or a top-level id,
+printed as AlarmID, or otherwise finds the alarm by its exact --name once it
+settles. Refuses a NaN or infinite --threshold-value, with InvalidUsage, before
+any request. It then refuses a --name a log alarm already has, with
+InvalidUsage, creating nothing. Name searches must complete every page with
+consistent counts and identities within 1000 pages; missing, repeated, aliased,
+or incomplete evidence refuses the create. --query-string and an inline or file
+Filter (set only through --cli-input-json) must both be given or both left out;
+leaving both out sends a match-all query. The create POST is never retried after
+a failure that may have already reached the server: list-alarms by --name before
+creating again, rather than repeating this command. Without --no-wait, waits up
+to 120 seconds, polling every 2 seconds, until the alarm reads ACTIVE; ERROR or
+FAILED is WriteFailed. A timeout, or any other failure during that wait, is
+NotSettled, and the write must not be repeated. The deadline bounds reads and
+sleeps, and a late read cannot confirm success. --no-wait returns at once with
+only AlarmID set.
 
 | Flag                                   | Type                      | Required |
 | -------------------------------------- | ------------------------- | -------- |
@@ -95,12 +139,23 @@ greennode monitor create-log-alarm --name <name> --log-project-id <log-project-i
 
 Kind: Write.
 
-The order sends once and uses the same request body the SDK priced. The default
---max-price 0 permits only a quote of zero VND. A negative or nonfinite cap is
-refused before requests. The exact name search must finish all pages with
-consistent counts and identities. Without --no-wait, waits up to 120 seconds for
-the project to become ACTIVE. If an order may have reached the server, list log
-projects by name before ordering again.
+Orders nothing above --max-price, default 0: a bare create-log-project --name
+\<name> only orders a free class and retention option. --max-price NaN, Inf, or
+negative exits 2 (InvalidUsage) before any request. The quote and the order
+build from one class-list read and the same order body, so the order always
+prices what was just quoted; a quote with a missing, null, negative, nonfinite,
+duplicate, or case-aliased price refuses the order. The name search must finish
+every page with consistent counts and identities within 1000 pages; incomplete
+evidence refuses the order, and an exact duplicate exits 2 (InvalidUsage). The
+order is sent once, including on redirects, 401, 429, and 5xx; list log projects
+by name before ordering again rather than repeating this command. The Basic
+class allows 3 orders or recoveries a month; the next one gets 409 Conflict.
+Without --no-wait, waits up to 120 seconds for the new project to reach ACTIVE,
+then prints it; a timeout, or any other failure during that wait, is NotSettled,
+and the write must not be repeated. The deadline bounds reads and sleeps, and a
+late read cannot confirm success. --no-wait returns at once with only OrderID
+set, from the order response's own orderId: that response carries no project
+fields, so LogProject stays at its zero value.
 
 | Flag               | Type      | Required |
 | ------------------ | --------- | -------- |
@@ -120,11 +175,18 @@ greennode monitor create-log-project --name <name>
 
 Kind: Write.
 
-Orders one month of Email or SMS quota. A positive --max-price is consent to the
-higher of the package and quote prices. Billing may debit the balance. --no-wait
-leaves the attempt open for reconciliation. Serialize writes across processes
-per account and kind. Retain a durable pending marker and reconcile with
-read-only quota reads and console billing after uncertainty.
+Orders one month of Email or SMS capacity with pay: true. Consent is finite
+nonnegative --max-price, default 0, without --yes. For Email, an omitted
+--package-id selects the unique zero-price package, emailfree (20 emails a
+month). MaxPrice is a local guard on the higher list/quote price, not a server
+cap. Email quotes are inferred pre-VAT; SMS VAT treatment is unverified; actual
+debit can exceed estimates. A positive budget prints a stderr warning. Read-only
+refuses before requests. --no-wait returns an unconfirmed Output with Quota nil.
+An uncertain result prints partial Output even with an error, ignoring --query.
+Serialize writes across processes per account/kind; reconcile with read-only
+quota reads and console billing. A stale 404 never authorizes a retry. Monthly
+action accounting is unknown. SMS orders need a listed package and sufficient
+--max-price. Notification renewal is unavailable. See Monitor Quotas.
 
 | Flag           | Type      | Required |
 | -------------- | --------- | -------- |
@@ -141,16 +203,19 @@ greennode monitor create-notification-quota --kind Email
 
 Kind: Write.
 
-Requires an absent quota. Confirmation matches package and detail and requires a
-start at or after SentAt.
-
-Requires explicit --max-price or JSON MaxPrice, including zero. The account
-catalog and price quote must agree on a free one-month term. Billing may debit
-the balance. The SDK rechecks the terms before its single order and confirms by
-reading. --no-wait retains the attempt for reconciliation. --query is
-unavailable. Serialize writes across processes per account and kind. Retain a
-durable pending marker and reconcile with read-only quota reads and console
-billing after uncertainty.
+Requires --class-id, --package-id, --quantity, and explicit --max-price consent
+including zero. Free eligibility comes from the account's catalog and requires
+an absent quota. Only Basic with 10 API tests and one location is live-verified.
+Uses class unit price times quantity, never v1 prices. Sends one month with pay:
+true and buyWith {} once. MaxPrice is a local guard, not a server cap. Paid
+classes refuse. Every return prints Sent, Stage, Error, Quota, Created, OrderID,
+PaymentPending, SentAt. Only matching ACTIVE quota/detail read-back with
+StartTime at or after SentAt confirms. Clock skew can prevent confirmation; a
+concurrent matching create can satisfy it without order identity proof.
+--no-wait leaves an open unconfirmed attempt. --query refuses. Serialize writes
+and retain a durable pending marker; use read-only reconciliation after
+uncertainty. No raw create success body was retained. See
+[free Synthetic create](https://github.com/dannyota/vngcloud/blob/v1.8.0/docs/wiki/Monitor-Synthetic-Quota.md#free-synthetic-create).
 
 | Flag           | Type      | Required |
 | -------------- | --------- | -------- |
@@ -168,8 +233,6 @@ greennode monitor create-synthetic-quota --class-id <class-id> --package-id <pac
 
 Kind: Write, destructive.
 
-Requires --yes. GreenNode removes the deleted channel from checks that used it.
-
 | Flag           | Type     | Required |
 | -------------- | -------- | -------- |
 | `--channel-id` | `string` | yes      |
@@ -181,8 +244,6 @@ greennode monitor delete-channel --channel-id <channel-id> --yes
 ## delete-check
 
 Kind: Write, destructive.
-
-Requires --yes. Deleting a check removes its history.
 
 | Flag         | Type     | Required |
 | ------------ | -------- | -------- |
@@ -196,8 +257,15 @@ greennode monitor delete-check --check-id <check-id> --yes
 
 Kind: Write, destructive.
 
-Requires --yes. The SDK verifies the alarm kind before deleting it. Deleting an
-alarm removes its history.
+Reads the alarm first and refuses with InvalidUsage, deleting nothing, when its
+Kind is not Log: nothing shows the server itself refuses a metric alarm's ID on
+this DELETE path, so the command checks first. A 404 on that read exits the same
+as a 404 from the delete itself, NotFound. Past that read, deletes the alarm and
+its history at once with no wait, unlike delete-log-project. A repeat delete of
+a deleted alarm gets a 400 (sometimes 500) from the server, and the alarm can
+stay in the log alarm list for a few seconds after the first delete. The command
+then lists for up to 30 seconds, returns NotFound once the alarm is absent, and
+returns the server's error if the alarm is still listed at that bound.
 
 | Flag         | Type     | Required |
 | ------------ | -------- | -------- |
@@ -211,9 +279,21 @@ greennode monitor delete-log-alarm --alarm-id <alarm-id> --yes
 
 Kind: Write, destructive.
 
-Requires --yes. --purge also removes the project from trash. By default, reads
-the initial project and waits up to 60 seconds for a 404 or a change in its
-status or billing status. --no-wait skips both reads.
+Moves the project to trash, stopping its billing; its logs are lost. --purge
+also deletes it from trash, as a second request in the same call, sent even when
+the first delete 404s, since the project most likely already sits in trash from
+an earlier call; when the purge 404s too, the command returns NotFound, the same
+as a plain delete of a project that never existed. Without --no-wait, reads the
+project first as a baseline, then waits up to 60 seconds after the delete (and
+purge) for a read to show the change; a timeout, or any other failure during
+that wait, is NotSettled, and the write must not be repeated. With --purge, when
+that baseline read itself 404s, the command skips the wait and returns once the
+delete and the purge each either succeed or 404. --purge in one call has not run
+live; a purge sent right after a delete returned 409 Conflict once.
+
+Unverified live: the delete and purge responses' own shape and status have never
+been captured, so this command discards the response body and treats either 200
+or 204 as success.
 
 | Flag               | Type     | Required |
 | ------------------ | -------- | -------- |
@@ -229,10 +309,12 @@ greennode monitor delete-log-project --log-project-id <log-project-id> --yes
 
 Kind: Write, destructive.
 
-Requires --yes and an active notification quota with auto-renew and POC off. The
-optional ExpectedQuotaID guards the read snapshot. The provider request is per
-kind. Purge is unsupported. Serialize writes across processes per account and
-kind, and reconcile after uncertainty.
+Deletes an ACTIVE Email or SMS quota with auto-renew and POC off. Requires
+--yes; read-only refuses before requests. --expected-quota-id binds the intended
+snapshot, but the kind-wide server request has no conditional identity guard.
+Deleted quotas cannot be recovered by these commands. Purge remains unavailable.
+Partial output includes Stage on uncertain errors. Reconcile with reads and
+console billing; never retry automatically. See Monitor Quotas.
 
 | Flag                                  | Type     | Required |
 | ------------------------------------- | -------- | -------- |
@@ -249,9 +331,14 @@ greennode monitor delete-notification-quota --kind Email --yes
 Kind: Write, destructive.
 
 Deleting this quota permanently deletes every synthetic check. Requires --yes
-and --expected-quota-id. Purge and --query are unsupported. Only an exact source
-404 confirms deletion. Serialize per account and kind, retain a durable pending
-marker, and reconcile with reads after uncertainty.
+and --expected-quota-id. Only ACTIVE unexpired quotas with POC and auto-renew
+off are supported. Purge and --query refuse. Read-only refuses before requests.
+Every return prints Quota, Stage, Purged false, and Effect, including preflight
+errors. Sends the ID-less DELETE once and confirms only exact quota-route
+absence within 60 seconds. The target snapshot cannot prove which resource the
+server deleted; a replacement race remains. NotSettled retains the attempt.
+Never recreate checks or quota automatically; use read-only reconciliation. See
+[Synthetic deletion](https://github.com/dannyota/vngcloud/blob/v1.8.0/docs/wiki/Monitor-Synthetic-Quota.md#delete).
 
 | Flag                  | Type     | Required |
 | --------------------- | -------- | -------- |
@@ -266,17 +353,23 @@ greennode monitor delete-synthetic-quota --expected-quota-id <quota-id> --yes
 
 Kind: Write.
 
-Selects renewal for ACTIVE future expiry or recovery for expired IN-TRASH. POC
-and auto-renew must be off. MaxDaysLeft defaults to seven in flags and JSON.
-Explicit zero permits early renewal.
-
-Requires explicit --max-price or JSON MaxPrice, including zero. The account
-catalog and price quote must agree on a free one-month term. Billing may debit
-the balance. The SDK rechecks the terms before its single order and confirms by
-reading. --no-wait retains the attempt for reconciliation. --query is
-unavailable. Serialize writes across processes per account and kind. Retain a
-durable pending marker and reconcile with read-only quota reads and console
-billing after uncertainty.
+Selects renewal for ACTIVE future expiry or recovery for expired IN-TRASH from
+one fresh quota/detail read. Eligibility comes from the account's free Synthetic
+catalog; POC and auto-renew must be off. Only Basic with 10 API tests and one
+location is live-verified. Never creates, deletes, or switches actions on
+failure. --expected-quota-id is optional and checked before skips.
+--max-days-left defaults to 7, including omitted JSON; explicit zero permits
+early renewal and its visible 409. Explicit --max-price or JSON MaxPrice is
+required, including zero. pay: true may debit the balance; MaxPrice is a local
+guard. Read-only refuses before requests. No prompt or --yes; --query is
+refused. Sends once and shares renewal/recovery's lock and ledger. Every result
+includes Sent, Stage, Error, Action (none, renew, recover), PreviousEndTime,
+Quota, Renewed, Recovered, OrderID, PaymentPending. Only read-back confirms the
+selected action. --no-wait leaves an unconfirmed attempt. A renew-only identity
+gets Forbidden (exit 1) with Action recover on expired trash. Serialize jobs,
+persist a durable pending marker, and reconcile missing or unconfirmed output
+with reads before further writes. See
+[Monitor Synthetic Quota](https://github.com/dannyota/vngcloud/blob/v1.8.0/docs/wiki/Monitor-Synthetic-Quota.md#synthetic-ensure).
 
 | Flag                  | Type      | Required |
 | --------------------- | --------- | -------- |
@@ -336,10 +429,10 @@ greennode monitor get-check --check-id <check-id> --query Check
 
 Kind: Read.
 
-Reads the current alarm and its location states through the check's
+Reads the current alarm state and its location states through the check's
 HistoryAlarmID. An empty alarm reference is NotFound (exit 4). An unknown
-definition can return server error 500 (exit 1). A check's Status reports
-whether it runs. MonitorStatus reports its alarm state.
+definition can return server error 500 (exit 1), rather than NotFound. Status on
+a check is its ENABLED/DISABLED run state; MonitorStatus is its alarm state.
 
 | Flag         | Type     | Required |
 | ------------ | -------- | -------- |
@@ -380,7 +473,7 @@ greennode monitor get-log-project --log-project-id <log-project-id> --query LogP
 Kind: Read.
 
 --kind accepts Email or SMS, case insensitively. Reads quota identity, status,
-expiry, and AutoRenew. Table and text timestamps show UTC. A missing quota is
+expiry, and AutoRenew. Table/text timestamps show UTC. A missing quota is
 NotFound (exit 4).
 
 | Flag     | Type     | Required |
@@ -396,7 +489,7 @@ greennode monitor get-notification-quota --kind Email --query Quota
 Kind: Read.
 
 --kind accepts Email, case insensitively. Reads message consumption and
-descriptions. A missing quota is NotFound (exit 4). SMS usage is refused before
+descriptions. A missing quota is NotFound (exit 4). SMS refuses locally before
 requests.
 
 | Flag     | Type     | Required |
@@ -435,7 +528,8 @@ NotFound; check monitor quota-status --kind synthetic and use monitor
 create-synthetic-quota for a free quota. Auto-renew enable sends once; the
 observed free Basic quota returned BadRequest (400, exit 1). Disable remains
 unavailable. Guarded free create, recovery, renewal, and destructive delete are
-available. See Monitor Synthetic Quota.
+available. See
+[Monitor Synthetic Quota](https://github.com/dannyota/vngcloud/blob/v1.8.0/docs/wiki/Monitor-Synthetic-Quota.md).
 
 No fields.
 
@@ -527,7 +621,7 @@ greennode monitor list-check-alarm-history --check-id <check-id>
 
 Kind: Read.
 
-HTTP checks only. --start and --end are RFC 3339. --end defaults to now and
+HTTP checks only. --start and --end are RFC 3339; --end defaults to now and
 --start to 24 hours before --end. The window is at most 24 hours. Values are
 average response times in milliseconds per probe location, in 5-minute buckets
 for a 24-hour window. Use get-check-alarm for location names.
@@ -556,8 +650,8 @@ greennode monitor list-checks
 
 Kind: Read.
 
-Lists custom dashboards by default. --system lists dashboards GreenNode
-generates per resource. The read omits widgets. There is no delete command.
+Lists custom dashboards by default; --system lists dashboards GreenNode
+generates per resource. Widgets are not returned; there is no delete command.
 
 | Flag       | Type   | Required |
 | ---------- | ------ | -------- |
@@ -627,11 +721,11 @@ Kind: Read.
 
 Lists class options, class unit packages, and v1 packages separately, with their
 own identifiers. Class Packages shows unit API, location, tier, and monthly unit
-price. Options join only by exact package ID within the class. The v1 catalog
-cannot establish class option prices. Disabled classes stay visible.
-AutoRenewEligible is unknown without provider evidence. Settings periods are
-shown separately. Known free periods are capped by the free maximum. Read-only
-settings allow this read.
+price. Options join only by exact package ID within the class. There is no
+evidenced join: class option prices stay unknown even when v1 free10 costs 0
+VND. Disabled classes stay visible. AutoRenewEligible is unknown (nil) without
+provider evidence. Settings periods are shown separately; known free periods are
+capped by the free maximum. Read-only settings allow this read.
 
 No fields.
 
@@ -643,8 +737,9 @@ greennode monitor list-synthetic-packages
 
 Kind: Write.
 
-Toggles the check once when enabled and reads the result back. Changed is false
-for an already-paused check.
+Within one SDK client, pause, resume, and update serialize calls for the same
+check ID. Canceled waiters send nothing; unrelated check IDs can progress
+independently.
 
 | Flag         | Type     | Required |
 | ------------ | -------- | -------- |
@@ -658,17 +753,18 @@ greennode monitor pause-check --check-id <check-id>
 
 Kind: Read.
 
---kind optionally selects synthetic, email, or sms, case insensitively. Omitted
-means all three. Returns a sequential snapshot with one UTC AsOf. Synthetic uses
-quota, detail, class catalog, and settings reads, with detail price and class
-and an unknown package name. Notification price is the current list price.
-Missing quotas produce none rows and exit 0. Failed rows print partial output,
-ignore --query, and exit 1 as QuotaStatusIncomplete. Null means unknown. False
-and zero remain distinct. RenewWindowOpen describes the catalog-eligible free
-Synthetic timing window. NextSafeCommand suggests renewal inside the free window
-or recovery for expired free trash, only with POC and auto-renew off. Suggested
-writes require explicit guards from a fresh read. Table and text show time left
-in days, hours, and minutes. Rows without errors have a blank Error cell.
+--kind optionally selects synthetic, email, or sms, case insensitively; omitted
+means all three. Returns a sequential snapshot with one UTC AsOf, not permission
+to write. Synthetic uses quota, detail, class catalog, and settings reads, with
+detail price and class and an unknown package name. Notification price is the
+current list price, not a historical billed price. Missing quotas produce none
+rows and exit 0. Failed rows print partial output, ignore --query, and exit 1 as
+QuotaStatusIncomplete. Null means unknown; false and zero remain distinct.
+RenewWindowOpen describes the catalog-eligible free Synthetic timing window.
+NextSafeCommand suggests renewal inside the free window or recovery for expired
+free trash, only with POC and auto-renew off; otherwise it suggests reads.
+Suggested writes require explicit guards from a fresh read. Table/text time left
+uses days, hours and minutes; rows without errors have a blank Error cell.
 Read-only settings allow this read.
 
 | Flag     | Type     | Required |
@@ -706,11 +802,12 @@ greennode monitor quote-create-log-project --name <name>
 
 Kind: Read.
 
-Estimates one month of Email or SMS capacity without ordering. Omitting
---package-id selects the unique zero-price package. An existing quota is
-refused. MaxPrice and NoWait are ignored. Prices are in VND. Email pre-VAT
-treatment is inferred and SMS VAT treatment is unverified. GuardPrice is the
-higher of list and quote prices.
+Estimates one month of Email or SMS capacity without ordering. An omitted
+--package-id selects the unique zero-price package. Refuses an existing quota.
+Ignores MaxPrice and NoWait supplied through JSON; their flags are hidden.
+Prices are in VND; Email pre-VAT treatment is inferred and SMS VAT treatment is
+unverified. GuardPrice is the higher of list and quote prices. A quote never
+authorizes a purchase.
 
 | Flag                                     | Type      | Required |
 | ---------------------------------------- | --------- | -------- |
@@ -727,9 +824,13 @@ greennode monitor quote-create-notification-quota --kind Email
 
 Kind: Read.
 
-Estimates one month of a selected free package after verifying quota absence and
-eligibility in the class catalog. Uses class unit prices. Paid offers are
-refused. MaxPrice and NoWait are ignored. Read-only permits this quote.
+Requires --class-id, --package-id, and --quantity. Estimates a selected free
+package for one month after exact quota absence and eligibility checks against
+the account's catalog. Only Basic with 10 API tests and one location is
+live-verified. Ignores MaxPrice and NoWait; their flags are hidden. Uses class
+unit prices, never v1 prices. Paid classes refuse. Read-only permits this quote;
+it never sends an order. See
+[free Synthetic create](https://github.com/dannyota/vngcloud/blob/v1.8.0/docs/wiki/Monitor-Synthetic-Quota.md#free-synthetic-create).
 
 | Flag                                     | Type      | Required |
 | ---------------------------------------- | --------- | -------- |
@@ -747,9 +848,10 @@ greennode monitor quote-create-synthetic-quota --class-id <class-id> --package-i
 
 Kind: Read.
 
-Estimates one month from the active quota and its identity-checked detail.
-ExpectedEndTime must be RFC 3339 and match the quota expiry. MaxPrice,
-MaxDaysLeft, and NoWait are ignored. Read-only permits this quote.
+Estimates one frozen month from the ACTIVE quota and identity-checked detail.
+Requires RFC 3339 ExpectedEndTime. Ignores MaxPrice, MaxDaysLeft, and NoWait;
+their flags are hidden. A quote never authorizes a write. See
+[Monitor Synthetic Quota](https://github.com/dannyota/vngcloud/blob/v1.8.0/docs/wiki/Monitor-Synthetic-Quota.md#synthetic-recovery-and-renewal).
 
 | Flag                                        | Type      | Required |
 | ------------------------------------------- | --------- | -------- |
@@ -766,16 +868,21 @@ greennode monitor quote-renew-synthetic-quota --expected-end-time <expected-end-
 
 Kind: Write.
 
-Requires the expected quota ID and expired IN-TRASH status. POC and auto-renew
-must be off. Confirmation requires the same ID and package with a later expiry.
-
-Requires explicit --max-price or JSON MaxPrice, including zero. The account
-catalog and price quote must agree on a free one-month term. Billing may debit
-the balance. The SDK rechecks the terms before its single order and confirms by
-reading. --no-wait retains the attempt for reconciliation. --query is
-unavailable. Serialize writes across processes per account and kind. Retain a
-durable pending marker and reconcile with read-only quota reads and console
-billing after uncertainty.
+Requires an explicit identity guard and MaxPrice consent through flags or JSON,
+including zero. Eligibility comes from the account's free Synthetic catalog; POC
+and auto-renew must be off. Only Basic with 10 API tests and one location is
+live-verified. Catalog and detail supply list prices. Sends pay: true once
+without retries or auth resends; MaxPrice is a local guard, not a server cap.
+Read-only refuses before requests. No --yes or prompt. --query is refused. Every
+outcome prints Sent, Stage, Error, PreviousEndTime, Quota, OrderID,
+PaymentPending and the operation's confirmation boolean. Only same-ID/package
+ACTIVE read-back with a later expiry confirms. --no-wait leaves an open
+unconfirmed attempt. Uncertainty is NotSettled, exit 1, even over auth or
+NotFound. Serialize per account/kind and retain a durable pending marker.
+Reconcile with reads and console billing, never blind retries. See
+[Monitor Synthetic Quota](https://github.com/dannyota/vngcloud/blob/v1.8.0/docs/wiki/Monitor-Synthetic-Quota.md#unattended-ci)
+for the outcome and exit table. --expected-quota-id is required. Recovery
+requires expired IN-TRASH and starts a new term at recovery time.
 
 | Flag                  | Type      | Required |
 | --------------------- | --------- | -------- |
@@ -791,16 +898,22 @@ greennode monitor recover-synthetic-quota --expected-quota-id <quota-id> --max-p
 
 Kind: Write.
 
-ExpectedEndTime must match the active quota. POC and auto-renew must be off. A
-positive MaxDaysLeft skips early renewal.
-
-Requires explicit --max-price or JSON MaxPrice, including zero. The account
-catalog and price quote must agree on a free one-month term. Billing may debit
-the balance. The SDK rechecks the terms before its single order and confirms by
-reading. --no-wait retains the attempt for reconciliation. --query is
-unavailable. Serialize writes across processes per account and kind. Retain a
-durable pending marker and reconcile with read-only quota reads and console
-billing after uncertainty.
+Requires an explicit identity guard and MaxPrice consent through flags or JSON,
+including zero. Eligibility comes from the account's free Synthetic catalog; POC
+and auto-renew must be off. Only Basic with 10 API tests and one location is
+live-verified. Catalog and detail supply list prices. Sends pay: true once
+without retries or auth resends; MaxPrice is a local guard, not a server cap.
+Read-only refuses before requests. No --yes or prompt. --query is refused. Every
+outcome prints Sent, Stage, Error, PreviousEndTime, Quota, OrderID,
+PaymentPending and the operation's confirmation boolean. Only same-ID/package
+ACTIVE read-back with a later expiry confirms. --no-wait leaves an open
+unconfirmed attempt. Uncertainty is NotSettled, exit 1, even over auth or
+NotFound. Serialize per account/kind and retain a durable pending marker.
+Reconcile with reads and console billing, never blind retries. See
+[Monitor Synthetic Quota](https://github.com/dannyota/vngcloud/blob/v1.8.0/docs/wiki/Monitor-Synthetic-Quota.md#unattended-ci)
+for the outcome and exit table. --expected-end-time is required as RFC 3339.
+ACTIVE future expiry is required. --max-days-left 7 avoids the visible early 409
+Conflict.
 
 | Flag                  | Type      | Required |
 | --------------------- | --------- | -------- |
@@ -817,8 +930,9 @@ greennode monitor renew-synthetic-quota --expected-end-time <expiry> --max-days-
 
 Kind: Write.
 
-Toggles the check once when disabled and reads the result back. Changed is false
-for an already-enabled check.
+Within one SDK client, pause, resume, and update serialize calls for the same
+check ID. Canceled waiters send nothing; unrelated check IDs can progress
+independently.
 
 | Flag         | Type     | Required |
 | ------------ | -------- | -------- |
@@ -832,9 +946,22 @@ greennode monitor resume-check --check-id <check-id>
 
 Kind: Write.
 
-Use the returned Ref and the OTP received at the address to create or update a
-channel before it expires. Pass Slack addresses and all Headers through
---cli-input-json file://channel.json. Webhook does not use an OTP.
+For a negative Telegram chat ID, prefer --address=-\<id>. Refuses Type Webhook
+before any request; Webhook needs no OTP. Refuses a literal --address, or an
+inline --cli-input-json value that sets Address, for Type Slack, since a Slack
+address is a webhook URL that can carry a secret; refuses an inline
+--cli-input-json value that sets Headers for every Type. Prints Ref and
+ExpiresAt: give Ref to create-channel or update-channel as --otp-ref, with the
+code read from the address as --otp, before the OTP expires. Never retried after
+an ambiguous failure, since a retry could message the address a second time.
+Email and SMS allowances depend on the account and package; an available
+zero-price package advertises 20 messages but does not grant them automatically.
+OTP quota accounting is unverified. See Monitor Quotas. Suppresses response
+captures during channel and check writes, including prerequisite and
+confirmation reads. Known credentials are withheld from error codes, messages,
+and retained causes. Reflections outside documented secret fields make a
+response invalid. After a write whose response was withheld, confirm the result
+with reads before deciding on another write.
 
 | Flag                                    | Type                      | Required |
 | --------------------------------------- | ------------------------- | -------- |
@@ -850,9 +977,11 @@ greennode monitor send-channel-otp --type Email --address <address>
 
 Kind: Write.
 
-Requires explicit --enabled=false. Enabling is refused before requests. Optional
-ExpectedQuotaID binds the intended snapshot. A later read confirms the setting.
-Serialize writes per account and kind.
+Disables Email or SMS auto-renew with explicit --enabled=false. Enable refuses
+before requests (exit 2). --expected-quota-id binds the intended snapshot.
+Read-only refuses before requests. No --yes is required. Disable needs no quote.
+Partial output includes Stage on uncertain errors; reconcile with reads, never
+retry automatically.
 
 | Flag                  | Type      | Required |
 | --------------------- | --------- | -------- |
@@ -869,9 +998,11 @@ greennode monitor set-notification-quota-auto-renew --kind Email --enabled=false
 
 Kind: Write.
 
-Requires explicit --enabled=true. Disabling is unsupported. The SDK quotes the
-free quota, checks the frozen terms, sends once, and confirms by reading. The
-free quota server refusal remains visible.
+Requires explicit --enabled=true; disable refuses before requests. Quotes and
+guards enable, then sends once. The observed free Basic quota returned
+BadRequest (400, exit 1). A warning precedes the call for free or POC quotas.
+--expected-quota-id binds the intended snapshot. Read-only refuses before
+requests. Partial output includes Stage on uncertain errors.
 
 | Flag                  | Type      | Required |
 | --------------------- | --------- | -------- |
@@ -887,9 +1018,23 @@ greennode monitor set-synthetic-quota-auto-renew --enabled=true
 
 Kind: Write.
 
-Pass Address and Headers through --cli-input-json file://channel.json. Omitted
-fields keep their current values. An empty Headers list clears the headers. An
-update that carries a validated OTP sends once.
+Refuses every literal --address, or an inline --cli-input-json value that sets
+Address or Headers, with exit code 2, since this Input carries no Type for the
+guard to check. Pass Address (and Headers) only through --cli-input-json
+file://channel.json. The write's own Output is redacted the same way a channel
+read is.
+
+Email, Slack, SMS, and Telegram need an OTP to create or to change Address: run
+send-channel-otp first, then pass its Ref as --otp-ref and the code read from
+the address as --otp. A wrong or expired OTP exits with error code OTPRejected
+and sends no create or update; the validate step, like the create or update
+itself, is never retried after an ambiguous failure. Webhook needs neither flag.
+
+Suppresses response captures during channel and check writes, including
+prerequisite and confirmation reads. Known credentials are withheld from error
+codes, messages, and retained causes. Reflections outside documented secret
+fields make a response invalid. After a write whose response was withheld,
+confirm the result with reads before deciding on another write.
 
 | Flag                                    | Type                       | Required |
 | --------------------------------------- | -------------------------- | -------- |
@@ -908,13 +1053,29 @@ greennode monitor update-channel --channel-id <channel-id> --cli-input-json file
 
 Kind: Write.
 
-Repeat --in-alarm-channel-id, --up-channel-id, and --undetermined-channel-id for
-separate channel IDs. One empty occurrence clears its list. For updates, provide
-all three flags together or use JSON Notifications with In-alarm, Up, and
-Undetermined.
+Notifications' In-alarm, Up, and Undetermined lists name channel IDs. Use
+repeatable --in-alarm-channel-id, --up-channel-id, and --undetermined-channel-id
+flags, one ID per occurrence; an empty value clears a list, but cannot be mixed
+with other values. Whitespace-only IDs are refused. On create, flags replace
+only supplied lists; on update all three flags are required together and replace
+JSON Notifications. Without flags, JSON Notifications replaces all three lists.
+JSON keys use the wire spelling In-alarm, not InAlarm; unrecognized keys are
+refused before any request.
 
-Updates preserve the current enabled or disabled state. Pause, resume, and
-update serialize by CheckID within one SDK client.
+Suppresses response captures during channel and check writes, including
+prerequisite and confirmation reads. Known credentials are withheld from error
+codes, messages, and retained causes. Reflections outside documented secret
+fields make a response invalid. After a write whose response was withheld,
+confirm the result with reads before deciding on another write.
+
+Check response validation distinguishes ordinary request data from credentials
+in named header, query, and JSON fields, Bearer/Basic values, URL user info, and
+sent tokens. Ordinary values such as X-Old: 1 do not block an update, but remain
+redacted in diagnostics.
+
+Within one SDK client, pause, resume, and update serialize calls for the same
+check ID. Canceled waiters send nothing; unrelated check IDs can progress
+independently.
 
 | Flag                                          | Type                          | Required |
 | --------------------------------------------- | ----------------------------- | -------- |
@@ -944,9 +1105,22 @@ greennode monitor update-check --check-id <check-id> --name <name>
 
 Kind: Write.
 
-Updates only ACTIVE log alarms. Every omitted field retains its current value. A
-supplied QueryString requires a supplied Filter and vice versa. Until settlement
-can confirm ACTIVE, an uncertain write must be reconciled with a read.
+Refuses a NaN or infinite --threshold-value, and --query-string set without an
+inline or file --cli-input-json Filter (or the reverse), both with InvalidUsage,
+before any request. Reads the alarm first and refuses with InvalidUsage, sending
+no PUT, when its Kind is not Log, since this command never updates a metric
+alarm; when its Status is anything but ACTIVE, since the server answers 403 for
+about 30 seconds after a create; retry once get-alarm shows ACTIVE; or when the
+read is missing a field the create body always sends (LogProjectID,
+ThresholdType, Condition, or a nonzero TimeFrame). Past that read, sends every
+field the command line left unset back unchanged, so update-log-alarm --alarm-id
+\<id> --name \<name> changes only the name. A set --query-string/Filter pair
+follows create-log-alarm's own pairing rule; leaving both unset resends the
+read's own pairing unchanged, even if it was never valid to create. A new
+--log-project-id is always re-read for its current name, even when it names the
+same project the alarm already has. Without --no-wait, waits the same way
+create-log-alarm does; a timeout, or any other failure during that wait, is
+NotSettled, and the write must not be repeated.
 
 | Flag                                   | Type                      | Required |
 | -------------------------------------- | ------------------------- | -------- |

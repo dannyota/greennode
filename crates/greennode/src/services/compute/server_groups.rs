@@ -50,7 +50,9 @@ server_operation!(
     "compute.CreateServerGroup",
     Write,
     "Create server group",
-    "Creates a group with a placement policy. Inspect `list-server-groups` after an unconfirmed create.",
+    &[
+        "A duplicate --name fails with the server's own message at status 400. The group's policy cannot change after create; update-server-group has no --policy-id flag."
+    ],
     sdk::CreateServerGroupInput,
     create_server_group,
     &[GROUP_NAME, POLICY_ID, DESCRIPTION],
@@ -81,7 +83,7 @@ server_operation!(
     "compute.UpdateServerGroup",
     Write,
     "Update server group",
-    "Changes the group name or description. An empty description clears it.",
+    &[],
     sdk::UpdateServerGroupInput,
     update_server_group,
     &[SERVER_GROUP_ID, NEW_NAME, NEW_DESCRIPTION],
@@ -106,7 +108,9 @@ server_operation!(
     "compute.DeleteServerGroup",
     DestructiveWrite,
     "Delete server group",
-    "Checks group membership before requesting deletion.",
+    &[
+        "Refuses, before any write, a group with any server attached, found by a pre-delete list scan. Whether the server itself refuses a delete as in use for some other reason, and what status that refusal carries, has not been confirmed live."
+    ],
     sdk::DeleteServerGroupInput,
     delete_server_group,
     &[SERVER_GROUP_ID],

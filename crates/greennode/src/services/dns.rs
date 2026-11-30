@@ -235,6 +235,8 @@ const LIST_RECORDS_INPUT: InputDescriptor<ListRecordsInput> = InputDescriptor {
 
 pub(super) const SERVICE: Service = Service {
     name: "dns",
+    short_help: "Hosted zones and DNS records",
+    notes: &[],
     error_rules: &[Rule {
         identity: "dns.ZoneBusy",
         matches: |error| {
@@ -325,7 +327,7 @@ pub(super) const SERVICE: Service = Service {
             flags: &[NAME, PAGE, SIZE],
             json_fields: &[],
             extra_flags: &[],
-            notes: &["Reads one page. `--page` defaults to 1 and `--size` defaults to 10000."],
+            notes: &[],
             handler: Some(Handler::new(
                 &LIST_HOSTED_ZONES_INPUT,
                 |operation, matches, invocation| {
@@ -351,7 +353,7 @@ pub(super) const SERVICE: Service = Service {
             json_fields: &[],
             extra_flags: &[],
             notes: &[
-                "Returns page metadata. If the service reports additional pages or rows, the\ncommand exits 1 with `RequestFailed` and no stdout. Record continuation\nparameters remain unverified.",
+                "Returns page metadata, but record continuation parameters remain unverified. A response reporting more pages returns partial output with an explicit incomplete-list error. Never treat that output as a complete inventory.",
             ],
             handler: Some(Handler::new(
                 &LIST_RECORDS_INPUT,

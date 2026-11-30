@@ -279,11 +279,6 @@ macro_rules! write {
     };
 }
 
-const TOGGLE_NOTES: &[&str] = &[
-    "Verifies the CDN ID and status before writing. Confirms the toggle with reads at 0, 2, 4, and 8 seconds.",
-    "Use `--no-wait` to skip settlement after confirmation. If the CDN does not settle, stdout holds the last safe detail and the command exits 1.",
-];
-
 pub(super) const UPDATE: Operation = write!(
     "update-web-accelerator",
     "cdn.UpdateWebAccelerator",
@@ -301,8 +296,7 @@ pub(super) const UPDATE: Operation = write!(
         C_NAMES
     ],
     &[
-        "Merges changes into a fresh detail with an explicit status and a matching CDN ID. Supply lists through `--cli-input-json`.",
-        "Use `--no-wait` to return after one follow-up read."
+        "Requires detail with explicit status and matching CDN ID before writing. Merges changes into a fresh CDN read. Use --cli-input-json for every list. --no-wait makes one follow-up read and skips the settle wait."
     ],
     "greennode cdn update-web-accelerator --cdn-id <cdn-id> --cli-input-json file://changes.json"
 );
@@ -318,7 +312,7 @@ pub(super) const DELETE: Operation = write!(
     &[CDN_ID],
     &[],
     &[
-        "Deletes the CDN and its generated CNAME target after verifying the CDN ID and status. Pass `--yes` to confirm."
+        "Requires detail with explicit status and matching CDN ID before deleting. Deletes the CDN and its generated CNAME target. Pass --yes to confirm."
     ],
     "greennode cdn delete-web-accelerator --cdn-id <cdn-id> --yes"
 );
@@ -336,7 +330,9 @@ pub(super) const ENABLE: Operation = write!(
     },
     &[CDN_ID, NO_WAIT],
     &[],
-    TOGGLE_NOTES,
+    &[
+        "Requires detail with explicit status and matching CDN ID before toggling. Returns WebAccelerator and Changed. It confirms with reads at 0, 2, 4, and 8 seconds. --no-wait skips only the settle wait. A CDN that does not settle prints its last read on stdout and exits 1."
+    ],
     "greennode cdn enable-web-accelerator --cdn-id <cdn-id>"
 );
 
@@ -353,7 +349,9 @@ pub(super) const DISABLE: Operation = write!(
     },
     &[CDN_ID, NO_WAIT],
     &[],
-    TOGGLE_NOTES,
+    &[
+        "Requires detail with explicit status and matching CDN ID before toggling. Returns WebAccelerator and Changed. It confirms with reads at 0, 2, 4, and 8 seconds. --no-wait skips only the settle wait. A CDN that does not settle prints its last read on stdout and exits 1."
+    ],
     "greennode cdn disable-web-accelerator --cdn-id <cdn-id> --yes"
 );
 
@@ -368,7 +366,7 @@ pub(super) const PURGE: Operation = write!(
     &[CDN_DOMAIN],
     &[PATHS],
     &[
-        "Supply `Paths` through `--cli-input-json`. Wait at least 30 seconds between purges of a CDN. Each purge counts against the package's daily limit."
+        "Purges exact cached paths. Supply Paths through --cli-input-json. Wait at least 30 seconds before another purge of the same CDN. Each purge consumes the package's daily purge limit; the Basic package permits five per day."
     ],
     "greennode cdn purge-paths --cdn-domain <cdn-domain> --cli-input-json '{\"Paths\":[\"/<path>\"]}'"
 );

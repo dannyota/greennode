@@ -126,8 +126,7 @@ pub(super) const CREATE: Operation = Operation {
     json_fields: &[REGION],
     extra_flags: &[],
     notes: &[
-        REGION_NOTE,
-        "Orders one monthly package with auto-renew disabled. `--max-price` bounds the quote in VND. If the outcome is unconfirmed, check projects, pending orders, and billing before retrying.",
+        "`Region` is a vStorage region name or UUID from `storage list-regions`, set only through `--cli-input-json`. Empty maps the global `--region`: `hcm-3` to `HCM04` and `han-1` to `HAN02`. Requires `--name`, `--type`, and `--quota-gb`. Buys a one-month package and charges the account balance at once; auto-renew is always off. Run `quote-create-project` first: `--max-price` must be at least the quote; default 0 buys nothing. The cap protects the quote, not the server's debit, because the API has no price lock. Sends one order and never retries. `--no-wait` skips readiness polling only. On `NotSettled` or `PaymentRequired` (exit 1), run `storage list-projects` in the same region and check pending orders in the console before trying again. Example: `greennode storage create-project --region hcm-3 --name backups --type Gold --quota-gb 30 --max-price 30000`. Prices are VND totals that include VAT; the API gives no VAT breakdown.",
     ],
     handler: Some(Handler::new(&CREATE_INPUT, |op, matches, invocation| {
         Box::pin(dispatch::management(
@@ -152,8 +151,7 @@ pub(super) const DELETE: Operation = Operation {
     json_fields: &[REGION],
     extra_flags: &[],
     notes: &[
-        REGION_NOTE,
-        "Requires a complete inventory showing an empty project. Stop bucket writers before deleting.",
+        "`--project-id` is the global flag and takes a vStorage project ID from list-projects, not the account's vServer project: the environment variable and the profile setting do not fill it. Give it as --project-id or as ProjectID in --cli-input-json; the command exits 2 without either. `Region` is a vStorage region name or UUID from `storage list-regions`, set only through `--cli-input-json`. Empty maps the global `--region`: `hcm-3` to `HCM04` and `han-1` to `HAN02`. Needs `--yes`. Refuses a project that still has buckets with `ProjectNotEmpty` (exit 1). An explicitly null isNext marker in either list blocks deletion; omission or false remains valid. Stop bucket writers first. The unused value is refunded to the balance. Sends one DELETE and never retries. `--no-wait` skips removal polling. On `NotSettled` (exit 1), list projects in the same region and inspect billing before another attempt.",
     ],
     handler: Some(Handler::new(&DELETE_INPUT, |op, matches, invocation| {
         Box::pin(dispatch::management(

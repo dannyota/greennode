@@ -15,10 +15,6 @@ const PROJECT: InheritedBinding = InheritedBinding {
     input_field: PROJECT_INPUT,
 };
 
-const CATALOG: &str = "Each write checks the configured region and the load balancer's package against the account catalogs. SDK IAM-user login and default GLB, vServer, and auth endpoints are required.";
-const BILLING: &str = "No quote is available and the request carries no price or payment field. GreenNode bills child usage under the account's terms. The SDK neither selects nor verifies the payment source. Deleting does not promise a refund.";
-const SETTLEMENT: &str = "The SDK sends one create and confirms by read-back. On `NotSettled` or `WriteFailed`, partial output holds only known IDs. Inspect inventory and billing before another mutation.";
-
 fn confirm(matches: &ArgMatches, message: &'static str) -> Result<(), InputError> {
     if matches.get_one::<bool>("yes") == Some(&true) {
         Ok(())
@@ -91,7 +87,7 @@ const ALLOWED_CIDRS: InputField<sdk::CreateListenerInput> = InputField {
 pub(super) const CREATE_POOL: Operation = operation!(
     CreatePoolInput, || sdk::CreatePoolInput::new("", "", "", "", "", "", "", 0), create_pool,
     "create-pool", "CreatePool", "Create a TCP pool with one private member group and one vServer backend.",
-    &[CATALOG, "Requires `--yes`. Create the pool before `create-listener`. The load balancer must have no pool or listener. The backend is the server's private fixed IP, verified against the VPC and subnet under `--project-id`.", BILLING, "The pool and monitor must become `ACTIVE`. Member health is reported. A new backend can be `OFFLINE` or `UNHEALTHY`.", SETTLEMENT], [
+    &["Each child write requires an eligible region and package in the caller's catalogs; only hcm-3 is live-verified. Requires --yes. Step one of a Layer 4 setup: create the pool first, then `create-listener`. Adds one TCP pool with one private member group holding one vServer backend, on an existing Layer 4 load balancer that has no pool and no listener. The backend address is the server's private fixed IP, proven from the server, VPC and subnet under `--project-id`, which must be the project of this client; a floating IP is never used and no raw address is accepted. No quote is available, and the request carries no price or payment field. GreenNode bills child usage under the account's terms; the SDK neither selects nor verifies the payment source. Deleting does not promise a refund. The create is sent once and never resent. Success needs exact read-back of one pool and its group, never traffic. The pool and its health monitor must be ACTIVE; member health is reported, not required, so a new backend shows OFFLINE until health checks pass, and UNHEALTHY if they cannot reach it. On NotSettled or WriteFailed the partial output on stdout holds only IDs; inspect inventory and billing before another mutation."], [
         LOAD_BALANCER_ID => required_id!(sdk::CreatePoolInput, load_balancer_id, LOAD_BALANCER_ID, "LoadBalancerID"),
         WRITE_NAME => required_id!(sdk::CreatePoolInput, name, WRITE_NAME, "Name"),
         MEMBER_NAME => required_id!(sdk::CreatePoolInput, member_name, MEMBER_NAME, "MemberName"),
@@ -107,7 +103,7 @@ pub(super) const CREATE_POOL: Operation = operation!(
 pub(super) const CREATE_LISTENER: Operation = operation!(
     CreateListenerInput, || sdk::CreateListenerInput::new("", "", "", 0, Vec::new(), "", ""), create_listener,
     "create-listener", "CreateListener", "Create a TCP listener bound to the pool, limited to the allowed source CIDRs.",
-    &[CATALOG, "Requires `--yes`. Run after `create-pool`. The only pool and its private backend must be settled, and the load balancer must have no listener.", "Repeat `--allowed-cidrs` for canonical IPv4 networks from `/8` through `/32`. Host bits, duplicates, and collectively unrestricted sources are refused. Use `/32` for one known source. Read-back verifies the CIDR configuration. Provider enforcement remains separate.", BILLING, SETTLEMENT], [
+    &["Each child write requires an eligible region and package in the caller's catalogs; only hcm-3 is live-verified. Requires --yes. Step two of a Layer 4 setup, after `create-pool`: add one TCP listener bound to the load balancer's only pool, which must be ACTIVE and have no listener; member health (ONLINE, OFFLINE, HEALTHY or UNHEALTHY) is reported, not required. `--allowed-cidrs` is repeatable and required. Each value is a canonical IPv4 network from /8 through /32 with no host bits, with no repeats and no set covering all IPv4 addresses; prefer a /32 for a known client. The set is confirmed by exact read-back, but that does not prove the provider enforces it. No quote is available, and the request carries no price or payment field. GreenNode bills child usage under the account's terms; the SDK neither selects nor verifies the payment source. Deleting does not promise a refund. The create is sent once and never resent. On NotSettled or WriteFailed the partial output on stdout holds only IDs; inspect inventory and billing before another mutation."], [
         LOAD_BALANCER_ID => required_id!(sdk::CreateListenerInput, load_balancer_id, LOAD_BALANCER_ID, "LoadBalancerID"),
         WRITE_NAME => required_id!(sdk::CreateListenerInput, name, WRITE_NAME, "Name"),
         POOL_ID => required_id!(sdk::CreateListenerInput, pool_id, POOL_ID, "PoolID"),
@@ -121,8 +117,8 @@ pub(super) const CREATE_LISTENER: Operation = operation!(
 
 pub(super) const DELETE_LISTENER: Operation = operation!(
     DeleteListenerInput, || sdk::DeleteListenerInput::new("", ""), delete_listener,
-    "delete-listener", "DeleteListener", "Delete the sole TCP listener. The pool and member group stay.",
-    &[CATALOG, "Requires `--yes`. Run before `delete-pool`. The SDK confirms absence from the complete listener list and checks that the load balancer, pool, and member group remain. Deleting does not promise a refund."], [
+    "delete-listener", "DeleteListener", "Delete the listener only; the pool and its member group stay.",
+    &["Each child write requires an eligible region and package in the caller's catalogs; only hcm-3 is live-verified. Requires --yes. Step one of cleanup, then `delete-pool`, and `delete-load-balancer`. Deletes the sole listener of a Layer 4 load balancer after re-reading it and its pool; the pool and its member group stay, and the listener stops receiving traffic. `Deleted` is true only after the complete listener list omits the ID while its pool and the load balancer remain; a 404 or an `internal_error` on the exact read is consistent with that, and any other result keeps waiting. Deleting does not promise a refund. On NotSettled the partial output holds the IDs; inspect inventory and billing before another mutation."], [
         LOAD_BALANCER_ID => required_id!(sdk::DeleteListenerInput, load_balancer_id, LOAD_BALANCER_ID, "LoadBalancerID"),
         LISTENER_ID => required_id!(sdk::DeleteListenerInput, listener_id, LISTENER_ID, "ListenerID"),
     ], Kind::DestructiveWrite, None,
@@ -131,8 +127,8 @@ pub(super) const DELETE_LISTENER: Operation = operation!(
 
 pub(super) const DELETE_POOL: Operation = operation!(
     DeletePoolInput, || sdk::DeletePoolInput::new("", ""), delete_pool,
-    "delete-pool", "DeletePool", "Delete the listener-free pool with its member group and backend row. The vServer stays.",
-    &[CATALOG, "Requires `--yes`. Run after `delete-listener` and before deleting the load balancer or backend server. The only pool and health monitor must be `ACTIVE`, and its private backend must report a health status.", "The SDK verifies the load balancer remains and the pool and its member group are absent. Deleting does not promise a refund."], [
+    "delete-pool", "DeletePool", "Delete a pool that has no listener, with its member group and backend row; the vServer stays.",
+    &["Each child write requires an eligible region and package in the caller's catalogs; only hcm-3 is live-verified. Requires --yes. Step two of cleanup, after `delete-listener` and before `delete-load-balancer`. Deletes the pool together with its one private member group and backend row, never the vServer. Refuses, sending nothing, unless the pool is the load balancer's only pool, is ACTIVE with an ACTIVE health monitor, has no listener, and holds exactly one expected private group; member health (ONLINE, OFFLINE, HEALTHY or UNHEALTHY) is reported, not required. Delete the pool before its backend server: the command refuses while the API reports the backend row as not settled, such as CREATING. The API refuses to delete the last group on its own, so there is no command for it. `Deleted` is true only after the complete pool list omits the ID while the load balancer remains; a 404 or an `internal_error` on the exact read is consistent with that, and any other result keeps waiting. Deleting does not promise a refund. On NotSettled the partial output holds the IDs; inspect inventory and billing before another mutation."], [
         LOAD_BALANCER_ID => required_id!(sdk::DeletePoolInput, load_balancer_id, LOAD_BALANCER_ID, "LoadBalancerID"),
         POOL_ID => required_id!(sdk::DeletePoolInput, pool_id, POOL_ID, "PoolID"),
     ], Kind::DestructiveWrite, None,

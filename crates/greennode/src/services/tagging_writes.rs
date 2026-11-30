@@ -92,7 +92,12 @@ pub(super) const TAG: Operation = Operation {
     flags: &[RESOURCE_ID, RESOURCE_TYPE, KEY, VALUE],
     json_fields: &[],
     extra_flags: &[],
-    notes: &[],
+    notes: &[
+        "Refuses, before any write, with error code SystemTag, when --key starts with vng. or already names an existing system tag on the resource: the platform's own tags (vng.zone, vng.region, and vng.createdBy, confirmed live on a virtual IP address) are never sent and can never be set or removed through this command. Setting --key to a --value it already holds among the user tags is a no-op: Changed is false and nothing is sent.",
+        "Requires an explicit tag array with each key, value, and system-tag marker, and refuses missing fields, duplicate keys, and conflicting JSON before any PUT. Reads every tag, merges the requested change, and sends the full user tag list once, without system tags. Redirects, authentication failures, and server errors cannot replay the replacement. An uncertain send or a failed confirmation returns NotSettled with the last tags, Previous, and Changed=true. Changed records an attempt, not confirmed application. Read and reconcile tags before another write.",
+        "Needs no --yes: the write's own Previous field names Key's value before the change (empty when it was absent), so the change can be undone with one more tag-resource or untag-resource call.",
+        "--resource-type is sent to the server exactly as given. VIRTUAL-IP-ADDRESS is confirmed live to accept a tag write for free; SERVER, VOLUME, and LOAD-BALANCER are named by VNG Cloud's own SDK for this same call, on paid resources this CLI has not tried.",
+    ],
     handler: Some(Handler::new(
         &TAG_INPUT,
         |operation, matches, invocation| {
@@ -113,7 +118,12 @@ pub(super) const UNTAG: Operation = Operation {
     flags: &[RESOURCE_ID, RESOURCE_TYPE, KEY],
     json_fields: &[],
     extra_flags: &[],
-    notes: &[],
+    notes: &[
+        "Refuses, before any write, with error code SystemTag, when --key starts with vng. or already names an existing system tag on the resource: the platform's own tags (vng.zone, vng.region, and vng.createdBy, confirmed live on a virtual IP address) are never sent and can never be set or removed through this command. Removing a --key already absent from the user tags is a no-op: Changed is false and nothing is sent.",
+        "Requires an explicit tag array with each key, value, and system-tag marker, and refuses missing fields, duplicate keys, and conflicting JSON before any PUT. Reads every tag, merges the requested change, and sends the full user tag list once, without system tags. Redirects, authentication failures, and server errors cannot replay the replacement. An uncertain send or a failed confirmation returns NotSettled with the last tags, Previous, and Changed=true. Changed records an attempt, not confirmed application. Read and reconcile tags before another write.",
+        "Needs no --yes: the write's own Previous field names Key's value before the change (empty when it was absent), so the change can be undone with one more tag-resource or untag-resource call.",
+        "--resource-type is sent to the server exactly as given. VIRTUAL-IP-ADDRESS is confirmed live to accept a tag write for free; SERVER, VOLUME, and LOAD-BALANCER are named by VNG Cloud's own SDK for this same call, on paid resources this CLI has not tried.",
+    ],
     handler: Some(Handler::new(
         &UNTAG_INPUT,
         |operation, matches, invocation| {

@@ -15,6 +15,7 @@ fn command() -> Command {
             Arg::new("help-flag")
                 .long("help")
                 .short('h')
+                .help("Print help")
                 .global(true)
                 .action(ArgAction::Count),
         )
@@ -22,6 +23,7 @@ fn command() -> Command {
             Arg::new("version-flag")
                 .long("version")
                 .short('v')
+                .help("version for greennode")
                 .action(ArgAction::SetTrue),
         )
         .subcommand(
@@ -53,7 +55,8 @@ fn command() -> Command {
         .subcommand(
             Command::new("help")
                 .disable_help_flag(true)
-                .about("Print this message or the help of the given subcommand(s)")
+                .about("Help about any command")
+                .long_about("Help provides help for any command in the application.\nSimply type greennode help [path to command] for full details.")
                 .arg(Arg::new("path").num_args(0..).action(ArgAction::Append)),
         )
         .subcommand(
@@ -72,19 +75,45 @@ fn command() -> Command {
                 .hide(true),
         );
     for &name in crate::services::GLOBAL_FLAGS {
-        let arg = Arg::new(name).long(name).global(true);
-        let arg = if matches!(name, "yes" | "read-only" | "debug") {
-            arg.action(ArgAction::Set)
-                .num_args(0..=1)
-                .require_equals(true)
-                .default_missing_value("true")
-                .value_parser(clap::value_parser!(bool))
-        } else {
-            arg.action(ArgAction::Set)
-        };
-        root = root.arg(arg);
+        root = root.arg(global_arg(name));
     }
     root
+}
+
+fn global_arg(name: &'static str) -> Arg {
+    let arg = Arg::new(name)
+        .long(name)
+        .global(true)
+        .help(super::flag_help::global(name));
+    if matches!(name, "yes" | "read-only" | "debug") {
+        arg.action(ArgAction::Set)
+            .num_args(0..=1)
+            .require_equals(true)
+            .default_missing_value("true")
+            .value_parser(clap::value_parser!(bool))
+    } else {
+        arg.action(ArgAction::Set)
+    }
+}
+
+fn operation_help(service: &str, operation: &super::op::Operation) -> Option<String> {
+    if operation.notes.is_empty() {
+        return None;
+    }
+    let mut notes = operation.notes.join("\n\n");
+    let title = match (service, operation.name) {
+        ("billing", "list-payments" | "list-transactions") => return Some(notes),
+        ("pricing", "estimate") => crate::services::ESTIMATE_HELP,
+        ("iam", "get-user") => {
+            notes = notes.replace(
+                "See [IAM](https://github.com/dannyota/vngcloud/blob/v1.8.0/docs/wiki/IAM.md#google-mfa).",
+                "See the IAM wiki page.",
+            );
+            operation.short_help
+        }
+        _ => operation.short_help,
+    };
+    Some(format!("{title}\n\n{notes}"))
 }
 
 pub fn command_with_registry(registry: &crate::services::Registry) -> Command {
@@ -93,24 +122,27 @@ pub fn command_with_registry(registry: &crate::services::Registry) -> Command {
         let mut service_command = Command::new(service.name)
             .args_override_self(true)
             .disable_help_flag(true)
-            .disable_help_subcommand(true);
+            .disable_help_subcommand(true)
+            .about(service.short_help);
         for operation in service.operations {
             let mut operation_command = Command::new(operation.name)
                 .disable_help_flag(true)
                 .args_override_self(true)
                 .about(operation.short_help);
-            if !operation.notes.is_empty() {
-                operation_command = operation_command.long_about(operation.notes.join("\n\n"));
+            if let Some(help) = operation_help(service.name, operation) {
+                operation_command = operation_command.long_about(help);
             }
             if operation.handler.is_none_or(|handler| handler.allow_json) {
                 operation_command = operation_command.arg(
                     Arg::new("cli-input-json")
                         .long("cli-input-json")
-                        .action(ArgAction::Set),
+                        .action(ArgAction::Set)
+                        .help("a JSON object ('<json>' or file://path) supplying Input fields by their Go name"),
                 );
             }
             for flag in operation.flags.iter().chain(operation.extra_flags) {
-                operation_command = operation_command.arg(super::op::argument(flag));
+                let help = super::flag_help::operation(service.name, operation.name, flag);
+                operation_command = operation_command.arg(super::op::argument(flag).help(help));
             }
             service_command = service_command.subcommand(operation_command);
         }
@@ -184,16 +216,52 @@ fn version() -> String {
     format!("greennode {} {os}/{arch}", env!("CARGO_PKG_VERSION"))
 }
 
-fn render_help_path(registry: &crate::services::Registry, path: &[&str]) -> Option<String> {
-    let mut root = command_with_registry(registry);
-    root.build();
-    let mut selected = &mut root;
+pub fn help_command(
+    root: &Command,
+    registry: &crate::services::Registry,
+    path: &[&str],
+) -> Option<Command> {
+    let mut selected = root;
     for name in path {
-        selected = selected.find_subcommand_mut(name)?;
+        selected = selected.find_subcommand(name)?;
         if selected.is_hide_set() {
             return None;
         }
     }
+    let mut command = selected.clone();
+    if let [service, operation] = path
+        && let Some(operation) = registry
+            .services()
+            .iter()
+            .find(|candidate| candidate.name == *service)
+            .and_then(|service| {
+                service
+                    .operations
+                    .iter()
+                    .find(|candidate| candidate.name == *operation)
+            })
+    {
+        command =
+            command.mut_args(|arg| {
+                let Some(binding) = operation.inherited_bindings.iter().find(|binding| {
+                    binding.flag.required && arg.get_long() == Some(binding.flag.name)
+                }) else {
+                    return arg;
+                };
+                arg.help(format!(
+                    "{}{}",
+                    super::flag_help::global(binding.flag.name),
+                    super::flag_help::REQUIRED
+                ))
+            });
+    }
+    Some(command)
+}
+
+fn render_help_path(registry: &crate::services::Registry, path: &[&str]) -> Option<String> {
+    let mut root = command_with_registry(registry);
+    root.build();
+    let mut selected = help_command(&root, registry, path)?;
     Some(if selected.get_long_about().is_some() {
         selected.render_long_help().to_string()
     } else {
@@ -281,13 +349,13 @@ pub(super) fn run_local(
     stderr: &mut dyn Write,
     registry: &crate::services::Registry,
 ) -> Option<ExitCode> {
-    if let Some(help) = matches.subcommand_matches("help") {
-        let path: Vec<&str> = help
-            .get_many::<String>("path")
-            .into_iter()
-            .flatten()
-            .map(String::as_str)
-            .collect();
+    if matches.get_count("help-flag") > 0 {
+        let mut path = Vec::new();
+        let mut current = matches;
+        while let Some((name, submatches)) = current.subcommand() {
+            path.push(name);
+            current = submatches;
+        }
         return Some(match render_help_path(registry, &path) {
             Some(text) => {
                 let _ = write!(stdout, "{text}");
@@ -296,13 +364,13 @@ pub(super) fn run_local(
             None => invalid_command(stderr),
         });
     }
-    if matches.get_count("help-flag") > 0 {
-        let mut path = Vec::new();
-        let mut current = matches;
-        while let Some((name, submatches)) = current.subcommand() {
-            path.push(name);
-            current = submatches;
-        }
+    if let Some(help) = matches.subcommand_matches("help") {
+        let path: Vec<&str> = help
+            .get_many::<String>("path")
+            .into_iter()
+            .flatten()
+            .map(String::as_str)
+            .collect();
         return Some(match render_help_path(registry, &path) {
             Some(text) => {
                 let _ = write!(stdout, "{text}");
@@ -388,6 +456,8 @@ mod tests {
         };
         let registry = Registry::new(&[Service {
             name: "toy",
+            short_help: "",
+            notes: &[],
             error_rules: &[],
             operations: &[OP],
         }])
@@ -426,6 +496,8 @@ mod tests {
         };
         let registry = Registry::new(&[Service {
             name: "toy",
+            short_help: "",
+            notes: &[],
             error_rules: &[],
             operations: &[OP],
         }])
@@ -455,6 +527,8 @@ mod tests {
         };
         let registry = Registry::new(&[Service {
             name: "toy",
+            short_help: "",
+            notes: &[],
             error_rules: &[],
             operations: &[OP],
         }])

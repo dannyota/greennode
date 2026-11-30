@@ -141,11 +141,10 @@ macro_rules! operation {
 mod child_writes;
 mod writes;
 
-const SHAPE_NOTE: &str =
-    "The response shape comes from the Go SDK and has no populated live read fixture.";
-
 pub(super) const SERVICE: Service = Service {
     name: "globalloadbalancer",
+    short_help: "Global load balancers, pools, and listeners",
+    notes: &[],
     error_rules: &[],
     operations: &[
         child_writes::CREATE_LISTENER,
@@ -184,39 +183,39 @@ pub(super) const SERVICE: Service = Service {
         ),
         operation!(
             GetLoadBalancerInput, || sdk::GetLoadBalancerInput::new(""), get_load_balancer,
-            "get-load-balancer", "GetLoadBalancer", "Read a global load balancer", &[SHAPE_NOTE], [
+            "get-load-balancer", "GetLoadBalancer", "Read a global load balancer", &["Unverified live: no populated response has been captured, so this output shape comes from GreenNode's official SDK."], [
                 LOAD_BALANCER_ID => required_id!(sdk::GetLoadBalancerInput, load_balancer_id, LOAD_BALANCER_ID, "LoadBalancerID"),
             ]
         ),
         operation!(
             ListPoolsInput, || sdk::ListPoolsInput::new(""), list_pools,
-            "list-pools", "ListPools", "Read global load balancer pools", &[SHAPE_NOTE], [
+            "list-pools", "ListPools", "Read global load balancer pools", &["Unverified live: no populated response has been captured, so this output shape comes from GreenNode's official SDK."], [
                 LOAD_BALANCER_ID => required_id!(sdk::ListPoolsInput, load_balancer_id, LOAD_BALANCER_ID, "LoadBalancerID"),
             ]
         ),
         operation!(
             ListListenersInput, || sdk::ListListenersInput::new(""), list_listeners,
-            "list-listeners", "ListListeners", "Read global load balancer listeners", &[SHAPE_NOTE], [
+            "list-listeners", "ListListeners", "Read global load balancer listeners", &["Unverified live: no populated response has been captured, so this output shape comes from GreenNode's official SDK."], [
                 LOAD_BALANCER_ID => required_id!(sdk::ListListenersInput, load_balancer_id, LOAD_BALANCER_ID, "LoadBalancerID"),
             ]
         ),
         operation!(
             GetListenerInput, || sdk::GetListenerInput::new("", ""), get_listener,
-            "get-listener", "GetListener", "Read a global load balancer listener", &[SHAPE_NOTE], [
+            "get-listener", "GetListener", "Read a global load balancer listener", &["Unverified live: no populated response has been captured, so this output shape comes from GreenNode's official SDK."], [
                 LOAD_BALANCER_ID => required_id!(sdk::GetListenerInput, load_balancer_id, LOAD_BALANCER_ID, "LoadBalancerID"),
                 LISTENER_ID => required_id!(sdk::GetListenerInput, listener_id, LISTENER_ID, "ListenerID"),
             ]
         ),
         operation!(
             ListPoolMembersInput, || sdk::ListPoolMembersInput::new("", ""), list_pool_members,
-            "list-pool-members", "ListPoolMembers", "Read global load balancer pool member groups", &[SHAPE_NOTE], [
+            "list-pool-members", "ListPoolMembers", "Read global load balancer pool member groups", &["Unverified live: no populated response has been captured, so this output shape comes from GreenNode's official SDK."], [
                 LOAD_BALANCER_ID => required_id!(sdk::ListPoolMembersInput, load_balancer_id, LOAD_BALANCER_ID, "LoadBalancerID"),
                 POOL_ID => required_id!(sdk::ListPoolMembersInput, pool_id, POOL_ID, "PoolID"),
             ]
         ),
         operation!(
             GetPoolMemberInput, || sdk::GetPoolMemberInput::new("", "", ""), get_pool_member,
-            "get-pool-member", "GetPoolMember", "Read a global load balancer pool member group", &[SHAPE_NOTE], [
+            "get-pool-member", "GetPoolMember", "Read a global load balancer pool member group", &["Unverified live: no populated response has been captured, so this output shape comes from GreenNode's official SDK."], [
                 LOAD_BALANCER_ID => required_id!(sdk::GetPoolMemberInput, load_balancer_id, LOAD_BALANCER_ID, "LoadBalancerID"),
                 POOL_ID => required_id!(sdk::GetPoolMemberInput, pool_id, POOL_ID, "PoolID"),
                 POOL_MEMBER_ID => required_id!(sdk::GetPoolMemberInput, pool_member_id, POOL_MEMBER_ID, "PoolMemberID"),
@@ -225,7 +224,7 @@ pub(super) const SERVICE: Service = Service {
         operation!(
             ListUsageHistoriesInput, || sdk::ListUsageHistoriesInput::new(""), list_usage_histories,
             "list-usage-histories", "ListUsageHistories", "Read global load balancer usage history",
-            &[SHAPE_NOTE, "The CLI passes `--from`, `--to`, and `--type` through unchecked because their formats and allowed values are unverified."], [
+            &["Unverified live: no populated response has been captured, so this output shape comes from GreenNode's official SDK. The formats and allowed values of --from, --to, and --type are unknown; the CLI passes them through unchecked."], [
                 LOAD_BALANCER_ID => required_id!(sdk::ListUsageHistoriesInput, load_balancer_id, LOAD_BALANCER_ID, "LoadBalancerID"),
                 FROM => string_field!(sdk::ListUsageHistoriesInput, from, FROM, "From", Requirement::Optional),
                 TO => string_field!(sdk::ListUsageHistoriesInput, to, TO, "To", Requirement::Optional),
