@@ -3,28 +3,24 @@ use crate::Error;
 use crate::wire::product::{
     absence::{ClassifiedMode, RequestIdentity},
     evidence::Evidence,
-    exit::{ReceiptCharge, ReceiptPool},
     output::Operands,
     response::{BodyMatcher, Clean},
 };
 use bytes::Bytes;
-use std::sync::Arc;
+use std::sync::OnceLock;
 
-#[derive(Clone)]
 pub(in crate::wire::product) struct Proof {
-    pub(super) id: &'static str,
+    pub(in crate::wire::product) id: &'static str,
     body: Bytes,
     not_found_stream: bool,
     discovery_stream: bool,
     classified_mode: Option<ClassifiedMode>,
     pub(super) request: Option<RequestIdentity>,
     pub(super) policy: ReceiptPolicy,
-    price: Option<DecisionPrice>,
-    operands: Option<Arc<Operands>>,
-    legacy_charge: Option<Arc<ReceiptCharge>>,
-    operand_charge: Option<Arc<ReceiptCharge>>,
+    price: OnceLock<DecisionPrice>,
+    operands: OnceLock<Operands>,
     #[cfg(test)]
-    checks: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    checks: std::sync::atomic::AtomicUsize,
 }
 
 impl Proof {
@@ -39,12 +35,10 @@ impl Proof {
             classified_mode: None,
             request: None,
             policy: ReceiptPolicy::Guard,
-            price: None,
-            operands: None,
-            legacy_charge: None,
-            operand_charge: None,
+            price: OnceLock::new(),
+            operands: OnceLock::new(),
             #[cfg(test)]
-            checks: std::sync::Arc::default(),
+            checks: std::sync::atomic::AtomicUsize::new(0),
         }
     }
 
@@ -56,43 +50,10 @@ impl Proof {
         self.discovery_stream = true;
     }
 
-    pub(in crate::wire::product) fn same_receipt(&self, other: &Self) -> bool {
-        self.body.as_ptr() == other.body.as_ptr()
-            && self.body.len() == other.body.len()
-            && match (&self.operands, &other.operands) {
-                (Some(left), Some(right)) => std::sync::Arc::ptr_eq(left, right),
-                (None, None) => true,
-                _ => false,
-            }
-    }
-
-    pub(in crate::wire::product) fn reserve_legacy(&mut self, pool: &ReceiptPool) -> Option<()> {
-        if !self
-            .legacy_charge
-            .as_ref()
-            .is_some_and(|charge| charge.belongs_to(pool))
-        {
-            self.legacy_charge = Some(Arc::new(
-                pool.reserve(None, self.checked_retained_bytes()?)?,
-            ));
-            self.operand_charge = None;
-        }
-        Some(())
-    }
-
-    pub(in crate::wire::product) fn keep_legacy_operands(
-        &mut self,
-        operands: Operands,
-        charge: ReceiptCharge,
-    ) {
-        self.keep_operands(operands);
-        self.operand_charge = Some(Arc::new(charge));
-    }
-
     pub(in crate::wire::product) fn checked_retained_bytes(&self) -> Option<usize> {
         self.body
             .len()
-            .checked_add(self.operands.as_deref().map_or(0, Operands::bytes))
+            .checked_add(self.operands.get().map_or(0, Operands::bytes))
     }
 
     pub(in crate::wire::product) fn classified_mode(&mut self, mode: ClassifiedMode) {
@@ -108,23 +69,19 @@ impl Proof {
     }
 
     pub(in crate::wire::product) fn belongs_to(&self, id: &str) -> bool {
-        self.id == id && self.operands.is_none()
+        self.id == id && self.operands.get().is_none()
     }
 
-    pub(in crate::wire::product) fn keep_operands(&mut self, operands: Operands) {
-        self.operands = Some(std::sync::Arc::new(operands));
+    pub(in crate::wire::product) fn keep_operands(&self, operands: Operands) -> Option<()> {
+        self.operands.set(operands).ok()
     }
 
-    pub(in crate::wire::product) fn attach_price(&mut self, price: DecisionPrice) -> bool {
-        if self.price.is_some() {
-            return false;
-        }
-        self.price = Some(price);
-        true
+    pub(in crate::wire::product) fn attach_price(&self, price: DecisionPrice) -> bool {
+        self.price.set(price).is_ok()
     }
 
     pub(in crate::wire::product) fn input_bytes(&self) -> usize {
-        self.body.len() + self.operands.as_deref().map_or(0, Operands::input_bytes)
+        self.body.len() + self.operands.get().map_or(0, Operands::input_bytes)
     }
 
     #[cfg(test)]
@@ -150,10 +107,13 @@ impl Proof {
                 .request
                 .as_ref()
                 .is_some_and(|request| !request.is_direct())
-            || self.price.is_some_and(|price| price.reflects(matcher))
+            || self
+                .price
+                .get()
+                .is_some_and(|price| price.reflects(matcher))
             || self
                 .operands
-                .as_deref()
+                .get()
                 .is_some_and(|fields| !fields.screen(matcher).is_clean()))
         .then(|| self.refusal())
     }

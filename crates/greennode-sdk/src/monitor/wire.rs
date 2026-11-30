@@ -176,7 +176,17 @@ pub(super) type CredentialObserver<'a> = &'a (
 pub(super) struct ReadGuards<'a> {
     pub(super) accept_not_found: bool,
     pub(super) recheck_guards: bool,
+    pub(super) receipt_class: crate::wire::product::guard::ReceiptClass,
     pub(super) observe: Option<CredentialObserver<'a>>,
+}
+
+impl ReadGuards<'_> {
+    pub(super) fn page() -> Self {
+        Self {
+            receipt_class: crate::wire::product::guard::ReceiptClass::Page,
+            ..Self::default()
+        }
+    }
 }
 
 impl Client {
@@ -266,7 +276,7 @@ impl Client {
             .await
     }
 
-    async fn read_status_projected<T>(
+    pub(super) async fn read_status_projected<T>(
         &self,
         ctx: &RequestContext,
         read: &Read,
@@ -336,6 +346,7 @@ impl Client {
             &operation,
             &Options {
                 recheck_guards: guards.recheck_guards,
+                receipt_class: guards.receipt_class,
                 attempt_check: guards
                     .observe
                     .map(|_| crate::wire::product::options::AttemptCheck(&observe)),

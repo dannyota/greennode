@@ -506,9 +506,12 @@ impl<'a> ChildWriter<'a> {
             )));
             Failure::new(error, None, WriteDispatch::MayHaveBeenSent)
         })?;
-        let acknowledgement = receipt.bind_id(id.clone());
-        self.evidence
-            .keep_acknowledgement(&acknowledgement)
+        let acknowledgement = receipt
+            .bind_id(id.clone())
+            .and_then(|acknowledgement| {
+                self.evidence.keep_acknowledgement(&acknowledgement)?;
+                Ok(acknowledgement)
+            })
             .map_err(|error| {
                 self.create_failure(
                     Failure::new(*error, None, WriteDispatch::MayHaveBeenSent),

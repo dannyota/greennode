@@ -1,3 +1,5 @@
+mod reservation;
+
 use super::*;
 
 #[tokio::test]
@@ -461,7 +463,9 @@ fn acknowledgement_conversion_refuses_declared_parents() {
         request_identity().direct_identity().unwrap(),
         ReceiptPolicy::Guard,
     )
-    .guard("record-one".to_owned());
+    .with_pool(evidence.receipt_pool())
+    .guard("record-one".to_owned())
+    .unwrap();
     assert!(legacy.acknowledged_id(|value| Some(value)).is_some());
     let declared = receipt(&evidence, ReceiptClass::Ordinary, b"{}").unwrap();
     assert!(

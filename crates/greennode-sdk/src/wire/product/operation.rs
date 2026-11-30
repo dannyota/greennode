@@ -97,6 +97,7 @@ pub(crate) async fn execute_with_evidence<T: Output>(
     body: bytes::Bytes,
     evidence: &mut Evidence,
 ) -> Result<(StatusCode, T), crate::Failure<T>> {
+    let checkpoint = evidence.guard_checkpoint();
     let options = Options {
         response_guard: options.response_guard.or(T::RESPONSE_GUARD),
         ..*options
@@ -129,6 +130,7 @@ pub(crate) async fn execute_with_evidence<T: Output>(
         crate::WriteDispatch::NotAWrite
     };
     if let Some(error) = T::credential_error(operation, &response.credentials) {
+        evidence.discard_guards_after(checkpoint);
         return Err(crate::Failure::new(
             error.screen_diagnostic_fallback(|text| evidence.text_reflects(text)),
             None,
@@ -140,6 +142,7 @@ pub(crate) async fn execute_with_evidence<T: Output>(
         && response.reflection.clean().is_none()
     {
         let error = T::reflected_response(operation, &response);
+        evidence.discard_guards_after(checkpoint);
         return Err(crate::Failure::new(
             evidence.screen_error(*error),
             None,
@@ -155,6 +158,7 @@ pub(crate) async fn execute_with_evidence<T: Output>(
                 .has_case_variant(body.as_bytes(), &T::SCHEMA)
         })
     {
+        evidence.discard_guards_after(checkpoint);
         return Err(crate::Failure::new(
             evidence.screen_error(unsafe_guard_response(operation.id)),
             None,
@@ -162,6 +166,9 @@ pub(crate) async fn execute_with_evidence<T: Output>(
         ));
     }
     let output = T::decode_response(operation, &response).map_err(|error| {
+        if operation.success.contains(&status) {
+            evidence.discard_guards_after(checkpoint);
+        }
         let error = error.with_clean_absence(response.clean_absence());
         crate::Failure::new(evidence.screen_error(error), None, dispatch)
     })?;
@@ -505,7 +512,14 @@ async fn send_route<T>(
         || (catalogue_guard && operation.success.contains(&response.status));
     if guard
         && !(options.project_discovery && !operation.success.contains(&response.status))
-        && !keep_read_receipt(evidence, &response, options.project_discovery)
+        && !response.clean_receipt().is_some_and(|receipt| {
+            let class = if catalogue_guard {
+                super::guard::ReceiptClass::Page
+            } else {
+                options.receipt_class
+            };
+            evidence.keep_read_receipt(receipt, class, options.project_discovery)
+        })
     {
         return Err(crate::Failure::new(
             unsafe_guard_response(operation.id),
@@ -514,20 +528,6 @@ async fn send_route<T>(
         ));
     }
     Ok(response)
-}
-
-fn keep_read_receipt(
-    evidence: &mut Evidence,
-    response: &sender::Response,
-    discovery: bool,
-) -> bool {
-    response.clean_receipt().is_some_and(|receipt| {
-        let mut proof = receipt.into_proof();
-        if discovery {
-            proof.discovery_stream();
-        }
-        evidence.keep_proof(proof)
-    })
 }
 
 pub(crate) fn decode_response<T: Output>(

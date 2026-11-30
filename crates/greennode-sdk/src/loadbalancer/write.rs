@@ -157,7 +157,7 @@ impl BusyRefusal {
     ) -> Option<Self> {
         response::inspect_error_message(&receipt, credentials, busy)
             .filter(|busy| *busy)
-            .map(|_| Self(receipt.guard(())))
+            .and_then(|_| receipt.guard(()).ok().map(Self))
     }
 
     pub(super) fn retain(&self, evidence: &mut Evidence) -> Result<(), Box<Error>> {

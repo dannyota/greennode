@@ -383,7 +383,7 @@ impl Wire for CreatedId {
     fn decode_acknowledgement(
         raw: &RawValue,
         receipt: crate::wire::product::guard::CleanReceipt<'_>,
-    ) -> Result<Self, serde_json::Error> {
+    ) -> Result<Self, crate::iam::wire::AcknowledgementError> {
         let fields = serde_json::from_str::<Option<BTreeMap<String, &RawValue>>>(raw.get())?
             .unwrap_or_default();
         let id = wire::field(&fields, "id")
@@ -391,7 +391,7 @@ impl Wire for CreatedId {
             .transpose()?
             .unwrap_or_default();
         Ok(Self {
-            acknowledged: Some(receipt.bind_id(id)),
+            acknowledged: Some(receipt.bind_id(id)?),
         })
     }
 }

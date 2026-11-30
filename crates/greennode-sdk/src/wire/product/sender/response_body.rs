@@ -94,12 +94,19 @@ impl Response {
             return None;
         }
         let request = self.request.as_ref()?.direct_identity()?;
-        Some(guard::CleanReceipt::new(
-            &self.body,
-            self.receipt_screen.clean()?,
-            request,
-            self.receipt_policy,
-        ))
+        let pool = self
+            .approval
+            .as_ref()
+            .and_then(|(index, _)| index.receipt_pool());
+        Some(
+            guard::CleanReceipt::new(
+                &self.body,
+                self.receipt_screen.clean()?,
+                request,
+                self.receipt_policy,
+            )
+            .with_pool(pool),
+        )
     }
 
     pub(crate) fn decode_projection<T>(

@@ -14,6 +14,10 @@ const STAGING_PAGES: usize = pages(MAX_ROOTS * RECORD_SIZE);
 const DIGEST_PREFIX: usize = 24;
 
 impl Index {
+    pub(in crate::wire::product) fn empty_setup_work() -> usize {
+        Layout::default().bound()
+    }
+
     #[cfg(any(test, feature = "test-support"))]
     pub(crate) fn append(&mut self, candidates: &[Candidate<'_>]) -> Result<(), AdmissionError> {
         self.append_iter(candidates.iter().copied())

@@ -1,3 +1,5 @@
+mod cached;
+pub(crate) use cached::CachedProof;
 mod proof;
 pub(super) use proof::Proof;
 
@@ -12,7 +14,11 @@ use http::StatusCode;
 
 pub(crate) use super::exit::{ReceiptClass, SourceSet};
 use super::operation::{Operation, Output, Reflection, execute_with_evidence};
-use super::{exit::SourceApproval, options::Options, redirect, sender};
+use super::{
+    exit::{ReceiptPool, RetainedReceipt, SourceApproval},
+    options::Options,
+    redirect, sender,
+};
 
 pub(crate) struct GuardOperation(Operation);
 
@@ -89,23 +95,38 @@ pub(super) fn guard_refusal(id: &'static str) -> Box<Error> {
 }
 
 pub(super) fn check_proofs(
-    proofs: &[Proof],
+    proofs: &[RetainedReceipt],
     credentials: &super::evidence::SentCredentials,
 ) -> Option<Box<Error>> {
     check_proofs_with(
         proofs,
         credentials,
-        &ScanBudget::for_decision(proofs.iter().map(Proof::input_bytes).sum()),
+        &ScanBudget::for_decision(proofs.iter().map(|proof| proof.input_bytes()).sum()),
     )
 }
 
 pub(super) fn check_proofs_with(
-    proofs: &[Proof],
+    proofs: &[RetainedReceipt],
     credentials: &super::evidence::SentCredentials,
     budget: &ScanBudget,
 ) -> Option<Box<Error>> {
     if proofs.is_empty() {
         return None;
+    }
+    let setup = credentials
+        .receipt_filter_work()
+        .and_then(|work| work.checked_mul(2))
+        .and_then(|work| work.checked_add(proofs.len()));
+    if !setup.is_some_and(|work| budget.charge(work)) {
+        return proofs.first().map(|proof| proof.refusal());
+    }
+    let pool = credentials.index_owner().receipt_pool();
+    let mut retained = Vec::with_capacity(proofs.len());
+    for proof in proofs {
+        let Some(attached) = pool.as_ref().and_then(|pool| proof.attach(pool)) else {
+            return Some(proof.refusal());
+        };
+        retained.push(attached);
     }
     #[cfg(test)]
     receipt_test_counts::LEGACY_SETUP.with(|count| count.set(count.get() + 1));
@@ -114,7 +135,7 @@ pub(super) fn check_proofs_with(
     let all = BodyMatcher::shared(credentials, budget);
     let guard = BodyMatcher::shared(&guard, budget);
     let transport = BodyMatcher::shared(&transport, budget);
-    proofs.iter().find_map(|proof| {
+    retained.iter().find_map(|proof| {
         let matcher = match proof.policy {
             ReceiptPolicy::All | ReceiptPolicy::Catalogue => &all,
             ReceiptPolicy::Guard => &guard,
@@ -122,6 +143,19 @@ pub(super) fn check_proofs_with(
         };
         proof.check(matcher)
     })
+}
+
+fn retain_proofs(proofs: &[RetainedReceipt], evidence: &mut Evidence) -> Result<(), Box<Error>> {
+    let checkpoint = evidence.guard_checkpoint();
+    for proof in proofs {
+        if !evidence.keep_proof(proof) {
+            evidence.discard_guards_after(checkpoint);
+            return Err(Box::new(unsafe_guard_response(proof.id)));
+        }
+    }
+    check_proofs(proofs, evidence.credentials())
+        .map_or(Ok(()), Err)
+        .inspect_err(|_| evidence.discard_guards_after(checkpoint))
 }
 
 pub(crate) struct Decision<'a>(&'a Evidence);
@@ -151,7 +185,7 @@ pub(crate) fn decide<T>(
 #[derive(Clone)]
 pub(crate) struct Guarded<T> {
     value: T,
-    proofs: Vec<Proof>,
+    proofs: Vec<RetainedReceipt>,
     sources: SourceSet,
 }
 
@@ -170,6 +204,7 @@ pub(crate) struct CleanReceipt<'a> {
     clean: Clean,
     request: super::absence::RequestIdentity,
     policy: ReceiptPolicy,
+    pool: Option<ReceiptPool>,
 }
 
 impl<'a> CleanReceipt<'a> {
@@ -184,6 +219,7 @@ impl<'a> CleanReceipt<'a> {
             clean,
             request,
             policy,
+            pool: None,
         }
     }
 
@@ -191,15 +227,47 @@ impl<'a> CleanReceipt<'a> {
         self.body
     }
 
-    pub(super) fn into_proof(self) -> Proof {
+    pub(super) fn with_pool(mut self, pool: Option<ReceiptPool>) -> Self {
+        self.pool = pool;
+        self
+    }
+
+    fn into_proof(self) -> Proof {
         let mut proof = Proof::new(self.request.operation(), self.body, self.clean);
         proof.request = Some(self.request);
         proof.policy = self.policy;
         proof
     }
 
-    pub(crate) fn guard<T>(self, value: T) -> Guarded<T> {
-        Guarded::legacy(value, vec![self.into_proof()])
+    pub(super) fn retain(
+        self,
+        pool: &ReceiptPool,
+        class: ReceiptClass,
+        discovery: bool,
+    ) -> Option<RetainedReceipt> {
+        pool.capture(class, self.body.len(), |_| {
+            let mut proof = self.into_proof();
+            if discovery {
+                proof.discovery_stream();
+            }
+            Some(proof)
+        })
+    }
+
+    fn retain_direct(mut self) -> Result<RetainedReceipt, Box<Error>> {
+        let id = self.request.operation();
+        let pool = self.pool.take().ok_or_else(|| guard_refusal(id))?;
+        let class = if matches!(self.policy, ReceiptPolicy::Catalogue) {
+            ReceiptClass::Page
+        } else {
+            ReceiptClass::Ordinary
+        };
+        self.retain(&pool, class, false)
+            .ok_or_else(|| guard_refusal(id))
+    }
+
+    pub(crate) fn guard<T>(self, value: T) -> Result<Guarded<T>, Box<Error>> {
+        Ok(Guarded::legacy(value, vec![self.retain_direct()?]))
     }
 }
 
@@ -218,8 +286,7 @@ impl CleanReceipt<'_> {
         evidence: &Evidence,
     ) -> Result<Guarded<T>, Box<Error>> {
         self.capture(value, class, evidence, |value, proof, charge| {
-            proof.keep_operands(charge.capture_operands(value)?);
-            Some(())
+            proof.keep_operands(charge.capture_operands(value)?)
         })
     }
 
@@ -228,19 +295,18 @@ impl CleanReceipt<'_> {
         value: T,
         class: ReceiptClass,
         evidence: &Evidence,
-        finish: impl FnOnce(&T, &mut Proof, &mut super::exit::ReceiptCharge) -> Option<()>,
+        finish: impl FnOnce(&T, &mut Proof, &super::exit::ReceiptCharge) -> Option<()>,
     ) -> Result<Guarded<T>, Box<Error>> {
-        let sources = SourceSet::capture(
-            evidence,
-            class,
-            self.body.len(),
-            self.request.operation(),
-            |charge| {
+        let id = self.request.operation();
+        let pool = evidence.receipt_pool().ok_or_else(|| guard_refusal(id))?;
+        let receipt = pool
+            .capture(class, self.body.len(), |charge| {
                 let mut proof = self.into_proof();
                 finish(&value, &mut proof, charge)?;
                 Some(proof)
-            },
-        )?;
+            })
+            .ok_or_else(|| guard_refusal(id))?;
+        let sources = SourceSet::one(receipt);
         Ok(Guarded {
             value,
             proofs: Vec::new(),
@@ -251,26 +317,38 @@ impl CleanReceipt<'_> {
 
 #[derive(Clone)]
 pub(crate) struct AcknowledgedId {
-    id: String,
-    proof: Proof,
+    id: std::sync::Arc<String>,
+    proof: RetainedReceipt,
     revoked: std::sync::Arc<std::sync::atomic::AtomicBool>,
 }
 
 crate::error::debug_record!(AcknowledgedId unit);
 
 impl CleanReceipt<'_> {
-    pub(crate) fn bind_id(self, id: String) -> AcknowledgedId {
-        AcknowledgedId::new(id, self.into_proof())
+    pub(crate) fn bind_id(self, id: String) -> Result<AcknowledgedId, Box<Error>> {
+        Ok(AcknowledgedId::new(id, self.retain_direct()?))
     }
 }
 
 impl AcknowledgedId {
-    fn new(id: String, proof: Proof) -> Self {
+    fn new(id: String, proof: RetainedReceipt) -> Self {
         Self {
-            id,
+            id: std::sync::Arc::new(id),
             proof,
             revoked: std::sync::Arc::default(),
         }
+    }
+
+    pub(super) fn attach(&self, evidence: &Evidence) -> Result<Self, Box<Error>> {
+        let proof = evidence
+            .receipt_pool()
+            .and_then(|pool| self.proof.attach(&pool))
+            .ok_or_else(|| self.proof.refusal())?;
+        Ok(Self {
+            id: self.id.clone(),
+            proof,
+            revoked: self.revoked.clone(),
+        })
     }
 
     pub(crate) fn recheck<'a>(&'a self, evidence: &Evidence) -> Result<&'a str, Box<Error>> {
@@ -340,7 +418,7 @@ impl<T: Output> Output for Acknowledgement<T> {
                         .with_cause(unsafe_guard_response(operation.id)),
                 )
             })?
-            .guard(value);
+            .guard(value)?;
         Ok(Self {
             received: Some(received),
         })
@@ -366,7 +444,7 @@ impl<T> Acknowledgement<T> {
 }
 
 impl<T> Guarded<T> {
-    fn legacy(value: T, proofs: Vec<Proof>) -> Self {
+    fn legacy(value: T, proofs: Vec<RetainedReceipt>) -> Self {
         Self {
             value,
             proofs,
@@ -423,13 +501,7 @@ impl<T> Guarded<T> {
         if !self.sources.is_empty() {
             return Err(guard_refusal(""));
         }
-        self.recheck(evidence)?;
-        for proof in &self.proofs {
-            if !evidence.keep_proof(proof.clone()) {
-                return Err(Box::new(unsafe_guard_response(proof.id)));
-            }
-        }
-        Ok(())
+        retain_proofs(&self.proofs, evidence)
     }
 
     pub(crate) fn latest(value: T, evidence: &Evidence) -> Result<Self, Box<Error>> {
@@ -464,7 +536,15 @@ impl<T> Guarded<T> {
     }
 
     pub(crate) fn with_proofs_of<U>(mut self, source: &Guarded<U>) -> Self {
-        self.proofs.extend_from_slice(&source.proofs);
+        for proof in &source.proofs {
+            if !self
+                .proofs
+                .iter()
+                .any(|candidate| proof.same_receipt(candidate))
+            {
+                self.proofs.push(proof.clone());
+            }
+        }
         self.sources.extend(&source.sources);
         self
     }
@@ -490,21 +570,18 @@ impl<T> Guarded<T> {
 
     #[cfg(test)]
     pub(crate) fn checks(&self) -> usize {
-        self.proofs.iter().map(Proof::checks).sum::<usize>() + self.sources.checks()
-    }
-
-    pub(crate) fn retained_in(&self, evidence: &Evidence) -> bool {
-        self.sources.is_empty()
-            && self.proofs.iter().all(|proof| {
-                evidence
-                    .guards_after(0)
-                    .iter()
-                    .any(|candidate| proof.same_receipt(candidate))
-            })
+        self.proofs
+            .iter()
+            .map(|proof| proof.checks())
+            .sum::<usize>()
+            + self.sources.checks()
     }
 
     pub(crate) fn input_bytes(&self) -> usize {
-        self.proofs.iter().map(Proof::input_bytes).sum::<usize>()
+        self.proofs
+            .iter()
+            .map(|proof| proof.input_bytes())
+            .sum::<usize>()
             + self.sources.input_bytes().unwrap_or(0)
     }
 
@@ -1265,6 +1342,7 @@ fn third() {}
 pub(super) mod receipt_test_counts {
     use std::cell::Cell;
     thread_local! {
+        pub(in crate::wire::product) static MASK: Cell<usize> = const { Cell::new(0) };
         pub(in crate::wire::product) static COPY: Cell<usize> = const { Cell::new(0) };
         pub(in crate::wire::product) static LEGACY_SETUP: Cell<usize> = const { Cell::new(0) };
     }

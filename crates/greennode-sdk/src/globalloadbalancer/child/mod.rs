@@ -257,7 +257,7 @@ impl Child<'_> {
         if !valid(&value) {
             return None;
         }
-        let guarded = receipt.guard(value);
+        let guarded = receipt.guard(value).ok()?;
         guarded
             .register_acknowledgement(&mut self.0.evidence, |value| Some(&value.id))
             .ok()?;

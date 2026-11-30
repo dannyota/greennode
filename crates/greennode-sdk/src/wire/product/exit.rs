@@ -14,7 +14,9 @@ struct Observed {
 }
 
 mod receipts;
-pub(in crate::wire::product) use receipts::{ReceiptCharge, ReceiptPool, SourceApproval};
+pub(in crate::wire::product) use receipts::{
+    CachedReceipt, ReceiptCharge, ReceiptPool, RetainedReceipt, SourceApproval,
+};
 pub(crate) use receipts::{ReceiptClass, SourceSet, check_sources};
 
 tokio::task_local! {

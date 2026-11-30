@@ -3,6 +3,7 @@ mod matcher;
 mod outbound;
 mod peer;
 mod projection;
+mod receipts;
 mod roles;
 
 pub(crate) use manifest::SigninManifest;
@@ -281,7 +282,7 @@ impl CachedCheck {
 pub(crate) struct Evidence {
     credentials: SentCredentials,
     cached: Vec<CachedCheck>,
-    guards: Vec<super::guard::Proof>,
+    guards: Vec<super::exit::RetainedReceipt>,
     acknowledged: Option<super::guard::AcknowledgedId>,
     guard_scope: Option<Arc<std::sync::atomic::AtomicUsize>>,
     write_flow: bool,
@@ -411,29 +412,6 @@ impl Evidence {
         }
     }
 
-    pub(super) fn keep_proof(&mut self, mut proof: super::guard::Proof) -> bool {
-        let limit = if proof.catalogue() { 2000 } else { 512 };
-        if self.guards.len() >= limit
-            || self
-                .receipt_pool()
-                .and_then(|pool| proof.reserve_legacy(&pool))
-                .is_none()
-        {
-            return false;
-        }
-        self.guards.push(proof);
-        true
-    }
-
-    #[cfg(test)]
-    pub(crate) fn keep_guard_for_test(&mut self, id: &'static str, body: &[u8]) -> bool {
-        self.keep_proof(super::guard::Proof::new(
-            id,
-            body,
-            Screen::Clean.clean().unwrap(),
-        ))
-    }
-
     pub(crate) fn guard_checkpoint(&self) -> usize {
         self.guards.len()
     }
@@ -442,11 +420,11 @@ impl Evidence {
         self.guards.truncate(checkpoint);
     }
 
-    pub(super) fn guards_after(&self, checkpoint: usize) -> &[super::guard::Proof] {
+    pub(super) fn guards_after(&self, checkpoint: usize) -> &[super::exit::RetainedReceipt] {
         &self.guards[checkpoint..]
     }
 
-    pub(super) fn last_guard(&self) -> Option<super::guard::Proof> {
+    pub(super) fn last_guard(&self) -> Option<super::exit::RetainedReceipt> {
         self.guards.last().cloned()
     }
 
@@ -456,25 +434,17 @@ impl Evidence {
         value: &impl super::output::PublicOutput,
     ) -> Result<(), Box<crate::Error>> {
         let invalid = || Box::new(super::operation::unsafe_guard_response(operation));
-        let mut charge = self
-            .receipt_pool()
-            .and_then(|pool| pool.reserve(None, 0))
-            .ok_or_else(invalid)?;
-        let proof = self
-            .guards
-            .last_mut()
-            .filter(|proof| proof.belongs_to(operation))
-            .ok_or_else(invalid)?;
-        let fields = charge.capture_operands(value).ok_or_else(invalid)?;
-        proof.keep_legacy_operands(fields, charge);
-        Ok(())
+        self.guards
+            .last()
+            .and_then(|proof| proof.keep_decoded_operands(operation, value))
+            .ok_or_else(invalid)
     }
 
     pub(super) fn price_proof(
         &mut self,
         price: super::guard::DecisionPrice,
-    ) -> Option<super::guard::Proof> {
-        let proof = self.guards.last_mut()?;
+    ) -> Option<super::exit::RetainedReceipt> {
+        let proof = self.guards.last()?;
         proof.attach_price(price).then(|| proof.clone())
     }
 
@@ -497,7 +467,7 @@ impl Evidence {
         let length = self
             .guards
             .iter()
-            .map(super::guard::Proof::input_bytes)
+            .map(|proof| proof.input_bytes())
             .sum::<usize>()
             + self
                 .cached

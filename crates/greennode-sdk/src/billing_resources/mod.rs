@@ -96,7 +96,7 @@ pub(crate) async fn list(
         evidence.keep_decoded_operands(op.id, &projection)?;
         Guarded::latest_direct((), evidence, op.id)?
     } else {
-        receipt.guard(())
+        receipt.guard(())?
     };
     Ok(ResourceList {
         projection,

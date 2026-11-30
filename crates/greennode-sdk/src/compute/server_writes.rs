@@ -565,7 +565,7 @@ fn create_id(
     if evidence.id_reflects(&id) || path_id(CREATE.id, "ServerID", &id).is_err() {
         return Err(invalid());
     }
-    Ok(receipt.bind_id(id))
+    receipt.bind_id(id)
 }
 
 fn invalid_response(evidence: &Evidence) -> Error {

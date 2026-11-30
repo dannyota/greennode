@@ -1,5 +1,5 @@
 use super::inventory::{get_input, id, list_input, output, page_values, plain, strict};
-use super::wire::{check_path_id, failure, input_error, requires_failure};
+use super::wire::{ReadGuards, check_path_id, failure, input_error, requires_failure};
 use super::{Client, ResponseField};
 use crate::model::wire::{Field, WireField, model};
 use crate::quote::request::{self, Product, Request, monitor::LOG_QUOTE};
@@ -653,7 +653,9 @@ impl Client {
         };
         let page = page.to_string();
         let query = [("page", page.as_str()), ("size", "100"), ("query", name)];
-        let raw = self.read(ctx, &read, &[], &query, evidence).await?;
+        let (_, raw, _, _) = self
+            .read_status_guarded(ctx, &read, &[], &query, evidence, ReadGuards::page())
+            .await?;
         let wire: ProjectPage = super::wire::decode_typed(&raw, &GUARDED_PAGE, &read, evidence)?;
         let ProjectPage {
             items: Some(items),

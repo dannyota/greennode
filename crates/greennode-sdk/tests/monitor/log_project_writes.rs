@@ -9,6 +9,31 @@ const CLASSES: &str = include_str!("../fixtures/monitor/remaining_log_classes.js
 const QUOTE: &str = include_str!("../fixtures/monitor/remaining_log_quote.json");
 
 #[tokio::test]
+async fn guarded_log_project_lookup_passes_the_ordinary_receipt_limit() {
+    let mut responses: Vec<_> = (0..513)
+        .map(|page| {
+            response(
+                "200 OK",
+                &format!(r#"{{"content":[{{"id":"other-{page}","name":"Different"}}],"currentPage":{page},"pageSize":100,"totalPages":513,"totalElements":513}}"#),
+            )
+        })
+        .collect();
+    responses.extend([
+        response("200 OK", CLASSES),
+        response("200 OK", QUOTE),
+        response("201 Created", r#"{"orderId":4001}"#),
+    ]);
+    let server = Server::start(responses);
+    let (ctx, _) = RequestContext::new();
+    let mut input = CreateLogProjectInput::new("Logs");
+    input.max_price = 5.0;
+    input.no_wait = true;
+    let result = client(&server).create_log_project(&ctx, input).await;
+    assert_eq!(server.requests(), 516);
+    assert!(result.is_ok_and(|out| out.order_id == "4001"));
+}
+
+#[tokio::test]
 async fn log_order_uses_the_exact_body_that_was_priced() {
     let server = Server::start(vec![
         response("200 OK", EMPTY),

@@ -262,17 +262,17 @@ impl Change {
                 Ok(ack)
             })
         });
-        let decoded = decoded.map(|mut ack| {
+        let decoded = decoded.and_then(|mut ack| {
             if ack.success == Some(true)
                 && let Some(receipt) = reply.clean_receipt()
             {
                 if let Some(id) = ack.id(self.op) {
-                    ack.acknowledged = Some(receipt.bind_id(id));
+                    ack.acknowledged = Some(receipt.bind_id(id)?);
                 } else if self.op == CREATE_PROJECT {
-                    ack.proof = Some(receipt.guard(()));
+                    ack.proof = Some(receipt.guard(())?);
                 }
             }
-            ack
+            Ok(ack)
         });
         if let Some(secret) = issued.as_ref()
             && !evidence.add_issued_with_trimmed(secret)

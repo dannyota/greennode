@@ -228,7 +228,9 @@ impl Client {
                 return Err(sent(invalid_mutation_response(&CREATE, &evidence)));
             }
             Ok(CreateSshKeyOutput {
-                ownership: receipt.bind_id(ssh_key.id.clone()),
+                ownership: receipt
+                    .bind_id(ssh_key.id.clone())
+                    .map_err(|error| sent(*error))?,
                 issuer: self.clone(),
                 ssh_key,
                 private_key,

@@ -79,8 +79,9 @@ impl super::Evidence {
         &mut self,
         id: &super::super::guard::AcknowledgedId,
     ) -> Result<(), Box<crate::Error>> {
+        let id = id.attach(self)?;
         id.recheck(self)?;
-        self.acknowledged = Some(id.clone());
+        self.acknowledged = Some(id);
         Ok(())
     }
 

@@ -144,7 +144,7 @@ impl Reply {
     }
 
     pub(super) fn acknowledged_id(&self, id: &str) -> Option<AcknowledgedId> {
-        Some(self.clean_receipt()?.bind_id(id.to_owned()))
+        self.clean_receipt()?.bind_id(id.to_owned()).ok()
     }
 }
 

@@ -99,6 +99,7 @@ pub(crate) struct Options<'a> {
     pub(crate) subordinate_write: bool,
     pub(crate) dispatch_observer: Option<DispatchObservation<'a>>,
     pub(crate) receipt_policy: super::guard::ReceiptPolicy,
+    pub(crate) receipt_class: super::guard::ReceiptClass,
 }
 
 impl Options<'_> {
@@ -118,6 +119,7 @@ impl Options<'_> {
         subordinate_write: false,
         dispatch_observer: None,
         receipt_policy: super::guard::ReceiptPolicy::All,
+        receipt_class: super::guard::ReceiptClass::Ordinary,
     };
 
     pub(crate) fn apply_headers(&self, headers: &mut http::HeaderMap) -> Result<(), ()> {

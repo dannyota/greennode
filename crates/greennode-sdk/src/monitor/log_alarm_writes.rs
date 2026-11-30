@@ -14,7 +14,7 @@ use super::log_alarm_body::{
 };
 use super::mutation::{Mutation, Reply, before_write, maybe_sent, not_sent, screen_details};
 use super::settlement::{NAME_PAGE_CAP, Names, Wait, name_failure, uncertain};
-use super::wire::{check_path_id, decode_typed as decode, requires_failure};
+use super::wire::{ReadGuards, check_path_id, decode_typed as decode, requires_failure};
 use super::{Alarm, Client, LogProject};
 use crate::model::wire::WireField;
 use crate::wire::product::{evidence::Evidence, options::PathIds, redirect::Retry};
@@ -428,7 +428,9 @@ impl Client {
             ("page", page.as_str()),
             ("size", "10000"),
         ];
-        let raw = self.read(ctx, &read, &[], &query, evidence).await?;
+        let (_, raw, _, _) = self
+            .read_status_guarded(ctx, &read, &[], &query, evidence, ReadGuards::page())
+            .await?;
         let values: Page<Alarm> = decode(&raw, &PAGE, &read, evidence)?;
         let mut values = values.into_page(true, &read, evidence)?;
         for alarm in &mut values.items {

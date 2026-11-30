@@ -114,7 +114,7 @@ impl Output for Acknowledgement {
             return Ok(Self::default());
         };
         Ok(Self {
-            receipt: Some(receipt.bind_id(uuid)),
+            receipt: Some(receipt.bind_id(uuid)?),
         })
     }
 }

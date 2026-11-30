@@ -221,7 +221,7 @@ impl Wire for CreateAck {
     fn decode_acknowledgement(
         raw: &RawValue,
         receipt: crate::wire::product::guard::CleanReceipt<'_>,
-    ) -> Result<Self, serde_json::Error> {
+    ) -> Result<Self, crate::iam::wire::AcknowledgementError> {
         let fields: BTreeMap<String, &RawValue> = serde_json::from_str(raw.get())?;
         let id = super::wire::field(&fields, "id")
             .map(|raw| serde_json::from_str::<String>(raw.get()))
@@ -230,7 +230,7 @@ impl Wire for CreateAck {
         Ok(if id.is_empty() {
             Self::Empty
         } else {
-            Self::Object(Box::new(receipt.bind_id(id)))
+            Self::Object(Box::new(receipt.bind_id(id)?))
         })
     }
 }

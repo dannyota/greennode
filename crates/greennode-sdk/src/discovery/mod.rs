@@ -1,4 +1,4 @@
-use crate::wire::product::guard::Guarded;
+use crate::wire::product::guard::{CachedProof, Guarded};
 use crate::wire::product::{
     DiscoveryDocument,
     evidence::Evidence,
@@ -33,7 +33,7 @@ pub(crate) trait InventoryLimits: Send {
 #[derive(Default)]
 pub(crate) struct Discovery {
     selected: Mutex<Option<Project>>,
-    proof: std::sync::RwLock<Option<(std::sync::Arc<str>, Guarded<()>)>>,
+    proof: std::sync::RwLock<Option<(std::sync::Arc<str>, CachedProof)>>,
     configured: bool,
     #[cfg(test)]
     before_publish: Option<Box<dyn Fn() + Send + Sync>>,
@@ -232,7 +232,8 @@ impl Discovery {
             return Err(Box::new(end.into()));
         }
         if !self.configured && state.is_none() {
-            let proof = Guarded::latest_direct((), evidence, LIST_PROJECTS)?;
+            let proof =
+                Guarded::latest_direct((), evidence, LIST_PROJECTS)?.into_cached_legacy()?;
             *self
                 .proof
                 .write()

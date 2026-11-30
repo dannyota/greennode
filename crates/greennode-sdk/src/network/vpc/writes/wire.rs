@@ -435,7 +435,9 @@ impl<'a> Write<'a> {
         if !allowed.allows(id) || self.evidence().id_reflects(id) {
             return Err(invalid());
         }
-        let acknowledged = receipt.bind_id(id.to_owned());
+        let acknowledged = receipt
+            .bind_id(id.to_owned())
+            .map_err(|error| sent(*error, None))?;
         if !out.redact(self.evidence()) {
             return Err(invalid());
         }

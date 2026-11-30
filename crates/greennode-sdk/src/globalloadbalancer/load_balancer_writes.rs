@@ -178,7 +178,9 @@ impl Client {
                     .map_err(|_| {
                         write.finish(Settlement::Unknown("create request unconfirmed"), None)
                     })?;
-                receipt.bind_id(accepted.load_balancer.0.id)
+                receipt.bind_id(accepted.load_balancer.0.id).map_err(|_| {
+                    write.finish(Settlement::Unknown("create request unconfirmed"), None)
+                })?
             } else if reply.status.is_client_error() {
                 return Err(Failure::new(
                     rejected_response(&operation, &reply, Some(&body), None),

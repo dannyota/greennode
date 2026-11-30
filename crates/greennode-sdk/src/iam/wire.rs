@@ -19,6 +19,23 @@ mod timestamp;
 
 pub(super) const REDACTED: &str = "<redacted>";
 
+pub(super) enum AcknowledgementError {
+    Shape,
+    Refused(Box<Error>),
+}
+
+impl From<serde_json::Error> for AcknowledgementError {
+    fn from(_: serde_json::Error) -> Self {
+        Self::Shape
+    }
+}
+
+impl From<Box<Error>> for AcknowledgementError {
+    fn from(error: Box<Error>) -> Self {
+        Self::Refused(error)
+    }
+}
+
 pub(super) trait Wire: Default {
     const SHAPE: Shape<'static> = Shape::Any;
 
@@ -27,8 +44,8 @@ pub(super) trait Wire: Default {
     fn decode_acknowledgement(
         raw: &RawValue,
         _: crate::wire::product::guard::CleanReceipt<'_>,
-    ) -> Result<Self, serde_json::Error> {
-        Self::decode(raw)
+    ) -> Result<Self, AcknowledgementError> {
+        Ok(Self::decode(raw)?)
     }
 
     fn issued_only(_: crate::Secret) -> Option<Self> {
@@ -406,9 +423,12 @@ impl<T: Wire> Output for Body<T> {
                 {
                     T::decode_acknowledgement(raw, receipt)
                 }
-                _ => T::decode(raw),
+                _ => T::decode(raw).map_err(AcknowledgementError::from),
             }
-            .map_err(|_| error(super::DecodeError::InvalidShape))?;
+            .map_err(|failure| match failure {
+                AcknowledgementError::Shape => error(super::DecodeError::InvalidShape),
+                AcknowledgementError::Refused(refusal) => refusal,
+            })?;
             Ok(Self(value))
         })
     }

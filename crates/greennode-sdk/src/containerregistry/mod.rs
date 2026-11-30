@@ -472,7 +472,7 @@ impl<T: Output> Output for InventoryReceipt<T> {
             .clean_receipt()
             .ok_or_else(|| Box::new(operation::unsafe_guard_response(op.id)))?;
         Ok(Self {
-            proof: Some(receipt.guard(data)),
+            proof: Some(receipt.guard(data)?),
         })
     }
 }
