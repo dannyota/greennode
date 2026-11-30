@@ -1,0 +1,1 @@
+true	{"Currency":"VND","Enabled":true,"EndBillingTime":1890000000123,"EndTime":"2029-11-22T00:00:00.123Z","MonthlyPrice":30000,"NextCharge":30000,"PeriodMonths":1,"PriceErrorCode":"","PriceStatus":"Quoted","ProjectID":"new-1","ProjectName":"backups","QuotePeriodMonths":1,"QuotedRenewalCharge":30000,"Region":"HCM04","RenewType":"AUTO-RENEW"}

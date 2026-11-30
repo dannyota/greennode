@@ -156,6 +156,27 @@ Registers a vStorage sub-user and returns its principal ARN for bucket policies.
 greennode storage ensure-service-account-principal --service-account-id <service-account-id> --project-id <project-id>
 ```
 
+## get-project-auto-renew
+
+Kind: Read.
+
+`Region` is a vStorage region name, set through `--cli-input-json`. With no
+`Region`, `hcm-3` maps to `HCM04` and `han-1` maps to `HAN02`.
+
+Reads joined project and billing renewal state. `--period-months` previews 1, 3,
+6, or 12 months. The estimate uses today's monthly create quote and includes
+VAT. Pricing failure returns null prices and `PriceStatus` Unavailable.
+
+| Flag                                   | Type     | Required |
+| -------------------------------------- | -------- | -------- |
+| `--period-months`                      | `*int`   |          |
+| `--project-id`                         | `string` | yes      |
+| `Region` (via `--cli-input-json` only) | `string` |          |
+
+```sh
+greennode storage get-project-auto-renew --region hcm-3 --project-id project-1
+```
+
 ## list-project-types
 
 Kind: Read.
@@ -248,6 +269,39 @@ request charges.
 
 ```sh
 greennode storage list-storage-prices --type <type> --quota-gb <quota-gb>
+```
+
+## put-project-auto-renew
+
+Kind: Write.
+
+`Region` is a vStorage region name, set through `--cli-input-json`. With no
+`Region`, `hcm-3` maps to `HCM04` and `han-1` maps to `HAN02`.
+
+Requires `--enabled=true` or `--enabled=false`, or a non-null JSON `Enabled`.
+Enabling authorizes repeated future charges until disabled. `--period-months`
+accepts 1, 3, 6, or 12. Omission selects one month when off or keeps the
+configured period when on.
+
+`--max-price` bounds today's VAT-inclusive quote for an enable or period change.
+The cap applies only to this request. A no-op needs no new cap. Disable requires
+no quote or cap. Omit the period when disabling.
+
+Sends one PUT without `--yes` or a prompt. A read-only profile refuses before
+any request. On `NotSettled`, read the state and reconcile both inventories
+before changing it again. Another actor can change the setting after
+confirmation.
+
+| Flag                                   | Type      | Required |
+| -------------------------------------- | --------- | -------- |
+| `--enabled`                            | `*bool`   | yes      |
+| `--period-months`                      | `*int`    |          |
+| `--max-price`                          | `float64` |          |
+| `--project-id`                         | `string`  | yes      |
+| `Region` (via `--cli-input-json` only) | `string`  |          |
+
+```sh
+greennode storage put-project-auto-renew --region hcm-3 --project-id project-1 --enabled=true --period-months 1 --max-price 30000
 ```
 
 ## quote-create-project

@@ -1,0 +1,325 @@
+use std::time::Duration;
+
+use super::auto_renew::{
+    ARTIFACT, Observation, PRODUCT, RenewalDisagreement, present, price_interruption,
+    supported_period, validate_period,
+};
+use super::wire::{error, invalid_input};
+use super::write_wire::{not_sent, unsettled};
+use super::{Client, ProjectAutoRenew, PutProjectAutoRenewInput, PutProjectAutoRenewOutput};
+use crate::billing_resources::{self, AutoRenewInfo, Setting};
+use crate::wire::product::{
+    evidence::Evidence,
+    guard::{Guarded, guarded_poll},
+};
+use crate::{Error, ErrorClass, Failure, RecoveryAdvice, RequestContext, WriteDispatch};
+
+const PUT: &str = "storage.PutProjectAutoRenew";
+const WAIT: Duration = Duration::from_secs(30);
+const CONFIRM_TIMEOUT: &str = "auto-renew confirmation timed out after 30s";
+const RECOVERY: &str =
+    "Read GetProjectAutoRenew and reconcile both lists before a new deliberate setting.";
+
+struct LastObservation {
+    state: ProjectAutoRenew,
+    proof: Guarded<()>,
+}
+
+impl LastObservation {
+    fn output(self, evidence: &Evidence, changed: bool) -> Option<PutProjectAutoRenewOutput> {
+        (evidence.can_retain_partial() && self.proof.recheck(evidence).is_ok()).then_some(
+            PutProjectAutoRenewOutput {
+                state: Some(self.state),
+                changed,
+            },
+        )
+    }
+}
+
+#[expect(
+    clippy::result_large_err,
+    reason = "SDK failures retain typed errors and partial output"
+)]
+impl Client {
+    /// Sets automatic renewal and confirms it against both inventories.
+    /// The local cap checks today's estimate. An enable can authorize repeated future charges.
+    pub async fn put_project_auto_renew(
+        &self,
+        ctx: &RequestContext,
+        input: PutProjectAutoRenewInput,
+    ) -> Result<PutProjectAutoRenewOutput, Failure<PutProjectAutoRenewOutput>> {
+        crate::wire::product::exit::finish!(async { self.set_renewal(ctx, input).await })
+    }
+
+    async fn set_renewal(
+        &self,
+        ctx: &RequestContext,
+        input: PutProjectAutoRenewInput,
+    ) -> Result<PutProjectAutoRenewOutput, Failure<PutProjectAutoRenewOutput>> {
+        let mut evidence = self.write_evidence();
+        validate_period(PUT, &input.project_id, input.period_months, &evidence)
+            .map_err(|error| not_sent(*error))?;
+        let invalid = || {
+            not_sent(*invalid_input(
+                "storage.PutProjectAutoRenew: requires Enabled, no period on disable, and finite nonnegative MaxPrice",
+            ))
+        };
+        let enabled = input.enabled.ok_or_else(invalid)?;
+        if (!enabled && input.period_months.is_some())
+            || !input.max_price.is_finite()
+            || input.max_price < 0.0
+        {
+            return Err(invalid());
+        }
+        let mut observed = self
+            .observe_renewal(ctx, PUT, &input.region, &input.project_id, &mut evidence)
+            .await
+            .map_err(|error| {
+                Failure::new(
+                    *error,
+                    Some(PutProjectAutoRenewOutput::default()),
+                    WriteDispatch::NotSent,
+                )
+            })?;
+        let months = if enabled {
+            observed.state.preview(input.period_months)
+        } else {
+            1
+        };
+        if observed.state.is_target(enabled, months) {
+            let priced = if enabled {
+                self.price_renewal(ctx, &mut observed, months, &mut evidence)
+                    .await
+            } else {
+                Ok(())
+            };
+            let partial = LastObservation {
+                state: observed.state,
+                proof: observed.proof,
+            }
+            .output(&evidence, false);
+            if let Err(error) = price_interruption(ctx, self.session.clock(), priced) {
+                return Err(Failure::new(*error, partial, WriteDispatch::NotSent));
+            }
+            return partial.ok_or_else(|| {
+                not_sent(*error(PUT, "", "renewal state became untrusted", &evidence))
+            });
+        }
+        let terms = self
+            .renewal_terms(ctx, &input, enabled, months, &mut observed, &mut evidence)
+            .await;
+        let last = LastObservation {
+            state: observed.state,
+            proof: observed.proof,
+        };
+        let channel = match terms {
+            Ok(channel) => channel,
+            Err(error) => {
+                return Err(Failure::new(
+                    *error,
+                    last.output(&evidence, false),
+                    WriteDispatch::NotSent,
+                ));
+            }
+        };
+        let account =
+            match billing_resources::guarded_account(&self.session, ctx, &mut evidence).await {
+                Ok(account) => account,
+                Err(error) => {
+                    return Err(Failure::new(
+                        *error,
+                        last.output(&evidence, false),
+                        WriteDispatch::NotSent,
+                    ));
+                }
+            };
+        let sent = billing_resources::put(
+            &self.session,
+            ctx,
+            PUT,
+            &account,
+            Setting {
+                product: PRODUCT,
+                artifact_type: ARTIFACT,
+                artifact_id: &input.project_id,
+                channel,
+                auto_renew_info: AutoRenewInfo {
+                    is_enable: enabled,
+                    period: 43200 * months,
+                },
+            },
+            &mut evidence,
+        )
+        .await;
+        self.settle_renewal(ctx, &input, (enabled, months), sent, last, &mut evidence)
+            .await
+    }
+
+    async fn renewal_terms(
+        &self,
+        ctx: &RequestContext,
+        input: &PutProjectAutoRenewInput,
+        enabled: bool,
+        months: i64,
+        observed: &mut Observation,
+        evidence: &mut Evidence,
+    ) -> Result<i64, Box<Error>> {
+        let refused = |message| invalid_input(&format!("{PUT}: {message}"));
+        let invalid = |message| error(PUT, "", message, evidence);
+        if observed.state.renew_type == "NON-RENEWABLE" {
+            return Err(refused("resource is non-renewable"));
+        }
+        if observed.state.enabled.is_none() {
+            return Err(invalid("unknown resource renewal state"));
+        }
+        let channel = observed
+            .resource
+            .channel
+            .filter(|_| !observed.resource.billing_type.is_empty())
+            .ok_or_else(|| invalid("billing eligibility fields are missing"))?;
+        match observed.resource.billing_type.as_str() {
+            "PREPAID" => {}
+            "POSTPAID" => return Err(refused("resource is not prepaid")),
+            _ => return Err(invalid("unknown resource billing type")),
+        }
+        if observed.resource.is_renewing == Some(true) {
+            return Err(refused("renewal is in progress"));
+        }
+        if !enabled {
+            return Ok(channel);
+        }
+        if !supported_period(months) {
+            return Err(refused("unsupported renewal period"));
+        }
+        if !present(&observed.project, "status") {
+            return Err(invalid("project status is missing"));
+        }
+        if observed.project.project.status != 1 {
+            return Err(invalid("project active status is unknown"));
+        }
+        if observed.state.end_time <= self.session.clock().utc_now() {
+            return Err(refused("project has no active future term"));
+        }
+        self.price_renewal(ctx, observed, months, evidence).await?;
+        let quote = observed
+            .state
+            .quoted_renewal_charge
+            .ok_or_else(|| error(PUT, "", "renewal estimate is missing", evidence))?;
+        let terms = Guarded::price(evidence, quote, input.max_price)?;
+        let (quote, max_price) = terms.into_checked(evidence)?;
+        if quote > max_price {
+            return Err(Box::new(Error::new(ErrorClass::PriceAboveMax).with_detail(RecoveryAdvice::new(
+                "vngcloud: quoted price is above MaxPrice: storage.PutProjectAutoRenew: renewal estimate exceeds MaxPrice",
+            ))));
+        }
+        Ok(channel)
+    }
+
+    async fn settle_renewal(
+        &self,
+        ctx: &RequestContext,
+        input: &PutProjectAutoRenewInput,
+        target: (bool, i64),
+        sent: Result<(), Failure<()>>,
+        mut last: LastObservation,
+        evidence: &mut Evidence,
+    ) -> Result<PutProjectAutoRenewOutput, Failure<PutProjectAutoRenewOutput>> {
+        let send_error = match sent {
+            Ok(()) => None,
+            Err(failure) => {
+                let (error, _, dispatch) = failure.into_parts();
+                if dispatch == WriteDispatch::NotSent
+                    || error
+                        .api_error()
+                        .and_then(|api| api.observed_response_status())
+                        .is_some_and(|status| (400..500).contains(&status))
+                {
+                    return Err(Failure::new(error, last.output(evidence, false), dispatch));
+                }
+                Some(error)
+            }
+        };
+        let clock = self.session.clock();
+        let confirm = ctx.child_with_deadline(clock.monotonic_now() + WAIT);
+        let (enabled, months) = target;
+        let prices = last.state.clone();
+        let price_proof = last.proof.clone();
+        let settled: Result<bool, Box<Error>> = async {
+            guarded_poll!(evidence, {
+                if let Some(end) = confirm.check(clock) {
+                    return Err(Box::new(end.into()));
+                }
+                match self
+                    .observe_renewal(&confirm, PUT, &input.region, &input.project_id, evidence)
+                    .await
+                {
+                    Ok(mut observed) => {
+                        observed.state.copy_prices(&prices);
+                        let proof = if prices.monthly_price.is_some() {
+                            observed.proof.with_proofs_of(&price_proof)
+                        } else {
+                            observed.proof
+                        };
+                        let reached = observed.state.is_target(enabled, months);
+                        last = LastObservation {
+                            state: observed.state,
+                            proof,
+                        };
+                        if send_error.is_some() || reached {
+                            if let Some(end) = confirm.check(clock) {
+                                return Err(Box::new(end.into()));
+                            }
+                            evidence.recheck_read_proofs()?;
+                            last.proof.recheck(evidence)?;
+                            return Ok(reached);
+                        }
+                    }
+                    Err(error)
+                        if send_error.is_none()
+                            && error.detail::<RenewalDisagreement>().is_some() => {}
+                    Err(error) => return Err(error),
+                }
+                self.poll_again(&confirm, PUT, CONFIRM_TIMEOUT, evidence)
+                    .await?;
+            })
+        }
+        .await;
+        match (send_error, settled) {
+            (None, Ok(true)) => last.output(evidence, true).ok_or_else(|| {
+                unsettled(
+                    PUT,
+                    *error(PUT, "", "renewal state became untrusted", evidence),
+                    None,
+                    RECOVERY,
+                    evidence,
+                )
+            }),
+            (Some(error), Ok(false))
+                if error
+                    .api_error()
+                    .is_some_and(|api| api.code() == "AutoRenewRejected") =>
+            {
+                Err(Failure::new(
+                    error,
+                    last.output(evidence, false),
+                    WriteDispatch::MayHaveBeenSent,
+                ))
+            }
+            (send_error, settled) => {
+                let cause = match (send_error, settled) {
+                    (Some(error), Err(confirm)) => error.with_cause(*confirm),
+                    (Some(error), Ok(_)) => error,
+                    (None, Err(error)) => *error,
+                    (None, Ok(_)) => *error(PUT, "", CONFIRM_TIMEOUT, evidence),
+                };
+                Err(unsettled(
+                    PUT,
+                    cause,
+                    last.output(evidence, false),
+                    RECOVERY,
+                    evidence,
+                ))
+            }
+        }
+    }
+}

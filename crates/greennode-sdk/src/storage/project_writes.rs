@@ -554,7 +554,7 @@ impl Client {
     }
 }
 
-fn project_rows(
+pub(super) fn project_rows(
     answer: super::wire::Envelope,
     op: &'static str,
     region: &str,
