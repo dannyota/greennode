@@ -1,0 +1,1 @@
+{"error":{"code":"AutoRenewRejected","message":"server refused auto-renew setting; error count 0","status":200,"operation":"storage.PutProjectAutoRenew"}}

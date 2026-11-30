@@ -63,3 +63,19 @@ async fn failed_dial_retries_only_repeatable_storage_writes() {
         assert_eq!(attempts, expected, "{}", change.op);
     }
 }
+
+#[test]
+fn unsettled_preserves_the_full_project_order_recovery() {
+    let evidence = Evidence::new();
+    let cause =
+        crate::storage::wire::error("storage.ListProjects", "", &"é".repeat(256), &evidence);
+    let advice = "Run ListProjects and reconcile before any retry. Do not submit another project order until the outcome is known.";
+    let failure = unsettled("storage.CreateProject", *cause, Some(()), advice, &evidence);
+    let message = failure
+        .error()
+        .detail::<RecoveryAdvice>()
+        .unwrap()
+        .message();
+    assert!(message.ends_with(advice));
+    assert!(message.len() <= 512);
+}
