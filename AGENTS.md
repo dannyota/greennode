@@ -6,7 +6,7 @@ Shared rules live here and in `instructions/`. [CLAUDE.md](CLAUDE.md) adds Claud
 
 `greennode` is Danny's personal, unofficial Rust SDK and AWS-style command-line tool for GreenNode, formerly VNG Cloud. Its compatibility baseline is [vngcloud](https://github.com/dannyota/vngcloud), the Go SDK and CLI whose commands, flags and output it matches. It is licensed under Apache-2.0 and not affiliated with GreenNode or VNG. Two crates publish to crates.io: `greennode-sdk` and the tool `greennode`. The repository and CI logs are public.
 
-The SDK has configuration, both sign-in kinds with the token cache, the request stack, project discovery and the shared quote code. The tool ships `version`, `configure`, and commands for backup, billing, cdn, compute, containerregistry, database, dns, globalloadbalancer, iam, loadbalancer, monitor, network, portal, pricing, project, tagging, vks and volume; `crates/greennode/tests/parity/shipped-commands.json` lists them, and the rest is in the [foundation plan](docs/plans/foundation.md).
+The SDK has configuration, both sign-in kinds with the token cache, the request stack, project discovery and the shared quote code. The tool ships `version`, `configure`, and commands for backup, billing, cdn, compute, containerregistry, database, dns, globalloadbalancer, iam, loadbalancer, monitor, network, portal, pricing, project, storage, tagging, vks and volume, which covers every command of the baseline; `crates/greennode/tests/parity/shipped-commands.json` lists them, and the remaining work is in the [plans](docs/plans/).
 
 ## Map
 
