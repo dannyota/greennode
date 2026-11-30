@@ -515,7 +515,19 @@ fn nat_create_matches_go_goldens() {
             response("201 Created", ACK),
             response("200 OK", fixture!("nat_write_inventory")),
         ]);
-        let billing = Server::start(vec![response("200 OK", BILLING)]);
+        let automatic = BILLING.replace(
+            r#""renewType":"MANUAL","renewPeriod":null"#,
+            r#""renewType":"AUTO-RENEW","renewPeriod":1"#,
+        );
+        let billing = Server::start(vec![
+            response("200 OK", &automatic),
+            response("200 OK", r#"{"code":200,"data":{"accountId":712400}}"#),
+            response(
+                "200 OK",
+                r#"{"code":200,"data":{"successAll":true,"errorAutoRenewResources":[]}}"#,
+            ),
+            response("200 OK", BILLING),
+        ]);
         let options = with_write_loopback(
             Product::Billing,
             options(Product::Vnetwork, &vnetwork),
@@ -534,7 +546,7 @@ fn nat_create_matches_go_goldens() {
             format,
         );
         assert_eq!(vnetwork.heads().len(), 8);
-        assert_eq!(billing.heads().len(), 1);
+        assert_eq!(billing.heads().len(), 4);
     }
 }
 

@@ -84,8 +84,13 @@ fn renewal_output_matches_go_in_each_format() {
                     r#""renewType":"MANUAL","renewPeriod":null"#,
                     r#""renewType":"AUTO-RENEW","renewPeriod":1"#,
                 );
+                let account = match format {
+                    "json" => ACCOUNT.replace("12580", "123"),
+                    "table" => ACCOUNT.replace("12580", "30000"),
+                    _ => ACCOUNT.into(),
+                };
                 replies.extend(
-                    [ACCOUNT, ACCEPTED, &project, &resource]
+                    [&account, ACCEPTED, &project, &resource]
                         .into_iter()
                         .map(response),
                 );
@@ -104,6 +109,38 @@ fn renewal_output_matches_go_in_each_format() {
             assert_eq!(server.requests(), count);
         }
     }
+}
+
+#[test]
+fn renewal_quote_failure_code_matches_go() {
+    let regions = REGIONS.replace("region-id-2", "region-hcm");
+    let server = Server::start(vec![
+        response(&regions),
+        response(PROJECT),
+        response(RESOURCE),
+        response(PROJECT_TYPES),
+        response(
+            r#"{"success":false,"code":"ReadFailed","errorMsg":"purchase types unavailable"}"#,
+        ),
+    ]);
+    let (exit, stdout, stderr) = run_renewal(
+        &[
+            "storage",
+            "get-project-auto-renew",
+            "--project-id",
+            "new-1",
+            "--query",
+            "State.PriceErrorCode",
+        ],
+        &server,
+    );
+    assert_eq!(exit, ExitCode::SUCCESS);
+    assert!(stderr.is_empty());
+    assert_eq!(
+        stdout,
+        include_bytes!("../fixtures/storage/project-auto-renew-quote-failed.json.golden")
+    );
+    assert_eq!(server.requests(), 5);
 }
 
 #[test]
@@ -265,6 +302,9 @@ fn renewal_help_explains_how_the_price_cap_is_calculated() {
     assert_eq!(exit, ExitCode::SUCCESS);
     assert!(stderr.is_empty());
     let text = String::from_utf8_lossy(&stdout);
+    let help = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    assert!(help.contains("Disable needs no price or quote"));
+    assert!(help.contains("Disable does not cancel a charge already in progress."));
     assert!(text.replace('`', "").split_whitespace().collect::<Vec<_>>().join(" ").contains(
         "--max-price checks today's estimated renewal charge: monthly quote times months, VAT included."
     ));
@@ -358,4 +398,71 @@ fn renewal_timeout_reports_the_go_cause_and_recovery() {
         "the confirmation timeout diagnostic differs from Go"
     );
     assert_eq!(server.requests(), 7);
+}
+
+#[test]
+fn renewal_project_list_diagnostics_match_go() {
+    for (body, expected) in [
+        (
+            r#"{"success":true,"data":[{"x":{"$serde_json::private::Number":"30"}}],"datas":[{"x":30}]}"#,
+            include_bytes!(
+                "../fixtures/storage/project-auto-renew-number-key-conflict.stderr.golden"
+            )
+            .as_slice(),
+        ),
+        (
+            r#"{"success":true,"datas":[{"projectId":"old","projectId":"new-1"}]}"#,
+            include_bytes!(
+                "../fixtures/storage/project-auto-renew-duplicate-list-key.stderr.golden"
+            )
+            .as_slice(),
+        ),
+    ] {
+        let server = Server::start(vec![response(REGIONS), response(body)]);
+        let (exit, stdout, stderr) = run_renewal(
+            &["storage", "get-project-auto-renew", "--project-id", "new-1"],
+            &server,
+        );
+        assert_eq!(exit, ExitCode::from(1));
+        assert!(stdout.is_empty());
+        assert_eq!(
+            String::from_utf8_lossy(&stderr),
+            String::from_utf8_lossy(expected)
+        );
+        assert_eq!(server.requests(), 2);
+    }
+}
+
+#[test]
+fn renewal_failed_reconciliation_reports_both_causes() {
+    let mut replies = price_replies(GOLD_QUOTE);
+    replies.extend(
+        [
+            ACCOUNT,
+            r#"{"code":200,"data":{"successAll":false,"errorAutoRenewResources":[]}}"#,
+            r#"{"success":false,"code":"ReadFailed","errorMsg":"project inventory unavailable"}"#,
+        ]
+        .into_iter()
+        .map(response),
+    );
+    let count = replies.len();
+    let server = Server::start(replies);
+    let (exit, stdout, stderr) = run_renewal(
+        &[
+            "storage",
+            "put-project-auto-renew",
+            "--project-id",
+            "new-1",
+            "--enabled=true",
+            "--max-price",
+            "30000",
+        ],
+        &server,
+    );
+    assert_eq!(exit, ExitCode::from(1));
+    assert!(String::from_utf8_lossy(&stdout).contains("\"Changed\": false"));
+    let expected =
+        include_str!("../fixtures/storage/project-auto-renew-reconcile-failed.stderr.golden");
+    assert_eq!(String::from_utf8_lossy(&stderr), expected);
+    assert_eq!(server.requests(), count);
 }

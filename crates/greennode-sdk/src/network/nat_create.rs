@@ -247,7 +247,7 @@ impl Client {
         evidence: &mut Evidence,
     ) -> Result<(), Error> {
         let clock = self.session.clock();
-        guarded_poll!(evidence, {
+        let (id, channel) = guarded_poll!(evidence, {
             check_context(ctx, clock)?;
             let result = self
                 .nat_write_inventory(ctx, &purchase.scope, READ, evidence)
@@ -306,21 +306,21 @@ impl Client {
                         if !state.auto_renew {
                             return Ok(());
                         }
-                        return self
-                            .disable_nat_renewal(
-                                ctx,
-                                &row.uuid,
-                                &purchase.sku,
-                                state.channel,
-                                &mut output.auto_renew,
-                                evidence,
-                            )
-                            .await;
+                        break (row.uuid.clone(), state.channel);
                     }
                 }
             }
             tick(ctx, clock, PROVISIONING_INTERVAL).await?;
-        })
+        });
+        self.disable_nat_renewal(
+            ctx,
+            &id,
+            &purchase.sku,
+            channel,
+            &mut output.auto_renew,
+            evidence,
+        )
+        .await
     }
 
     async fn nat_billing(

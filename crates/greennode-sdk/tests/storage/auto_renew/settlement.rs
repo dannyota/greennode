@@ -251,3 +251,94 @@ async fn caller_deadline_during_confirmation_pause_keeps_its_identity() {
     assert_eq!(failure.write_dispatch(), WriteDispatch::MayHaveBeenSent);
     assert_eq!(server.requests(), 7);
 }
+
+#[tokio::test]
+async fn project_pricing_guard_refusal_is_a_quote_failure() {
+    let catalogue = PROJECT_TYPES.replacen('{', r#"{"trace":"abc","#, 1);
+    let server = Server::start(
+        [response(REGIONS)]
+            .into_iter()
+            .chain(observation(None))
+            .chain([
+                response(&catalogue),
+                status_response("401 Unauthorized", "{}"),
+            ])
+            .collect(),
+    );
+    let (ctx, _) = RequestContext::new();
+    let output = refreshing_client(&server)
+        .get_project_auto_renew(&ctx, GetProjectAutoRenewInput::new("project-1"))
+        .await
+        .unwrap();
+    assert_eq!(output.state.unwrap().price_error_code, "QuoteFailed");
+    assert_eq!(server.requests(), 5);
+}
+
+#[tokio::test]
+async fn renewal_ignores_metadata_that_does_not_make_the_list_incomplete() {
+    let project = format!(r#"{{"success":true,"datas":[{PROJECT}],"isNext":null,"page":1}}"#);
+    let server = Server::start(
+        [response(REGIONS)]
+            .into_iter()
+            .chain(observation(Some(1)))
+            .chain([
+                response(ACCOUNT),
+                response(ACCEPTED),
+                response(&project),
+                resources(RESOURCE),
+            ])
+            .collect(),
+    );
+    let (ctx, _) = RequestContext::new();
+    let result = renewal_client(&server)
+        .put_project_auto_renew(&ctx, put(false, None, 0.0))
+        .await;
+    assert!(result.is_ok_and(|output| output.changed));
+    assert_eq!(server.requests(), 7);
+}
+
+#[tokio::test]
+async fn read_deadline_reports_confirmation_or_reconciliation_timeout() {
+    use greennode_sdk::testing::ResponseBodyClock;
+    use std::time::Duration;
+
+    for (reply, expected) in [
+        (ACCEPTED, "auto-renew confirmation timed out after 30s"),
+        (REJECTED, "auto-renew reconciliation timed out"),
+    ] {
+        let (received, waiting) = tokio::sync::oneshot::channel();
+        let server = Server::start(
+            [response(REGIONS)]
+                .into_iter()
+                .chain(observation(Some(1)))
+                .chain([
+                    response(ACCOUNT),
+                    response(reply),
+                    Response::StallBeforeHead(received),
+                ])
+                .collect(),
+        );
+        let (ctx, _) = RequestContext::new();
+        let clock = Arc::new(ResponseBodyClock::new());
+        let client = renewal_client_with_clock(&server, clock.clone());
+        let (result, ()) = tokio::join!(
+            client.put_project_auto_renew(&ctx, put(false, None, 0.0)),
+            async {
+                waiting.await.unwrap();
+                clock.advance(Duration::from_secs(30));
+            }
+        );
+        let failure = result.unwrap_err();
+        assert!(failure.error().has_identity(ErrorClass::NotSettled));
+        assert!(failure.error().has_identity(ErrorClass::DeadlineExceeded));
+        assert!(
+            failure
+                .error()
+                .detail::<greennode_sdk::RecoveryAdvice>()
+                .unwrap()
+                .message()
+                .contains(expected)
+        );
+        assert_eq!(server.requests(), 6);
+    }
+}

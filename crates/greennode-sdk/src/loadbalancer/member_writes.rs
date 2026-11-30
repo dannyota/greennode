@@ -282,7 +282,7 @@ impl Client {
         };
         let mut previous = WriteDispatch::NotSent;
         let mut busy_receipt: Option<BusyRefusal> = None;
-        guarded_poll!(write.evidence, {
+        guarded_poll!(write.evidence, |poll| {
             let prepared = prepare(ctx, &pre, &mut write, &target).await;
             let (mut pool, members) =
                 prepared.map_err(|error| Failure::new(*error, None, previous))?;
@@ -290,6 +290,7 @@ impl Client {
                 busy.retain(&mut write.evidence)
                     .map_err(|error| Failure::new(*error, None, previous))?;
             }
+            poll.advance();
             let mut entries: Vec<_> = members.iter().map(Entry::from).collect();
             let changed = mutation
                 .apply(&selection, &write, &mut entries)

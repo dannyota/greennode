@@ -286,7 +286,8 @@ configured period when on.
 `--max-price` checks today's estimated renewal charge: monthly quote times
 months, VAT included. The cap is required for enable and period changes; an
 unchanged setting needs no new cap. The cap applies only to this request.
-Disable requires no quote or cap. Omit the period when disabling.
+Disable needs no price or quote; omit `--period-months` when disabling. Disable
+does not cancel a charge already in progress.
 
 Sends one PUT without `--yes` or a prompt. A read-only profile refuses before
 any request. On `NotSettled`, read the state and reconcile both inventories

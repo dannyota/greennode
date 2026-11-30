@@ -1,11 +1,11 @@
-use serde_json::{Number, Value, value::RawValue};
+use serde_json::value::RawValue;
 use time::OffsetDateTime;
 
 use super::catalog::{QUOTE, monthly, resolve, validate_quote_input};
 use super::project_write_models::{ProjectRecord, exact_integer};
 use super::project_writes::project_rows;
 use super::reads::read_failure;
-use super::wire::{Read, error, invalid_input};
+use super::wire::{ListGuard, Read, error, invalid_input};
 use super::write_wire::field_id;
 use super::{
     Client, CreateProjectInput, GetProjectAutoRenewInput, GetProjectAutoRenewOutput,
@@ -14,7 +14,7 @@ use super::{
 use crate::billing_resources::{self, RenewPeriod, Resource};
 use crate::go_text::go_equal_fold;
 use crate::quote::catalog::storage::storage_region_name;
-use crate::wire::product::{evidence::Evidence, guard::Guarded};
+use crate::wire::product::{evidence::Evidence, guard::Guarded, operation::RefusedGuard};
 use crate::{Error, ErrorClass, Failure, RecoveryAdvice, RequestContext, WriteDispatch};
 
 const GET: &str = "storage.GetProjectAutoRenew";
@@ -84,7 +84,7 @@ impl Client {
         let selected = self.resolve_region(ctx, op, region, evidence).await?;
         let region_id = selected.region_id;
         let read = Read {
-            catalog_guard: Some(op),
+            list_guard: Some(ListGuard::Renewal(op)),
             ..Read::get(PROJECTS, "internal/v1/projects")
         };
         let rows = read
@@ -266,26 +266,13 @@ fn compare_project_lists(
     datas: &RawValue,
     evidence: &Evidence,
 ) -> Result<(), Box<Error>> {
-    let parse = |raw: &RawValue| {
-        let mut value = serde_json::from_str(raw.get()).ok()?;
-        normalize_json_numbers(&mut value)?;
-        Some(value)
-    };
-    match (parse(data), parse(datas)) {
-        (Some(left), Some(right)) if left == right => Ok(()),
-        (Some(_), Some(_)) => Err(error(op, "", "project list fields conflict", evidence)),
+    use crate::model::wire::dynamic;
+
+    match (dynamic(data), dynamic(datas)) {
+        (Ok(left), Ok(right)) if left == right => Ok(()),
+        (Ok(_), Ok(_)) => Err(error(op, "", "project list fields conflict", evidence)),
         _ => Err(error(op, "", "project list is malformed", evidence)),
     }
-}
-
-fn normalize_json_numbers(value: &mut Value) -> Option<()> {
-    match value {
-        Value::Number(number) => *number = Number::from_f64(number.as_f64()?)?,
-        Value::Array(items) => items.iter_mut().try_for_each(normalize_json_numbers)?,
-        Value::Object(fields) => fields.values_mut().try_for_each(normalize_json_numbers)?,
-        _ => {}
-    }
-    Some(())
 }
 
 fn join_renewal(
@@ -438,6 +425,9 @@ pub(super) fn price_interruption(
 }
 
 fn price_failure_code(error: &Error) -> &'static str {
+    if error.detail::<RefusedGuard>().is_some() {
+        return "QuoteFailed";
+    }
     [
         (ErrorClass::Unpriced, "Unpriced"),
         (ErrorClass::InvalidInput, "InvalidInput"),

@@ -160,7 +160,7 @@ pub(super) const PUT: Operation = renewal_operation!(
     &[
         RENEW_REGION_NOTE,
         "Requires `--enabled=true` or `--enabled=false`, or a non-null JSON `Enabled`. Enabling authorizes repeated future charges until disabled. `--period-months` accepts 1, 3, 6, or 12. Omission selects one month when off or keeps the configured period when on.",
-        "`--max-price` checks today's estimated renewal charge: monthly quote times months, VAT included. The cap is required for enable and period changes; an unchanged setting needs no new cap. The cap applies only to this request. Disable requires no quote or cap. Omit the period when disabling.",
+        "`--max-price` checks today's estimated renewal charge: monthly quote times months, VAT included. The cap is required for enable and period changes; an unchanged setting needs no new cap. The cap applies only to this request. Disable needs no price or quote; omit `--period-months` when disabling. Disable does not cancel a charge already in progress.",
         "Sends one PUT without `--yes` or a prompt. A read-only profile refuses before any request. On `NotSettled`, read the state and reconcile both inventories before changing it again. Another actor can change the setting after confirmation."
     ],
     "greennode storage put-project-auto-renew --region hcm-3 --project-id project-1 --enabled=true --period-months 1 --max-price 30000",
@@ -229,8 +229,13 @@ fn renewal_table(
     let Value::Object(mut output) = projected.for_query()? else {
         return Ok(false);
     };
-    let Some(Value::Object(mut row)) = output.remove("State") else {
-        return Ok(false);
+    let mut row = match output.remove("State") {
+        Some(Value::Object(row)) => row,
+        Some(Value::Null) => {
+            render::write_table(&mut { writer }, &Value::Null)?;
+            return Ok(true);
+        }
+        _ => return Ok(false),
     };
     row.remove("EndBillingTime");
     row.remove("MonthlyPrice");
@@ -259,4 +264,35 @@ fn renewal_table(
     }
     render::write_table(&mut { writer }, &Value::Object(row))?;
     Ok(true)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn renewal_table_renders_nil_state_like_go() {
+        let projected = render::project(&greennode_sdk::storage::PutProjectAutoRenewOutput {
+            state: None,
+            changed: false,
+        })
+        .unwrap();
+        let mut table = Vec::new();
+        assert!(
+            renewal_table(
+                &mut table,
+                &mut Vec::new(),
+                &projected,
+                Format::Table,
+                false
+            )
+            .unwrap()
+        );
+        assert_eq!(
+            table,
+            include_bytes!(
+                "../../../tests/fixtures/storage/project-auto-renew-null-state.table.golden"
+            )
+        );
+    }
 }

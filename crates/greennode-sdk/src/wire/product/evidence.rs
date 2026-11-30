@@ -284,9 +284,8 @@ impl CachedCheck {
 pub(crate) struct Evidence {
     credentials: SentCredentials,
     cached: Vec<CachedCheck>,
-    guards: Vec<super::guard::Proof>,
+    guards: poll::GuardReceipts,
     acknowledged: Option<super::guard::AcknowledgedId>,
-    guard_bytes: usize,
     guard_scope: Option<Arc<std::sync::atomic::AtomicUsize>>,
     write_flow: bool,
     unproved_read: bool,
@@ -415,19 +414,6 @@ impl Evidence {
         }
     }
 
-    pub(super) fn keep_proof(&mut self, proof: super::guard::Proof) -> bool {
-        let Some(total) = self.guard_bytes.checked_add(proof.retained_bytes()) else {
-            return false;
-        };
-        let max_receipts = if proof.catalogue() { 2000 } else { 512 };
-        if total > GUARD_BYTES || self.guards.len() >= max_receipts {
-            return false;
-        }
-        self.guard_bytes = total;
-        self.guards.push(proof);
-        true
-    }
-
     #[cfg(test)]
     pub(crate) fn keep_guard_for_test(&mut self, id: &'static str, body: &[u8]) -> bool {
         self.keep_proof(super::guard::Proof::new(
@@ -435,47 +421,6 @@ impl Evidence {
             body,
             Screen::Clean.clean().unwrap(),
         ))
-    }
-
-    pub(super) fn guards_after(&self, checkpoint: usize) -> &[super::guard::Proof] {
-        &self.guards[checkpoint..]
-    }
-
-    pub(super) fn last_guard(&self) -> Option<super::guard::Proof> {
-        self.guards.last().cloned()
-    }
-
-    pub(crate) fn keep_decoded_operands(
-        &mut self,
-        operation: &'static str,
-        value: &impl super::output::PublicOutput,
-    ) -> Result<(), Box<crate::Error>> {
-        let invalid = || Box::new(super::operation::unsafe_guard_response(operation));
-        let proof = self
-            .guards
-            .last_mut()
-            .filter(|proof| proof.belongs_to(operation))
-            .ok_or_else(invalid)?;
-        let fields = super::output::FieldScan::record(value, GUARD_BYTES - self.guard_bytes)
-            .ok_or_else(invalid)?;
-        self.guard_bytes += fields.bytes();
-        proof.keep_operands(fields);
-        Ok(())
-    }
-
-    pub(super) fn price_proof(
-        &mut self,
-        price: super::guard::DecisionPrice,
-    ) -> Option<super::guard::Proof> {
-        let proof = self.guards.last_mut()?;
-        proof.attach_price(price).then(|| proof.clone())
-    }
-
-    pub(super) fn recheck_guards(
-        &self,
-        credentials: &SentCredentials,
-    ) -> Option<Box<crate::Error>> {
-        super::guard::check_proofs(&self.guards, credentials)
     }
 
     pub(crate) fn recheck_read_proofs(&self) -> Result<(), Box<crate::Error>> {
@@ -487,8 +432,9 @@ impl Evidence {
         &self,
         credentials: &SentCredentials,
     ) -> Option<Box<crate::Error>> {
-        let length = self
-            .guards
+        let guards = self.guards.lock();
+        let length = guards
+            .proofs
             .iter()
             .map(super::guard::Proof::input_bytes)
             .sum::<usize>()
@@ -498,7 +444,7 @@ impl Evidence {
                 .map(CachedCheck::input_bytes)
                 .sum::<usize>();
         let budget = ScanBudget::for_decision(length);
-        super::guard::check_proofs_with(&self.guards, credentials, &budget).or_else(|| {
+        super::guard::check_proofs_with(&guards.proofs, credentials, &budget).or_else(|| {
             self.cached
                 .iter()
                 .find_map(|check| check.run(credentials, &budget))

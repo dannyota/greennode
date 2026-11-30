@@ -5,7 +5,7 @@ use super::auto_renew::{
     supported_period, validate_period,
 };
 use super::wire::{error, invalid_input};
-use super::write_wire::{not_sent, unsettled};
+use super::write_wire::{ProjectPoll, join_causes, not_sent, unsettled};
 use super::{Client, ProjectAutoRenew, PutProjectAutoRenewInput, PutProjectAutoRenewOutput};
 use crate::billing_resources::{self, AutoRenewInfo, Setting};
 use crate::wire::product::{
@@ -17,6 +17,7 @@ use crate::{Error, ErrorClass, Failure, RecoveryAdvice, RequestContext, WriteDis
 const PUT: &str = "storage.PutProjectAutoRenew";
 const WAIT: Duration = Duration::from_secs(30);
 const CONFIRM_TIMEOUT: &str = "auto-renew confirmation timed out after 30s";
+const RECONCILE_TIMEOUT: &str = "auto-renew reconciliation timed out";
 const RECOVERY: &str =
     "Read GetProjectAutoRenew and reconcile both lists before a new deliberate setting.";
 
@@ -239,21 +240,28 @@ impl Client {
                 Some(error)
             }
         };
-        let clock = self.session.clock();
-        let confirm = ctx.child_with_deadline(clock.monotonic_now() + WAIT);
+        let timeout = if send_error.is_some() {
+            RECONCILE_TIMEOUT
+        } else {
+            CONFIRM_TIMEOUT
+        };
+        let confirm = ProjectPoll::new(ctx, self.session.clock(), WAIT, PUT, timeout);
         let (enabled, months) = target;
         let prices = last.state.clone();
         let price_proof = last.proof.clone();
         let settled: Result<bool, Box<Error>> = async {
             guarded_poll!(evidence, {
-                if let Some(end) = confirm.check(clock) {
-                    return Err(Box::new(end.into()));
-                }
-                match self
-                    .observe_renewal(&confirm, PUT, &input.region, &input.project_id, evidence)
+                confirm.result(evidence, Ok(()))?;
+                let step = self
+                    .observe_renewal(
+                        &confirm.context,
+                        PUT,
+                        &input.region,
+                        &input.project_id,
+                        evidence,
+                    )
                     .await
-                {
-                    Ok(mut observed) => {
+                    .map(|mut observed| {
                         observed.state.copy_prices(&prices);
                         let proof = if prices.monthly_price.is_some() {
                             observed.proof.with_proofs_of(&price_proof)
@@ -265,22 +273,21 @@ impl Client {
                             state: observed.state,
                             proof,
                         };
-                        if send_error.is_some() || reached {
-                            if let Some(end) = confirm.check(clock) {
-                                return Err(Box::new(end.into()));
-                            }
-                            evidence.recheck_read_proofs()?;
-                            last.proof.recheck(evidence)?;
-                            return Ok(reached);
-                        }
+                        reached
+                    });
+                match confirm.result(evidence, step) {
+                    Ok(reached) if send_error.is_some() || reached => {
+                        evidence.recheck_read_proofs()?;
+                        last.proof.recheck(evidence)?;
+                        return Ok(reached);
                     }
+                    Ok(_) => {}
                     Err(error)
                         if send_error.is_none()
                             && error.detail::<RenewalDisagreement>().is_some() => {}
                     Err(error) => return Err(error),
                 }
-                self.poll_again(ctx, &confirm, PUT, CONFIRM_TIMEOUT, evidence)
-                    .await?;
+                confirm.pause(evidence).await?;
             })
         }
         .await;
@@ -307,7 +314,7 @@ impl Client {
             }
             (send_error, settled) => {
                 let cause = match (send_error, settled) {
-                    (Some(error), Err(confirm)) => error.with_cause(*confirm),
+                    (Some(error), Err(confirm)) => join_causes(error, *confirm),
                     (Some(error), Ok(_)) => error,
                     (None, Err(error)) => *error,
                     (None, Ok(_)) => *error(PUT, "", CONFIRM_TIMEOUT, evidence),
