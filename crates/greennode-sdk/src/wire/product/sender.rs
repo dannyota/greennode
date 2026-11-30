@@ -131,6 +131,7 @@ pub(crate) struct Response {
     receipt_policy: super::guard::ReceiptPolicy,
     pub(super) receipt: super::guard::ReceiptSlot,
     pub(super) pending_read: Option<super::evidence::PendingRead>,
+    pub(super) pending_absence: Option<super::exit::RetainedReceipt>,
     project_output: bool,
     write_response: bool,
     transport_screen: std::sync::OnceLock<Screen>,

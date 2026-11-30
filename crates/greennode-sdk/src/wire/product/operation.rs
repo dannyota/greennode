@@ -166,11 +166,8 @@ pub(crate) async fn execute_with_evidence<T: Output>(
         ));
     }
     let output = T::decode_response(operation, &response).map_err(|error| {
-        let absence = response.clean_absence();
-        if absence.is_none() || operation.success.contains(&status) {
-            evidence.discard_guards_after(checkpoint);
-        }
-        let error = error.with_clean_absence(absence);
+        evidence.discard_guards_after(checkpoint);
+        let error = error.with_clean_absence(response.retainable_absence());
         crate::Failure::new(evidence.screen_error(error), None, dispatch)
     })?;
     response.accept_read();
@@ -400,16 +397,11 @@ async fn send_route<T>(
     };
     let attempt_check = |credentials: &sender::SentCredentials| {
         evidence
-            .check_acknowledged(credentials)
-            .or_else(|| {
-                if options.recheck_guards {
-                    evidence.check_read_proofs_with(credentials)
-                } else if matches!(operation.class, redirect::Classification::Write) {
-                    evidence.recheck_guards(credentials)
-                } else {
-                    None
-                }
-            })
+            .check_attempt_proofs(
+                credentials,
+                options.recheck_guards
+                    || matches!(operation.class, redirect::Classification::Write),
+            )
             .or_else(|| {
                 options
                     .attempt_check
@@ -477,10 +469,7 @@ async fn send_route<T>(
         },
     )
     .await;
-    let catalogue_guard = matches!(
-        options.receipt_policy,
-        super::guard::ReceiptPolicy::Catalogue
-    );
+    let catalogue_guard = options.keep_catalogue_receipt;
     if matches!(operation.class, redirect::Classification::Read)
         && operation.reflection != Reflection::Guard
         && !catalogue_guard
@@ -511,8 +500,13 @@ async fn send_route<T>(
             )
         })?;
     response.receipt.pool = evidence.receipt_pool();
-    response.receipt.class = options.receipt_class;
-    response.receipt.discovery = options.project_discovery;
+    response.receipt.class = if catalogue_guard || options.catalogue_stream {
+        super::guard::ReceiptClass::Page
+    } else {
+        options.receipt_class
+    };
+    response.receipt.discovery =
+        options.project_discovery || catalogue_guard || options.catalogue_stream;
     response.receipt.classified = !response.status.is_success();
     let guard = operation.reflection == Reflection::Guard
         || (catalogue_guard && operation.success.contains(&response.status));
@@ -521,14 +515,19 @@ async fn send_route<T>(
         let receipt = response
             .clean_receipt()
             .ok_or_else(|| refused(unsafe_guard_response(operation.id)))?;
-        if operation.success.contains(&response.status)
-            || super::absence::is_not_found_status(response.status)
-        {
+        if operation.success.contains(&response.status) {
             response.pending_read = Some(
                 evidence
                     .keep_read_receipt(receipt)
                     .map_err(|error| refused(*error))?,
             );
+        } else if super::absence::is_not_found_status(response.status) {
+            let pool = response
+                .receipt
+                .pool
+                .as_ref()
+                .ok_or_else(|| refused(unsafe_guard_response(operation.id)))?;
+            response.pending_absence = Some(receipt.retain(pool).map_err(|error| refused(*error))?);
         }
     }
     Ok(response)

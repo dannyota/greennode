@@ -230,12 +230,10 @@ impl<'a> ChildWriter<'a> {
                 Ok(data) => data,
                 Err(error)
                     if creating
-                        && crate::confirms_absence(
-                            &error,
-                            target.read.id,
-                            "GET",
-                            target.read.route,
-                        ) =>
+                        && self
+                            .evidence
+                            .use_absence(&error, target.read.id, "GET", target.read.route)
+                            .map_err(|error| self.unconfirmed(target, *error))? =>
                 {
                     continue;
                 }

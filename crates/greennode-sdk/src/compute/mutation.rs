@@ -299,12 +299,13 @@ impl Client {
             }
             match result {
                 Err(error)
-                    if crate::confirms_absence(
-                        error.error(),
-                        super::inventory::GET_SERVER.id,
-                        "GET",
-                        super::inventory::GET_SERVER.template,
-                    ) =>
+                    if matches!(mode, Settlement::Deleted | Settlement::Created(_))
+                        && evidence.use_absence(
+                            error.error(),
+                            super::inventory::GET_SERVER.id,
+                            "GET",
+                            super::inventory::GET_SERVER.template,
+                        )? =>
                 {
                     match mode {
                         Settlement::Deleted => return Ok(()),

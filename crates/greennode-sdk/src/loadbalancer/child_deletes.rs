@@ -434,7 +434,9 @@ impl Client {
             check_confirm_time(ctx, &wait, clock, child, evidence)?;
             match status {
                 Err(error)
-                    if crate::confirms_absence(&error, child.read.id, "GET", child.read.route) =>
+                    if evidence
+                        .use_absence(&error, child.read.id, "GET", child.read.route)
+                        .map_err(|error| child.unconfirmed(evidence, *error))? =>
                 {
                     let absence = Guarded::from_checkpoint((), evidence, checkpoint)
                         .map_err(|error| child.unconfirmed(evidence, *error))?;

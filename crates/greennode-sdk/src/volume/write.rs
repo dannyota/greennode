@@ -278,16 +278,17 @@ impl Settlement<'_> {
         &self,
         read: Result<Volume, Box<Error>>,
         latest: &mut Volume,
-        evidence: &Evidence,
+        evidence: &mut Evidence,
     ) -> Result<bool, Box<Error>> {
         match read {
             Err(error)
-                if crate::confirms_absence(
-                    &error,
-                    "volume.GetVolume",
-                    "GET",
-                    super::inventory::VOLUME.route,
-                ) =>
+                if matches!(self, Self::Created(_) | Self::Deleted)
+                    && evidence.use_absence(
+                        &error,
+                        "volume.GetVolume",
+                        "GET",
+                        super::inventory::VOLUME.route,
+                    )? =>
             {
                 match self {
                     Self::Created(_) => Ok(false),

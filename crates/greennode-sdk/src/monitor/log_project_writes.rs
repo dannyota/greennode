@@ -214,7 +214,8 @@ impl Client {
                     .await
                 {
                     Ok(project) => Some(project),
-                    Err(error) if input.purge && crate::confirms_absence(&error, DELETE.id, "GET", "log-api/v1/projects/{}") => None,
+                    Err(error) if input.purge && evidence.use_absence(&error, DELETE.id, "GET", "log-api/v1/projects/{}")
+                        .map_err(|error| not_sent(*error))? => None,
                     Err(error) => return Err(not_sent(error)),
                 }
             };
@@ -333,12 +334,9 @@ impl Client {
                 }
                 Ok(_) => (),
                 Err(error)
-                    if crate::confirms_absence(
-                        &error,
-                        DELETE.id,
-                        "GET",
-                        "log-api/v1/projects/{}",
-                    ) =>
+                    if evidence
+                        .use_absence(&error, DELETE.id, "GET", "log-api/v1/projects/{}")
+                        .map_err(|error| *error)? =>
                 {
                     return Ok(());
                 }

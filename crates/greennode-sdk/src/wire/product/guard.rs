@@ -146,12 +146,14 @@ pub(super) fn check_proofs_with(
     let guard = BodyMatcher::for_receipt(&guard, budget);
     let transport = BodyMatcher::for_receipt(&transport, budget);
     retained.iter().find_map(|proof| {
-        let matcher = match proof.policy {
-            ReceiptPolicy::All | ReceiptPolicy::Catalogue => &all,
-            ReceiptPolicy::Guard => &guard,
-            ReceiptPolicy::Transport | ReceiptPolicy::PrivateIssuance(_) => &transport,
-        };
-        proof.check(matcher)
+        proof.policies().find_map(|policy| {
+            let matcher = match policy {
+                ReceiptPolicy::All => &all,
+                ReceiptPolicy::Guard => &guard,
+                ReceiptPolicy::Transport | ReceiptPolicy::PrivateIssuance(_) => &transport,
+            };
+            proof.check(matcher)
+        })
     })
 }
 
@@ -189,7 +191,7 @@ pub(crate) fn decide_with_sources<T>(
     evaluate: impl FnOnce(Decision<'_>) -> T,
 ) -> Result<T, Box<Error>> {
     let bytes = evidence
-        .read_proof_bytes()
+        .read_proof_bytes(Some(sources))
         .saturating_add(sources.input_bytes().unwrap_or(0));
     let credentials = evidence.credentials();
     let budget = ScanBudget::for_decision(bytes.saturating_add(credentials.receipt_work_bytes()));
@@ -259,29 +261,41 @@ impl AcknowledgedId {
     }
 
     pub(crate) fn recheck<'a>(&'a self, evidence: &Evidence) -> Result<&'a str, Box<Error>> {
-        match self.refusal(evidence.credentials()) {
+        let credentials = evidence.credentials();
+        let budget = ScanBudget::for_decision(
+            self.input_bytes(true)
+                .saturating_add(credentials.receipt_work_bytes()),
+        );
+        match self.refusal(credentials, &budget) {
             Some(error) => Err(error),
             None => Ok(self.id.value.as_str()),
         }
     }
 
+    pub(super) fn input_bytes(&self, include_body: bool) -> usize {
+        self.id.value.len().saturating_add(if include_body {
+            self.proof.input_bytes()
+        } else {
+            0
+        })
+    }
+
+    pub(super) fn matches_receipt(&self, proof: &RetainedReceipt) -> bool {
+        self.proof.same_receipt(proof)
+    }
+
     pub(super) fn refusal(
         &self,
         credentials: &super::evidence::SentCredentials,
+        budget: &ScanBudget,
     ) -> Option<Box<Error>> {
         use std::sync::atomic::Ordering;
         if self.id.revoked.load(Ordering::Relaxed) {
             return Some(Box::new(unsafe_guard_response(self.proof.id)));
         }
-        let budget = ScanBudget::for_decision(
-            self.proof
-                .input_bytes()
-                .saturating_add(self.id.value.len())
-                .saturating_add(credentials.receipt_work_bytes()),
-        );
-        let refusal = check_proofs_with(std::slice::from_ref(&self.proof), credentials, &budget)
+        let refusal = check_proofs_with(std::slice::from_ref(&self.proof), credentials, budget)
             .or_else(|| {
-                BodyMatcher::for_receipt(credentials, &budget)
+                BodyMatcher::for_receipt(credentials, budget)
                     .reflects(self.id.value.as_bytes(), true)
                     .then(|| Box::new(unsafe_guard_response(self.proof.id)))
             });
@@ -362,6 +376,25 @@ impl<T> Acknowledgement<T> {
 }
 
 impl<T> Guarded<T> {
+    pub(super) fn retain_classified(&self, evidence: &mut Evidence) -> Result<(), Box<Error>> {
+        self.recheck(evidence)?;
+        let checkpoint = evidence.guard_checkpoint();
+        for proof in self.sources.receipts() {
+            if !evidence.keep_proof(proof) {
+                evidence.discard_guards_after(checkpoint);
+                return Err(proof.refusal());
+            }
+        }
+        Ok(())
+    }
+
+    pub(super) fn retain_receipt(
+        proof: &RetainedReceipt,
+        evidence: &mut Evidence,
+    ) -> Result<(), Box<Error>> {
+        retain_proofs(std::slice::from_ref(proof), evidence)
+    }
+
     fn declared(value: T, proof: RetainedReceipt) -> Self {
         Self {
             value,
@@ -466,11 +499,13 @@ impl<T> Guarded<T> {
 
     pub(crate) fn with_proofs_of<U>(mut self, source: &Guarded<U>) -> Self {
         for proof in &source.proofs {
-            if !self
+            if let Some(candidate) = self
                 .proofs
-                .iter()
-                .any(|candidate| proof.same_receipt(candidate))
+                .iter_mut()
+                .find(|candidate| proof.same_receipt(candidate))
             {
+                candidate.merge_policies(proof);
+            } else {
                 self.proofs.push(proof.clone());
             }
         }
@@ -515,6 +550,7 @@ impl<T> Guarded<T> {
     pub(crate) fn input_bytes(&self) -> usize {
         self.proofs
             .iter()
+            .filter(|proof| !self.sources.contains(proof))
             .map(|proof| proof.input_bytes())
             .sum::<usize>()
             + self.sources.input_bytes().unwrap_or(0)

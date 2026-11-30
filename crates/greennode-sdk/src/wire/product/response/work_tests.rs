@@ -193,9 +193,11 @@ fn guard_proof_and_operand_use_the_last_work_unit() {
         .keep_decoded_operands("test.guard", &field)
         .unwrap();
     let proof = evidence.last_guard().unwrap();
+    assert!(credentials.prepare_matcher().is_some());
     boundary(body.len() + field.len(), |budget| {
+        let filtered = credentials.guard_credentials();
         proof
-            .check(&BodyMatcher::shared(&credentials, budget))
+            .check(&BodyMatcher::for_receipt(&filtered, budget))
             .is_none()
     });
 }

@@ -1,4 +1,5 @@
 mod regressions;
+mod rereview;
 mod reservation;
 
 use super::*;
@@ -22,8 +23,10 @@ async fn an_attempt_credits_each_guard_once_with_cached_checks_enabled() {
             .keep_cached_check(
                 "test.guard",
                 if keep_receipt { 0 } else { RECEIPT.len() },
+                if keep_receipt { 0 } else { RECEIPT.len() },
                 move || {
-                    move |_, budget| {
+                    move |matcher| {
+                        let budget = matcher.budget();
                         allowance
                             .lock()
                             .unwrap()
@@ -325,6 +328,16 @@ async fn raw_receipt(
     evidence: &mut Evidence,
     op: &Operation,
 ) -> Result<sender::Response, Failure<()>> {
+    raw_receipt_with_options(server, evidence, op, &Options::DEFAULT).await
+}
+
+#[allow(clippy::result_large_err)]
+async fn raw_receipt_with_options(
+    server: &Server,
+    evidence: &mut Evidence,
+    op: &Operation,
+    options: &Options<'_>,
+) -> Result<sender::Response, Failure<()>> {
     let clients = sender::Clients {
         pooled: PooledClient::new(HeadLimit::Api, Trust::test(server.root_der.clone())).unwrap(),
         one_send: OneSendClient::new(HeadLimit::Api, Trust::test(server.root_der.clone())).unwrap(),
@@ -345,7 +358,7 @@ async fn raw_receipt(
         },
         &base,
         op,
-        &Options::DEFAULT,
+        options,
         &["first"],
         &[("page", "2")],
         RouteAuth::Bearer(&EvidenceSource::Token("toy-initial")),

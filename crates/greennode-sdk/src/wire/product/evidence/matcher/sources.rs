@@ -12,7 +12,7 @@ impl ReceiptPolicy {
     pub(in crate::wire::product) fn selection(self) -> (usize, u8) {
         let local = Source::Redaction.bit() | Source::Derived.bit();
         match self {
-            Self::All | Self::Catalogue => (0, u8::MAX),
+            Self::All => (0, u8::MAX),
             Self::Guard => (1, !local),
             Self::Transport | Self::PrivateIssuance(_) => (2, !(local | Source::Issued.bit())),
         }

@@ -13,7 +13,6 @@ pub(crate) enum ReceiptPolicy {
     All,
     Transport,
     Guard,
-    Catalogue,
     PrivateIssuance(&'static [&'static str]),
 }
 
@@ -83,11 +82,7 @@ impl<'a> CleanReceipt<'a> {
     }
 
     fn class(&self) -> ReceiptClass {
-        if matches!(self.policy, ReceiptPolicy::Catalogue) {
-            ReceiptClass::Page
-        } else {
-            self.slot.map_or(ReceiptClass::Ordinary, |slot| slot.class)
-        }
+        self.slot.map_or(ReceiptClass::Ordinary, |slot| slot.class)
     }
 
     fn capture_fresh(
@@ -97,7 +92,7 @@ impl<'a> CleanReceipt<'a> {
         operands: PendingOperands<'_>,
         work: &ScanBudget,
     ) -> Option<RetainedReceipt> {
-        pool.capture(class, self.body.len(), |charge| {
+        pool.capture(class, self.policy, self.body.len(), |charge| {
             let fields = match operands {
                 PendingOperands::Output(value) => Some(charge.capture_operands(value, work)?),
                 _ => None,
@@ -116,7 +111,6 @@ impl<'a> CleanReceipt<'a> {
                 }
             }
             proof.request = Some(self.request.clone());
-            proof.policy = self.policy;
             if let Some(fields) = fields {
                 proof.keep_operands(fields)?;
             }
@@ -147,7 +141,10 @@ impl<'a> CleanReceipt<'a> {
             .transpose()
             .map_err(|_| refused())?;
         if let Some(receipt) = slot.as_deref().and_then(Option::as_ref) {
-            let receipt = receipt.attach(pool).ok_or_else(refused)?;
+            let receipt = receipt
+                .attach(pool)
+                .ok_or_else(refused)?
+                .with_policy(self.policy);
             match operands {
                 PendingOperands::None => {}
                 PendingOperands::Output(value) => {

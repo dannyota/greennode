@@ -1,4 +1,4 @@
-use super::{SentCredentials, Source};
+use super::{ScanBudget, SentCredentials, Source};
 
 impl SentCredentials {
     pub(in crate::wire::product) fn transport_only(&self) -> Self {
@@ -85,10 +85,37 @@ impl super::Evidence {
         Ok(())
     }
 
-    pub(in crate::wire::product) fn check_acknowledged(
+    pub(in crate::wire::product) fn check_attempt_proofs(
         &self,
         credentials: &SentCredentials,
+        recheck_reads: bool,
     ) -> Option<Box<crate::Error>> {
-        self.acknowledged.as_ref()?.refusal(credentials)
+        if self.acknowledged.is_none()
+            && (!recheck_reads || self.guards.is_empty() && self.cached.is_empty())
+        {
+            return None;
+        }
+        let mut bytes = credentials.receipt_work_bytes();
+        if recheck_reads {
+            bytes = bytes.saturating_add(self.read_proof_bytes(None));
+        }
+        if let Some(id) = &self.acknowledged {
+            let already_counted = recheck_reads
+                && self
+                    .guards
+                    .iter()
+                    .filter_map(super::GuardRecord::proof)
+                    .any(|proof| id.matches_receipt(&proof));
+            bytes = bytes.saturating_add(id.input_bytes(!already_counted));
+        }
+        let budget = ScanBudget::for_decision(bytes);
+        self.acknowledged
+            .as_ref()
+            .and_then(|id| id.refusal(credentials, &budget))
+            .or_else(|| {
+                recheck_reads
+                    .then(|| self.check_read_proofs_with_budget(credentials, &budget))
+                    .flatten()
+            })
     }
 }

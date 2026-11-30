@@ -115,6 +115,18 @@ impl<'a> Write<'a> {
         self.reads.evidence()
     }
 
+    pub(super) fn use_absence(
+        &mut self,
+        error: &Error,
+        operation: &str,
+        route: &str,
+    ) -> Result<bool, Error> {
+        self.reads
+            .evidence_mut()
+            .use_absence(error, operation, "GET", route)
+            .map_err(|error| *error)
+    }
+
     pub(super) fn check_proofs(&self) -> Result<(), Error> {
         if let Some(id) = &self.acknowledged {
             id.recheck(self.evidence()).map_err(|error| *error)?;

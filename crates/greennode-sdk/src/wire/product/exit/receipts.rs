@@ -1,7 +1,7 @@
 use crate::Error;
 use crate::wire::product::{
     evidence::{CheckedMembership, Evidence, SentCredentials, SharedIndex, SourceSelection},
-    guard::{BoundId, DecisionPrice, Proof, guard_refusal},
+    guard::{BoundId, DecisionPrice, Proof, ReceiptPolicy, guard_refusal},
     output::{FieldScan, Operands, PublicOutput},
     response::{BodyMatcher, ScanBudget},
 };
@@ -114,20 +114,20 @@ struct LiveEntry {
 struct LiveReceipt {
     receipt: Arc<Receipt>,
     charge: Arc<ReceiptCharge>,
-    checked: Mutex<Option<CheckedMembership>>,
+    checked: Mutex<[Option<CheckedMembership>; 3]>,
 }
 
 #[derive(Clone)]
-pub(in crate::wire::product) struct CachedReceipt(Arc<Receipt>);
+pub(in crate::wire::product) struct CachedReceipt(Arc<Receipt>, u8);
 
 impl CachedReceipt {
-    fn seal(receipt: &Arc<Receipt>) -> Option<Self> {
+    fn seal(receipt: &Arc<Receipt>, policies: u8) -> Option<Self> {
         *receipt.sealed.lock().ok()? = true;
-        Some(Self(receipt.clone()))
+        Some(Self(receipt.clone(), policies))
     }
 
     pub(in crate::wire::product) fn attach(&self, pool: &ReceiptPool) -> Option<RetainedReceipt> {
-        pool.enter(self.0.clone())
+        pool.enter(self.0.clone(), self.1)
     }
 
     pub(in crate::wire::product) fn is_same(&self, receipt: &RetainedReceipt) -> bool {
@@ -140,7 +140,7 @@ impl CachedReceipt {
 }
 
 #[derive(Clone)]
-pub(in crate::wire::product) struct RetainedReceipt(Arc<LiveReceipt>);
+pub(in crate::wire::product) struct RetainedReceipt(Arc<LiveReceipt>, u8);
 
 impl std::ops::Deref for RetainedReceipt {
     type Target = Proof;
@@ -155,15 +155,34 @@ impl RetainedReceipt {
         Arc::ptr_eq(&self.0.receipt, &other.0.receipt)
     }
 
+    pub(in crate::wire::product) fn with_policy(mut self, policy: ReceiptPolicy) -> Self {
+        self.1 = 1 << policy.selection().0;
+        self
+    }
+
+    pub(in crate::wire::product) fn merge_policies(&mut self, other: &Self) {
+        self.1 |= other.1;
+    }
+
+    pub(in crate::wire::product) fn policies(&self) -> impl Iterator<Item = ReceiptPolicy> + '_ {
+        [
+            ReceiptPolicy::All,
+            ReceiptPolicy::Guard,
+            ReceiptPolicy::Transport,
+        ]
+        .into_iter()
+        .filter(|policy| self.1 & (1 << policy.selection().0) != 0)
+    }
+
     pub(in crate::wire::product) fn detach(&self) -> Option<CachedReceipt> {
-        CachedReceipt::seal(&self.0.receipt)
+        CachedReceipt::seal(&self.0.receipt, self.1)
     }
 
     pub(in crate::wire::product) fn attach(&self, pool: &ReceiptPool) -> Option<Self> {
         if self.0.charge.belongs_to(pool) {
             Some(self.clone())
         } else {
-            pool.enter(self.0.receipt.clone())
+            pool.enter(self.0.receipt.clone(), self.1)
         }
     }
 
@@ -331,19 +350,26 @@ impl ReceiptPool {
     pub(in crate::wire::product) fn capture(
         &self,
         class: ReceiptClass,
+        policy: ReceiptPolicy,
         bytes: usize,
         build: impl FnOnce(&ReceiptCharge) -> Option<Proof>,
     ) -> Option<RetainedReceipt> {
         let charge = self.reserve_locked(&mut *self.0.lock().ok()?, Some(class), bytes)?;
         let proof = build(&charge)?;
         let mut pool = self.0.lock().ok()?;
-        Some(Self::install(&mut pool, Receipt::new(proof, class), charge))
+        Some(Self::install(
+            &mut pool,
+            Receipt::new(proof, class),
+            charge,
+            1 << policy.selection().0,
+        ))
     }
 
     fn install(
         pool: &mut LiveReceipts,
         receipt: Arc<Receipt>,
         charge: Arc<ReceiptCharge>,
+        policies: u8,
     ) -> RetainedReceipt {
         let key = receipt.key();
         let live = Arc::new(LiveReceipt {
@@ -358,15 +384,15 @@ impl ReceiptPool {
                 charge,
             },
         );
-        RetainedReceipt(live)
+        RetainedReceipt(live, policies)
     }
 
-    fn enter(&self, receipt: Arc<Receipt>) -> Option<RetainedReceipt> {
+    fn enter(&self, receipt: Arc<Receipt>, policies: u8) -> Option<RetainedReceipt> {
         let mut sealed = receipt.sealed.lock().ok()?;
         let mut pool = self.0.lock().ok()?;
         if let Some(entry) = pool.entries.get(&receipt.key()) {
             if let Some(live) = entry.live.upgrade() {
-                return Some(RetainedReceipt(live));
+                return Some(RetainedReceipt(live, policies));
             }
             let entry = pool.entries.remove(&receipt.key())?;
             entry.charge.release_locked(&mut pool.usage);
@@ -378,20 +404,20 @@ impl ReceiptPool {
         )?;
         *sealed = true;
         drop(sealed);
-        Some(Self::install(&mut pool, receipt, charge))
+        Some(Self::install(&mut pool, receipt, charge, policies))
     }
 }
 
 #[derive(Clone, Default)]
 pub(crate) struct SourceSet {
-    receipts: BTreeMap<usize, Arc<LiveReceipt>>,
+    receipts: BTreeMap<usize, RetainedReceipt>,
     invalid: bool,
 }
 
 impl SourceSet {
     pub(in crate::wire::product) fn one(live: RetainedReceipt) -> Self {
         Self {
-            receipts: BTreeMap::from([(live.0.receipt.key(), live.0)]),
+            receipts: BTreeMap::from([(live.0.receipt.key(), live)]),
             invalid: false,
         }
     }
@@ -404,14 +430,17 @@ impl SourceSet {
                 .values()
                 .next()
                 .zip(other.receipts.values().next())
-                .is_some_and(|(left, right)| !left.charge.pool.ptr_eq(&right.charge.pool))
+                .is_some_and(|(left, right)| !left.0.charge.pool.ptr_eq(&right.0.charge.pool))
         {
             self.invalid = true;
             self.receipts.clear();
             return;
         }
         for (key, receipt) in &other.receipts {
-            self.receipts.entry(*key).or_insert_with(|| receipt.clone());
+            self.receipts
+                .entry(*key)
+                .and_modify(|kept| kept.merge_policies(receipt))
+                .or_insert_with(|| receipt.clone());
         }
     }
 
@@ -419,10 +448,18 @@ impl SourceSet {
         !self.invalid && self.receipts.is_empty()
     }
 
+    pub(in crate::wire::product) fn receipts(&self) -> impl Iterator<Item = &RetainedReceipt> {
+        self.receipts.values()
+    }
+
+    pub(in crate::wire::product) fn contains(&self, proof: &RetainedReceipt) -> bool {
+        self.receipts.contains_key(&proof.0.receipt.key())
+    }
+
     pub(in crate::wire::product) fn input_bytes(&self) -> Option<usize> {
-        self.receipts.values().try_fold(0usize, |bytes, live| {
-            bytes.checked_add(live.receipt.proof.input_bytes())
-        })
+        self.receipts
+            .values()
+            .try_fold(0usize, |bytes, live| bytes.checked_add(live.input_bytes()))
     }
 
     #[cfg_attr(
@@ -438,7 +475,7 @@ impl SourceSet {
         }
         self.receipts
             .values()
-            .map(|live| CachedReceipt::seal(&live.receipt))
+            .map(RetainedReceipt::detach)
             .collect()
     }
 
@@ -462,29 +499,33 @@ impl SourceSet {
             let live = cached
                 .attach(&pool)
                 .ok_or_else(|| cached.proof().refusal())?;
-            sources.receipts.insert(live.0.receipt.key(), live.0);
+            sources
+                .receipts
+                .entry(live.0.receipt.key())
+                .and_modify(|kept| kept.merge_policies(&live))
+                .or_insert(live);
         }
         Ok(sources)
     }
 
     #[cfg(test)]
     pub(in crate::wire::product) fn checks(&self) -> usize {
-        self.receipts
-            .values()
-            .map(|live| live.receipt.proof.checks())
-            .sum()
+        self.receipts.values().map(|live| live.checks()).sum()
     }
 
     #[cfg(test)]
     pub(in crate::wire::product) fn checked_bytes(&self) -> usize {
         self.receipts
             .values()
-            .filter_map(|live| {
-                live.checked
+            .map(|live| {
+                live.0
+                    .checked
                     .lock()
                     .unwrap()
-                    .as_ref()
+                    .iter()
+                    .flatten()
                     .map(CheckedMembership::len)
+                    .sum::<usize>()
             })
             .sum()
     }
@@ -534,36 +575,38 @@ pub(crate) fn check_sources(
         .receipt_membership(&index, budget)
         .ok_or_else(refused)?;
     let mut selections: [Option<SourceSelection>; 3] = Default::default();
-    for live in sources.receipts.values() {
-        let proof = &live.receipt.proof;
+    for proof in sources.receipts.values() {
+        let live = &proof.0;
         if !live.charge.belongs_to(&pool) || !budget.charge(1) {
             return Err(proof.refusal());
         }
         *live.receipt.sealed.lock().map_err(|_| proof.refusal())? = true;
-        let (slot, mask) = proof.selection_policy();
-        let selection = selections.get_mut(slot).ok_or_else(|| proof.refusal())?;
-        if selection.is_none() {
-            *selection = Some(select(mask).ok_or_else(|| proof.refusal())?);
-        }
-        let selection = selection.as_ref().ok_or_else(|| proof.refusal())?;
-        let matched = {
-            let checked = live.checked.lock().map_err(|_| proof.refusal())?;
-            selection
-                .matcher(checked.as_ref(), &index, budget)
-                .ok_or_else(|| proof.refusal())?
-        };
-        if let Some(credentials) = matched {
-            if let Some(error) = proof.check(&BodyMatcher::shared(&credentials, budget)) {
-                return Err(error);
+        for policy in proof.policies() {
+            let (slot, mask) = policy.selection();
+            let selection = selections.get_mut(slot).ok_or_else(|| proof.refusal())?;
+            if selection.is_none() {
+                *selection = Some(select(mask).ok_or_else(|| proof.refusal())?);
             }
-            index
-                .at_generation(approval.1, || {
-                    let mut checked = live.checked.lock().ok()?;
-                    *checked = Some(selection.checked(checked.as_ref(), budget)?);
-                    Some(())
-                })
-                .flatten()
-                .ok_or_else(|| proof.refusal())?;
+            let selection = selection.as_ref().ok_or_else(|| proof.refusal())?;
+            let matched = {
+                let checked = live.checked.lock().map_err(|_| proof.refusal())?;
+                selection
+                    .matcher(checked[slot].as_ref(), &index, budget)
+                    .ok_or_else(|| proof.refusal())?
+            };
+            if let Some(credentials) = matched {
+                if let Some(error) = proof.check(&BodyMatcher::for_receipt(&credentials, budget)) {
+                    return Err(error);
+                }
+                index
+                    .at_generation(approval.1, || {
+                        let mut checked = live.checked.lock().ok()?;
+                        checked[slot] = Some(selection.checked(checked[slot].as_ref(), budget)?);
+                        Some(())
+                    })
+                    .flatten()
+                    .ok_or_else(|| proof.refusal())?;
+            }
         }
     }
     index
@@ -585,7 +628,7 @@ mod tests {
     fn receipt_regression_cache_import_reclaims_a_dropping_receipt_at_the_cap() {
         let pool = ReceiptPool::default();
         let capture = || {
-            pool.capture(ReceiptClass::Ordinary, 0, |_| {
+            pool.capture(ReceiptClass::Ordinary, ReceiptPolicy::Guard, 0, |_| {
                 Some(Proof::new(
                     "test.guard",
                     b"",

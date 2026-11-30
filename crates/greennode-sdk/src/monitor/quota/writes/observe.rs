@@ -157,7 +157,10 @@ impl Client {
                 Ok(value) => value,
                 Err(error)
                     if !strict_absence
-                        && crate::confirms_absence(&error, op, "GET", kind.current()) =>
+                        && reader
+                            .evidence
+                            .use_absence(&error, op, "GET", kind.current())
+                            .map_err(|error| *error)? =>
                 {
                     return Ok(Observation::Absent(error));
                 }

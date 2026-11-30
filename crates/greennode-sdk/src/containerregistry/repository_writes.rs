@@ -349,15 +349,18 @@ impl Client {
             match read {
                 Ok(RepositoryRead { repository, .. }) if !absent => return Ok(Some(repository)),
                 Err(error)
-                    if !crate::confirms_absence(
-                        error.error(),
-                        "containerregistry.GetRepository",
-                        "GET",
-                        "v1/repository/{}",
-                    ) && error
-                        .error()
-                        .internal_detail::<RepositoryAbsentFromInventory>()
-                        .is_none() =>
+                    if !evidence
+                        .use_absence(
+                            error.error(),
+                            "containerregistry.GetRepository",
+                            "GET",
+                            "v1/repository/{}",
+                        )
+                        .map_err(refused)?
+                        && error
+                            .error()
+                            .internal_detail::<RepositoryAbsentFromInventory>()
+                            .is_none() =>
                 {
                     return Err(error);
                 }

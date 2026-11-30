@@ -129,12 +129,12 @@ impl Client {
                 let checkpoint = evidence.guard_checkpoint();
                 match self.cluster_state(wait, &input.cluster_id, evidence).await {
                     Err(error)
-                        if crate::confirms_absence(
+                        if evidence.use_absence(
                             &error,
                             "vks.GetCluster",
                             "GET",
                             "v1/clusters/{}",
-                        ) =>
+                        )? =>
                     {
                         crate::wire::product::guard::Guarded::from_checkpoint(
                             true, evidence, checkpoint,

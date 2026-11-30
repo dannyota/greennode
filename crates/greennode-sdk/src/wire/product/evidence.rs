@@ -258,26 +258,34 @@ pub(crate) fn redact_identifier(value: &mut String, credentials: &SentCredential
 pub(super) const REDACTED: &str = "<redacted>";
 
 type CachedCheckFn =
-    dyn Fn(&SentCredentials, &ScanBudget) -> Option<Box<crate::Error>> + Send + Sync;
+    dyn Fn(&super::response::ReceiptMatcher<'_>) -> Option<Box<crate::Error>> + Send + Sync;
 
-#[derive(Clone)]
 pub(crate) struct CachedCheck {
+    id: &'static str,
     bytes: usize,
     check: Arc<CachedCheckFn>,
     _charge: Arc<super::exit::ReceiptCharge>,
 }
 
 impl CachedCheck {
-    pub(crate) fn input_bytes(&self) -> usize {
+    fn input_bytes(&self) -> usize {
         self.bytes
     }
 
+    fn run_with(&self, matcher: &super::response::ReceiptMatcher<'_>) -> Option<Box<crate::Error>> {
+        if matcher.selection().is_none() {
+            return Some(super::guard::guard_refusal(self.id));
+        }
+        (self.check)(matcher)
+    }
+
+    #[cfg(test)]
     pub(crate) fn run(
         &self,
         credentials: &SentCredentials,
         budget: &ScanBudget,
     ) -> Option<Box<crate::Error>> {
-        (self.check)(credentials, budget)
+        self.run_with(&BodyMatcher::for_receipt(credentials, budget))
     }
 }
 
@@ -465,16 +473,17 @@ impl Evidence {
         self.check_read_proofs_with_budget(
             credentials,
             &ScanBudget::for_decision(
-                self.read_proof_bytes()
+                self.read_proof_bytes(None)
                     .saturating_add(credentials.receipt_work_bytes()),
             ),
         )
     }
 
-    pub(super) fn read_proof_bytes(&self) -> usize {
+    pub(super) fn read_proof_bytes(&self, sources: Option<&super::exit::SourceSet>) -> usize {
         self.guards
             .iter()
             .filter_map(GuardRecord::proof)
+            .filter(|proof| sources.is_none_or(|sources| !sources.contains(proof)))
             .map(|proof| proof.input_bytes())
             .chain(self.cached.iter().map(CachedCheck::input_bytes))
             .fold(0usize, usize::saturating_add)
@@ -486,12 +495,14 @@ impl Evidence {
         budget: &ScanBudget,
     ) -> Option<Box<crate::Error>> {
         super::guard::check_proofs_with(&self.guards_after(0), credentials, budget).or_else(|| {
+            let matcher = BodyMatcher::for_receipt(credentials, budget);
             self.cached
                 .iter()
-                .find_map(|check| check.run(credentials, budget))
+                .find_map(|check| check.run_with(&matcher))
         })
     }
 
+    #[cfg(test)]
     pub(crate) fn cached_checks(&self) -> &[CachedCheck] {
         &self.cached
     }

@@ -1,6 +1,7 @@
 #[cfg(test)]
 use super::Screen;
-use super::{CachedCheck, Evidence, ScanBudget, SentCredentials};
+use super::{CachedCheck, Evidence, ScanBudget};
+use crate::wire::product::response::ReceiptMatcher;
 use crate::wire::product::{exit::RetainedReceipt, guard::CleanReceipt};
 
 use std::sync::{Arc, Mutex};
@@ -18,15 +19,18 @@ impl GuardRecord {
         }
     }
 
-    fn accept_matching(&self, expected: &RetainedReceipt) -> bool {
+    fn merge_matching(&mut self, expected: &RetainedReceipt) -> bool {
+        let merge = |proof: &mut RetainedReceipt| {
+            if !proof.same_receipt(expected) {
+                return false;
+            }
+            proof.merge_policies(expected);
+            true
+        };
         match self {
-            Self::Retained(proof) => proof.same_receipt(expected),
+            Self::Retained(proof) => merge(proof),
             Self::Pending(guard) => guard.lock().is_ok_and(|mut guard| {
-                if guard
-                    .proof
-                    .as_ref()
-                    .is_some_and(|proof| proof.same_receipt(expected))
-                {
+                if guard.proof.as_mut().is_some_and(merge) {
                     guard.accepted = true;
                     return true;
                 }
@@ -70,8 +74,8 @@ impl Evidence {
     pub(in crate::wire::product) fn keep_proof(&mut self, proof: &RetainedReceipt) -> bool {
         if self
             .guards
-            .iter()
-            .any(|record| record.accept_matching(proof))
+            .iter_mut()
+            .any(|record| record.merge_matching(proof))
         {
             return true;
         }
@@ -118,20 +122,34 @@ impl Evidence {
         Ok(())
     }
 
+    pub(crate) fn cached_payload_reflects(
+        &self,
+        bytes: usize,
+        reflects: impl FnOnce(&ReceiptMatcher<'_>) -> bool,
+    ) -> bool {
+        let credentials = self.credentials();
+        let budget =
+            ScanBudget::for_decision(bytes.saturating_add(credentials.receipt_work_bytes()));
+        let matcher = super::BodyMatcher::for_receipt(credentials, &budget);
+        matcher.selection().is_none() || reflects(&matcher)
+    }
+
     pub(crate) fn keep_cached_check<F>(
         &mut self,
         id: &'static str,
+        retained_bytes: usize,
         bytes: usize,
         copy: impl FnOnce() -> F,
     ) -> Result<(), Box<crate::Error>>
     where
-        F: Fn(&SentCredentials, &ScanBudget) -> Option<Box<crate::Error>> + Send + Sync + 'static,
+        F: Fn(&ReceiptMatcher<'_>) -> Option<Box<crate::Error>> + Send + Sync + 'static,
     {
         let (charge, check) = self
             .receipt_pool()
-            .and_then(|pool| pool.capture_bytes(bytes, copy))
+            .and_then(|pool| pool.capture_bytes(retained_bytes, copy))
             .ok_or_else(|| crate::wire::product::guard::guard_refusal(id))?;
         self.cached.push(CachedCheck {
+            id,
             bytes,
             check: Arc::new(check),
             _charge: charge,
@@ -144,6 +162,7 @@ impl Evidence {
         let Some(proof) = self.receipt_pool().and_then(|pool| {
             pool.capture(
                 crate::wire::product::exit::ReceiptClass::Ordinary,
+                crate::wire::product::guard::ReceiptPolicy::Guard,
                 body.len(),
                 |_| {
                     Some(crate::wire::product::guard::Proof::new(
@@ -163,12 +182,10 @@ impl Evidence {
 
 impl super::SentCredentials {
     pub(in crate::wire::product) fn receipt_work_bytes(&self) -> usize {
-        let roots_per_value = crate::wire::product::response::index::MAX_ROOTS.div_ceil(12);
-        self.values.iter().fold(0usize, |bytes, value| {
-            bytes
-                .saturating_add(value.expose_secret().len())
-                .saturating_add(roots_per_value)
-        })
+        self.values
+            .iter()
+            .map(|value| value.expose_secret().len())
+            .sum()
     }
 
     pub(in crate::wire::product) fn receipt_filter_work(&self) -> Option<usize> {

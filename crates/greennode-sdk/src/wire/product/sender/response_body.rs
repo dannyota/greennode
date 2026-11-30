@@ -64,6 +64,7 @@ impl Response {
             receipt_policy,
             receipt: guard::ReceiptSlot::default(),
             pending_read: None,
+            pending_absence: None,
             project_output: inputs.project_output
                 && (inputs.redact_output || reflection.is_clean()),
             write_response: matches!(op.class, redirect::Classification::Write),
@@ -410,7 +411,7 @@ impl Response {
             )
         })
         .map(drop)
-        .map_err(|error| Box::new(error.with_clean_absence(self.clean_absence())))
+        .map_err(|error| Box::new(error.with_clean_absence(self.retainable_absence())))
     }
 
     fn transport_screen(&self) -> response::Screen {

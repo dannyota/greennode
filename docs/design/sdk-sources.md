@@ -93,13 +93,16 @@ error, and leaves possible dispatch unconfirmed where a write may have landed.
 
 ### Membership and release
 
-Each live receipt keeps the `(index root, eligible role)` pairs that screened
-clean under its fixed policy and the current traversal rules: one role mask per
-root, at most 1,537 bytes per receipt, so at 1,512 live receipts at most
-2,323,944 bytes plus fixed metadata. A receipt keeps one traversal record per
-policy. This state is released with the receipt's last live reference in the
-scope; a new operation starts with an empty checked set, and a change to the
-body, operands or screening policy needs a new proof.
+A response has one receipt identity and one byte charge, shared by every
+consumer. For each screening policy it is checked under, at most three, the
+receipt keeps the `(index root, eligible role)` pairs that screened clean under
+that policy and the current traversal rules: one role mask per root, at most
+1,537 bytes per policy and 4,611 per receipt, so at 1,512 live receipts at most
+6,971,832 bytes plus fixed metadata. A consumer asking for a policy the receipt
+has not been checked under gets that policy's own check, never another policy's
+result. A receipt keeps one traversal record per policy. This state is released
+with the receipt's last live reference in the scope; a new operation starts with
+an empty checked set, and a change to the body or operands needs a new proof.
 
 Traversal rules come from the full current eligible selector, including empty-
 selector behavior and both ordinary and identifier Base64 decoding minima, and

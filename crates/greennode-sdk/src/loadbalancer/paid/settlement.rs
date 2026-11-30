@@ -62,7 +62,17 @@ impl Client {
                 }
                 Err(error)
                     if matches!(target, Target::Create)
-                        && crate::confirms_absence(&error, GET.id, "GET", GET.route) => {}
+                        && crate::confirms_absence(&error, GET.id, "GET", GET.route) =>
+                {
+                    if let Err(error) = evidence.use_absence(&error, GET.id, "GET", GET.route) {
+                        break outcome(
+                            ErrorClass::NotSettled,
+                            &format!("{why}; {warning}"),
+                            evidence,
+                        )
+                        .with_cause(*error);
+                    }
+                }
                 Err(error) => {
                     break outcome(
                         ErrorClass::NotSettled,

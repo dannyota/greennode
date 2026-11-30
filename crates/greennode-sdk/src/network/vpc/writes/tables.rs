@@ -83,7 +83,7 @@ impl Client {
             async |write, ctx| {
                 route_table = match write.table(ctx, &id).await {
                     Ok(row) => row,
-                    Err(error) if crate::confirms_absence(&error, "network.GetRouteTable", "GET", "v2/{}/route-table/{}") => return Ok(None),
+                    Err(error) if write.use_absence(&error, "network.GetRouteTable", "v2/{}/route-table/{}")? => return Ok(None),
                     Err(error) => return Err(write.settled_error(&format!("{op}: route table {id}"), error)),
                 };
                 match route_table.status.as_str() {
@@ -141,7 +141,7 @@ impl Client {
             async |write, ctx| match write.table(ctx, id).await {
                 Ok(row) if row.status == "ERROR" => Err(write.status_error(op, &format!("route table {id}"))),
                 Ok(_) => Ok(None),
-                Err(error) if crate::confirms_absence(&error, "network.GetRouteTable", "GET", "v2/{}/route-table/{}") => Ok(Some(())),
+                Err(error) if write.use_absence(&error, "network.GetRouteTable", "v2/{}/route-table/{}")? => Ok(Some(())),
                 Err(error) => Err(write.settled_error(&format!("{op}: route table {id}"), error)),
             }).await;
             write.outcome(op, (), result, |()| DeleteRouteTableOutput {})

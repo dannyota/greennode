@@ -49,6 +49,16 @@ pub(crate) struct BodyMatcher<'a> {
     meter_setup: bool,
 }
 
+pub(crate) struct ReceiptMatcher<'a>(BodyMatcher<'a>);
+
+impl<'a> std::ops::Deref for ReceiptMatcher<'a> {
+    type Target = BodyMatcher<'a>;
+
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
 impl<'a> BodyMatcher<'a> {
     pub(crate) fn new(credentials: &'a SentCredentials, len: usize) -> Self {
         Self {
@@ -71,11 +81,11 @@ impl<'a> BodyMatcher<'a> {
     pub(in crate::wire::product) fn for_receipt(
         credentials: &'a SentCredentials,
         budget: &'a ScanBudget,
-    ) -> Self {
-        Self {
+    ) -> ReceiptMatcher<'a> {
+        ReceiptMatcher(Self {
             meter_setup: true,
             ..Self::shared(credentials, budget)
-        }
+        })
     }
 
     pub(in crate::wire::product) fn from_selection(
@@ -111,7 +121,12 @@ impl<'a> BodyMatcher<'a> {
     }
 
     pub(in crate::wire::product) fn selection(&self) -> Option<&std::sync::Arc<PreparedSelection>> {
-        if !self.budget().charge(0) {
+        if !self.budget().charge(0)
+            || self.meter_setup
+                && self
+                    .credentials
+                    .is_some_and(SentCredentials::has_incomplete_signin)
+        {
             return None;
         }
         self.prepared

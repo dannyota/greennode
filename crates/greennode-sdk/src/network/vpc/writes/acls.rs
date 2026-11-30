@@ -195,7 +195,7 @@ impl Write<'_> {
             async |write, ctx| {
                 let row = match write.acl(ctx, id).await {
                     Ok(row) => row,
-                    Err(error) if crate::confirms_absence(&error, "network.GetNetworkACL", "GET", "v2/{}/network-acl/{}") => return Ok(None),
+                    Err(error) if write.use_absence(&error, "network.GetNetworkACL", "v2/{}/network-acl/{}")? => return Ok(None),
                     Err(error) => return Err(write.settled_error(&format!("{op}: network ACL {id}"), error)),
                 };
                 let active = row.status == "ACTIVE";

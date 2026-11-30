@@ -416,12 +416,16 @@ impl Client {
                                 ));
                             }
                             Err(error)
-                                if crate::confirms_absence(
-                                    &error,
-                                    "volume.GetVolume",
-                                    "GET",
-                                    "v2/{}/volumes/{}",
-                                ) => {}
+                                if evidence
+                                    .use_absence(
+                                        &error,
+                                        "volume.GetVolume",
+                                        "GET",
+                                        "v2/{}/volumes/{}",
+                                    )
+                                    .map_err(|error| {
+                                        Failure::new(*error, None, WriteDispatch::MayHaveBeenSent)
+                                    })? => {}
                             _ => kept.push(volume_id),
                         }
                     }

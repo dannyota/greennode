@@ -87,7 +87,7 @@ impl Client {
             async |write, ctx| {
                 subnet = match write.subnet(ctx, vpc_id, &id).await {
                     Ok(row) => row,
-                    Err(error) if crate::confirms_absence(&error, "network.GetSubnet", "GET", "v2/{}/networks/{}/subnets/{}") => return Ok(None),
+                    Err(error) if write.use_absence(&error, "network.GetSubnet", "v2/{}/networks/{}/subnets/{}")? => return Ok(None),
                     Err(error) => return Err(write.settled_error(&format!("{op}: {resource}"), error)),
                 };
                 match subnet.status.as_str() {
@@ -255,12 +255,11 @@ impl Write<'_> {
                 match self.acl(self.ctx, &acl.uuid).await {
                     Ok(detail) => detail,
                     Err(error)
-                        if crate::confirms_absence(
+                        if self.use_absence(
                             &error,
                             "network.GetNetworkACL",
-                            "GET",
                             "v2/{}/network-acl/{}",
-                        ) =>
+                        )? =>
                     {
                         continue;
                     }

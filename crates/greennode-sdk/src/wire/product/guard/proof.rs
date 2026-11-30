@@ -1,10 +1,10 @@
-use super::{DecisionPrice, ReceiptPolicy, guard_refusal};
+use super::{DecisionPrice, guard_refusal};
 use crate::Error;
 use crate::wire::product::{
     absence::{ClassifiedMode, RequestIdentity},
     evidence::Evidence,
     output::Operands,
-    response::{BodyMatcher, Clean},
+    response::{Clean, ReceiptMatcher},
 };
 use bytes::Bytes;
 use std::sync::{Arc, Mutex, OnceLock, atomic::AtomicBool};
@@ -30,7 +30,6 @@ pub(in crate::wire::product) struct Proof {
     discovery_stream: bool,
     classified_mode: Option<ClassifiedMode>,
     pub(super) request: Option<RequestIdentity>,
-    pub(super) policy: ReceiptPolicy,
     price: OnceLock<DecisionPrice>,
     operands: OnceLock<Operands>,
     acknowledged_ids: Mutex<Vec<Arc<BoundId>>>,
@@ -49,17 +48,12 @@ impl Proof {
             discovery_stream: false,
             classified_mode: None,
             request: None,
-            policy: ReceiptPolicy::Guard,
             price: OnceLock::new(),
             operands: OnceLock::new(),
             acknowledged_ids: Mutex::default(),
             #[cfg(test)]
             checks: std::sync::atomic::AtomicUsize::new(0),
         }
-    }
-
-    pub(in crate::wire::product) fn catalogue(&self) -> bool {
-        matches!(self.policy, ReceiptPolicy::Catalogue)
     }
 
     pub(in crate::wire::product) fn discovery_stream(&mut self) {
@@ -86,10 +80,6 @@ impl Proof {
 
     pub(in crate::wire::product) fn refusal(&self) -> Box<Error> {
         guard_refusal(self.id)
-    }
-
-    pub(in crate::wire::product) fn selection_policy(&self) -> (usize, u8) {
-        self.policy.selection()
     }
 
     pub(in crate::wire::product) fn can_add_operands(&self, id: &str) -> bool {
@@ -119,7 +109,10 @@ impl Proof {
         self.checks.load(std::sync::atomic::Ordering::SeqCst)
     }
 
-    pub(in crate::wire::product) fn check(&self, matcher: &BodyMatcher<'_>) -> Option<Box<Error>> {
+    pub(in crate::wire::product) fn check(
+        &self,
+        matcher: &ReceiptMatcher<'_>,
+    ) -> Option<Box<Error>> {
         #[cfg(test)]
         self.checks
             .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
@@ -127,7 +120,7 @@ impl Proof {
             mode.screen(matcher, &self.body)
         } else if self.not_found_stream {
             Evidence::screen_not_found_with(matcher, &self.body)
-        } else if self.catalogue() || self.discovery_stream {
+        } else if self.discovery_stream {
             Evidence::screen_discovery_with(matcher, &self.body, true)
         } else {
             Evidence::screen_peer_with(matcher, &self.body, true)

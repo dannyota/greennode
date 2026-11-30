@@ -113,7 +113,13 @@ impl CleanRequest {
 #[derive(Clone)]
 pub(crate) struct CleanAbsence {
     witness: Arc<RequestDescriptor>,
-    source: Option<ClassifiedSource>,
+    proof: Option<AbsenceReceipt>,
+}
+
+#[derive(Clone)]
+enum AbsenceReceipt {
+    Legacy(super::exit::RetainedReceipt),
+    Classified(ClassifiedSource),
 }
 
 crate::error::debug_record!(CleanAbsence unit);
@@ -180,11 +186,16 @@ impl Response {
             return None;
         }
         let witness = self.clean_request()?.0;
-        self.accept_read();
         Some(CleanAbsence {
             witness,
-            source: None,
+            proof: None,
         })
+    }
+
+    pub(crate) fn retainable_absence(&self) -> Option<CleanAbsence> {
+        let mut absence = self.clean_absence()?;
+        absence.proof = self.pending_absence.clone().map(AbsenceReceipt::Legacy);
+        Some(absence)
     }
 }
 
@@ -212,7 +223,12 @@ impl Error {
                     .internal_detail::<CleanAbsence>()
                     .is_some_and(|earlier| {
                         Arc::ptr_eq(&earlier.witness, &proof.witness)
-                            && (proof.source.is_none() || earlier.source.is_some())
+                            && (matches!(earlier.proof, Some(AbsenceReceipt::Classified(_)))
+                                || match &proof.proof {
+                                    None => true,
+                                    Some(AbsenceReceipt::Legacy(_)) => earlier.proof.is_some(),
+                                    Some(AbsenceReceipt::Classified(_)) => false,
+                                })
                     }) =>
             {
                 self.with_outer_detail(proof)
@@ -225,7 +241,7 @@ impl Error {
         if is_not_found_status(source.status) {
             self.with_clean_absence(Some(CleanAbsence {
                 witness: source.request.descriptor.clone(),
-                source: Some(source),
+                proof: Some(AbsenceReceipt::Classified(source)),
             }))
         } else {
             self.with_private_detail(ServerStatusProof(source))
@@ -235,7 +251,10 @@ impl Error {
     pub(crate) fn classified_source(&self) -> Option<&ClassifiedSource> {
         for error in self.chain() {
             if let Some(absence) = error.own_detail::<CleanAbsence>() {
-                return absence.source.as_ref();
+                return match &absence.proof {
+                    Some(AbsenceReceipt::Classified(source)) => Some(source),
+                    _ => None,
+                };
             }
             if let Some(proof) = error.own_detail::<ServerStatusProof>() {
                 return Some(&proof.0);
@@ -245,18 +264,47 @@ impl Error {
     }
 
     pub(crate) fn without_response_sources(mut self) -> Self {
-        self.update_details::<CleanAbsence>(|proof| proof.source = None);
+        self.update_details::<CleanAbsence>(|absence| absence.proof = None);
         self.remove_private_details();
         self
     }
 }
 
-/// Reports whether a complete, credential-screened HTTP 404 answered this operation, method and route template.
-pub fn confirms_absence(error: &Error, operation: &str, method: &str, route: &str) -> bool {
+impl super::evidence::Evidence {
+    pub(crate) fn use_absence(
+        &mut self,
+        error: &Error,
+        operation: &str,
+        method: &str,
+        route: &str,
+    ) -> Result<bool, Box<Error>> {
+        let Some(absence) = matching_absence(error, operation, method, route) else {
+            return Ok(false);
+        };
+        match &absence.proof {
+            Some(AbsenceReceipt::Classified(source)) => source.proof.retain_classified(self)?,
+            Some(AbsenceReceipt::Legacy(pending)) => Guarded::<()>::retain_receipt(pending, self)?,
+            None => {}
+        }
+        Ok(true)
+    }
+}
+
+fn matching_absence<'a>(
+    error: &'a Error,
+    operation: &str,
+    method: &str,
+    route: &str,
+) -> Option<&'a CleanAbsence> {
     error
         .chain()
-        .filter_map(|error| error.own_detail::<CleanAbsence>())
-        .any(|proof| proof.witness.matches(operation, method, route))
+        .filter_map(Error::own_detail::<CleanAbsence>)
+        .find(|proof| proof.witness.matches(operation, method, route))
+}
+
+/// Reports whether a complete, credential-screened HTTP 404 answered this operation, method and route template.
+pub fn confirms_absence(error: &Error, operation: &str, method: &str, route: &str) -> bool {
+    matching_absence(error, operation, method, route).is_some()
 }
 
 #[derive(Debug)]
