@@ -4,6 +4,9 @@ use std::path::{Path, PathBuf};
 use syn::visit::Visit;
 
 mod expand;
+mod macros;
+#[cfg(test)]
+mod regressions;
 
 const TARGETS: &[&str] = &[
     "crate::wire::product::evidence::Evidence",
@@ -11,6 +14,8 @@ const TARGETS: &[&str] = &[
 ];
 
 type Permitted = (&'static str, &'static str, &'static str);
+
+const FAILURE_RULE: &str = "the evidence scan fails closed: every item macro must resolve to exactly one applicable crate definition by Rust's textual or path-based scoping and expand, and every item it reaches must be of a kind the scan analyses; anything unresolved, ambiguous or unanalysable fails";
 
 const NON_DECLARING: &[(&str, &str)] = &[
     ("thread_local", "declares thread-local statics, not types"),
@@ -55,9 +60,20 @@ struct Crate {
     modules: BTreeMap<String, Module>,
     definitions: BTreeMap<String, Definition>,
     resolved: std::cell::RefCell<Resolved>,
-    macros: BTreeMap<String, Vec<(String, Rules)>>,
-    pending: Vec<(String, Vec<String>, proc_macro2::TokenStream)>,
-    unexpanded: Vec<String>,
+    rules: Vec<Rules>,
+    exports: BTreeMap<(String, String), usize>,
+    pending: Vec<Pending>,
+    uncertain: Vec<String>,
+}
+
+type Scope = std::rc::Rc<Vec<(String, usize)>>;
+
+struct Pending {
+    module: String,
+    path: Vec<String>,
+    tokens: proc_macro2::TokenStream,
+    textual: Option<usize>,
+    scope: Scope,
 }
 
 type Resolved = BTreeMap<(String, Vec<String>), Option<String>>;
@@ -94,6 +110,37 @@ fn test_only(attrs: &[syn::Attribute]) -> bool {
     })
 }
 
+fn item_attrs(item: &syn::Item) -> Option<&[syn::Attribute]> {
+    Some(match item {
+        syn::Item::Const(item) => &item.attrs,
+        syn::Item::Enum(item) => &item.attrs,
+        syn::Item::ExternCrate(item) => &item.attrs,
+        syn::Item::Fn(item) => &item.attrs,
+        syn::Item::ForeignMod(item) => &item.attrs,
+        syn::Item::Impl(item) => &item.attrs,
+        syn::Item::Macro(item) => &item.attrs,
+        syn::Item::Mod(item) => &item.attrs,
+        syn::Item::Static(item) => &item.attrs,
+        syn::Item::Struct(item) => &item.attrs,
+        syn::Item::Trait(item) => &item.attrs,
+        syn::Item::TraitAlias(item) => &item.attrs,
+        syn::Item::Type(item) => &item.attrs,
+        syn::Item::Union(item) => &item.attrs,
+        syn::Item::Use(item) => &item.attrs,
+        _ => return None,
+    })
+}
+
+fn item_kind(item: &syn::Item) -> &'static str {
+    match item {
+        syn::Item::ExternCrate(_) => "extern crate",
+        syn::Item::ForeignMod(_) => "foreign module",
+        syn::Item::TraitAlias(_) => "trait alias",
+        syn::Item::Verbatim(_) => "verbatim",
+        _ => "unknown",
+    }
+}
+
 fn child(module: &str, name: &str) -> String {
     if module.is_empty() {
         name.to_owned()
@@ -106,9 +153,12 @@ fn full(module: &str, name: &str) -> String {
     format!("crate::{}", child(module, name))
 }
 
-fn fields(fields: &syn::Fields, prefix: &str) -> Vec<(String, Vec<Vec<String>>)> {
+fn fields<'a>(
+    fields: impl IntoIterator<Item = &'a syn::Field>,
+    prefix: &str,
+) -> Vec<(String, Vec<Vec<String>>)> {
     fields
-        .iter()
+        .into_iter()
         .enumerate()
         .filter(|(_, field)| !test_only(&field.attrs))
         .map(|(index, field)| {
@@ -167,7 +217,7 @@ impl Crate {
         let mut krate = Self::default();
         let source = std::fs::read_to_string(root.join("lib.rs")).unwrap();
         let file = syn::parse_file(&source).unwrap();
-        krate.items("", (root, root), &file.items);
+        krate.items("", (root, root), &file.items, Scope::default());
         krate.expand_macros();
         krate
     }
@@ -176,107 +226,15 @@ impl Crate {
         let mut krate = Self::default();
         for (module, source) in sources {
             let file = syn::parse_file(source).unwrap();
-            krate.items(module, (Path::new(""), Path::new("")), &file.items);
+            krate.items(
+                module,
+                (Path::new(""), Path::new("")),
+                &file.items,
+                Scope::default(),
+            );
         }
         krate.expand_macros();
         krate
-    }
-
-    fn rules_for(&self, module: &str, path: &[String]) -> Option<Rules> {
-        let candidates = self.macros.get(path.last()?)?;
-        if let [(_, rules)] = candidates.as_slice() {
-            return Some(rules.clone());
-        }
-        let scopes: Vec<String> = match path {
-            [name] => {
-                let imported: Vec<String> = self
-                    .modules
-                    .get(module)
-                    .and_then(|current| current.imports.get(name))
-                    .into_iter()
-                    .flatten()
-                    .filter(|target| target.len() > 1)
-                    .filter_map(|target| self.base(module, &target[..target.len() - 1], 0))
-                    .map(|scope| scope.join("::"))
-                    .collect();
-                if imported.is_empty() {
-                    vec![module.to_owned()]
-                } else {
-                    imported
-                }
-            }
-            _ => vec![self.base(module, &path[..path.len() - 1], 0)?.join("::")],
-        };
-        scopes.iter().find_map(|scope| {
-            candidates
-                .iter()
-                .filter(|(defined, _)| {
-                    defined == scope
-                        || defined.is_empty()
-                        || scope.starts_with(&format!("{defined}::"))
-                        || defined.starts_with(&format!("{scope}::"))
-                })
-                .max_by_key(|(defined, _)| defined.len())
-                .map(|(_, rules)| rules.clone())
-        })
-    }
-
-    fn declares(&self, name: &str, visiting: &mut BTreeSet<String>) -> bool {
-        if !visiting.insert(name.to_owned()) {
-            return false;
-        }
-        self.macros
-            .get(name)
-            .into_iter()
-            .flatten()
-            .any(|(_, rules)| {
-                let (declares, invoked) = expand::invoked(rules);
-                declares
-                    || invoked.iter().any(|other| {
-                        self.macros.contains_key(other) && self.declares(other, visiting)
-                    })
-            })
-    }
-
-    fn expand_macros(&mut self) {
-        for _ in 0..16 {
-            let pending = std::mem::take(&mut self.pending);
-            if pending.is_empty() {
-                return;
-            }
-            for (module, path, tokens) in pending {
-                let joined = path.join("::");
-                if NON_DECLARING.iter().any(|(name, _)| *name == joined) {
-                    continue;
-                }
-                let Some(rules) = self.rules_for(&module, &path) else {
-                    self.unexpanded.push(format!(
-                        "{module}: {joined}! is not a resolvable crate macro"
-                    ));
-                    continue;
-                };
-                if !path
-                    .last()
-                    .is_some_and(|name| self.declares(name, &mut BTreeSet::new()))
-                {
-                    continue;
-                }
-                match expand::expand(&rules, tokens)
-                    .and_then(|tokens| syn::parse2::<syn::File>(tokens).ok())
-                {
-                    Some(file) => {
-                        self.items(&module, (Path::new(""), Path::new("")), &file.items);
-                    }
-                    None => self
-                        .unexpanded
-                        .push(format!("{module}: {joined}! could not be expanded")),
-                }
-            }
-        }
-        for (module, path, _) in std::mem::take(&mut self.pending) {
-            self.unexpanded
-                .push(format!("{module}: {}! nests too deeply", path.join("::")));
-        }
     }
 
     fn file(
@@ -284,8 +242,8 @@ impl Crate {
         module: &str,
         (dir, own): (&Path, &Path),
         name: &str,
-        attrs: &[syn::Attribute],
-    ) {
+        (attrs, scope): (&[syn::Attribute], Scope),
+    ) -> Scope {
         let explicit = attrs.iter().find_map(|attr| match &attr.meta {
             syn::Meta::NameValue(value) if value.path.is_ident("path") => match &value.value {
                 syn::Expr::Lit(syn::ExprLit {
@@ -313,18 +271,41 @@ impl Crate {
         } else {
             path.with_extension("")
         };
-        self.items(&child(module, name), (&children, &own), &file.items);
+        self.items(&child(module, name), (&children, &own), &file.items, scope)
     }
 
-    fn items(&mut self, module: &str, (dir, own): (&Path, &Path), items: &[syn::Item]) {
+    fn items(
+        &mut self,
+        module: &str,
+        (dir, own): (&Path, &Path),
+        items: &[syn::Item],
+        mut scope: Scope,
+    ) -> Scope {
         self.modules.entry(module.to_owned()).or_default();
         for item in items {
+            if item_attrs(item).is_some_and(test_only) {
+                continue;
+            }
             match item {
-                syn::Item::Use(item) if !test_only(&item.attrs) => {
+                syn::Item::Use(item) => {
                     let entry = self.modules.entry(module.to_owned()).or_default();
                     uses(&item.tree, &mut Vec::new(), entry);
+                    let mut leaves = Vec::new();
+                    macros::use_leaves(&item.tree, &mut Vec::new(), &mut leaves);
+                    for (target, alias) in leaves {
+                        let original = match target.as_slice() {
+                            [name] => name,
+                            [first, name] if first == "self" => name,
+                            _ => continue,
+                        };
+                        if let Some((_, id)) =
+                            scope.iter().rev().find(|(defined, _)| defined == original)
+                        {
+                            self.exports.insert((module.to_owned(), alias), *id);
+                        }
+                    }
                 }
-                syn::Item::Struct(item) if !test_only(&item.attrs) => {
+                syn::Item::Struct(item) => {
                     self.definitions.insert(
                         full(module, &item.ident.to_string()),
                         Definition {
@@ -334,7 +315,7 @@ impl Crate {
                         },
                     );
                 }
-                syn::Item::Enum(item) if !test_only(&item.attrs) => {
+                syn::Item::Enum(item) => {
                     self.definitions.insert(
                         full(module, &item.ident.to_string()),
                         Definition {
@@ -351,7 +332,7 @@ impl Crate {
                         },
                     );
                 }
-                syn::Item::Type(item) if !test_only(&item.attrs) => {
+                syn::Item::Type(item) => {
                     self.definitions.insert(
                         full(module, &item.ident.to_string()),
                         Definition {
@@ -361,43 +342,106 @@ impl Crate {
                         },
                     );
                 }
-                syn::Item::Macro(item) if !test_only(&item.attrs) => {
+                syn::Item::Union(item) => {
+                    self.definitions.insert(
+                        full(module, &item.ident.to_string()),
+                        Definition {
+                            module: module.to_owned(),
+                            public: matches!(item.vis, syn::Visibility::Public(_)),
+                            fields: fields(&item.fields.named, ""),
+                        },
+                    );
+                }
+                syn::Item::Const(item) => self.value(module, &item.ident, &item.vis, &item.ty),
+                syn::Item::Static(item) => self.value(module, &item.ident, &item.vis, &item.ty),
+                syn::Item::Macro(item) => {
                     match (&item.ident, item.mac.path.is_ident("macro_rules")) {
                         (Some(name), true) => match expand::rules(item.mac.tokens.clone()) {
-                            Some(rules) => self
-                                .macros
-                                .entry(name.to_string())
-                                .or_default()
-                                .push((module.to_owned(), std::rc::Rc::new(rules))),
+                            Some(rules) => {
+                                self.rules.push(std::rc::Rc::new(rules));
+                                let id = self.rules.len() - 1;
+                                let mut extended = scope.as_ref().clone();
+                                extended.push((name.to_string(), id));
+                                scope = std::rc::Rc::new(extended);
+                                if item
+                                    .attrs
+                                    .iter()
+                                    .any(|attr| attr.path().is_ident("macro_export"))
+                                {
+                                    self.exports.insert((String::new(), name.to_string()), id);
+                                }
+                            }
                             None => self
-                                .unexpanded
+                                .uncertain
                                 .push(format!("{module}: macro_rules! {name} could not be parsed")),
                         },
-                        _ => self.pending.push((
-                            module.to_owned(),
-                            item.mac
+                        _ => {
+                            let path: Vec<String> = item
+                                .mac
                                 .path
                                 .segments
                                 .iter()
                                 .map(|segment| segment.ident.to_string())
-                                .collect(),
-                            item.mac.tokens.clone(),
-                        )),
+                                .collect();
+                            let textual = match path.as_slice() {
+                                [name] => scope
+                                    .iter()
+                                    .rev()
+                                    .find(|(defined, _)| defined == name)
+                                    .map(|(_, id)| *id),
+                                _ => None,
+                            };
+                            self.pending.push(Pending {
+                                module: module.to_owned(),
+                                path,
+                                tokens: item.mac.tokens.clone(),
+                                textual,
+                                scope: scope.clone(),
+                            });
+                        }
                     }
                 }
-                syn::Item::Mod(item) if !test_only(&item.attrs) => {
+                syn::Item::Mod(item) => {
                     let name = item.ident.to_string();
-                    match &item.content {
+                    let inner = match &item.content {
                         Some((_, content)) => {
                             let nested = dir.join(&name);
-                            self.items(&child(module, &name), (&nested, &nested), content);
+                            self.items(
+                                &child(module, &name),
+                                (&nested, &nested),
+                                content,
+                                scope.clone(),
+                            )
                         }
-                        None => self.file(module, (dir, own), &name, &item.attrs),
+                        None => self.file(module, (dir, own), &name, (&item.attrs, scope.clone())),
+                    };
+                    if item
+                        .attrs
+                        .iter()
+                        .any(|attr| attr.path().is_ident("macro_use"))
+                    {
+                        scope = inner;
                     }
                 }
-                _ => {}
+                syn::Item::Fn(_) | syn::Item::Impl(_) | syn::Item::Trait(_) => {}
+                other => self.uncertain.push(format!(
+                    "{module}: an item of kind {} cannot be analysed",
+                    item_kind(other)
+                )),
             }
         }
+        scope
+    }
+
+    fn value(&mut self, module: &str, ident: &syn::Ident, vis: &syn::Visibility, ty: &syn::Type) {
+        self.definitions.insert(
+            full(module, &ident.to_string()),
+            Definition {
+                module: module.to_owned(),
+                public: matches!(vis, syn::Visibility::Public(_)),
+                fields: vec![("=".to_owned(), type_paths(ty))],
+            },
+        );
     }
 
     fn base(&self, module: &str, segments: &[String], depth: usize) -> Option<Vec<String>> {
@@ -542,7 +586,11 @@ const EVIDENCE: (&str, &str) = (
 #[test]
 fn public_types_hold_only_detached_redaction_evidence() {
     let krate = Crate::load(&root());
-    assert!(krate.unexpanded.is_empty(), "{:#?}", krate.unexpanded);
+    assert!(
+        krate.uncertain.is_empty(),
+        "{FAILURE_RULE}: {:#?}",
+        krate.uncertain
+    );
     let found = krate.violations(PERMITTED);
     assert!(found.is_empty(), "{found:#?}");
     for (owner, field, reason) in PERMITTED {
@@ -561,78 +609,6 @@ fn public_types_hold_only_detached_redaction_evidence() {
 }
 
 #[test]
-fn an_indirect_restricted_holder_is_found() {
-    let krate = Crate::from_sources(&[
-        EVIDENCE,
-        (
-            "output",
-            "use crate::wire::product::evidence::Evidence;\npub struct Output { helper: Helper }\npub(crate) struct Helper { nested: Nested }\npub(super) struct Nested(Evidence);\npub struct Clean { count: u8 }\n",
-        ),
-    ]);
-    assert_eq!(
-        krate.violations(&[]),
-        [
-            "crate::output::Output > crate::output::Output.helper > crate::output::Helper.nested :: crate::output::Nested.0"
-        ]
-    );
-}
-
-#[test]
-fn an_unrelated_type_sharing_an_excepted_name_is_checked() {
-    let krate = Crate::from_sources(&[
-        EVIDENCE,
-        (
-            "elsewhere",
-            "use crate::wire::product::evidence::Evidence;\npub struct Output { session: Session }\npub(crate) struct Session { held: Evidence }\n",
-        ),
-    ]);
-    assert_eq!(krate.violations(PERMITTED).len(), 1);
-}
-
-#[test]
-fn a_holder_imported_under_an_alias_is_found() {
-    let krate = Crate::from_sources(&[
-        EVIDENCE,
-        (
-            "output",
-            "use crate::helper::Inner as Alias;\npub struct Output { helper: Alias }\n",
-        ),
-        (
-            "helper",
-            "use crate::wire::product::evidence::{self as proof};\npub(crate) struct Inner { held: proof::Evidence }\n",
-        ),
-    ]);
-    assert_eq!(krate.violations(&[]).len(), 1);
-}
-
-#[test]
-fn a_permitted_field_does_not_excuse_its_siblings() {
-    let krate = Crate::from_sources(&[
-        EVIDENCE,
-        (
-            "config::session",
-            "use crate::wire::product::evidence::{Evidence, SentCredentials};\npub struct Session { configured_credentials: SentCredentials, extra: Evidence }\n",
-        ),
-    ]);
-    assert_eq!(
-        krate.violations(PERMITTED),
-        ["crate::config::session::Session :: crate::config::session::Session.extra"]
-    );
-}
-
-#[test]
-fn a_test_only_holder_is_not_production() {
-    let krate = Crate::from_sources(&[
-        EVIDENCE,
-        (
-            "signin",
-            "use crate::wire::product::evidence::SentCredentials;\n#[cfg(test)]\npub struct Session { jar: SentCredentials }\n",
-        ),
-    ]);
-    assert!(krate.violations(&[]).is_empty());
-}
-
-#[test]
 fn macro_declared_types_are_in_the_inventory() {
     let krate = Crate::load(&root());
     assert!(
@@ -640,47 +616,5 @@ fn macro_declared_types_are_in_the_inventory() {
             .definitions
             .keys()
             .any(|path| path.ends_with("::GetCallerIdentityOutput"))
-    );
-}
-
-#[test]
-fn a_macro_declared_holder_is_found() {
-    let krate = Crate::from_sources(&[
-        EVIDENCE,
-        (
-            "probe",
-            "use crate::wire::product::evidence::Evidence;\nmacro_rules! declare {\n    ($name:ident { $($field:ident: $ty:ty),* $(,)? }) => {\n        pub struct $name { $($field: $ty,)* }\n    };\n}\ndeclare!(Probe { held: Evidence, count: u8 });\n",
-        ),
-    ]);
-    assert_eq!(
-        krate.violations(&[]),
-        ["crate::probe::Probe :: crate::probe::Probe.held"]
-    );
-}
-
-#[test]
-fn test_only_fields_and_variants_are_not_production() {
-    let krate = Crate::from_sources(&[
-        EVIDENCE,
-        (
-            "output",
-            "use crate::wire::product::evidence::Evidence;\npub struct Output {\n    #[cfg(test)]\n    probe: Evidence,\n    count: u8,\n}\npub enum Kind {\n    #[cfg(test)]\n    Probe(Evidence),\n    Plain,\n}\n",
-        ),
-    ]);
-    assert!(krate.violations(&[]).is_empty());
-}
-
-#[test]
-fn an_unknown_item_macro_fails_closed() {
-    let krate = Crate::from_sources(&[
-        EVIDENCE,
-        (
-            "probe",
-            "unknown_declaring! { pub struct Hidden; }\nthread_local! { static SLOT: u8 = 0; }\n",
-        ),
-    ]);
-    assert_eq!(
-        krate.unexpanded,
-        ["probe: unknown_declaring! is not a resolvable crate macro"]
     );
 }

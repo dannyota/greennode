@@ -277,7 +277,7 @@ fn repeat(
     input: &[TokenTree],
     position: usize,
     bindings: Bindings,
-    iterations: Vec<Bindings>,
+    mut iterations: Vec<Bindings>,
     next: &mut Continuation<'_>,
 ) -> Option<Bindings> {
     if operator != '?' || iterations.is_empty() {
@@ -289,23 +289,24 @@ fn repeat(
             _ => Some(position),
         };
         if let Some(start) = start {
-            let found = match_seq(body, input, start, Bindings::new(), &mut |end, inner| {
+            let mut finished = None;
+            let inner = match_seq(body, input, start, Bindings::new(), &mut |end, inner| {
                 if end == position {
                     return None;
                 }
-                let mut iterations = iterations.clone();
+                finished = Some(end);
+                Some(inner)
+            });
+            if let (Some(inner), Some(end)) = (inner, finished) {
                 iterations.push(inner);
-                repeat(
+                return repeat(
                     (body, separator, operator, rest),
                     input,
                     end,
-                    bindings.clone(),
+                    bindings,
                     iterations,
                     next,
-                )
-            });
-            if found.is_some() {
-                return found;
+                );
             }
         }
     }
@@ -426,30 +427,4 @@ pub(super) fn expand(rules: &[Rule], input: TokenStream) -> Option<TokenStream> 
         transcribe(&rule.template, &bindings, &[], &mut out)?;
         Some(out.into_iter().collect())
     })
-}
-
-pub(super) fn invoked(rules: &[Rule]) -> (bool, BTreeSet<String>) {
-    fn walk(stream: TokenStream, declares: &mut bool, invoked: &mut BTreeSet<String>) {
-        let tokens = trees(stream);
-        for (index, token) in tokens.iter().enumerate() {
-            match token {
-                TokenTree::Ident(ident) => {
-                    if ident == "struct" || ident == "enum" || ident == "union" {
-                        *declares = true;
-                    }
-                    if punct(tokens.get(index + 1), '!') {
-                        invoked.insert(ident.to_string());
-                    }
-                }
-                TokenTree::Group(group) => walk(group.stream(), declares, invoked),
-                _ => {}
-            }
-        }
-    }
-    let mut declares = false;
-    let mut invoked = BTreeSet::new();
-    for rule in rules {
-        walk(rule.raw.clone(), &mut declares, &mut invoked);
-    }
-    (declares, invoked)
 }
