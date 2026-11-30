@@ -305,6 +305,13 @@ impl Client {
                 {
                     return Err(failure(*error, evidence));
                 }
+                let Some(observed) = error.receipt_detail::<BucketObservation>() else {
+                    return Err(failure(*error, evidence));
+                };
+                observed
+                    .0
+                    .retain(evidence)
+                    .map_err(|cause| failure(*cause, evidence))?;
             }
             let pause = bounded.child_with_deadline(clock.monotonic_now() + Duration::from_secs(1));
             let _ = pause.wait(clock).await;

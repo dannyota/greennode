@@ -268,6 +268,10 @@ struct ServerStatusProof(ClassifiedSource);
 
 impl crate::error::ReceiptDetail for ServerStatusProof {}
 
+pub(crate) fn envelope_reports_not_found(code: Option<&str>) -> bool {
+    code.and_then(|code| code.parse::<u64>().ok()) == Some(404)
+}
+
 pub(super) fn is_not_found_status(status: StatusCode) -> bool {
     status == StatusCode::NOT_FOUND
 }

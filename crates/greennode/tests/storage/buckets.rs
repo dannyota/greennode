@@ -652,3 +652,6 @@ fn bucket_encryption_help_explains_upload_and_copy_behavior() {
         assert_eq!(server.requests(), 0);
     }
 }
+
+#[path = "bucket_settlement.rs"]
+mod settlement;

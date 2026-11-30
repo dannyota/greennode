@@ -1,3 +1,7 @@
+mod bucket_proofs;
+
+pub(super) use bucket_proofs::{BUCKET_READ, BucketAbsent, BucketObservation};
+
 use bytes::Bytes;
 use http::{Method, StatusCode};
 use serde::{Deserialize, Serialize};
@@ -46,6 +50,7 @@ pub(super) enum BucketRead {
     Output,
     Setting,
     Guard,
+    GuardSetting,
 }
 
 struct ReadRoute<'a> {
@@ -133,8 +138,8 @@ impl Read {
                 scope: Some(target.region),
                 path: target.path,
                 query: target.query,
-                no_redirect: mode == BucketRead::Guard,
-                probe_empty: mode == BucketRead::Setting,
+                no_redirect: matches!(mode, BucketRead::Guard | BucketRead::GuardSetting),
+                probe_empty: matches!(mode, BucketRead::Setting | BucketRead::GuardSetting),
             },
             Bytes::new(),
             evidence,
@@ -272,15 +277,12 @@ impl Read {
             lossy::with_normalized(body, |text| self.decode(text, evidence)).and_then(
                 |mut envelope| {
                     envelope.clean_request = answer.clean_request();
-                    if self.id == BUCKET_READ
-                        && envelope.success != Some(true)
-                        && envelope.code.as_deref().and_then(parse_code).as_deref() == Some("404")
-                    {
-                        envelope.absence = answer
-                            .clean_receipt()
-                            .map(|receipt| receipt.guard(()))
-                            .transpose()?;
-                    }
+                    envelope.absence = bucket_proofs::envelope_absence(
+                        self.id,
+                        envelope.success,
+                        envelope.code.as_deref().and_then(parse_code),
+                        &answer,
+                    )?;
                     if operation.reflection == Reflection::Guard
                         && has_alias(&envelope.fields, ENVELOPE.iter().map(|field| field.name))
                     {
@@ -299,6 +301,7 @@ impl Read {
                 },
             )
         });
+        let result = bucket_proofs::observe(self.id, result, &answer);
         if probe_empty
             && result
                 .as_ref()
@@ -490,12 +493,6 @@ pub(super) struct Envelope {
     absence: Option<Guarded<()>>,
 }
 
-pub(super) const BUCKET_READ: &str = "storage.GetBucket";
-
-pub(super) struct BucketAbsent(pub(super) Guarded<()>);
-
-impl crate::error::ReceiptDetail for BucketAbsent {}
-
 impl Envelope {
     pub(super) fn fields(&self) -> &Fields {
         &self.fields
@@ -556,13 +553,11 @@ impl Envelope {
         let message = text
             .get(..text.floor_char_boundary(text.len().min(256)))
             .unwrap_or_default();
-        let err = error(op, &code, message, evidence);
-        let err = match &self.absence {
-            Some(proof) if code == "404" => {
-                Box::new((*err).with_receipt_detail(BucketAbsent(proof.clone())))
-            }
-            _ => err,
-        };
+        let err = bucket_proofs::with_absence(
+            error(op, &code, message, evidence),
+            self.absence.as_ref(),
+            &code,
+        );
         Err(match class {
             Some(class) => Box::new(Error::new(class).with_cause(*err)),
             None => err,

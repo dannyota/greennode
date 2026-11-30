@@ -14,8 +14,8 @@ use super::{
     Client,
     reads::{decode_list, read_failure},
     wire::{
-        BUCKET_READ, BucketAbsent, BucketRead, Envelope, Read, error, invalid_input,
-        invalid_input_with_evidence, is_empty_response,
+        BUCKET_READ, BucketAbsent, BucketObservation, BucketRead, Envelope, Read, error,
+        invalid_input, invalid_input_with_evidence, is_empty_response,
     },
     write_wire::{Target, field_id},
 };
@@ -37,6 +37,9 @@ fn use_bucket_absence(
     target: &BucketTarget<'_>,
     evidence: &mut Evidence,
 ) -> Result<bool, Box<Error>> {
+    if evidence.use_absence(error, BUCKET_ABSENCE, &target.path())? {
+        return Ok(true);
+    }
     match error.receipt_detail::<BucketAbsent>() {
         Some(absent) => evidence.use_answer(&absent.0, BUCKET_ABSENCE, &target.path()),
         None => Ok(false),
@@ -283,7 +286,7 @@ impl Client {
                 target.wire(&target.path()),
                 evidence,
                 if guarded {
-                    BucketRead::Guard
+                    BucketRead::GuardSetting
                 } else {
                     BucketRead::Setting
                 },
