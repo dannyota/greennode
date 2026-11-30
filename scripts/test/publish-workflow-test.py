@@ -297,6 +297,27 @@ printf 404
         with self.assertRaisesRegex(AssertionError, 'upload provider Git mode'):
             validate_provider(config, entry.replace('100755', '100644'))
 
+    def test_ci_validates_workspace_archives(self):
+        proof = parse(WORKFLOW.with_name('ci.yml'))['jobs']['publish-proof']
+        step = next((s for s in proof['steps'] if s.get('name') == 'Validate workspace crate archives'), None)
+        self.assertIsNotNone(step)
+        self.assertNotIn('if', step)
+        self.assertNotIn('continue-on-error', step)
+        command = 'cargo +1.100.0 publish --workspace --dry-run --no-verify --locked --registry crates-io'
+        self.assertEqual([line for line in step['run'].splitlines() if CARGO_PUBLISH.search(line)], [command])
+        self.assertLess(step['run'].index(command), step['run'].index('scripts/check-crate-release.py receipt'))
+        staging = step['run'][step['run'].index('shopt -s '):step['run'].index('python3 -I scripts/check-crate-release.py receipt')]
+        for extra in (None, '.extra.crate'):
+            with self.subTest(extra=extra), tempfile.TemporaryDirectory() as directory:
+                source = Path(directory) / 'build/package/tmp-crate'
+                source.mkdir(parents=True)
+                for name in ('greennode-sdk-0.3.1.crate', 'greennode-0.3.1.crate', extra):
+                    if name is not None:
+                        (source / name).touch()
+                run = subprocess.run(['/bin/bash', '-e', '-o', 'pipefail', '-c', 'root=$1\n' + staging, 'test', directory],
+                                     capture_output=True, text=True)
+                self.assertEqual(run.returncode == 0, extra is None, run.stderr)
+
     def test_ci_requires_loopback_proof(self):
         jobs = parse(WORKFLOW.with_name('ci.yml'))['jobs']
         proof = jobs.get('publish-proof', {})

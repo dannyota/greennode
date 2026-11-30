@@ -956,7 +956,7 @@ const ARCHIVE_QUOTE: &str = include_str!("fixtures/storage/project_quote_instant
 const CATALOG_CONFIG: [&str; 4] = [
     include_str!("fixtures/storage/project_configuration_vos_billing_normal_min_quota.json"),
     include_str!("fixtures/storage/project_configuration_vos_billing_normal_max_quota.json"),
-    include_str!("fixtures/storage/project_configuration_max_project_per_user_per_region.json"),
+    include_str!("fixtures/storage/project_configuration_user_region_limit.json"),
     include_str!("fixtures/storage/project_configuration_enable_iam_checkout.json"),
 ];
 
