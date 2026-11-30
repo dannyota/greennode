@@ -24,17 +24,7 @@ const NAME: Field = flag("name", "string", false);
 const PAGE: Field = flag("page", "int", false);
 const SIZE: Field = flag("size", "int", false);
 
-const ACL_NOTES: &[&str] = &[
-    "Sets `DefaultACL`, `VPCID`, `Rules`, and `SubnetIDs`. `list-network-acls` sets `NetworkID` and `SubnetID`. Fields specific to the other read have zero values.",
-    "The detail response must contain explicit ACL state and unique subnet IDs. On a server error, a complete ACL inventory must confirm absence before the command reports `NotFound`.",
-];
-const ALL_RULES_NOTES: &[&str] = &[
-    "Reads every security group page, up to 50 pages and 500000 groups. Repeated IDs or pages, changing totals, and incomplete inventories return `InvalidResponse` without partial output.",
-    "Each security group's response must contain an explicit rule array with valid, unique rule IDs.",
-];
-const SUBNETS_NOTES: &[&str] = &[
-    "Reads subnets for the VPCs returned by the default `list-vpcs` page. Use `list-subnets-by-vpc` to read a specific VPC.",
-];
+const SUBNETS_NOTES: &[&str] = &[];
 
 macro_rules! required_id {
     ($key:literal, $flag:ident, $field:ident) => {
@@ -110,7 +100,10 @@ operation!(
     "network.GetNetworkACL",
     "Get a network ACL",
     "greennode network get-network-acl --network-acl-id <network-acl-id> --query ACL",
-    ACL_NOTES,
+    &[
+        "Sets DefaultACL, VPCID, Rules, and SubnetIDs; list-network-acls leaves those at their zero value and sets NetworkID and SubnetID instead, which this command leaves empty.",
+        "ACL associations require explicit, nonempty, valid, unique subnet IDs.\nNull or invalid association elements cannot authorize subnet deletion.",
+    ],
     &[ACL_ID],
     &[required_id!("NetworkACLID", ACL_ID, network_acl_id)]
 );
@@ -169,7 +162,9 @@ operation!(
     "network.ListAllSecurityGroupRules",
     "List rules across all security groups",
     "greennode network list-all-security-group-rules",
-    ALL_RULES_NOTES,
+    &[
+        "Walks every parent page, up to 50 pages and 500000 groups. Repeated IDs or\npages, changing totals, and incomplete inventories return InvalidResponse\nwithout partial output. Rule collections must be explicit arrays with valid,\nunique rule IDs; missing or null arrays fail instead of implying empty."
+    ],
     &[],
     &[]
 );

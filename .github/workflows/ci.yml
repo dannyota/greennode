@@ -55,6 +55,14 @@ jobs:
           npm ci --ignore-scripts --no-fund
       - name: Release tooling tests
         run: make release-checks
+      - name: Install pinned Rust
+        run: |
+          version="$(tr -d '\r' < rust-toolchain.toml | sed -n 's/^channel = "\(.*\)"$/\1/p')"
+          test -n "$version"
+          rustup toolchain install "$version" --profile minimal
+          test "$(rustc --version | cut -d ' ' -f 2)" = "$version"
+      - name: Generated wiki matches the committed pages
+        run: make wiki-check
       - name: Markdown checks
         run: make docs
 

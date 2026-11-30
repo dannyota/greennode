@@ -116,6 +116,7 @@ impl SourceSelection {
                     selected: Some(Box::new(selector.with_traversal(self.traversal))),
                     ..SelectionCache::default()
                 }),
+                isolated: false,
             },
             values: Vec::new(),
             sources: Vec::new(),

@@ -1,0 +1,1 @@
+{"error":{"code":"ObjectDeleteUnconfirmed","message":"storage: object delete is unconfirmed; inspect the current key and version history before deciding whether to delete again","status":503,"operation":"storage.DeleteObject"}}

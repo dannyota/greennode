@@ -9,6 +9,8 @@ use clap::ArgMatches;
 use greennode_sdk::{Clock, Config, ConfigOptions, ConfigSource, Error, RequestContext};
 use std::{ffi::OsStr, io::Write};
 
+type MergedInputGuard<T> = fn(&mut T, &ArgMatches) -> Result<(), LocalError>;
+
 type ManagementOperation<T> =
     for<'a> fn(&'a RequestContext, &'a Config, &'a T) -> FutureResult<'a, ExecutionResult>;
 
@@ -69,6 +71,7 @@ impl<T> Default for WritePolicy<T> {
 struct ManagementInput<'a, T: 'static> {
     descriptor: &'static InputDescriptor<T>,
     check_json: Option<input::JsonChecks>,
+    merged_guard: Option<MergedInputGuard<T>>,
     matches: &'a ArgMatches,
     source: &'a dyn ConfigSource,
     operation: &'static crate::cli::op::Operation,
@@ -148,7 +151,17 @@ impl<T: Send + 'static> ParsedInput for ManagementInput<'_, T> {
                     check_json,
                 )
             };
-            self.value = Some(merged.map_err(|error| LocalError::usage(error.0))?);
+            let mut merged = merged.map_err(|error| LocalError::usage(error.0))?;
+            if let Some(guard) = self.merged_guard {
+                let matches = matches.clone();
+                merged = tokio::task::spawn_blocking(move || {
+                    guard(&mut merged.value, &matches)?;
+                    Ok::<_, LocalError>(merged)
+                })
+                .await
+                .map_err(|_| LocalError::usage("could not check operation input"))??;
+            }
+            self.value = Some(merged);
             Ok(())
         })
     }
@@ -440,6 +453,34 @@ pub(crate) async fn management_custom<T: Send + 'static>(
         Hooks {
             view,
             check_json,
+            merged_guard: None,
+            bind: None,
+            confirmation: None,
+            read_only_code: "ReadOnly",
+            write_policy: WritePolicy::default(),
+        },
+    )
+    .await
+}
+
+pub(crate) async fn management_with_merged_guard<T: Send + 'static>(
+    invocation: &mut Invocation<'_>,
+    selected: SelectedOperation,
+    matches: &ArgMatches,
+    descriptor: &'static InputDescriptor<T>,
+    execute: ManagementOperation<T>,
+    guard: MergedInputGuard<T>,
+) -> u8 {
+    run_management(
+        invocation,
+        selected,
+        matches,
+        descriptor,
+        execute,
+        Hooks {
+            view: OutputView::default(),
+            check_json: None,
+            merged_guard: Some(guard),
             bind: None,
             confirmation: None,
             read_only_code: "ReadOnly",
@@ -466,6 +507,7 @@ pub(crate) async fn management_with_password<T: Send + 'static>(
         Hooks {
             view: OutputView::default(),
             check_json: None,
+            merged_guard: None,
             bind: Some(FileBinding::Password(bind)),
             confirmation: None,
             read_only_code: "ReadOnly",
@@ -492,6 +534,7 @@ pub(crate) async fn management_with_input_preparation<T: Send + 'static>(
         Hooks {
             view: OutputView::default(),
             check_json: None,
+            merged_guard: None,
             bind: Some(FileBinding::Custom(prepare)),
             confirmation: None,
             read_only_code: "ReadOnly",
@@ -518,6 +561,7 @@ pub(crate) async fn management_with_confirmation<T: Send + 'static>(
         Hooks {
             view: OutputView::default(),
             check_json: None,
+            merged_guard: None,
             bind: None,
             confirmation: Some(confirmation),
             read_only_code: "ReadOnly",
@@ -544,6 +588,7 @@ pub(crate) async fn management_with_read_only_code<T: Send + 'static>(
         Hooks {
             view: OutputView::default(),
             check_json: None,
+            merged_guard: None,
             bind: None,
             confirmation: None,
             read_only_code,
@@ -571,6 +616,7 @@ pub(crate) async fn management_with_write_policy<T: Send + 'static>(
         Hooks {
             view,
             check_json,
+            merged_guard: None,
             bind: None,
             confirmation: None,
             read_only_code: "ReadOnly",
@@ -583,6 +629,7 @@ pub(crate) async fn management_with_write_policy<T: Send + 'static>(
 struct Hooks<T> {
     view: OutputView,
     check_json: Option<input::JsonChecks>,
+    merged_guard: Option<MergedInputGuard<T>>,
     bind: Option<FileBinding<T>>,
     confirmation: Option<&'static str>,
     read_only_code: &'static str,
@@ -601,6 +648,7 @@ async fn run_management<T: Send + 'static>(
     let mut input = ManagementInput {
         descriptor,
         check_json: hooks.check_json,
+        merged_guard: hooks.merged_guard,
         matches,
         source: invocation.source,
         operation,
@@ -620,7 +668,7 @@ async fn run_management<T: Send + 'static>(
         file_input: hooks.bind.map(|bind| FileInput {
             stdin: invocation.stdin,
             terminal: invocation.stdin_terminal,
-            clock: invocation.clock,
+            clock: invocation.clock.as_ref(),
             bind,
         }),
     };
@@ -628,7 +676,7 @@ async fn run_management<T: Send + 'static>(
         &mut input,
         &mut adapter,
         invocation.context,
-        invocation.clock,
+        invocation.clock.as_ref(),
         invocation.stdout,
         invocation.stderr,
         operation

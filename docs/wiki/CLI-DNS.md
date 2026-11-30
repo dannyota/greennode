@@ -6,9 +6,12 @@
 
 Kind: Write.
 
-Each readiness or settlement wait shares the earlier of the caller's deadline
-and 60 seconds. Sends the write once. Read the current state before another
-write if the outcome is uncertain.
+Polling requests and sleeps share the earlier caller or 60-second operation
+deadline. Late responses cannot confirm success, and confirmation must identify
+the requested resource. A pre-write operation timeout returns ZoneBusy without a
+mutation, including when a read stalls. Caller cancellation or an earlier caller
+deadline returns the context error instead. TXT payloads compare exactly, so old
+and OLD never confirm the same update.
 
 | Flag            | Type       | Required |
 | --------------- | ---------- | -------- |
@@ -25,9 +28,12 @@ greennode dns create-hosted-zone --domain-name <domain-name> --vpc-ids <vpc-id>
 
 Kind: Write.
 
-Each readiness or settlement wait shares the earlier of the caller's deadline
-and 60 seconds. Sends the write once. Read the current state before another
-write if the outcome is uncertain.
+Polling requests and sleeps share the earlier caller or 60-second operation
+deadline. Late responses cannot confirm success, and confirmation must identify
+the requested resource. A pre-write operation timeout returns ZoneBusy without a
+mutation, including when a read stalls. Caller cancellation or an earlier caller
+deadline returns the context error instead. TXT payloads compare exactly, so old
+and OLD never confirm the same update.
 
 | Flag                                   | Type                | Required |
 | -------------------------------------- | ------------------- | -------- |
@@ -48,9 +54,12 @@ greennode dns create-record --hosted-zone-id <hosted-zone-id> --type <type> --cl
 
 Kind: Write, destructive.
 
-Each readiness or settlement wait shares the earlier of the caller's deadline
-and 60 seconds. Sends the write once. Read the current state before another
-write if the outcome is uncertain.
+Polling requests and sleeps share the earlier caller or 60-second operation
+deadline. Late responses cannot confirm success, and confirmation must identify
+the requested resource. A pre-write operation timeout returns ZoneBusy without a
+mutation, including when a read stalls. Caller cancellation or an earlier caller
+deadline returns the context error instead. TXT payloads compare exactly, so old
+and OLD never confirm the same update.
 
 | Flag               | Type     | Required |
 | ------------------ | -------- | -------- |
@@ -65,9 +74,12 @@ greennode dns delete-hosted-zone --hosted-zone-id <hosted-zone-id> --yes
 
 Kind: Write, destructive.
 
-Each readiness or settlement wait shares the earlier of the caller's deadline
-and 60 seconds. Sends the write once. Read the current state before another
-write if the outcome is uncertain.
+Polling requests and sleeps share the earlier caller or 60-second operation
+deadline. Late responses cannot confirm success, and confirmation must identify
+the requested resource. A pre-write operation timeout returns ZoneBusy without a
+mutation, including when a read stalls. Caller cancellation or an earlier caller
+deadline returns the context error instead. TXT payloads compare exactly, so old
+and OLD never confirm the same update.
 
 | Flag               | Type     | Required |
 | ------------------ | -------- | -------- |
@@ -109,8 +121,6 @@ greennode dns get-record --hosted-zone-id <hosted-zone-id> \
 
 Kind: Read.
 
-Reads one page. `--page` defaults to 1 and `--size` defaults to 10000.
-
 | Flag     | Type     | Required |
 | -------- | -------- | -------- |
 | `--name` | `string` |          |
@@ -125,9 +135,9 @@ greennode dns list-hosted-zones
 
 Kind: Read.
 
-Returns page metadata. If the service reports additional pages or rows, the
-command exits 1 with `RequestFailed` and no stdout. Record continuation
-parameters remain unverified.
+Returns page metadata, but record continuation parameters remain unverified. A
+response reporting more pages returns partial output with an explicit
+incomplete-list error. Never treat that output as a complete inventory.
 
 | Flag               | Type     | Required |
 | ------------------ | -------- | -------- |
@@ -142,13 +152,17 @@ greennode dns list-records --hosted-zone-id <hosted-zone-id>
 
 Kind: Write.
 
-Reads a matching zone with a description and a non-null VPC list before
-replacing either field. Use `--cli-input-json '{"VPCIDs":[]}'` to detach all
-VPCs.
-
-Each readiness or settlement wait shares the earlier of the caller's deadline
-and 60 seconds. Sends the write once. Read the current state before another
-write if the outcome is uncertain.
+Reads the requested zone before replacing its description and VPC list. The
+snapshot must explicitly contain the matching ID, status, description, and a
+non-null VPC list. Missing or conflicting evidence refuses the PUT. An explicit
+empty VPC list remains valid. Sends the replacement once; uncertain outcomes
+retain partial output with NotSettled. Read and reconcile the zone before
+another write. Polling requests and sleeps share the earlier caller or 60-second
+operation deadline. Late responses cannot confirm success, and confirmation must
+identify the requested resource. A pre-write operation timeout returns ZoneBusy
+without a mutation, including when a read stalls. Caller cancellation or an
+earlier caller deadline returns the context error instead. TXT payloads compare
+exactly, so old and OLD never confirm the same update.
 
 | Flag               | Type        | Required |
 | ------------------ | ----------- | -------- |
@@ -165,12 +179,12 @@ greennode dns update-hosted-zone --hosted-zone-id <hosted-zone-id> --description
 
 Kind: Write.
 
-Each readiness or settlement wait shares the earlier of the caller's deadline
-and 60 seconds. Sends the write once. Read the current state before another
-write if the outcome is uncertain.
-
-TXT values compare exactly during settlement. `--no-wait` still reads the record
-once after the update.
+Polling requests and sleeps share the earlier caller or 60-second operation
+deadline. Late responses cannot confirm success, and confirmation must identify
+the requested resource. A pre-write operation timeout returns ZoneBusy without a
+mutation, including when a read stalls. Caller cancellation or an earlier caller
+deadline returns the context error instead. TXT payloads compare exactly, so old
+and OLD never confirm the same update.
 
 | Flag                                   | Type                 | Required |
 | -------------------------------------- | -------------------- | -------- |

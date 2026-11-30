@@ -1,0 +1,1 @@
+{"error":{"code":"ServerError","message":"create unavailable; the bucket may exist, check with GetBucket","status":502,"operation":"storage.CreateBucket"}}

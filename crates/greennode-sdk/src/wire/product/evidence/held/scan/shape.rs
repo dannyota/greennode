@@ -1,7 +1,7 @@
 use std::collections::{BTreeSet, VecDeque};
 
 use super::resolve::Target;
-use super::{Crate, Permitted, SAFE_EXTERNAL, TARGETS, TypeDef};
+use super::{Crate, ERASED_EXTERNAL, Permitted, SAFE_EXTERNAL, TARGETS, TypeDef};
 
 pub(super) enum Shape {
     Path(Vec<(String, Vec<Shape>)>),
@@ -84,6 +84,7 @@ pub(super) struct Allowances<'a> {
     pub(super) permitted: &'a [Permitted],
     pub(super) opaque: &'a [Permitted],
     pub(super) closure_backed: &'a [(&'a str, &'a str)],
+    pub(super) caller_supplied: &'a [(&'a str, &'a str, &'a str)],
 }
 
 pub(super) struct Walk<'a> {
@@ -100,6 +101,7 @@ impl Crate {
             permitted,
             opaque: super::OPAQUE_PERMITTED,
             closure_backed: super::CLOSURE_BACKED,
+            caller_supplied: super::CALLER_SUPPLIED,
         })
         .0
     }
@@ -202,6 +204,12 @@ impl Crate {
                             walk.found.push(format!(
                                 "{trail} :: {owner}.{field} uses {path}, which is not in SAFE_EXTERNAL"
                             ));
+                        }
+                        if let Some((_, erased)) = ERASED_EXTERNAL
+                            .iter()
+                            .find(|(external, _)| *external == path)
+                        {
+                            self.check_implementors(site, erased, walk, &mut BTreeSet::new());
                         }
                     }
                     Ok(Target::Primitive) => {}

@@ -281,7 +281,7 @@ macro_rules! write {
             flags: $flags,
             json_fields: $json,
             extra_flags: $extra,
-            notes: &$notes,
+            notes: $notes,
             example: $example,
             presence_required_fields: &[],
             inherited_bindings: &[],
@@ -295,31 +295,51 @@ macro_rules! write {
 }
 
 pub(super) const CREATE_REPOSITORY: Operation = write!(
-    "create-repository", "containerregistry.CreateRepository", "Create a private repository", Write,
-    &[NAME, QUOTA, NO_WAIT], &[], &[],
-    ["Creates a private repository and sends the write once. If the outcome is uncertain, use 
-       `list-repositories --name <name>` and match the exact name before creating again. Unless
-       `--no-wait` is set, confirms the repository by reading it for up to 60 seconds. A `NotSettled`
-       error can carry the repository returned by create."],
-    None, CREATE_REPOSITORY_INPUT, create_repository
+    "create-repository",
+    "containerregistry.CreateRepository",
+    "Create a private repository",
+    Write,
+    &[NAME, QUOTA, NO_WAIT],
+    &[],
+    &[],
+    &[
+        "Always creates a private repository; there is no --public flag. The server applies no account prefix, so the output's Name matches --name exactly. Never retried after a failure that may have already reached the server: run list-repositories --name <name> and match the exact name before creating again, rather than repeating this command blindly. The create response carries no status to wait on; without --no-wait, this command confirms the new repository with a read, polling for up to 60 seconds. A timeout, or any other failure during that confirm, is NotSettled, and the repository exists, so the create must not be sent again. The server requires --name to be 6 to 20 characters of lowercase letters, digits, '_' or '-', starting with a letter or digit, and refuses any other name with 400."
+    ],
+    None,
+    CREATE_REPOSITORY_INPUT,
+    create_repository
 );
 pub(super) const DELETE_REPOSITORY: Operation = write!(
-    "delete-repository", "containerregistry.DeleteRepository", "Delete an empty repository", DestructiveWrite,
-    &[REPOSITORY_ID, NO_WAIT], &[], &[],
-    ["Reads the repository first and refuses the delete unless the read proves it contains zero images.
-       Unless `--no-wait` is set, waits up to 60 seconds for the repository to become unreadable."],
-    None, DELETE_REPOSITORY_INPUT, delete_repository
+    "delete-repository",
+    "containerregistry.DeleteRepository",
+    "Delete an empty repository",
+    DestructiveWrite,
+    &[REPOSITORY_ID, NO_WAIT],
+    &[],
+    &[],
+    &[
+        "Guard reads may run. Refuses before sending the mutation a repository that still holds images (error code RepositoryNotEmpty); delete the images with docker or the console first. Attached users are not a guard: they keep existing and lose access to the deleted repository. Without --no-wait, waits up to 60 seconds for a read of the repository to report it gone; a timeout, or any other failure during that wait, is NotSettled, but this command always reads first, so a rerun is safe either way."
+    ],
+    None,
+    DELETE_REPOSITORY_INPUT,
+    delete_repository
 );
 pub(super) const CREATE_USER: Operation = write!(
-    "create-user", "containerregistry.CreateUser", "Create a repository user", Write,
-    &[NAME, DESCRIPTION, DURATION], &[PERMISSIONS], &[SECRET_FILE],
-    ["Use action names from `list-permissions`. The SDK confirms name absence before sending the
-       create once. The response supplies a secret without a proven user ID. The CLI saves the secret
-       to a new file with Unix mode `0600`, prints the file path, and exits 1 with `UserNotFound`.
-       Reconcile ownership with `list-users --name` and other administrators before any deletion or
-       another create."],
-    Some("greennode containerregistry create-user --name <name> --secret-file <secret-file> --cli-input-json '{\"Permissions\":[{\"RepositoryID\":\"<repository-id>\",\"Actions\":[\"Pull Images\"]}]}'"),
-    CREATE_USER_INPUT, create_user
+    "create-user",
+    "containerregistry.CreateUser",
+    "Create a repository user",
+    Write,
+    &[NAME, DESCRIPTION, DURATION],
+    &[PERMISSIONS],
+    &[SECRET_FILE],
+    &[
+        "Needs --secret-file <path>, which must be new, including no existing symlink. The server requires names of 6 to 14 letters, digits, '_' or '-', starting with a letter or digit. Permissions[].Actions must match list-permissions exactly. The SDK refuses an existing exact name before creating and checks every supported user page. A missing or invalid row name refuses the create because absence is unproven. Set --duration-days for temporary users. The create sends once. Its response carries a secret but no attributable user ID, so even one exact-name match is only a candidate. The SDK returns UserNotFound with the secret retained and User empty; the CLI saves the secret at mode 0600 and exits 1. Inspect both output and error in SDK callers. Never log `Secret::expose_secret()` output. Dependent reads withhold captures and reject reflected credentials. A name match does not authorize automatic cleanup, including after secret-file failure. Reconcile ownership with list-users --name and other administrators before any delete or another create. The printed SecretKey is redacted. Which name docker login needs remains unverified."
+    ],
+    Some(
+        "greennode containerregistry create-user --name <name> --secret-file <secret-file> --cli-input-json '{\"Permissions\":[{\"RepositoryID\":\"<repository-id>\",\"Actions\":[\"Pull Images\"]}]}'"
+    ),
+    CREATE_USER_INPUT,
+    create_user
 );
 pub(super) const DELETE_USER: Operation = write!(
     "delete-user",
@@ -329,8 +349,8 @@ pub(super) const DELETE_USER: Operation = write!(
     &[USER_ID],
     &[],
     &[],
-    [
-        "The user ID is the registry user's `ID`. A repeat delete of a removed user returns `NotFound` when absence is confirmed."
+    &[
+        "A user holds no data of its own, so there is no pre-delete guard. A repeat delete of an already-deleted user returns NotFound."
     ],
     None,
     DELETE_USER_INPUT,

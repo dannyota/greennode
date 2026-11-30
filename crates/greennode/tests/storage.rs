@@ -79,7 +79,7 @@ fn run_configured(args: &[&str], options: ConfigOptions) -> (ExitCode, Vec<u8>, 
         stdin_terminal: false,
         stdout_terminal: false,
         stderr_terminal: false,
-        clock: &SystemClock,
+        clock: std::sync::Arc::new(SystemClock),
         context: &context,
     }));
     (status, stdout, stderr)
@@ -455,3 +455,5 @@ mod writes;
 
 #[path = "storage/auto_renew.rs"]
 mod auto_renew;
+#[path = "storage/buckets.rs"]
+mod buckets;

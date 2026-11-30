@@ -85,7 +85,7 @@ macro_rules! write {
 pub(super) const CREATE: Operation = write!(
     "create-notification-quota",
     "CreateNotificationQuota",
-    "Order Email or SMS quota",
+    "Order Email or SMS quota with a finite --max-price (default 0); pay: true may debit the balance; MaxPrice is a local guard, not a server cap",
     create_notification_quota,
     CREATE_INPUT,
     Write,
@@ -104,7 +104,7 @@ pub(super) const CREATE: Operation = write!(
     quota::synthetic_view(),
     project_value,
     &[
-        "Orders one month of Email or SMS quota. A positive --max-price is consent to the higher of the package and quote prices. Billing may debit the balance. --no-wait leaves the attempt open for reconciliation. Serialize writes across processes per account and kind. Retain a durable pending marker and reconcile with read-only quota reads and console billing after uncertainty."
+        "Orders one month of Email or SMS capacity with pay: true. Consent is finite nonnegative --max-price, default 0, without --yes. For Email, an omitted --package-id selects the unique zero-price package, emailfree (20 emails a month). MaxPrice is a local guard on the higher list/quote price, not a server cap. Email quotes are inferred pre-VAT; SMS VAT treatment is unverified; actual debit can exceed estimates. A positive budget prints a stderr warning. Read-only refuses before requests. --no-wait returns an unconfirmed Output with Quota nil. An uncertain result prints partial Output even with an error, ignoring --query. Serialize writes across processes per account/kind; reconcile with read-only quota reads and console billing. A stale 404 never authorizes a retry. Monthly action accounting is unknown. SMS orders need a listed package and sufficient --max-price. Notification renewal is unavailable. See Monitor Quotas."
     ],
     "create-notification-quota --kind Email"
 );
@@ -126,7 +126,7 @@ pub(super) const DELETE: Operation = write!(
     quota::synthetic_view(),
     project_value,
     &[
-        "Requires --yes and an active notification quota with auto-renew and POC off. The optional ExpectedQuotaID guards the read snapshot. The provider request is per kind. Purge is unsupported. Serialize writes across processes per account and kind, and reconcile after uncertainty."
+        "Deletes an ACTIVE Email or SMS quota with auto-renew and POC off. Requires --yes; read-only refuses before requests. --expected-quota-id binds the intended snapshot, but the kind-wide server request has no conditional identity guard. Deleted quotas cannot be recovered by these commands. Purge remains unavailable. Partial output includes Stage on uncertain errors. Reconcile with reads and console billing; never retry automatically. See Monitor Quotas."
     ],
     "delete-notification-quota --kind Email --yes"
 );
@@ -149,7 +149,7 @@ pub(super) const RENEW_NOTIFY: Operation = write!(
     quota::synthetic_view(),
     project_value,
     &[
-        "Requires explicit --enabled=false. Enabling is refused before requests. Optional ExpectedQuotaID binds the intended snapshot. A later read confirms the setting. Serialize writes per account and kind."
+        "Disables Email or SMS auto-renew with explicit --enabled=false. Enable refuses before requests (exit 2). --expected-quota-id binds the intended snapshot. Read-only refuses before requests. No --yes is required. Disable needs no quote. Partial output includes Stage on uncertain errors; reconcile with reads, never retry automatically."
     ],
     "set-notification-quota-auto-renew --kind Email --enabled=false"
 );
@@ -170,14 +170,14 @@ pub(super) const RENEW_SYNTH: Operation = write!(
     quota::synthetic_view(),
     project_value,
     &[
-        "Requires explicit --enabled=true. Disabling is unsupported. The SDK quotes the free quota, checks the frozen terms, sends once, and confirms by reading. The free quota server refusal remains visible."
+        "Requires explicit --enabled=true; disable refuses before requests. Quotes and guards enable, then sends once. The observed free Basic quota returned BadRequest (400, exit 1). A warning precedes the call for free or POC quotas. --expected-quota-id binds the intended snapshot. Read-only refuses before requests. Partial output includes Stage on uncertain errors."
     ],
     "set-synthetic-quota-auto-renew --enabled=true"
 );
-pub(super) const DELETE_SYNTH: Operation = write!("delete-synthetic-quota","DeleteSyntheticQuota","Delete a synthetic quota and its checks",delete_synthetic_quota,DELETE_SYNTH_INPUT,DestructiveWrite,
+pub(super) const DELETE_SYNTH: Operation = write!("delete-synthetic-quota","DeleteSyntheticQuota","Deleting this quota permanently deletes every synthetic check. Requires --yes and --expected-quota-id",delete_synthetic_quota,DELETE_SYNTH_INPUT,DestructiveWrite,
     &[flag(&PURGE),flag(&REQUIRED_EXPECTED)],&[],delete_synthetic,
     WritePolicy{preflight:Some(delete_preflight),finish:Some(finish_delete),..WritePolicy::default()},OutputView::default(),project_delete,
-    &["Deleting this quota permanently deletes every synthetic check. Requires --yes and --expected-quota-id. Purge and --query are unsupported. Only an exact source 404 confirms deletion. Serialize per account and kind, retain a durable pending marker, and reconcile with reads after uncertainty."],
+    &["Deleting this quota permanently deletes every synthetic check. Requires --yes and --expected-quota-id. Only ACTIVE unexpired quotas with POC and auto-renew off are supported. Purge and --query refuse. Read-only refuses before requests. Every return prints Quota, Stage, Purged false, and Effect, including preflight errors. Sends the ID-less DELETE once and confirms only exact quota-route absence within 60 seconds. The target snapshot cannot prove which resource the server deleted; a replacement race remains. NotSettled retains the attempt. Never recreate checks or quota automatically; use read-only reconciliation. See [Synthetic deletion](https://github.com/dannyota/vngcloud/blob/v1.8.0/docs/wiki/Monitor-Synthetic-Quota.md#delete)."],
     "delete-synthetic-quota --expected-quota-id <quota-id> --yes"; ParsePreflight{project:delete_preflight,error_writer:None});
 
 #[expect(

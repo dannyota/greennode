@@ -18,6 +18,8 @@ mod tagging;
 mod vks;
 mod volume;
 
+pub(crate) use pricing::ESTIMATE_HELP;
+
 use crate::cli::op::{Handler, SelectedOperation, Service};
 
 pub const GLOBAL_FLAGS: &[&str] = &[
@@ -41,6 +43,7 @@ pub enum RegistryError {
     ReservedName(&'static str),
     DuplicateFlag(&'static str, &'static str, &'static str),
     InvalidInheritedBinding(&'static str),
+    InvalidInputDescriptor(&'static str, &'static str, &'static str),
 }
 
 pub struct Registry {
@@ -94,6 +97,11 @@ impl Registry {
                         service.name,
                         operation.name,
                     ));
+                }
+                if let Some(handler) = operation.handler {
+                    handler.descriptor.validate().map_err(|error| {
+                        RegistryError::InvalidInputDescriptor(service.name, operation.name, error.0)
+                    })?;
                 }
                 let mut flag_names = std::collections::HashSet::new();
                 for binding in operation.inherited_bindings {
@@ -205,6 +213,8 @@ mod tests {
     };
     const TOY: Service = Service {
         name: "toy",
+        short_help: "",
+        notes: &[],
         error_rules: &[],
         operations: &[OP],
     };
@@ -223,6 +233,8 @@ mod tests {
         assert!(Registry::new(&[TOY]).is_ok());
         const DUP: Service = Service {
             name: "toy",
+            short_help: "",
+            notes: &[],
             error_rules: &[],
             operations: &[OP, OP],
         };
@@ -238,18 +250,28 @@ mod tests {
         for services in [
             &[Service {
                 name: "version",
+                short_help: "Print the vngcloud version",
+                notes: &[],
                 ..TOY
             }][..],
             &[Service {
                 name: "help",
+                short_help: "Help about any command",
+                notes: &[
+                    "Help provides help for any command in the application.\nSimply type greennode help [path to command] for full details.",
+                ],
                 ..TOY
             }],
             &[Service {
                 name: "configure",
+                short_help: "",
+                notes: &[],
                 ..TOY
             }],
             &[Service {
                 name: "__command-inventory",
+                short_help: "",
+                notes: &[],
                 ..TOY
             }],
         ] {
@@ -264,6 +286,8 @@ mod tests {
         assert!(
             Registry::new(&[Service {
                 name: "toy",
+                short_help: "",
+                notes: &[],
                 error_rules: &[],
                 operations: &[BAD]
             }])
@@ -290,15 +314,21 @@ mod tests {
         for services in [
             &[Service {
                 name: "Bad-Name",
+                short_help: "",
+                notes: &[],
                 ..TOY
             }][..],
             &[Service {
                 name: "toy",
+                short_help: "",
+                notes: &[],
                 error_rules: &[],
                 operations: &[BAD_OP],
             }],
             &[Service {
                 name: "toy",
+                short_help: "",
+                notes: &[],
                 error_rules: &[],
                 operations: &[BAD_FIELD_OP],
             }],
@@ -326,11 +356,51 @@ mod tests {
         assert!(
             Registry::new(&[Service {
                 name: "toy",
+                short_help: "",
+                notes: &[],
                 error_rules: &[],
                 operations: &[BAD]
             }])
             .is_err()
         );
+    }
+
+    #[test]
+    fn registry_rejects_invalid_handler_input_descriptors() {
+        use crate::cli::input::{InputDescriptor, InputField, JsonSetter, Requirement};
+
+        const INPUT: InputDescriptor<()> = InputDescriptor {
+            defaults: || (),
+            fields: &[InputField {
+                json_name: "ProjectID",
+                flag: None,
+                secret: false,
+                nullable: false,
+                set_json: JsonSetter::Value(|_, _| Ok(())),
+                set_flag: None,
+                requirement: Requirement::Presence,
+            }],
+            allow_json: true,
+            allow_query: true,
+            project_binding: Some(("ProjectID", |_, _| {})),
+            pre_guard: None,
+            guard: None,
+        };
+        const BAD: Operation = Operation {
+            handler: Some(Handler::new(&INPUT, |_, _, _| Box::pin(async { 0 }))),
+            ..OP
+        };
+        assert!(matches!(
+            Registry::new(&[Service {
+                operations: &[BAD],
+                ..TOY
+            }]),
+            Err(RegistryError::InvalidInputDescriptor(
+                "toy",
+                "inspect",
+                "invalid project binding"
+            ))
+        ));
     }
 
     #[test]
@@ -349,6 +419,8 @@ mod tests {
         assert!(
             Registry::new(&[Service {
                 name: "toy",
+                short_help: "",
+                notes: &[],
                 error_rules: &[],
                 operations: &[BAD]
             }])
@@ -375,6 +447,8 @@ mod tests {
         assert!(matches!(
             Registry::new(&[Service {
                 name: "toy",
+                short_help: "",
+                notes: &[],
                 error_rules: &[],
                 operations: &[BAD_OP]
             }]),
@@ -385,6 +459,8 @@ mod tests {
         assert!(matches!(
             Registry::new(&[Service {
                 name: "toy",
+                short_help: "",
+                notes: &[],
                 error_rules: &[],
                 operations: &[BAD_EXTRA]
             }]),

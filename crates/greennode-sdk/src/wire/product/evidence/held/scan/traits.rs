@@ -77,6 +77,13 @@ impl Crate {
                 Ok(Target::Trait(path)) => {
                     self.check_implementors(site, &path, walk, &mut BTreeSet::new());
                 }
+                Ok(Target::External(path))
+                    if super::ERASED_EXTERNAL
+                        .iter()
+                        .any(|(_, erased)| *erased == path) =>
+                {
+                    self.check_implementors(site, &path, walk, &mut BTreeSet::new());
+                }
                 Ok(Target::External(path)) if CLOSURE_TRAITS.contains(&path.as_str()) => {
                     let allowed = walk
                         .allowances
@@ -107,13 +114,13 @@ impl Crate {
             .filter(|implementation| {
                 matches!(
                     self.resolve_type(&implementation.module, &implementation.trait_path),
-                    Ok(Target::Trait(path)) if path == trait_path
+                    Ok(Target::Trait(path) | Target::External(path)) if path == trait_path
                 )
             })
             .collect()
     }
 
-    fn check_implementors(
+    pub(super) fn check_implementors(
         &self,
         (owner, field, definition, trail): (&str, &str, &TypeDef, &str),
         trait_path: &str,
@@ -139,7 +146,7 @@ impl Crate {
             {
                 self.check_bounds(
                     (owner, &label, definition, trail),
-                    implementation,
+                    (implementation, trait_path),
                     &bounds,
                     walk,
                     visited,
@@ -177,7 +184,7 @@ impl Crate {
             for (_, bounds) in &implementation.params {
                 self.check_bounds(
                     (owner, &label, definition, trail),
-                    implementation,
+                    (implementation, trait_path),
                     bounds,
                     walk,
                     visited,
@@ -189,7 +196,7 @@ impl Crate {
     fn check_bounds(
         &self,
         site @ (owner, field, _, trail): (&str, &str, &TypeDef, &str),
-        implementation: &ImplDef,
+        (implementation, trait_path): (&ImplDef, &str),
         bounds: &[Vec<String>],
         walk: &mut Walk<'_>,
         visited: &mut BTreeSet<String>,
@@ -210,7 +217,15 @@ impl Crate {
                 )),
             }
         }
-        if !constrained {
+        if !constrained
+            && walk
+                .allowances
+                .caller_supplied
+                .iter()
+                .any(|(supplied, _, _)| *supplied == trait_path)
+        {
+            walk.used.insert(trait_path.to_owned());
+        } else if !constrained {
             walk.found.push(format!(
                 "{trail} :: {owner}.{field} has an implementor whose type parameter has no crate trait bound"
             ));

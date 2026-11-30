@@ -1,8 +1,8 @@
 use super::check_alarm::AlarmTimestamp;
 use super::response_times::{milliseconds, safe_time, serialize_time};
-use super::timestamp::{Layout, parse_timestamp};
 use super::wire::{Family, Read, check_path_id, decode_typed, failure};
 use super::{Client, ResponseField};
+use crate::model::timestamp::{Layout, parse_timestamp};
 use crate::model::wire::{Field, WireField};
 use crate::wire::product::{evidence::Evidence, options::PathIds};
 use crate::wire::strict_json::{Shape, ShapeField};

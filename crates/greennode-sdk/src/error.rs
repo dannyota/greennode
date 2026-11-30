@@ -207,6 +207,7 @@ const DIAGNOSTIC_FALLBACK: &str = "request failed";
 pub struct Error {
     class: ErrorClass,
     identity: bool,
+    output_withheld_after_completion: bool,
     fallback_message_reflected: bool,
     display_reflected: bool,
     debug_reflected: bool,
@@ -238,6 +239,7 @@ impl Error {
         Self {
             class,
             identity: true,
+            output_withheld_after_completion: false,
             fallback_message_reflected: false,
             display_reflected: false,
             debug_reflected: false,
@@ -423,6 +425,7 @@ impl Error {
         Self {
             class: self.class,
             identity: false,
+            output_withheld_after_completion: false,
             fallback_message_reflected: false,
             display_reflected: false,
             debug_reflected: false,

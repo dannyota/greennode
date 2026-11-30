@@ -1,0 +1,1 @@
+{"error":{"code":"RequestFailed","message":"storage.DeleteBucket: reading the bucket before the delete: storage.DeleteBucket: list has incomplete or invalid pagination (status 200)","status":200,"operation":"storage.DeleteBucket"}}

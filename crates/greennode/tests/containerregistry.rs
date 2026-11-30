@@ -112,7 +112,7 @@ fn registry_reads_match_go_goldens() {
                 stdin_terminal: false,
                 stdout_terminal: false,
                 stderr_terminal: false,
-                clock: &SystemClock,
+                clock: std::sync::Arc::new(SystemClock),
                 context: &context,
             }));
             assert_eq!(
@@ -160,7 +160,7 @@ fn incomplete_repository_inventory_prints_no_partial_output() {
         stdin_terminal: false,
         stdout_terminal: false,
         stderr_terminal: false,
-        clock: &SystemClock,
+        clock: std::sync::Arc::new(SystemClock),
         context: &context,
     }));
     assert_eq!(status, ExitCode::from(1));
@@ -189,7 +189,7 @@ fn registry_read_is_registered() {
         stdin_terminal: false,
         stdout_terminal: false,
         stderr_terminal: false,
-        clock: &SystemClock,
+        clock: std::sync::Arc::new(SystemClock),
         context: &context,
     }));
     assert_eq!(result, ExitCode::from(3));
@@ -242,7 +242,7 @@ fn run_write_with(
         stdin_terminal: false,
         stdout_terminal: false,
         stderr_terminal: false,
-        clock: &SystemClock,
+        clock: std::sync::Arc::new(SystemClock),
         context: &context,
     }));
     (

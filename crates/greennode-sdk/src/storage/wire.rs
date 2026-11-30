@@ -11,6 +11,7 @@ use crate::quote::go_marshal::GoMarshal;
 use crate::wire::product::{
     absence::CleanRequest,
     evidence::Evidence,
+    guard::Guarded,
     lossy,
     operation::{MalformedGuard, Operation, Reflection, RouteAuth, execute_raw},
     options::Options,
@@ -40,11 +41,19 @@ pub(super) enum ListGuard {
     Renewal(&'static str),
 }
 
+#[derive(Clone, Copy, Eq, PartialEq)]
+pub(super) enum BucketRead {
+    Output,
+    Setting,
+    Guard,
+}
+
 struct ReadRoute<'a> {
     scope: Option<&'a str>,
     path: &'a [&'a str],
     query: &'a [(&'a str, &'a str)],
     no_redirect: bool,
+    probe_empty: bool,
 }
 
 impl Read {
@@ -74,6 +83,7 @@ impl Read {
                 path: &[],
                 query,
                 no_redirect: false,
+                probe_empty: false,
             },
             Bytes::new(),
             evidence,
@@ -98,6 +108,33 @@ impl Read {
                 path: target.path,
                 query: target.query,
                 no_redirect: true,
+                probe_empty: false,
+            },
+            Bytes::new(),
+            evidence,
+            project,
+        )
+        .await
+    }
+
+    pub(super) async fn bucket<T>(
+        self,
+        client: &Client,
+        ctx: &RequestContext,
+        target: super::write_wire::Target<'_>,
+        evidence: &mut Evidence,
+        mode: BucketRead,
+        project: impl FnOnce(Envelope, &mut Evidence) -> Result<T, Box<Error>>,
+    ) -> Result<T, Box<Error>> {
+        self.exchange(
+            client,
+            ctx,
+            ReadRoute {
+                scope: Some(target.region),
+                path: target.path,
+                query: target.query,
+                no_redirect: mode == BucketRead::Guard,
+                probe_empty: mode == BucketRead::Setting,
             },
             Bytes::new(),
             evidence,
@@ -124,6 +161,7 @@ impl Read {
                 path: &[],
                 query: &[("region_id", region)],
                 no_redirect: true,
+                probe_empty: false,
             },
             Bytes::from(body),
             evidence,
@@ -146,6 +184,7 @@ impl Read {
             path,
             query,
             no_redirect,
+            probe_empty,
         } = target;
         let is_quote = !body.is_empty();
         let session = &client.session;
@@ -183,6 +222,9 @@ impl Read {
         let headers = scope.map(|id| [("region", id), ("region_id", id)]);
         let options = Options {
             headers: headers.as_ref().map_or(&[], |headers| headers.as_slice()),
+            storage_bucket_segment: (path.len() == 2
+                && self.route.starts_with("internal/v1/ceph/projects/"))
+            .then_some(1),
             identifier_query_keys: &["projectId", "region_id"],
             identifier_paths: if is_quote {
                 crate::quote::input::STORAGE_IDENTIFIERS
@@ -221,7 +263,7 @@ impl Read {
         answer
             .classify_strict_json(self.id, OK, (true, false, Retry::Repeatable), &fields)
             .map_err(|error| self.http_error(*error, evidence))?;
-        answer.decode_projection(|body| {
+        let result = answer.decode_projection(|body| {
             if body.len() > CAP
                 || active_budget().is_some_and(|work| !work.charge(body.len().saturating_mul(4)))
             {
@@ -230,6 +272,25 @@ impl Read {
             lossy::with_normalized(body, |text| self.decode(text, evidence)).and_then(
                 |mut envelope| {
                     envelope.clean_request = answer.clean_request();
+                    if self.id == BUCKET_READ
+                        && envelope.success != Some(true)
+                        && envelope.code.as_deref().and_then(parse_code).as_deref() == Some("404")
+                    {
+                        envelope.absence = answer
+                            .clean_receipt()
+                            .map(|receipt| receipt.guard(()))
+                            .transpose()?;
+                    }
+                    if operation.reflection == Reflection::Guard
+                        && has_alias(&envelope.fields, ENVELOPE.iter().map(|field| field.name))
+                    {
+                        return Err(error(
+                            self.id,
+                            "InvalidResponse",
+                            "invalid storage response; body withheld",
+                            evidence,
+                        ));
+                    }
                     if operation.reflection == Reflection::Guard {
                         crate::model::wire::decode_guarded(|| project(envelope, evidence))
                     } else {
@@ -237,7 +298,17 @@ impl Read {
                     }
                 },
             )
-        })
+        });
+        if probe_empty
+            && result
+                .as_ref()
+                .err()
+                .is_some_and(|error| is_empty_response(error))
+            && let Some(receipt) = answer.clean_receipt()
+        {
+            receipt.guard(())?.retain(evidence)?;
+        }
+        result
     }
 
     pub(super) fn decode(
@@ -415,7 +486,15 @@ pub(super) struct Envelope {
     fields: Fields,
     #[serde(skip)]
     clean_request: Option<CleanRequest>,
+    #[serde(skip)]
+    absence: Option<Guarded<()>>,
 }
+
+pub(super) const BUCKET_READ: &str = "storage.GetBucket";
+
+pub(super) struct BucketAbsent(pub(super) Guarded<()>);
+
+impl crate::error::ReceiptDetail for BucketAbsent {}
 
 impl Envelope {
     pub(super) fn fields(&self) -> &Fields {
@@ -428,6 +507,10 @@ impl Envelope {
 
     pub(super) fn list(&self) -> Option<&RawValue> {
         self.datas.as_deref().or(self.data.as_deref())
+    }
+
+    pub(super) fn has_next(&self) -> bool {
+        self.is_next == Some(true)
     }
 
     pub(super) fn complete(&self, op: &'static str, evidence: &Evidence) -> Result<(), Box<Error>> {
@@ -474,6 +557,12 @@ impl Envelope {
             .get(..text.floor_char_boundary(text.len().min(256)))
             .unwrap_or_default();
         let err = error(op, &code, message, evidence);
+        let err = match &self.absence {
+            Some(proof) if code == "404" => {
+                Box::new((*err).with_receipt_detail(BucketAbsent(proof.clone())))
+            }
+            _ => err,
+        };
         Err(match class {
             Some(class) => Box::new(Error::new(class).with_cause(*err)),
             None => err,
@@ -561,6 +650,15 @@ fn parse_code(raw: &RawValue) -> Option<String> {
         Some(b'-' | b'0'..=b'9') => Some(text.to_owned()),
         _ => None,
     }
+}
+
+pub(super) fn is_empty_response(error: &Error) -> bool {
+    error.api_error().is_some_and(|api| {
+        api.code() == "EmptyResponse"
+            && api
+                .observed_status()
+                .is_some_and(|status| (200..300).contains(&status))
+    })
 }
 
 pub(super) fn error(

@@ -185,6 +185,8 @@ mod paid;
 
 pub(super) const SERVICE: Service = Service {
     name: "loadbalancer",
+    short_help: "Regional load balancers, listeners, pools, and certificates",
+    notes: &[],
     error_rules: &[
         Rule {
             identity: "loadbalancer.resource-busy",
@@ -234,7 +236,7 @@ pub(super) const SERVICE: Service = Service {
             DeleteCertificateInput, delete_certificate, "delete-certificate", "DeleteCertificate",
             "Delete an unused certificate",
             "greennode loadbalancer delete-certificate --certificate-id <certificate-id> --yes",
-            &["Reads the certificate before deleting it and refuses if a listener uses it."], [
+            &["Guard reads may run. Refuses before sending the mutation a certificate a listener still uses (error code ResourceInUse), read first with get-certificate. A deleted certificate needs its key again to re-import, and the key may no longer exist anywhere else, so this needs --yes."], [
                 CERTIFICATE_ID => required_id!(sdk::DeleteCertificateInput, certificate_id, CERTIFICATE_ID, "CertificateID"),
             ]
         ),
@@ -243,7 +245,7 @@ pub(super) const SERVICE: Service = Service {
             DeleteLoadBalancerInput, delete_load_balancer, "delete-load-balancer", "DeleteLoadBalancer",
             "Delete a regional load balancer",
             "greennode loadbalancer delete-load-balancer --load-balancer-id <load-balancer-id> --yes",
-            &["Waits up to 15 minutes for the load balancer to disappear. Use `--no-wait` to return after acceptance or when a deletion is already in progress."], [
+            &["Reads the load balancer first: an unknown --load-balancer-id is NotFound, and one already DELETING is waited on rather than sent a second DELETE. Deleting a load balancer loses its address and its prepaid time for good; what happens to its listeners and pools, if any exist, is unverified live. Without --no-wait, waits up to 15 minutes for the load balancer to 404; ERROR during that wait is WriteFailed, and a timeout is NotSettled, but a rerun is always safe: this command reads first."], [
                 LOAD_BALANCER_ID => required_id!(sdk::DeleteLoadBalancerInput, load_balancer_id, LOAD_BALANCER_ID, "LoadBalancerID"),
                 NO_WAIT => optional_bool!(no_wait, NO_WAIT, "NoWait"),
             ]
@@ -253,7 +255,7 @@ pub(super) const SERVICE: Service = Service {
             DeleteListenerInput, delete_listener, "delete-listener", "DeleteListener",
             "Delete a load balancer listener",
             "greennode loadbalancer delete-listener --load-balancer-id <load-balancer-id> --listener-id <listener-id> --yes",
-            &["Waits for the load balancer and listener to be ready before sending the delete. Use `--no-wait` to return after acceptance."], [
+            &["Waits, within the pre-write bound, until the load balancer and the listener are both not busy (error code ResourceBusy, nothing sent, past that bound), then sends the DELETE."], [
                 LOAD_BALANCER_ID => required_id!(sdk::DeleteListenerInput, load_balancer_id, LOAD_BALANCER_ID, "LoadBalancerID"),
                 LISTENER_ID => required_id!(sdk::DeleteListenerInput, listener_id, LISTENER_ID, "ListenerID"),
                 NO_WAIT => optional_bool!(no_wait, NO_WAIT, "NoWait"),
@@ -264,7 +266,7 @@ pub(super) const SERVICE: Service = Service {
             DeletePolicyInput, delete_policy, "delete-policy", "DeletePolicy",
             "Delete a listener policy",
             "greennode loadbalancer delete-policy --load-balancer-id <load-balancer-id> --listener-id <listener-id> --policy-id <policy-id> --yes",
-            &["Waits for the load balancer and policy to be ready before sending the delete. Use `--no-wait` to return after acceptance."], [
+            &["Waits, within the pre-write bound, until the load balancer and the policy are both not busy (error code ResourceBusy, nothing sent, past that bound), then sends the DELETE."], [
                 LOAD_BALANCER_ID => required_id!(sdk::DeletePolicyInput, load_balancer_id, LOAD_BALANCER_ID, "LoadBalancerID"),
                 LISTENER_ID => required_id!(sdk::DeletePolicyInput, listener_id, LISTENER_ID, "ListenerID"),
                 POLICY_ID => required_id!(sdk::DeletePolicyInput, policy_id, POLICY_ID, "PolicyID"),
@@ -276,7 +278,7 @@ pub(super) const SERVICE: Service = Service {
             DeletePoolInput, delete_pool, "delete-pool", "DeletePool",
             "Delete an unused load balancer pool",
             "greennode loadbalancer delete-pool --load-balancer-id <load-balancer-id> --pool-id <pool-id> --yes",
-            &["Reads the load balancer’s listeners first and refuses to delete a pool that a listener uses as its default pool. Use `--no-wait` to return after acceptance."], [
+            &["Guard reads may run. Refuses before sending the mutation a pool a listener still names as its default pool (error code ResourceInUse), found by listing the load balancer's listeners; a policy that redirects to the pool is left to the server's own refusal, which this command maps the same way."], [
                 LOAD_BALANCER_ID => required_id!(sdk::DeletePoolInput, load_balancer_id, LOAD_BALANCER_ID, "LoadBalancerID"),
                 POOL_ID => required_id!(sdk::DeletePoolInput, pool_id, POOL_ID, "PoolID"),
                 NO_WAIT => optional_bool!(no_wait, NO_WAIT, "NoWait"),
@@ -375,7 +377,7 @@ pub(super) const SERVICE: Service = Service {
             ListPoliciesInput, list_policies, "list-policies", "ListPolicies",
             "List policies",
             "greennode loadbalancer list-policies --load-balancer-id <load-balancer-id> --listener-id <listener-id>",
-            &[], [
+            &["Unverified live: no populated response has been captured, so this output shape comes from GreenNode's official SDK."], [
                 LOAD_BALANCER_ID => required_id!(sdk::ListPoliciesInput, load_balancer_id, LOAD_BALANCER_ID, "LoadBalancerID"),
                 LISTENER_ID => required_id!(sdk::ListPoliciesInput, listener_id, LISTENER_ID, "ListenerID"),
             ]
@@ -401,7 +403,7 @@ pub(super) const SERVICE: Service = Service {
             ListTagsInput, list_tags, "list-tags", "ListTags",
             "List tags",
             "greennode loadbalancer list-tags --load-balancer-id <load-balancer-id>",
-            &[], [
+            &["Unverified live: no populated response has been captured, so this output shape comes from GreenNode's official SDK."], [
                 LOAD_BALANCER_ID => required_id!(sdk::ListTagsInput, load_balancer_id, LOAD_BALANCER_ID, "LoadBalancerID"),
             ]
         ),
@@ -409,7 +411,7 @@ pub(super) const SERVICE: Service = Service {
             CreateLoadBalancerInput, quote_create_load_balancer, "quote-create-load-balancer", "QuoteCreateLoadBalancer",
             "Quote create load balancer",
             "greennode loadbalancer quote-create-load-balancer --package-id <package-id> --zone-id <zone-id>",
-            &["Quotes the selected package and zone without ordering. The price is in VND per month and includes VAT. `--name` and `--type` do not affect the quote. If provided, `--scheme` and `--subnet-id` are validated."], [
+            &["Never orders anything: prices the load balancer CreateLoadBalancerInput describes without sending a create. OptimumPrice and every other price are VND a month, one prepaid period. Needs only --package-id and --zone-id, the two values that set the price; --name, --scheme, --subnet-id, and --type are optional here and required by create-load-balancer. The CLI does not send them to the billing gateway, but still checks --scheme and --subnet-id when set. Ignores MaxPrice and NoWait even when an inline --cli-input-json value sets them: both govern only an actual create. Prices are VND totals that include VAT; the API gives no VAT breakdown."], [
                 NAME => string_field!(sdk::CreateLoadBalancerInput, name, NAME, "Name", Requirement::Optional),
                 PACKAGE_ID => required_id!(sdk::CreateLoadBalancerInput, package_id, PACKAGE_ID, "PackageID"),
                 TYPE => string_field!(sdk::CreateLoadBalancerInput, r#type, TYPE, "Type", Requirement::Optional),
@@ -425,7 +427,7 @@ pub(super) const SERVICE: Service = Service {
             ResizeLoadBalancerInput, quote_resize_load_balancer, "quote-resize-load-balancer", "QuoteResizeLoadBalancer",
             "Quote resize load balancer",
             "greennode loadbalancer quote-resize-load-balancer --load-balancer-id <load-balancer-id> --package-id <package-id>",
-            &["Quotes the new package without resizing. Use the load balancer’s `ZoneID` when listing packages. Prices are in VND and include VAT."], [
+            &["Never orders anything: prices the package change ResizeLoadBalancerInput describes without sending a resize. OptimumPrice is the signed quoted adjustment in VND for the remaining period. A negative value is an expected credit, not a confirmed refund. JSON, table, and text retain the minus sign. Runs in read-only mode. Ignores MaxPrice and NoWait even when an inline --cli-input-json value sets them: both govern only an actual resize. --load-balancer-id naming a load balancer that does not exist exits 1 with the server's own status 400 message, not NotFound: unlike every other load-balancer command, the server checks this request's shape before it checks the ID. Prices are VND totals that include VAT; the API gives no VAT breakdown."], [
                 LOAD_BALANCER_ID => required_id!(sdk::ResizeLoadBalancerInput, load_balancer_id, LOAD_BALANCER_ID, "LoadBalancerID"),
                 PACKAGE_ID => required_id!(sdk::ResizeLoadBalancerInput, package_id, PACKAGE_ID, "PackageID"),
             ], [

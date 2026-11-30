@@ -12,6 +12,7 @@ use crate::wire::product::response::index::{Candidate, Index, Selector, Source a
 pub(super) struct MatcherState {
     pub(super) shared: SharedIndex,
     cache: Arc<SelectionCache>,
+    isolated: bool,
 }
 
 #[derive(Default)]
@@ -358,11 +359,22 @@ impl MatcherState {
         Self {
             shared: self.shared.clone(),
             cache: Arc::default(),
+            isolated: self.isolated,
         }
     }
 }
 
 impl SentCredentials {
+    pub(crate) fn isolated() -> Self {
+        Self {
+            matcher: MatcherState {
+                isolated: true,
+                ..MatcherState::default()
+            },
+            ..Self::default()
+        }
+    }
+
     pub(in crate::wire::product) fn shared_index(&self) -> SharedIndex {
         self.matcher.shared.clone()
     }
@@ -426,6 +438,9 @@ impl SentCredentials {
     }
 
     pub(in crate::wire::product) fn index_owner(&self) -> SharedIndex {
+        if self.matcher.isolated {
+            return self.matcher.shared.clone();
+        }
         super::super::exit::current_index().unwrap_or_else(|| self.matcher.shared.clone())
     }
 

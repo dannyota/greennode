@@ -36,17 +36,29 @@ pub(crate) struct ParsePreflight {
 pub struct Handler {
     pub(crate) execute: Execute,
     pub(crate) allow_json: bool,
+    pub(crate) descriptor: &'static dyn super::input::DescriptorValidation,
     pub(crate) parse_preflight: Option<ParsePreflight>,
+    pub(crate) stdout_failure: Option<&'static [u8]>,
 }
 
 impl Handler {
-    pub(crate) const fn new<T>(input: &super::input::InputDescriptor<T>, execute: Execute) -> Self {
+    pub(crate) const fn new<T>(
+        input: &'static super::input::InputDescriptor<T>,
+        execute: Execute,
+    ) -> Self {
         Self {
             execute,
             allow_json: input.allow_json,
+            descriptor: input,
             parse_preflight: None,
+            stdout_failure: None,
         }
     }
+    pub(crate) const fn with_stdout_failure(mut self, stdout_failure: &'static [u8]) -> Self {
+        self.stdout_failure = Some(stdout_failure);
+        self
+    }
+
     pub(crate) const fn with_parse_preflight(mut self, preflight: ParsePreflight) -> Self {
         self.parse_preflight = Some(preflight);
         self
@@ -72,6 +84,8 @@ pub struct Operation {
 #[derive(Clone, Copy, Debug)]
 pub struct Service {
     pub name: &'static str,
+    pub short_help: &'static str,
+    pub notes: &'static [&'static str],
     pub operations: &'static [Operation],
     pub error_rules: &'static [super::errors::Rule],
 }
@@ -86,9 +100,7 @@ pub(crate) fn argument(field: &Field) -> clap::Arg {
     use clap::{Arg, ArgAction};
     let arg = Arg::new(field.name).long(field.name);
     if field.name == "password-file" {
-        return arg
-            .value_parser(clap::builder::OsStringValueParser::new())
-            .help(super::password::HELP);
+        return arg.value_parser(clap::builder::OsStringValueParser::new());
     }
     match field.go_type.trim_start_matches('*') {
         "bool" => arg
@@ -103,12 +115,86 @@ pub(crate) fn argument(field: &Field) -> clap::Arg {
             .action(ArgAction::Set)
             .allow_hyphen_values(true)
             .value_parser(parse_int),
+        "duration" => arg
+            .action(ArgAction::Set)
+            .allow_hyphen_values(true)
+            .value_parser(|value: &str| parse_duration(value).ok_or("invalid duration")),
         "float64" => arg
             .action(ArgAction::Set)
             .allow_hyphen_values(true)
             .value_parser(parse_float),
         _ => arg.action(ArgAction::Set),
     }
+}
+
+fn parse_duration(value: &str) -> Option<i64> {
+    let negative = value.starts_with('-');
+    let mut rest = value.strip_prefix(['+', '-']).unwrap_or(value);
+    if rest == "0" {
+        return Some(0);
+    }
+    if rest.is_empty() {
+        return None;
+    }
+    let mut nanos = 0u64;
+    while !rest.is_empty() {
+        let digits = rest.trim_start_matches(|ch: char| ch.is_ascii_digit());
+        let integer = &rest[..rest.len() - digits.len()];
+        rest = digits;
+        let mut fraction = "";
+        if let Some(digits) = rest.strip_prefix('.') {
+            rest = digits.trim_start_matches(|ch: char| ch.is_ascii_digit());
+            fraction = &digits[..digits.len() - rest.len()];
+        }
+        if integer.is_empty() && fraction.is_empty() {
+            return None;
+        }
+        let (unit, scale) = [
+            ("ns", 1),
+            ("us", 1_000),
+            ("µs", 1_000),
+            ("μs", 1_000),
+            ("ms", 1_000_000),
+            ("s", 1_000_000_000),
+            ("m", 60_000_000_000),
+            ("h", 3_600_000_000_000),
+        ]
+        .into_iter()
+        .find(|(unit, _)| rest.starts_with(unit))?;
+        rest = rest.strip_prefix(unit)?;
+        let integer = if integer.is_empty() {
+            0
+        } else {
+            integer.parse::<u64>().ok()?
+        };
+        let (fraction, denominator) = duration_fraction(fraction);
+        let fractional = (fraction as f64 * (scale as f64 / denominator)) as u64;
+        nanos = nanos.checked_add(integer.checked_mul(scale)?.checked_add(fractional)?)?;
+    }
+    i64::try_from(if negative {
+        -i128::from(nanos)
+    } else {
+        i128::from(nanos)
+    })
+    .ok()
+}
+
+fn duration_fraction(digits: &str) -> (u64, f64) {
+    const LIMIT: u64 = 1 << 63;
+    let mut fraction = 0;
+    let mut denominator = 1.0;
+    for digit in digits.bytes() {
+        if fraction > (LIMIT - 1) / 10 {
+            break;
+        }
+        let next = fraction * 10 + u64::from(digit - b'0');
+        if next > LIMIT {
+            break;
+        }
+        fraction = next;
+        denominator *= 10.0;
+    }
+    (fraction, denominator)
 }
 
 fn parse_bool(value: &str) -> Result<bool, &'static str> {

@@ -1,0 +1,1 @@
+{"error":{"code":"InvalidResponse","message":"invalid object response","status":200,"operation":"storage.ListObjects"}}

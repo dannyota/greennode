@@ -71,7 +71,47 @@ const CLOSURE_BACKED: &[(&str, &str)] = &[
     ),
 ];
 
+const CALLER_SUPPLIED: &[(&str, &str, &str)] = &[(
+    "crate::storage::object::models::ObjectSource",
+    "crate::storage::object::models::PutObjectInput",
+    "a caller-supplied upload source: Evidence and SentCredentials are crate-private, so only crate code could build one that holds them, and production crate code builds no PutObjectInput",
+)];
+
+const ERASED_EXTERNAL: &[(&str, &str)] = &[("std::io::Error", "std::error::Error")];
+
 const SAFE_EXTERNAL: &[(&str, &str)] = &[
+    (
+        "std::io::Error",
+        "an external error whose custom payload is a boxed std::error::Error; ERASED_EXTERNAL analyses every crate implementor of that trait",
+    ),
+    (
+        "http::HeaderMap",
+        "an external header map; written without arguments it holds http::HeaderValue, and any arguments given are analysed",
+    ),
+    (
+        "hyper::body::Frame",
+        "an external container; its generic arguments are analysed",
+    ),
+    (
+        "tokio::sync::mpsc::Receiver",
+        "an external container; its generic arguments are analysed",
+    ),
+    (
+        "tokio::task::JoinHandle",
+        "an external container; its generic arguments are analysed",
+    ),
+    (
+        "std::sync::atomic::AtomicU64",
+        "an external value type with no generic arguments, so it cannot hold a crate type",
+    ),
+    (
+        "http::uri::Authority",
+        "an external value type with no generic arguments, so it cannot hold a crate type",
+    ),
+    (
+        "hyper::body::Incoming",
+        "an external value type with no generic arguments, so it cannot hold a crate type",
+    ),
     (
         "std::boxed::Box",
         "an external container; its generic arguments are analysed",
@@ -348,6 +388,7 @@ fn scan(config: Config) -> (Vec<String>, BTreeSet<String>) {
         permitted: PERMITTED,
         opaque: OPAQUE_PERMITTED,
         closure_backed: CLOSURE_BACKED,
+        caller_supplied: CALLER_SUPPLIED,
     };
     let (violations, used) = krate.violations_with(&allowances);
     let mut failures: Vec<String> = krate.uncertain.iter().chain(&violations).cloned().collect();
@@ -358,6 +399,11 @@ fn scan(config: Config) -> (Vec<String>, BTreeSet<String>) {
     }
     if !config.test_support {
         failures.extend(krate.closure_constructions(CLOSURE_BACKED));
+        let holders: Vec<(&str, &str)> = CALLER_SUPPLIED
+            .iter()
+            .map(|(_, holder, reason)| (*holder, *reason))
+            .collect();
+        failures.extend(krate.closure_constructions(&holders));
         for (owner, field, _) in OPAQUE_PERMITTED {
             let present = krate
                 .types
@@ -424,8 +470,15 @@ fn public_types_hold_only_detached_redaction_evidence() {
         assert!(!reason.is_empty());
         assert!(needed.contains(*path), "{path}");
     }
+    for (path, _, reason) in CALLER_SUPPLIED {
+        assert!(!reason.is_empty());
+        assert!(needed.contains(*path), "{path}");
+    }
     for (path, reason) in SAFE_EXTERNAL {
         assert!(!reason.is_empty(), "{path}");
+    }
+    for (path, _) in ERASED_EXTERNAL {
+        assert!(SAFE_EXTERNAL.iter().any(|(safe, _)| safe == path), "{path}");
     }
 }
 

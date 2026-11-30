@@ -1,0 +1,1 @@
+{"Items":[{"Key":"archives/a+b","Size":14,"ETag":"\"tag\"","LastModified":"2026-01-02T03:04:05Z","StorageClass":"STANDARD"}],"CommonPrefixes":["archives/next/"],"MaxKeys":10,"IsTruncated":true,"NextContinuationToken":"opaque+="}

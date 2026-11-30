@@ -433,3 +433,48 @@ fn renamed_and_indirect_constructions_of_a_closure_backed_type_are_found() {
         assert_eq!(krate.closure_constructions(&backed).len(), 1, "{user}");
     }
 }
+
+#[test]
+fn an_erased_error_payload_holding_evidence_is_found() {
+    for field in ["std::io::Error", "Box<dyn std::error::Error + Send + Sync>"] {
+        let source = evidence_import(&format!(
+            "pub(crate) struct Held {{ held: Evidence }}\nimpl std::error::Error for Held {{}}\npub struct Output {{ error: {field} }}\n"
+        ));
+        let found = failures(&[("probe", &source)]);
+        assert!(
+            found
+                .iter()
+                .any(|entry| entry.ends_with(":: crate::probe::Held.held")),
+            "{field}: {found:?}"
+        );
+    }
+}
+
+#[test]
+fn a_caller_supplied_source_passes_only_with_its_named_exception() {
+    let source = "pub trait Source: std::io::Read {}\nimpl<T: std::io::Read> Source for T {}\npub struct Input<'a> { body: &'a mut dyn Source }\n";
+    let found = failures(&[("probe", source)]);
+    assert!(
+        found
+            .iter()
+            .any(|entry| entry.contains("no crate trait bound")),
+        "{found:?}"
+    );
+    let mut all = vec![EVIDENCE];
+    all.push(("probe", source));
+    let krate = Crate::from_sources(&all);
+    let supplied = [(
+        "crate::probe::Source",
+        "crate::probe::Input",
+        "caller-supplied",
+    )];
+    let allowances = shape::Allowances {
+        permitted: &[],
+        opaque: &[],
+        closure_backed: &[],
+        caller_supplied: &supplied,
+    };
+    let (violations, used) = krate.violations_with(&allowances);
+    assert!(violations.is_empty(), "{violations:?}");
+    assert!(used.contains("crate::probe::Source"));
+}

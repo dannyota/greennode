@@ -371,3 +371,30 @@ fn refused_key_create_withholds_an_ambiguous_secret_from_stderr() {
     );
     assert_eq!(server.requests(), 2);
 }
+
+#[test]
+fn bucket_policy_file_guard_precedes_read_only() {
+    let home = TestDirectory::new();
+    let reference = format!("file://{}", home.join("missing.json").display());
+    let server = Server::start(Vec::new());
+    let (status, stdout, stderr) = run(
+        &[
+            "--read-only",
+            "--project-id",
+            "project-1",
+            "storage",
+            "put-bucket-policy",
+            "--bucket",
+            "bucket-a",
+            "--policy",
+            &reference,
+        ],
+        &server,
+    );
+    let error: serde_json::Value = serde_json::from_slice(&stderr).unwrap();
+    assert_eq!(status, ExitCode::from(2));
+    assert_eq!(error["error"]["code"], "InvalidUsage");
+    assert_eq!(error["error"]["message"], "--policy: cannot open file");
+    assert!(stdout.is_empty());
+    assert_eq!(server.requests(), 0);
+}

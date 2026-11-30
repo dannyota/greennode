@@ -81,7 +81,7 @@ fn invoke_with(
         stdin_terminal: false,
         stdout_terminal: false,
         stderr_terminal: false,
-        clock: &SystemClock,
+        clock: std::sync::Arc::new(SystemClock),
         context,
     }));
     for stream in [&stdout, &stderr] {

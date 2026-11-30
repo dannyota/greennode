@@ -1,0 +1,1 @@
+{"error":{"code":"ObjectWriteUnconfirmed","message":"storage: object write is unconfirmed; download and compare before retrying: storage.PutObject: object request failed (status 200)","status":200,"operation":"storage.PutObject"}}

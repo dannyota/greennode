@@ -84,6 +84,12 @@ impl RequestContext {
         crate::wire::product::exit::scope(future).await
     }
 
+    /// Keeps an isolated S3 screening scope active through command output publication.
+    #[doc(hidden)]
+    pub async fn with_object_response_screening<T>(future: impl Future<Output = T>) -> T {
+        crate::wire::s3::cli_scope(future).await
+    }
+
     /// Checks the exact bounded bytes an operation is about to publish.
     #[doc(hidden)]
     pub fn response_bytes_reflect(bytes: &[u8]) -> bool {

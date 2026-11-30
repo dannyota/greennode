@@ -180,3 +180,5 @@ pub struct PagedList<T> {
 }
 
 crate::wire::product::output::public_fields!(PagedList<T> { items, page, page_size, total_page, total_item });
+
+pub(crate) mod timestamp;

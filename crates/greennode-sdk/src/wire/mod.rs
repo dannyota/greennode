@@ -4,6 +4,8 @@ pub(crate) mod connection;
 pub(crate) mod credential;
 #[allow(dead_code)]
 pub(crate) mod product;
+#[allow(dead_code, reason = "Native object operations will use this sender")]
+pub(crate) mod s3;
 #[allow(dead_code)]
 mod send;
 #[cfg(test)]

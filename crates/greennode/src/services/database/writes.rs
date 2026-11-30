@@ -123,7 +123,7 @@ fn confirm_charges(_: &CreateInput, matches: &ArgMatches) -> Result<(), InputErr
 pub(super) const CREATE: Operation = Operation {
     name: "create-database-instance",
     sdk_operation: "database.CreateDatabaseInstance",
-    short_help: "Create a private single-node MySQL 8.0 instance with backups off",
+    short_help: "Create a private single-node MySQL 8.0 instance with backups off; it spends credits.",
     example: Some(
         "greennode database create-database-instance --name <name> --zone-id <zone-id> --flavor-id <flavor-id> --storage-type-id <storage-type> --storage-size <gb> --vpc-id <vpc-id> --subnet-id <subnet-id> --database-name <database> --username <user> --password-file <path> --yes",
     ),
@@ -144,9 +144,7 @@ pub(super) const CREATE: Operation = Operation {
     json_fields: &[],
     extra_flags: &[password::FIELD],
     notes: &[
-        "Requires `--yes`, SDK IAM-user sign-in, and default database, vServer, and\nauth endpoints in `hcm-3`. Creates a private, single-node MySQL 8.0 instance with\nautomatic backup off and spends credits through IAM Auto Payment. The flavor's\n`MonthlyCost` is a catalog estimate. The service provides no quote API or price\ncheck. Choose IDs from the catalogs for one zone.",
-        "Use an instance name of 1 to 20 ASCII letters, digits, hyphens, or underscores,\nstarting with a letter or digit. The master password takes 8 to 32 ASCII letters,\ndigits, or `$ ^ _ < >`, starts with a letter, and ends with a letter or digit.\nSupply it via `--password-file` with a private file or `-` for nonterminal stdin.\nThe command refuses passwords in argv, JSON input, or environment variables.\nAPI input errors report only recognized field names.",
-        "Sends one create and waits up to 30 minutes for `ACTIVE`. A 404 during this wait\nmeans the instance may still be becoming visible. On `NotSettled` or `WriteFailed`,\npartial output holds only the known instance ID. Inspect inventory and billing\nbefore another mutation.",
+        "Requires --yes. Creates one private, single-node MySQL 8.0 instance with automatic backup off, paid from credits through IAM Auto Payment. The `monthlyCost` of a flavor from `list-database-flavors` is a catalog estimate, not a quote; no quote API is available, so no price is checked before the charge. The instance name is 1 to 20 letters, digits, hyphens, or underscores, starting with a letter or digit. A 400 reply names only the rejected input fields, as `invalid input rejected by the API: Name, Password`, with fixed text and no provider message or value. Choose every ID from the matching `list-database-*` catalog for one zone. The master password must be 8 to 32 characters of letters, digits, and `$ ^ _ < >`, start with a letter, and end with a letter or digit; it is checked before any request. It comes only from `--password-file`, a private file or `-` for stdin, and never from argv, JSON input, or the environment. The create is sent once and never resent. It waits up to 30 minutes for ACTIVE, treating a 404 right after the create as not yet visible. On NotSettled or WriteFailed the partial output on stdout holds only the instance ID, when one is known; inspect inventory and billing before another mutation. Deleting does not promise a refund.",
     ],
     handler: Some(Handler::new(&INPUT, |operation, matches, invocation| {
         Box::pin(dispatch::management_with_password(
@@ -172,8 +170,7 @@ pub(super) const DELETE: Operation = Operation {
     json_fields: &[],
     extra_flags: &[],
     notes: &[
-        "Requires `--yes`, SDK IAM-user sign-in, and default database, vServer, and\nauth endpoints in `hcm-3`. The instance must be `ACTIVE` MySQL in the selected\nproject and a database zone of the region, with no backups or replicas. Shared\ninstances are refused.",
-        "Deletes the instance and its data without taking a final backup or purging\nbackups. The command waits up to 30 minutes for confirmed absence before setting\n`Deleted` to true. On `NotSettled`, inspect the instance ID in the partial output\nand check inventory and billing before another mutation. A refund is uncertain.",
+        "Requires --yes. Refuses, sending nothing, unless the instance is an ACTIVE MySQL instance that is not shared, is in the selected project and a database zone of this region, and has no backups and no replicas. Sends no final backup and no backup purge, and waits up to 30 minutes for confirmed absence; `Deleted` is true only after that. Deleting does not promise a refund. On NotSettled the partial output holds the instance ID; inspect inventory and billing before another mutation.",
     ],
     handler: Some(Handler::new(
         &GET_INPUT,

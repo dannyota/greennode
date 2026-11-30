@@ -54,7 +54,7 @@ pub(super) const CREATE_POOL: Operation = operation!(
     CreatePoolInput, create_pool, "create-pool", "CreatePool",
     "Create a load balancer pool",
     "greennode loadbalancer create-pool --load-balancer-id <load-balancer-id> --name <name> --protocol <protocol> --health-check-protocol <health-check-protocol>",
-    &["Defaults to `ROUND_ROBIN` and health checks with thresholds 3 and 3, a 30-second interval, and a 5-second timeout. HTTP health check fields require HTTP or HTTPS. Use `--no-wait` to return submitted settings."], [
+    &["Empty --algorithm sends ROUND_ROBIN; 0 --healthy-threshold, --unhealthy-threshold, --health-check-interval, or --health-check-timeout sends the server's own default (3, 3, 30, and 5). --stickiness and --tls-encryption are sent only when given, since a Layer 4 pool has no use for either. --health-check-path, --health-check-method, --health-check-http-version, --health-check-domain-name, and --health-check-success-code are only valid when --health-check-protocol is HTTP or HTTPS; giving one with any other check protocol exits 2 (InvalidUsage) before any request. No domain name is invented for HTTP/1.1: an HTTP check with none reaches the server empty, which then refuses it. --no-wait returns submitted pool settings and the health monitor without confirming them."], [
         LOAD_BALANCER_ID => required_id!(sdk::CreatePoolInput, load_balancer_id, LOAD_BALANCER_ID, "LoadBalancerID"),
         POOL_NAME => required_id!(sdk::CreatePoolInput, name, POOL_NAME, "Name"),
         PROTOCOL => required_id!(sdk::CreatePoolInput, protocol, PROTOCOL, "Protocol"),
@@ -80,7 +80,7 @@ pub(super) const UPDATE_POOL: Operation = operation!(
     UpdatePoolInput, update_pool, "update-pool", "UpdatePool",
     "Update a load balancer pool",
     "greennode loadbalancer update-pool --load-balancer-id <load-balancer-id> --pool-id <pool-id> --algorithm <algorithm>",
-    &["Reads and merges the pool and its health monitor. Supply at least one setting. The health check protocol stays fixed. Use `--no-wait` to return submitted settings."], [
+    &["At least one field must be set, checked before any request (InvalidUsage). Reads the pool and its health monitor, applies every set field, and sends the full body with the read values for the rest, so a call that sets only --algorithm still resends the health monitor exactly as read. The health check protocol cannot change after create, so there is no flag for it here; the HTTP fields are refused when the pool's own check protocol is not HTTP or HTTPS, the same guard create-pool runs. --no-wait returns submitted booleans and health monitor fields without confirmation."], [
         LOAD_BALANCER_ID => required_id!(sdk::UpdatePoolInput, load_balancer_id, LOAD_BALANCER_ID, "LoadBalancerID"),
         POOL_ID => required_id!(sdk::UpdatePoolInput, pool_id, POOL_ID, "PoolID"),
         UPDATE_ALGORITHM => option_field!(algorithm, UPDATE_ALGORITHM, "Algorithm", String, |value: serde_json::Value| value.as_str().map(str::to_owned)),

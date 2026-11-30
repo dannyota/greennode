@@ -29,6 +29,40 @@ pub use crate::wire::product::response::index::measurement::{
 };
 pub use crate::wire::test_server::{Response, Server};
 
+#[cfg(feature = "test-support")]
+#[expect(
+    clippy::result_large_err,
+    reason = "Matches the production constructor"
+)]
+pub fn object_client(
+    config: crate::storage::ObjectConfig,
+    server: &Server,
+) -> Result<crate::storage::ObjectClient, Error> {
+    ObjectFixture::new(server).client(config)
+}
+
+#[cfg(feature = "test-support")]
+#[derive(Clone)]
+pub struct ObjectFixture(crate::wire::s3::Fixture);
+
+#[cfg(feature = "test-support")]
+impl ObjectFixture {
+    pub fn new(server: &Server) -> Self {
+        Self(crate::wire::s3::Fixture::new(server))
+    }
+
+    #[expect(
+        clippy::result_large_err,
+        reason = "Matches the production constructor"
+    )]
+    pub fn client(
+        &self,
+        config: crate::storage::ObjectConfig,
+    ) -> Result<crate::storage::ObjectClient, Error> {
+        crate::storage::ObjectClient::loopback(config, &self.0)
+    }
+}
+
 macro_rules! products {
     ($( $variant:ident => $field:ident ),+ $(,)?) => {
         #[derive(Clone, Copy, PartialEq, Eq)]

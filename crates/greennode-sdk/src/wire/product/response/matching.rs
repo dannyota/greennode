@@ -18,6 +18,7 @@ pub(super) const BLOCK: usize = 24 << 10;
 #[derive(Clone, Copy)]
 pub(super) enum MatchContext {
     ErrorText,
+    Metadata,
     Text,
     Identifier,
 }
@@ -202,6 +203,12 @@ impl<'a> BodyMatcher<'a> {
             .is_clean()
     }
 
+    pub(crate) fn metadata_reflects(&self, text: &str) -> bool {
+        !self
+            .scan_context(text.as_bytes(), MatchContext::Metadata)
+            .is_clean()
+    }
+
     pub(super) fn scan_context(&self, input: &[u8], context: MatchContext) -> Screen {
         self.with_view(|view| Some(scan_forms(input, [0; 4], view, context, self.budget())))
             .unwrap_or(Screen::Indeterminate)
@@ -220,14 +227,17 @@ fn scan_forms(
     }
     let decoded = counts[3] != 0;
     let strict = matches!(context, MatchContext::Identifier);
-    if !decoded && matches!(context, MatchContext::ErrorText) {
+    let check_marker = matches!(context, MatchContext::ErrorText | MatchContext::Metadata);
+    if !decoded && check_marker {
         if !budget.charge(input.len()) {
             return Screen::Indeterminate;
         }
-        if marker::has_credential_marker_bytes(input) || !view.is_empty() && !input.is_ascii() {
+        if marker::has_credential_marker_bytes(input)
+            || matches!(context, MatchContext::ErrorText) && !view.is_empty() && !input.is_ascii()
+        {
             return Screen::Reflected;
         }
-    } else if view.is_empty() && !matches!(context, MatchContext::ErrorText) {
+    } else if view.is_empty() && !check_marker {
         return Screen::Clean;
     }
     let screen = Screen::from_match(budget.spend(|work| view.forms(input, decoded, strict, work)));

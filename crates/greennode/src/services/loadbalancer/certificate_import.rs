@@ -86,8 +86,7 @@ pub(super) const IMPORT: Operation = Operation {
     ],
     extra_flags: &FILES,
     notes: &[
-        "Read PEM material from files up to 64 KiB each. A single file flag can use `-` for non-terminal stdin. Private keys and passphrases require private files on Unix and are forbidden in `--cli-input-json`.",
-        "TLS imports require `--private-key-file`. Other certificate types accept only the certificate itself. If an import may have reached the server, list certificates by name before trying again.",
+        "Certificate, CertificateChain, PrivateKey, and Passphrase all come from a file: --certificate-file (required), --certificate-chain-file, --private-key-file, and --passphrase-file; none of the four has a plain string flag, and --cli-input-json refuses PrivateKey and Passphrase outright, inline or file://, though Certificate and CertificateChain may still be set that way instead of by file. Each file is read whole, at most 64 KiB, and an empty file is refused; --passphrase-file additionally drops one trailing newline. PrivateKey is required for Type TLS/SSL; for any other Type, PrivateKey, Passphrase, and CertificateChain must all be empty. GreenNode keeps the key, and the printed Certificate holds no key field. A failing import withholds the server's own error message entirely, since it could otherwise quote the rejected key or passphrase back. Keep the private key file readable only by its owner (chmod 600).",
     ],
     handler: Some(Handler::new(&INPUT, |operation, matches, invocation| {
         Box::pin(dispatch::management_with_input_preparation(

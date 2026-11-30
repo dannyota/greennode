@@ -2,9 +2,23 @@
 
 # CLI: IAM
 
+The guards documented below stop mistakes, not a caller that already holds IAM
+write rights: give agent profiles an IAM user without IAM write rights, and turn
+on read_only where they only read, so the server itself refuses what a guard
+would. A caller whose own type is a service account is refused on every write
+that targets an existing service account (update-service-account,
+delete-service-account, and reset-service-account-secret), since its own
+identity cannot be confirmed against a target's ID or ClientID.
+
 ## add-user-to-group
 
 Kind: Write, destructive.
+
+Guard reads may run. Refuses before sending the mutation with error code
+SelfChange when the user is the caller or the group is one the caller already
+belongs to, and PrivilegedChange when the user or the group otherwise holds a
+privileged policy; see the IAM design's guard rules. Neither guard has a flag or
+Input field that turns it off.
 
 | Flag         | Type     | Required |
 | ------------ | -------- | -------- |
@@ -19,6 +33,12 @@ greennode iam add-user-to-group --group-id <group-id> --user-id <user-id> --yes
 
 Kind: Write, destructive.
 
+Guard reads may run. Refuses before sending the mutation with error code
+SelfChange when the group is one the caller already belongs to, and
+PrivilegedChange when the policy grants an IAM write action or the group
+otherwise holds one; see the IAM design's guard rules. Neither guard has a flag
+or Input field that turns it off.
+
 | Flag          | Type     | Required |
 | ------------- | -------- | -------- |
 | `--policy-id` | `string` | yes      |
@@ -32,9 +52,11 @@ greennode iam attach-group-policy --policy-id <policy-id> --group-id <group-id> 
 
 Kind: Write, destructive.
 
-Refuses with `SelfChange` when the caller is a service account, and
-`PrivilegedChange` when the policy grants an IAM write action or the target
-service account already holds one. Neither guard can be disabled.
+Guard reads may run. Refuses before sending the mutation with error code
+SelfChange when the caller's own type is a service account, and PrivilegedChange
+when the policy grants an IAM write action or the target service account already
+holds one; see the IAM design's guard rules. Neither guard has a flag or Input
+field that turns it off.
 
 | Flag                   | Type     | Required |
 | ---------------------- | -------- | -------- |
@@ -49,6 +71,12 @@ greennode iam attach-service-account-policy --policy-id <policy-id> --service-ac
 
 Kind: Write, destructive.
 
+Guard reads may run. Refuses before sending the mutation with error code
+SelfChange when the user is the caller, and PrivilegedChange when the policy
+grants an IAM write action or the user otherwise holds one, directly or through
+a group; see the IAM design's guard rules. Neither guard has a flag or Input
+field that turns it off.
+
 | Flag          | Type     | Required |
 | ------------- | -------- | -------- |
 | `--policy-id` | `string` | yes      |
@@ -62,8 +90,11 @@ greennode iam attach-user-policy --policy-id <policy-id> --user-id <user-id> --y
 
 Kind: Write.
 
-Creates an IAM-mode group with no members or policies. If the outcome is
-uncertain, list groups before repeating the command.
+Changes no one's rights and has no guard beyond read-only: a new group starts
+with no members and no attached policy, added only through add-user-to-group and
+attach-group-policy. Never retried after a failure that may have already reached
+the server: list groups by --name before creating it again rather than repeating
+this command.
 
 | Flag            | Type     | Required |
 | --------------- | -------- | -------- |
@@ -78,9 +109,36 @@ greennode iam create-group --name <name>
 
 Kind: Write.
 
-Use a JSON document with a `statements` array (up to 64 KiB). `--document-file`
-takes precedence over `Statements` in `--cli-input-json`. The SDK refuses
-statements that grant IAM write actions.
+Guard reads may run. Refuses before sending the mutation with error code
+PrivilegedChange when the statements grant an IAM write action; see the IAM
+design's guard rules. Never retried after a failure that may have already
+reached the server: list policies by --name before creating it again rather than
+repeating this command.
+
+Statements has no flag of its own; set it with --document-file \<path>, a JSON
+object in the console's own form, or --cli-input-json (Statements, its exact Go
+field name). --document-file wins when both are given. The file must be a
+regular file of at most 64 KiB, opened without following a FIFO or other special
+file, and is decoded with unknown fields refused: an AWS-style document
+(top-level Version and Statement, or a statement's own Action and Resource)
+exits 2 before any request instead of reaching the server as an empty policy.
+Keys match without regard to case, so get-policy's own Go field names
+(Statements, Effect, Actions, Resources) decode the same way as the console's
+lower-case ones. Repeated array and object fields are refused in nested structs
+in --cli-input-json and in policy documents supplied via --document-file.
+Example, granting a read-only vServer action:
+
+```json
+{
+  "statements": [
+    {
+      "effect": "allow",
+      "actions": ["vserver:ListServers"],
+      "resources": ["*"]
+    }
+  ]
+}
+```
 
 | Flag                                       | Type              | Required |
 | ------------------------------------------ | ----------------- | -------- |
@@ -97,9 +155,23 @@ greennode iam create-policy --name <name> --document-file policy.json
 
 Kind: Write.
 
-Creates the account once and saves the issued secret to a new private file.
-Confirm creation with `list-service-accounts` before another write if the result
-is uncertain.
+Needs a new --secret-file path, including no existing symlink. The client secret
+is returned once and saved at mode 0600; printed ClientSecret is redacted.
+Persist every non-empty secret before handling an SDK error. A failed
+confirmation retains the attributable create ID and secret. A missing, invalid,
+or unsafe create ID returns WriteError::CreateUnconfirmed with the secret
+retained and an empty ID, which grants no cleanup authority. Dependent reads
+withhold captures and reject credential reflections. After secret-file failure,
+cleanup retains the issued secret and accumulated credentials as private values
+through every guard and request. Cleanup messages omit IDs because credentials
+can refresh during cleanup. For SDK cleanup, use `created.cleanup_input()` with
+`delete_service_account` when the create returned a verified ID. Missing secrets
+return WriteError::NoSecret. The create sends once; reconcile with
+list-service-accounts before another create. A name match alone never proves
+ownership. Recover ClientID for a safe create ID with get-service-account
+--service-account-id \<id>, never another create. Configure a fresh profile
+using client_id and stdin-only client_secret, then set read_only last; see
+[Configuration](https://github.com/dannyota/vngcloud/blob/v1.8.0/docs/wiki/Configuration.md#service-account-profile).
 
 | Flag            | Type     | Required |
 | --------------- | -------- | -------- |
@@ -115,10 +187,28 @@ greennode iam create-service-account --name <name> --secret-file <secret-file>
 
 Kind: Write.
 
-Choose `--password-file <path>` (or `-` for stdin) or `--secret-file <new-path>`
-for a generated password. The generated length is 8 to 50 characters,
-default 32. A private destination is required for generation. For an uncertain
-result, reconcile ownership with `list-users --name` before further writes.
+Requires exactly one of --password-file \<path> (or - for stdin) and
+--secret-file \<new-path>. Password cannot be supplied through argv or
+--cli-input-json. --password-length applies only to generation: 8 to 50
+characters, default 32, with uppercase, lowercase, digits, and @. Input files
+must be regular and private on Unix; a symlink to one is allowed. Input is
+capped at 4096 bytes, removes one final LF or CRLF, preserves spaces, and
+rejects controls and invalid UTF-8. Stdin refuses a terminal, requires EOF
+within 30 seconds, honors cancellation, and cannot be combined with file://
+JSON. Read-only refuses before password input. Generated passwords are saved
+exclusively at mode 0600, including uncertain and accepted-but-unconfirmed
+outcomes. Use a trusted private parent directory; parent symlinks are followed,
+and Unix modes do not guarantee Windows access controls. Password always prints
+redacted; SecretFile appears only after a generated password is saved. Errors
+print no partial output. RequestFailed exits 1 for either create outcome
+sentinel, even if confirmation failed with 401 or 404. An uncertain outcome does
+not establish password ownership: do not retry; reconcile with list-users --name
+and other administrators before trusting the password, resetting or deleting a
+candidate. SecretFileFailed sends no cleanup request and names manual
+delete-user --user-id \<id> --yes recovery; a removal failure warns that a
+partial file may remain. Process termination before persistence can lose the
+generated password. Creation attaches no rights and configures no MFA. See
+[IAM](https://github.com/dannyota/vngcloud/blob/v1.8.0/docs/wiki/IAM.md#iam-users).
 
 | Flag                | Type     | Required |
 | ------------------- | -------- | -------- |
@@ -135,8 +225,10 @@ greennode iam create-user --username <username> --secret-file <private-directory
 
 Kind: Write, destructive.
 
-Requires a recognized caller type and a verified IAM group with no users or
-policies. An attachment returns `ResourceInUse`.
+Guard reads may run. Refuses before sending the mutation with error code
+ResourceInUse when the group has a member or an attached policy, protected or
+not: removing it would silently take rights from whatever it is attached to. See
+the IAM design's guard rules.
 
 | Flag         | Type     | Required |
 | ------------ | -------- | -------- |
@@ -150,8 +242,9 @@ greennode iam delete-group --group-id <group-id> --yes
 
 Kind: Write, destructive.
 
-Refuses managed policies and policies attached to groups, users, or service
-accounts.
+Guard reads may run. Refuses before sending the mutation with error code
+ManagedPolicy when the policy is managed, and ResourceInUse when it is attached
+to a group, an IAM user, or a service account; see the IAM design's guard rules.
 
 | Flag          | Type     | Required |
 | ------------- | -------- | -------- |
@@ -165,7 +258,12 @@ greennode iam delete-policy --policy-id <policy-id> --yes
 
 Kind: Write, destructive.
 
-Refuses service-account callers and accounts with an attached IAM write policy.
+Guard reads may run. Refuses before sending the mutation with error code
+SelfChange when the service account is the caller's own token, or the caller's
+own type is a service account (every service account target is refused then, not
+only the caller's own ID), and PrivilegedChange when the target holds a policy
+that grants an IAM write right; see the IAM design's guard rules. Neither guard
+has a flag or Input field that turns it off.
 
 | Flag                   | Type     | Required |
 | ---------------------- | -------- | -------- |
@@ -179,7 +277,13 @@ greennode iam delete-service-account --service-account-id <service-account-id> -
 
 Kind: Write, destructive.
 
-Refuses self-deletion and requires a verified IAM-origin user.
+Requires --yes. Refuses the caller's own user (SelfChange), root or unknown
+callers (PrivilegedChange), and an unproven IAM origin or mismatched ID
+(RequestFailed). Guard refusals may read but send no DELETE. No privilege or
+attachment guard applies; server 409 remains Conflict, without automatic detach.
+DELETE keeps SDK retries; a final 404 remains NotFound. After an uncertain
+delete, inspect the same ID with get-user. See
+[IAM](https://github.com/dannyota/vngcloud/blob/v1.8.0/docs/wiki/IAM.md#iam-users).
 
 | Flag        | Type     | Required |
 | ----------- | -------- | -------- |
@@ -192,6 +296,12 @@ greennode iam delete-user --user-id <user-id> --yes
 ## detach-group-policy
 
 Kind: Write, destructive.
+
+Guard reads may run. Refuses before sending the mutation with error code
+SelfChange when the group is one the caller already belongs to, and
+PrivilegedChange when the policy grants an IAM write action or the group
+otherwise holds one; see the IAM design's guard rules. Neither guard has a flag
+or Input field that turns it off.
 
 | Flag          | Type     | Required |
 | ------------- | -------- | -------- |
@@ -206,9 +316,11 @@ greennode iam detach-group-policy --policy-id <policy-id> --group-id <group-id> 
 
 Kind: Write, destructive.
 
-Refuses with `SelfChange` when the caller is a service account, and
-`PrivilegedChange` when the policy grants an IAM write action or the target
-service account already holds one. Neither guard can be disabled.
+Guard reads may run. Refuses before sending the mutation with error code
+SelfChange when the caller's own type is a service account, and PrivilegedChange
+when the policy grants an IAM write action or the target service account already
+holds one; see the IAM design's guard rules. Neither guard has a flag or Input
+field that turns it off.
 
 | Flag                   | Type     | Required |
 | ---------------------- | -------- | -------- |
@@ -223,6 +335,12 @@ greennode iam detach-service-account-policy --policy-id <policy-id> --service-ac
 
 Kind: Write, destructive.
 
+Guard reads may run. Refuses before sending the mutation with error code
+SelfChange when the user is the caller, and PrivilegedChange when the policy
+grants an IAM write action or the user otherwise holds one, directly or through
+a group; see the IAM design's guard rules. Neither guard has a flag or Input
+field that turns it off.
+
 | Flag          | Type     | Required |
 | ------------- | -------- | -------- |
 | `--policy-id` | `string` | yes      |
@@ -236,9 +354,26 @@ greennode iam detach-user-policy --policy-id <policy-id> --user-id <user-id> --y
 
 Kind: Write, destructive.
 
-Changes an existing Google authenticator factor and confirms the resulting
-state. Requires `--method google`. If the factor is already in the requested
-state, the command returns without sending a write.
+Requires --yes, --user-id, and --method google. Only Google factor
+administration is supported; enable requires an existing verified factor, even
+for a no-op. Factor enrolment and possession verification stay external: this
+command accepts no password, seed, code, or secret file. Refuses self
+(SelfChange), root or unknown callers and protected users (PrivilegedChange),
+including direct and group IAM write rights. An unproven IAM origin, mismatched
+ID, unknown factor state, or unverified enable fails closed. Guard reads require
+permission and run before a no-op; read-only refuses before any request. Checks
+and writes are not atomic. After guards, matching state returns Changed=false
+without a mutation. Otherwise sends at most one bodyless POST and makes one
+logical confirmation read, without replay, rollback, sign-in, profile edits, or
+cache repair. Success prints Method, nullable Enabled, and Changed. Changed
+means a 204 was observed. NotSettled means acceptance was observed but response
+handling or confirmation failed; RequestFailed covers an uncertain send. Both
+outcomes exit 1 ahead of nested 401/404 errors and print no partial object.
+Inspect get-user and coordinate with the user and other administrators before
+deliberately repeating a change. Disabling MFA creates takeover risk; enabling a
+factor the user cannot access creates lockout risk. Account-wide MFA effects and
+session or token revocation remain unknown. See
+[IAM](https://github.com/dannyota/vngcloud/blob/v1.8.0/docs/wiki/IAM.md#google-mfa).
 
 | Flag        | Type     | Required |
 | ----------- | -------- | -------- |
@@ -253,9 +388,26 @@ greennode iam disable-user-mfa --user-id <user-id> --method google --yes
 
 Kind: Write, destructive.
 
-Changes an existing Google authenticator factor and confirms the resulting
-state. Requires `--method google`. If the factor is already in the requested
-state, the command returns without sending a write.
+Requires --yes, --user-id, and --method google. Only Google factor
+administration is supported; enable requires an existing verified factor, even
+for a no-op. Factor enrolment and possession verification stay external: this
+command accepts no password, seed, code, or secret file. Refuses self
+(SelfChange), root or unknown callers and protected users (PrivilegedChange),
+including direct and group IAM write rights. An unproven IAM origin, mismatched
+ID, unknown factor state, or unverified enable fails closed. Guard reads require
+permission and run before a no-op; read-only refuses before any request. Checks
+and writes are not atomic. After guards, matching state returns Changed=false
+without a mutation. Otherwise sends at most one bodyless POST and makes one
+logical confirmation read, without replay, rollback, sign-in, profile edits, or
+cache repair. Success prints Method, nullable Enabled, and Changed. Changed
+means a 204 was observed. NotSettled means acceptance was observed but response
+handling or confirmation failed; RequestFailed covers an uncertain send. Both
+outcomes exit 1 ahead of nested 401/404 errors and print no partial object.
+Inspect get-user and coordinate with the user and other administrators before
+deliberately repeating a change. Disabling MFA creates takeover risk; enabling a
+factor the user cannot access creates lockout risk. Account-wide MFA effects and
+session or token revocation remain unknown. See
+[IAM](https://github.com/dannyota/vngcloud/blob/v1.8.0/docs/wiki/IAM.md#google-mfa).
 
 | Flag        | Type     | Required |
 | ----------- | -------- | -------- |
@@ -304,7 +456,7 @@ greennode iam get-policy --policy-id <policy-id> --query Policy
 
 Kind: Read.
 
-Use `list-service-account-policies` with the service account ID to see attached
+Use list-service-account-policies --service-account-id \<id> to see attached
 policies.
 
 | Flag                   | Type     | Required |
@@ -319,11 +471,13 @@ greennode iam get-service-account --service-account-id <service-account-id> --qu
 
 Kind: Read.
 
-`User.MFA` exposes nullable `Email` and `GoogleAuthenticator` factor states.
-Contact and enrolment details are withheld.
-
-Use `list-user-policies` and `list-user-groups` with the user ID to see attached
-policies and memberships.
+Returns nullable MFA factor state under User.MFA, with Email and
+GoogleAuthenticator factors and nullable Verified and Enabled booleans. Missing
+or null means unknown, not false. Contact details and factor secrets are
+omitted. See
+[IAM](https://github.com/dannyota/vngcloud/blob/v1.8.0/docs/wiki/IAM.md#google-mfa).
+Use list-user-policies --user-id \<id> and list-user-groups --user-id \<id> to
+see attached policies and group memberships.
 
 | Flag        | Type     | Required |
 | ----------- | -------- | -------- |
@@ -347,8 +501,10 @@ greennode iam list-actions
 
 Kind: Read.
 
-Returns one zero-based page. The default size is 10000. Unknown page metadata is
-null.
+Returns Items and nullable PageNumber, PageSize, TotalItems, and TotalPages from
+the response. Missing metadata stays null; zero is a real value. Use the
+existing --page and --size inputs for continuation, and do not infer
+completeness when metadata is missing.
 
 | Flag         | Type     | Required |
 | ------------ | -------- | -------- |
@@ -374,8 +530,10 @@ greennode iam list-groups
 
 Kind: Read.
 
-Returns one zero-based page. The default size is 10000. Unknown page metadata is
-null.
+Returns Items and nullable PageNumber, PageSize, TotalItems, and TotalPages from
+the response. Missing metadata stays null; zero is a real value. Use the
+existing --page and --size inputs for continuation, and do not infer
+completeness when metadata is missing.
 
 | Flag     | Type     | Required |
 | -------- | -------- | -------- |
@@ -403,8 +561,10 @@ greennode iam list-policy-attachments --policy-id <policy-id>
 
 Kind: Read.
 
-Returns one zero-based page. The default size is 10000. Unknown page metadata is
-null.
+Returns Items and nullable PageNumber, PageSize, TotalItems, and TotalPages from
+the response. Missing metadata stays null; zero is a real value. Use the
+existing --page and --size inputs for continuation, and do not infer
+completeness when metadata is missing.
 
 | Flag                   | Type     | Required |
 | ---------------------- | -------- | -------- |
@@ -420,10 +580,7 @@ greennode iam list-service-account-policies --service-account-id <service-accoun
 
 Kind: Read.
 
-Returns one zero-based page. The default size is 10000. Unknown page metadata is
-null.
-
-Use `list-service-account-policies` with the service account ID to see attached
+Use list-service-account-policies --service-account-id \<id> to see attached
 policies.
 
 | Flag     | Type     | Required |
@@ -452,8 +609,10 @@ greennode iam list-user-groups --user-id <user-id>
 
 Kind: Read.
 
-Returns one zero-based page. The default size is 10000. Unknown page metadata is
-null.
+Returns Items and nullable PageNumber, PageSize, TotalItems, and TotalPages from
+the response. Missing metadata stays null; zero is a real value. Use the
+existing --page and --size inputs for continuation, and do not infer
+completeness when metadata is missing.
 
 | Flag        | Type     | Required |
 | ----------- | -------- | -------- |
@@ -469,14 +628,15 @@ greennode iam list-user-policies --user-id <user-id>
 
 Kind: Read.
 
-Returns one zero-based page. The default size is 10000. Unknown page metadata is
-null.
-
-`--name` filters by a case-insensitive substring, as observed on the accounts
-API.
-
-Use `list-user-policies` and `list-user-groups` with the user ID to see attached
-policies and memberships.
+--name adds the server's observed case-insensitive substring filter; compare
+exact usernames and IDs before reconciliation. A name match proves current state
+only, never ownership of a create or its password. Paging remains one zero-based
+page, with default size 10000. Returns Items and nullable PageNumber, PageSize,
+TotalItems, and TotalPages from the response. Missing metadata stays null; zero
+is a real value. Use the existing --page and --size inputs for continuation, and
+do not infer completeness when metadata is missing. Use list-user-policies
+--user-id \<id> and list-user-groups --user-id \<id> to see attached policies
+and group memberships.
 
 | Flag     | Type     | Required |
 | -------- | -------- | -------- |
@@ -492,6 +652,12 @@ greennode iam list-users
 
 Kind: Write, destructive.
 
+Guard reads may run. Refuses before sending the mutation with error code
+SelfChange when the user is the caller or the group is one the caller already
+belongs to, and PrivilegedChange when the user or the group otherwise holds a
+privileged policy; see the IAM design's guard rules. Neither guard has a flag or
+Input field that turns it off.
+
 | Flag         | Type     | Required |
 | ------------ | -------- | -------- |
 | `--group-id` | `string` | yes      |
@@ -505,8 +671,26 @@ greennode iam remove-user-from-group --group-id <group-id> --user-id <user-id> -
 
 Kind: Write, destructive.
 
-Rotates the secret once and saves it to a new private file. Treat the previous
-secret as revoked after an uncertain result.
+Needs --secret-file \<path>, checked the same way as create-service-account:
+must not already exist, symlink included, checked before any request. The
+previous secret stops working for new exchanges when the reset request lands; if
+the response then holds no client secret at all, or if writing --secret-file
+fails, there is no way to get it back, so the command exits 1 with error code
+SecretFileFailed naming the service account and telling the caller to run
+reset-service-account-secret again, rather than deleting anything. Never retried
+after a failure that may have already reached the server: no read shows whether
+the secret changed, so treat the previous secret as replaced. Replace the
+protected credentials, rebuild configs, and restart consumers. Old issued tokens
+and cache entries may survive; reset does not promise immediate token revocation
+or automatic cache purging. A read_only profile needs a trusted editor or
+provisioner for rotation.
+
+Guard reads may run. Refuses before sending the mutation with error code
+SelfChange when the service account is the caller's own token, or the caller's
+own type is a service account (every service account target is refused then, not
+only the caller's own ID), and PrivilegedChange when the target holds a policy
+that grants an IAM write right; see the IAM design's guard rules. Neither guard
+has a flag or Input field that turns it off.
 
 | Flag                   | Type     | Required |
 | ---------------------- | -------- | -------- |
@@ -521,10 +705,31 @@ greennode iam reset-service-account-secret --service-account-id <service-account
 
 Kind: Write, destructive.
 
-Choose `--password-file <path>` (or `-` for stdin) or `--secret-file <new-path>`
-for a generated password. Refuses self-changes and protected users. A reset is
-sent once. Coordinate recovery with the user and other administrators if the
-result is uncertain.
+Requires --yes, --user-id, and exactly one of --password-file \<path> (or - for
+stdin) and --secret-file \<new-path>. Password cannot be supplied through argv
+or JSON. --password-length applies only to generation: 8 to 50, default 32, with
+uppercase, lowercase, digits, and @. Uses create-user's private regular-file and
+bounded stdin rules, including the 30-second deadline and refusal to share stdin
+with file:// JSON. Read-only refuses before password input. Refuses self
+(SelfChange), root or unknown callers and protected users (PrivilegedChange),
+and unproven IAM origin or mismatched target IDs (RequestFailed). Protection
+includes direct and group IAM write rights. Guard reads require permission and
+fail closed; checks and writes are not atomic. Sends at most one POST, with no
+confirmation, automatic sign-in, rollback, or cleanup. Accepted reset has no
+undo; treat the old password as unusable after acceptance and potentially
+unusable after an uncertain send. Session and token revocation remain unknown.
+Generated passwords are saved exclusively at mode 0600, including accepted
+response failures (NotSettled) and uncertain sends (RequestFailed). Both
+outcomes exit 1 before nested 401/404 errors. Generated success prints redacted
+Password and the saved SecretFile; supplied mode prints neither. Errors print no
+partial object and report whether the password was saved. SecretFileFailed
+retains outcome identity, sends no further request, and names manual
+reset-user-password --user-id \<user-id> --secret-file \<fresh-private-path>
+--yes recovery. Coordinate a deliberate new reset with the user and other
+administrators. Removal failure warns that a partial password file may remain.
+Use a trusted private directory; process termination before persistence can lose
+the generated password. See
+[IAM](https://github.com/dannyota/vngcloud/blob/v1.8.0/docs/wiki/IAM.md#reset-user-password).
 
 | Flag                | Type     | Required |
 | ------------------- | -------- | -------- |
@@ -541,8 +746,9 @@ greennode iam reset-user-password --user-id <user-id> --secret-file <private-dir
 
 Kind: Write.
 
-Reads the current name when `--name` is omitted. Omitting `--description`
-preserves it. Reads the group again after a successful update.
+Changes no one's rights and has no guard beyond read-only. Sends a full PATCH,
+reading the group first to fill Name when left unset, since the request requires
+a name either way; Description is sent only when set, and left as is otherwise.
 
 | Flag            | Type      | Required |
 | --------------- | --------- | -------- |
@@ -558,9 +764,43 @@ greennode iam update-group --group-id <group-id> --description <description>
 
 Kind: Write, destructive.
 
-Omitted fields retain their current values. The SDK refuses managed policies,
-privileged statements, and changes that would affect protected principals or
-groups.
+Guard reads may run before the mutation. A managed policy returns ManagedPolicy.
+For other policies, SelfChange takes precedence over PrivilegedChange when the
+policy is attached to the caller directly, when the caller belongs to an
+attached group, or when the caller is a service account and the policy is
+attached to any service account. Otherwise, current or proposed IAM write
+permissions, or attachment to a protected principal or group, return
+PrivilegedChange. Sends a full PUT, filling any field left unset (Name,
+Description, Statements) from the policy's own current state first, so leaving
+out --document-file keeps the current statements rather than clearing them. The
+snapshot must explicitly identify the policy and carry its name and description.
+Sends once; an uncertain replacement returns NotSettled with the policy ID. Read
+and reconcile before another write.
+
+Statements has no flag of its own; set it with --document-file \<path>, a JSON
+object in the console's own form, or --cli-input-json (Statements, its exact Go
+field name). --document-file wins when both are given. The file must be a
+regular file of at most 64 KiB, opened without following a FIFO or other special
+file, and is decoded with unknown fields refused: an AWS-style document
+(top-level Version and Statement, or a statement's own Action and Resource)
+exits 2 before any request instead of reaching the server as an empty policy.
+Keys match without regard to case, so get-policy's own Go field names
+(Statements, Effect, Actions, Resources) decode the same way as the console's
+lower-case ones. Repeated array and object fields are refused in nested structs
+in --cli-input-json and in policy documents supplied via --document-file.
+Example, granting a read-only vServer action:
+
+```json
+{
+  "statements": [
+    {
+      "effect": "allow",
+      "actions": ["vserver:ListServers"],
+      "resources": ["*"]
+    }
+  ]
+}
+```
 
 | Flag                                       | Type               | Required |
 | ------------------------------------------ | ------------------ | -------- |
@@ -578,8 +818,15 @@ greennode iam update-policy --policy-id <policy-id> --document-file policy.json 
 
 Kind: Write.
 
-Updates only the fields supplied. Confirms the service-account identity with a
-read after the update.
+Guard reads may run. Refuses before sending the mutation with error code
+SelfChange when the service account is the caller's own token, or the caller's
+own type is a service account (every service account target is refused then, not
+only the caller's own ID), and PrivilegedChange when the target holds a policy
+that grants an IAM write right; see the IAM design's guard rules. Neither guard
+has a flag or Input field that turns it off. Accepted updates whose response
+handling or confirmation fails return partial output with NotSettled. Check
+settlement before nested HTTP or context errors, and read the account before
+another write.
 
 | Flag                       | Type      | Required |
 | -------------------------- | --------- | -------- |

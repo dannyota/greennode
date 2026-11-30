@@ -21,6 +21,7 @@ getrandom = "0.4.3"
 hmac = "0.13.0"
 sha1 = "0.11.0"
 flate2 = { version = "1.1.11", default-features = false, features = ["rust_backend"] }
+quick-xml = { version = "0.42.0", default-features = false }
 http = "1.5.0"
 http-body-util = "0.1.5"
 hyper = { version = "1.13.0", features = ["client", "http1"] }
@@ -39,7 +40,7 @@ zeroize = "1.9.2"
 url = "2.5.9"
 rcgen = { version = "0.14.10", default-features = false, features = ["ring"], optional = true }
 tokio-rustls = { version = "0.26.6", default-features = false, features = ["ring", "tls12"], optional = true }
-tokio = { version = "1.54", features = ["time", "sync"] }
+tokio = { version = "1.54", features = ["io-util", "macros", "rt", "time", "sync"] }
 
 [target.'cfg(unix)'.dependencies]
 rustix = { version = "1.1.6", features = ["fs", "process"] }

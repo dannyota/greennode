@@ -197,8 +197,6 @@ const DELETE_INPUT: InputDescriptor<ThresholdInput> = InputDescriptor {
     ..CREATE_INPUT
 };
 
-const WRITE_NOTE: &str = "Threshold writes are sent once and never follow redirects. Responses are limited\nto 8 MiB. If the outcome is unconfirmed, list the budget thresholds before\nretrying. Malformed successful replies return InvalidResponse with the observed\nHTTP status.";
-
 pub(super) const CREATE_BUDGET_THRESHOLD: Operation = Operation {
     name: "create-budget-threshold",
     sdk_operation: "billing.CreateBudgetThreshold",
@@ -216,7 +214,9 @@ pub(super) const CREATE_BUDGET_THRESHOLD: Operation = Operation {
     ],
     json_fields: &[],
     extra_flags: &[],
-    notes: &[WRITE_NOTE],
+    notes: &[
+        "Budget and threshold writes are sent once and never follow redirects. Responses are limited to 8 MiB. A lost, oversized, or malformed reply can leave the outcome unconfirmed; read current budgets or thresholds before deliberately retrying. Malformed successful replies return InvalidResponse with the observed HTTP status.",
+    ],
     handler: Some(Handler::new(
         &CREATE_INPUT,
         |operation, matches, invocation| {
@@ -233,6 +233,9 @@ pub(super) const CREATE_BUDGET_THRESHOLD: Operation = Operation {
 
 pub(super) const UPDATE_BUDGET_THRESHOLD: Operation = Operation {
     name: "update-budget-threshold",
+    notes: &[
+        "Budget and threshold writes are sent once and never follow redirects. Responses are limited to 8 MiB. A lost, oversized, or malformed reply can leave the outcome unconfirmed; read current budgets or thresholds before deliberately retrying. Malformed successful replies return InvalidResponse with the observed HTTP status.",
+    ],
     sdk_operation: "billing.UpdateBudgetThreshold",
     short_help: "Update a budget threshold",
     example: Some(
@@ -263,6 +266,9 @@ pub(super) const UPDATE_BUDGET_THRESHOLD: Operation = Operation {
 
 pub(super) const DELETE_BUDGET_THRESHOLD: Operation = Operation {
     name: "delete-budget-threshold",
+    notes: &[
+        "Budget and threshold writes are sent once and never follow redirects. Responses are limited to 8 MiB. A lost, oversized, or malformed reply can leave the outcome unconfirmed; read current budgets or thresholds before deliberately retrying. Malformed successful replies return InvalidResponse with the observed HTTP status.",
+    ],
     sdk_operation: "billing.DeleteBudgetThreshold",
     short_help: "Delete a budget threshold",
     kind: Kind::DestructiveWrite,

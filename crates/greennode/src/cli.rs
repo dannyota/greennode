@@ -1,11 +1,14 @@
 mod configure;
 pub mod dispatch;
 pub mod errors;
+mod flag_help;
 mod gendocs;
+mod gendocs_files;
 pub mod input;
+pub(crate) mod object_files;
 pub mod op;
 pub(crate) mod password;
-mod query;
+pub(crate) mod query;
 pub mod render;
 mod root;
 mod screened_output;
@@ -13,6 +16,9 @@ pub(crate) mod secret_file;
 mod stdin;
 
 pub use root::command_with_registry;
+#[doc(hidden)]
+pub use root::help_command;
+pub(crate) use screened_output::mark_operation_completed;
 pub use stdin::{BlockingStdin, Stdin};
 
 pub struct Invocation<'a> {
@@ -25,7 +31,7 @@ pub struct Invocation<'a> {
     pub stdin_terminal: bool,
     pub stdout_terminal: bool,
     pub stderr_terminal: bool,
-    pub clock: &'a dyn greennode_sdk::Clock,
+    pub clock: std::sync::Arc<dyn greennode_sdk::Clock>,
     pub context: &'a greennode_sdk::RequestContext,
 }
 
@@ -102,7 +108,7 @@ async fn run_registered(
         );
         return ExitCode::from(exit);
     };
-    greennode_sdk::RequestContext::with_response_screening(async {
+    let run = async {
         let write = matches!(
             operation.operation.kind,
             op::Kind::Write | op::Kind::DestructiveWrite | op::Kind::WriteReplacement
@@ -137,10 +143,22 @@ async fn run_registered(
             output,
             diagnostics,
             exit,
-            write,
+            handler
+                .stdout_failure
+                .or(write.then_some(screened_output::WRITE_SUCCEEDED)),
         ))
-    })
-    .await
+    };
+    if operation.operation.sdk_operation.starts_with("storage.")
+        && operation
+            .operation
+            .extra_flags
+            .iter()
+            .any(|flag| flag.name == "s3-region")
+    {
+        greennode_sdk::RequestContext::with_object_response_screening(run).await
+    } else {
+        greennode_sdk::RequestContext::with_response_screening(run).await
+    }
 }
 
 #[cfg(test)]
@@ -242,6 +260,8 @@ mod tests {
 
     const SERVICE: Service = Service {
         name: "stub",
+        short_help: "",
+        notes: &[],
         operations: &[OPERATION],
         error_rules: &[
             Rule {
@@ -266,11 +286,15 @@ mod tests {
             SERVICE,
             Service {
                 name: "exit-only",
+                short_help: "",
+                notes: &[],
                 error_rules: &[EXIT_ONLY],
                 ..SERVICE
             },
             Service {
                 name: "plain",
+                short_help: "",
+                notes: &[],
                 error_rules: &[],
                 ..SERVICE
             },
@@ -307,7 +331,7 @@ mod tests {
                 stdin_terminal: false,
                 stdout_terminal: false,
                 stderr_terminal: false,
-                clock: &SystemClock,
+                clock: std::sync::Arc::new(SystemClock),
                 context: &context,
             };
             assert_eq!(

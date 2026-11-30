@@ -134,7 +134,7 @@ async fn create_volume_cli_keeps_not_settled_when_recovery_text_is_withheld() {
             stdin_terminal: false,
             stdout_terminal: false,
             stderr_terminal: false,
-            clock: &SystemClock,
+            clock: std::sync::Arc::new(SystemClock),
             context: &context,
         })
         .await;
@@ -296,7 +296,7 @@ async fn volume_confirmation_sleep_reports_the_nested_context_reason() {
             stdin_terminal: false,
             stdout_terminal: false,
             stderr_terminal: false,
-            clock: clock.as_ref(),
+            clock: clock.clone(),
             context: &context,
         });
         let interrupt = async {

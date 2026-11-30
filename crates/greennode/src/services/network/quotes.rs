@@ -80,9 +80,7 @@ pub(super) const NAT: Operation = Operation {
         "greennode network quote-create-nat-instance --name <name> --zone-id <zone-id> --availability-zone-id <availability-zone-id> --package-id <package-id> --vpc-id <vpc-id>",
         &[NAME, ZONE, AZ, PACKAGE, VPC],
         &[
-            "Reads a fresh one-month prepaid VND quote. Read-only profiles can run this command.",
-            "Use the regional zone from `list-v-network-regions`, the availability zone from `list-nat-zones`, and the package UUID from `list-nat-packages`.",
-            "Requires NAT V3 enabledForAll mode. The JSON `MaxPrice` field does not cap the quote.",
+            "Reads a fresh one-month prepaid VND quote without placing an order. Read-only profiles can run this command; no --yes or --max-price is needed.\n--zone-id is the required region-level vNetwork ID. greennode network list-v-network-regions lists it: use the uuid of the selected region's row.\n--availability-zone-id is a distinct availability-zone UUID, for example HAN01-1B, from greennode network list-nat-zones. --package-id is the package UUID from list-nat-packages, not the offer's separate packageId field.\nRequires NAT V3 enabledForAll mode. No subnet fallback exists. MaxPrice in JSON does not cap the quote."
         ],
         NAT_INPUT,
         quote_create_nat_instance
@@ -174,9 +172,7 @@ pub(super) const ENDPOINT: Operation = Operation {
         "greennode network quote-create-endpoint --region hcm-3 --name demo --vpc-id <net-id> --subnet-id <sub-id>",
         &[NAME, VPC, SUBNET, EP_AZ, CATEGORY, SERVICE_ID, EP_PACKAGE],
         &[
-            "Reads a fresh monthly VND quote for one Gateway endpoint. Read-only profiles can run this command.",
-            "Requires SDK IAM-user login and default endpoints in `hcm-3`. The existing VPC and subnet must offer the selected Gateway endpoint.",
-            "Omitted catalog selectors use HCM03-1C, the sole default category, vstorage.hcm03, and Standard. The JSON `MaxPrice` field does not cap the quote.",
+            "Reads a fresh monthly quote in VND per month for one Gateway endpoint without creating it. Read-only profiles can run this command; no --yes or --max-price is needed.\nSupports Gateway endpoints in hcm-3 on an existing VPC and subnet, with private DNS off. It needs SDK IAM-user login and default endpoints; anything else returns InvalidConfig (exit 2). An endpoint changes network reachability; it does not grant bucket access and does not prove S3 connectivity.\nSelect catalog UUIDs with --availability-zone-id, --category-id, --service-id, and --package-id. Omitted selectors default to HCM03-1C, the sole default category, vstorage.hcm03, and Standard. The catalog and placement must offer the selection; lifecycle behavior for other offers remains unverified.\nA quote is not a price lock and not proof of the debit."
         ],
         ENDPOINT_INPUT,
         quote_create_endpoint

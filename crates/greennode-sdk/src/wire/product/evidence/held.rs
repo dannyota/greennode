@@ -76,8 +76,18 @@ impl Evidence {
 }
 
 impl HeldEvidence {
+    pub(crate) fn isolated(record: impl FnOnce(&mut SentCredentials)) -> Self {
+        let mut credentials = SentCredentials::isolated();
+        record(&mut credentials);
+        Self(Evidence::from_credentials(&credentials))
+    }
+
     fn complete(&self) -> bool {
         !self.0.credentials.has_incomplete_signin()
+    }
+
+    pub(crate) fn complete_credentials(&self) -> Option<&SentCredentials> {
+        self.complete().then(|| self.credentials())
     }
 
     pub(crate) fn credentials(&self) -> &SentCredentials {

@@ -101,6 +101,8 @@ const GET_INPUT: InputDescriptor<GetInput> = InputDescriptor {
 
 pub(super) const SERVICE: Service = Service {
     name: "billing",
+    short_help: "Budgets, cost, balances, and history",
+    notes: &[],
     error_rules: &[],
     operations: &[
         history::LIST_TRANSACTIONS,

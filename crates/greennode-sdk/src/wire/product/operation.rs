@@ -285,7 +285,13 @@ async fn send_route<T>(
             dispatch,
         )
     };
-    if path.iter().any(|id| !options.path_ids.allows(id)) {
+    if path.iter().enumerate().any(|(index, id)| {
+        if options.storage_bucket_segment == Some(index) {
+            !super::options::allows_bucket(id)
+        } else {
+            !options.path_ids.allows(id)
+        }
+    }) {
         return Err(invalid());
     }
     if let Some(slot) = options.password_slot {

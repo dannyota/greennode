@@ -1283,6 +1283,16 @@ fn third() {}
                 ".change_attachment(",
                 "volume/attachment.rs",
             ),
+            (
+                "storage/buckets/settings.rs",
+                ".write_evidence(",
+                "storage/key_writes.rs",
+            ),
+            (
+                "storage/buckets/writes.rs",
+                ".write_evidence(",
+                "storage/key_writes.rs",
+            ),
         ];
         let mut checked = 0;
         production_files(&root, |relative, text| {
@@ -1306,12 +1316,24 @@ fn third() {}
                     && ![".read(", ".get_", ".list_", "Evidence::new()"]
                         .iter()
                         .any(|call| body.contains(call));
+                let signed_s3_without_product_preflight = relative
+                    == Path::new("storage/object/writes.rs")
+                    && match &entry[2] {
+                        "delete_object" => {
+                            body.contains("self.send_empty(") || body.contains(".send_empty(")
+                        }
+                        "put_object" => body.contains(".sender") && body.contains(".upload("),
+                        _ => false,
+                    };
                 let cleanup_without_reads = relative == Path::new("compute/ssh_keys.rs")
                     && &entry[2] == "discard_after_delivery_failure"
                     && body.contains(".delete_key(")
                     && body.matches(".await").count() == 1;
                 assert!(
-                    preflight || billing_without_reads || cleanup_without_reads,
+                    preflight
+                        || billing_without_reads
+                        || cleanup_without_reads
+                        || signed_s3_without_product_preflight,
                     "{} {}",
                     relative.display(),
                     &entry[2]
@@ -1343,6 +1365,7 @@ fn third() {}
             ("loadbalancer/paid.rs", 1),
             ("loadbalancer/paid/settlement.rs", 1),
             ("storage/auto_renew_write.rs", 1),
+            ("storage/buckets/writes.rs", 1),
             ("vks/write.rs", 1),
             ("volume/write.rs", 1),
         ] {

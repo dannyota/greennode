@@ -26,6 +26,8 @@ const USER_INFO_INPUT: InputDescriptor<GetUserInfoInput> = InputDescriptor {
 
 pub(super) const SERVICE: Service = Service {
     name: "portal",
+    short_help: "Account info, zones, and quotas",
+    notes: &[],
     error_rules: &[],
     operations: &[
         project::QUOTA,
@@ -42,9 +44,9 @@ pub(super) const SERVICE: Service = Service {
             json_fields: &[],
             extra_flags: &[],
             notes: &[
-                "Prints account data such as email, names, user ID, cash and billing status.",
-                "Secret-looking map keys, such as password, token and credential, print as\n`<redacted>` at any depth.",
-                "Responses are limited to 8 MiB. The SDK suppresses response captures and rejects\nreflected credentials, duplicate keys and conflicting envelopes.",
+                "Prints account data: email, names, user ID, and cash and billing status. It is the caller's own account, but an agent transcript that keeps this command's output keeps that data too.",
+                "Values under a key that looks like a secret (password, token, credential, and similar, matched after lower-casing and stripping punctuation) print as `<redacted>`, at any depth.",
+                "Responses are limited to 8 MiB, suppress captures, and reject reflected\ncredentials or conflicting known fields. Object reads reject arrays, scalars,\nnull, and conflicting envelopes with InvalidResponse.",
             ],
             handler: Some(Handler::new(
                 &USER_INFO_INPUT,

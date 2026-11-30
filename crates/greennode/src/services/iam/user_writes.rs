@@ -85,7 +85,7 @@ pub(super) const CREATE: Operation = Operation {
     json_fields: &[],
     extra_flags: &[password::FIELD, SECRET_FILE],
     notes: &[
-        "Choose `--password-file <path>` (or `-` for stdin) or `--secret-file <new-path>` for a generated password. The generated length is 8 to 50 characters, default 32. A private destination is required for generation. For an uncertain result, reconcile ownership with `list-users --name` before further writes.",
+        "Requires exactly one of --password-file <path> (or - for stdin) and --secret-file <new-path>. Password cannot be supplied through argv or --cli-input-json. --password-length applies only to generation: 8 to 50 characters, default 32, with uppercase, lowercase, digits, and @. Input files must be regular and private on Unix; a symlink to one is allowed. Input is capped at 4096 bytes, removes one final LF or CRLF, preserves spaces, and rejects controls and invalid UTF-8. Stdin refuses a terminal, requires EOF within 30 seconds, honors cancellation, and cannot be combined with file:// JSON. Read-only refuses before password input. Generated passwords are saved exclusively at mode 0600, including uncertain and accepted-but-unconfirmed outcomes. Use a trusted private parent directory; parent symlinks are followed, and Unix modes do not guarantee Windows access controls. Password always prints redacted; SecretFile appears only after a generated password is saved. Errors print no partial output. RequestFailed exits 1 for either create outcome sentinel, even if confirmation failed with 401 or 404. An uncertain outcome does not establish password ownership: do not retry; reconcile with list-users --name and other administrators before trusting the password, resetting or deleting a candidate. SecretFileFailed sends no cleanup request and names manual delete-user --user-id <id> --yes recovery; a removal failure warns that a partial file may remain. Process termination before persistence can lose the generated password. Creation attaches no rights and configures no MFA. See [IAM](https://github.com/dannyota/vngcloud/blob/v1.8.0/docs/wiki/IAM.md#iam-users).",
     ],
     example: Some(
         "greennode iam create-user --username <username> --secret-file <private-directory>/password",
@@ -114,7 +114,7 @@ pub(super) const RESET: Operation = Operation {
     kind: Kind::DestructiveWrite,
     flags: &[USER_ID, PASSWORD_LENGTH],
     notes: &[
-        "Choose `--password-file <path>` (or `-` for stdin) or `--secret-file <new-path>` for a generated password. Refuses self-changes and protected users. A reset is sent once. Coordinate recovery with the user and other administrators if the result is uncertain.",
+        "Requires --yes, --user-id, and exactly one of --password-file <path> (or - for stdin) and --secret-file <new-path>. Password cannot be supplied through argv or JSON. --password-length applies only to generation: 8 to 50, default 32, with uppercase, lowercase, digits, and @. Uses create-user's private regular-file and bounded stdin rules, including the 30-second deadline and refusal to share stdin with file:// JSON. Read-only refuses before password input. Refuses self (SelfChange), root or unknown callers and protected users (PrivilegedChange), and unproven IAM origin or mismatched target IDs (RequestFailed). Protection includes direct and group IAM write rights. Guard reads require permission and fail closed; checks and writes are not atomic. Sends at most one POST, with no confirmation, automatic sign-in, rollback, or cleanup. Accepted reset has no undo; treat the old password as unusable after acceptance and potentially unusable after an uncertain send. Session and token revocation remain unknown. Generated passwords are saved exclusively at mode 0600, including accepted response failures (NotSettled) and uncertain sends (RequestFailed). Both outcomes exit 1 before nested 401/404 errors. Generated success prints redacted Password and the saved SecretFile; supplied mode prints neither. Errors print no partial object and report whether the password was saved. SecretFileFailed retains outcome identity, sends no further request, and names manual reset-user-password --user-id <user-id> --secret-file <fresh-private-path> --yes recovery. Coordinate a deliberate new reset with the user and other administrators. Removal failure warns that a partial password file may remain. Use a trusted private directory; process termination before persistence can lose the generated password. See [IAM](https://github.com/dannyota/vngcloud/blob/v1.8.0/docs/wiki/IAM.md#reset-user-password).",
     ],
     example: Some(
         "greennode iam reset-user-password --user-id <user-id> --secret-file <private-directory>/password --yes",
@@ -139,13 +139,13 @@ pub(super) const DELETE: Operation = operation!(
     DestructiveWrite; DeleteUserInput, || sdk::DeleteUserInput::new(""), delete_user,
     "delete-user", "DeleteUser", "Delete an IAM user",
     Some("greennode iam delete-user --user-id <user-id> --yes"),
-    &["Refuses self-deletion and requires a verified IAM-origin user."], [
+    &["Requires --yes. Refuses the caller's own user (SelfChange), root or unknown callers (PrivilegedChange), and an unproven IAM origin or mismatched ID (RequestFailed). Guard refusals may read but send no DELETE. No privilege or attachment guard applies; server 409 remains Conflict, without automatic detach. DELETE keeps SDK retries; a final 404 remains NotFound. After an uncertain delete, inspect the same ID with get-user. See [IAM](https://github.com/dannyota/vngcloud/blob/v1.8.0/docs/wiki/IAM.md#iam-users)."], [
         USER_ID => required_string!(sdk::DeleteUserInput, user_id, USER_ID, "UserID"),
     ]
 );
 
 macro_rules! mfa_operation {
-    ($input:ident, $method:ident, $name:literal, $op:literal, $help:literal) => {{
+    ($input:ident, $method:ident, $name:literal, $op:literal, $help:literal, $notes:expr) => {{
         const INPUT: InputDescriptor<sdk::$input> = InputDescriptor {
             defaults: || sdk::$input::new("", ""),
             fields: &[
@@ -166,15 +166,29 @@ macro_rules! mfa_operation {
             flags: &[USER_ID, METHOD],
             json_fields: &[],
             extra_flags: &[],
-            notes: &["Changes an existing Google authenticator factor and confirms the resulting state. Requires `--method google`. If the factor is already in the requested state, the command returns without sending a write."],
-            example: Some(concat!("greennode iam ", $name, " --user-id <user-id> --method google --yes")),
+            notes: $notes,
+            example: Some(concat!(
+                "greennode iam ",
+                $name,
+                " --user-id <user-id> --method google --yes"
+            )),
             presence_required_fields: &[],
             inherited_bindings: &[],
             handler: Some(Handler::new(&INPUT, |operation, matches, invocation| {
-                Box::pin(dispatch::management(invocation, operation, matches, &INPUT, |ctx, config, input| Box::pin(async move {
-                    let result = sdk::Client::new(config).$method(ctx, input.clone()).await;
-                    Ok(Some(render::project(&result.map_err(super::service_account_writes::operation_failure)?)))
-                })))
+                Box::pin(dispatch::management(
+                    invocation,
+                    operation,
+                    matches,
+                    &INPUT,
+                    |ctx, config, input| {
+                        Box::pin(async move {
+                            let result = sdk::Client::new(config).$method(ctx, input.clone()).await;
+                            Ok(Some(render::project(&result.map_err(
+                                super::service_account_writes::operation_failure,
+                            )?)))
+                        })
+                    },
+                ))
             })),
         }
     }};
@@ -185,14 +199,20 @@ pub(super) const ENABLE_MFA: Operation = mfa_operation!(
     enable_user_mfa,
     "enable-user-mfa",
     "iam.EnableUserMFA",
-    "Enable Google MFA for an IAM user"
+    "Enable Google MFA for an IAM user",
+    &[
+        "Requires --yes, --user-id, and --method google. Only Google factor administration is supported; enable requires an existing verified factor, even for a no-op. Factor enrolment and possession verification stay external: this command accepts no password, seed, code, or secret file. Refuses self (SelfChange), root or unknown callers and protected users (PrivilegedChange), including direct and group IAM write rights. An unproven IAM origin, mismatched ID, unknown factor state, or unverified enable fails closed. Guard reads require permission and run before a no-op; read-only refuses before any request. Checks and writes are not atomic. After guards, matching state returns Changed=false without a mutation. Otherwise sends at most one bodyless POST and makes one logical confirmation read, without replay, rollback, sign-in, profile edits, or cache repair. Success prints Method, nullable Enabled, and Changed. Changed means a 204 was observed. NotSettled means acceptance was observed but response handling or confirmation failed; RequestFailed covers an uncertain send. Both outcomes exit 1 ahead of nested 401/404 errors and print no partial object. Inspect get-user and coordinate with the user and other administrators before deliberately repeating a change. Disabling MFA creates takeover risk; enabling a factor the user cannot access creates lockout risk. Account-wide MFA effects and session or token revocation remain unknown. See [IAM](https://github.com/dannyota/vngcloud/blob/v1.8.0/docs/wiki/IAM.md#google-mfa)."
+    ]
 );
 pub(super) const DISABLE_MFA: Operation = mfa_operation!(
     DisableUserMfaInput,
     disable_user_mfa,
     "disable-user-mfa",
     "iam.DisableUserMFA",
-    "Disable Google MFA for an IAM user"
+    "Disable Google MFA for an IAM user",
+    &[
+        "Requires --yes, --user-id, and --method google. Only Google factor administration is supported; enable requires an existing verified factor, even for a no-op. Factor enrolment and possession verification stay external: this command accepts no password, seed, code, or secret file. Refuses self (SelfChange), root or unknown callers and protected users (PrivilegedChange), including direct and group IAM write rights. An unproven IAM origin, mismatched ID, unknown factor state, or unverified enable fails closed. Guard reads require permission and run before a no-op; read-only refuses before any request. Checks and writes are not atomic. After guards, matching state returns Changed=false without a mutation. Otherwise sends at most one bodyless POST and makes one logical confirmation read, without replay, rollback, sign-in, profile edits, or cache repair. Success prints Method, nullable Enabled, and Changed. Changed means a 204 was observed. NotSettled means acceptance was observed but response handling or confirmation failed; RequestFailed covers an uncertain send. Both outcomes exit 1 ahead of nested 401/404 errors and print no partial object. Inspect get-user and coordinate with the user and other administrators before deliberately repeating a change. Disabling MFA creates takeover risk; enabling a factor the user cannot access creates lockout risk. Account-wide MFA effects and session or token revocation remain unknown. See [IAM](https://github.com/dannyota/vngcloud/blob/v1.8.0/docs/wiki/IAM.md#google-mfa)."
+    ]
 );
 
 fn check_password_source(matches: &ArgMatches, json: Option<&str>) -> Result<(), InputError> {

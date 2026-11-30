@@ -1,9 +1,12 @@
-use std::collections::HashSet;
+use std::collections::BTreeMap;
+use std::ffi::OsString;
 use std::fmt::Write as _;
-use std::fs;
 use std::io::{self, Read};
 use std::path::Path;
 
+use greennode_sdk::go_case::go_lower;
+
+use super::gendocs_files::Directory;
 use crate::cli::op::{Kind, Service};
 use crate::services::Registry;
 
@@ -50,8 +53,53 @@ fn table<const N: usize>(page: &mut String, header: [&str; N], rows: &[[String; 
     }
 }
 
+fn append_notes(page: &mut String, notes: &[&str]) {
+    for note in notes {
+        let mut fenced = false;
+        for line in note.lines() {
+            if line.starts_with("```") {
+                fenced = !fenced;
+                page.push_str(line);
+            } else if fenced {
+                page.push_str(line);
+            } else {
+                write_note_line(page, line);
+            }
+            page.push('\n');
+        }
+        page.push('\n');
+    }
+}
+
+fn write_note_line(page: &mut String, line: &str) {
+    for (index, part) in line.split('`').enumerate() {
+        if index != 0 {
+            page.push('`');
+        }
+        if index % 2 == 0 {
+            for (index, text) in part.split('<').enumerate() {
+                if index != 0 {
+                    if text.split_once('>').is_some_and(|(operand, _)| {
+                        !operand.is_empty()
+                            && operand.bytes().all(|byte| {
+                                byte.is_ascii_lowercase() || matches!(byte, b'-' | b' ')
+                            })
+                    }) {
+                        page.push('\\');
+                    }
+                    page.push('<');
+                }
+                page.push_str(text);
+            }
+        } else {
+            page.push_str(part);
+        }
+    }
+}
+
 fn service_page(service: &Service) -> String {
     let mut page = format!("{MARKER}\n\n# CLI: {}\n\n", title(service.name));
+    append_notes(&mut page, service.notes);
     let mut operations: Vec<_> = service.operations.iter().collect();
     operations.sort_by_key(|op| op.name);
     for op in operations {
@@ -63,9 +111,7 @@ fn service_page(service: &Service) -> String {
             Kind::WriteReplacement => "Write, replacement requires --yes",
         };
         let _ = write!(page, "## {}\n\nKind: {kind}.\n\n", op.name);
-        for note in op.notes {
-            let _ = write!(page, "{note}\n\n");
-        }
+        append_notes(&mut page, op.notes);
         if op.flags.is_empty()
             && op.inherited_bindings.is_empty()
             && op.json_fields.is_empty()
@@ -144,17 +190,17 @@ fn service_page(service: &Service) -> String {
 }
 
 pub(crate) fn generate(dir: &Path, registry: &Registry) -> io::Result<()> {
-    fs::create_dir_all(dir)?;
+    let mut pages = BTreeMap::new();
     let mut services: Vec<_> = registry.services().iter().collect();
     services.sort_by_key(|service| service.name);
-    let mut page = format!("{MARKER}\n\n# CLI\n\n## Services\n\n");
-    let mut keep = HashSet::new();
+    let mut page = format!(
+        "{MARKER}\n\n# CLI\n\nLive observations in these pages come from the vngcloud v1.8.0 baseline.\n\n## Services\n\n"
+    );
     for service in services {
         let name = title(service.name);
         let file = format!("CLI-{name}.md");
         let _ = writeln!(page, "- [{name}]({file})");
-        fs::write(dir.join(&file), service_page(service))?;
-        keep.insert(file);
+        pages.insert(file, service_page(service));
     }
     page.push_str("\n## Global flags\n\n");
     table(
@@ -195,23 +241,41 @@ pub(crate) fn generate(dir: &Path, registry: &Registry) -> io::Result<()> {
         ]
         .map(|row| row.map(str::to_owned)),
     );
-    fs::write(dir.join("CLI.md"), page)?;
-    for entry in fs::read_dir(dir)? {
-        let entry = entry?;
-        let name = entry.file_name();
-        let Some(name) = name.to_str() else { continue };
-        if !name.starts_with("CLI-")
-            || !name.ends_with(".md")
-            || keep.contains(name)
-            || !entry.file_type()?.is_file()
-        {
+    pages.insert("CLI.md".to_owned(), page);
+    let dir = Directory::create(dir)?;
+    publish(&dir, pages)
+}
+
+fn publish(dir: &Directory, pages: BTreeMap<String, String>) -> io::Result<()> {
+    let canonical: BTreeMap<_, _> = pages.keys().map(|name| (go_lower(name), name)).collect();
+    let mut aliases = BTreeMap::<&String, Vec<OsString>>::new();
+    let mut stale = Vec::new();
+    for name in dir.pages()? {
+        let Some(page) = name.to_str() else { continue };
+        if pages.contains_key(page) {
             continue;
         }
-        let mut prefix = vec![0; MARKER.len()];
-        let mut file = fs::File::open(entry.path())?;
-        if file.read_exact(&mut prefix).is_ok() && prefix == MARKER.as_bytes() {
-            fs::remove_file(entry.path())?;
+        let mut prefix = [0; MARKER.len()];
+        match dir.read(&name)?.read_exact(&mut prefix) {
+            Ok(()) => {}
+            Err(error) if error.kind() == io::ErrorKind::UnexpectedEof => {}
+            Err(error) => return Err(error),
         }
+        let marked = prefix == MARKER.as_bytes();
+        if let Some(canonical_name) = canonical.get(&go_lower(page)) {
+            if !marked {
+                return Err(io::ErrorKind::InvalidInput.into());
+            }
+            aliases.entry(canonical_name).or_default().push(name);
+        } else if marked {
+            stale.push(name);
+        }
+    }
+    for (name, contents) in &pages {
+        dir.write(name, contents, aliases.get(name).map_or(&[], Vec::as_slice))?;
+    }
+    for name in stale {
+        dir.remove(&name)?;
     }
     Ok(())
 }
@@ -219,10 +283,13 @@ pub(crate) fn generate(dir: &Path, registry: &Registry) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fs;
 
     #[test]
     fn generation_is_repeatable_and_removes_only_marked_stale_pages() {
-        let dir = std::env::temp_dir().join(format!("greennode-docs-{}", std::process::id()));
+        let dir = fs::canonicalize(std::env::temp_dir())
+            .unwrap()
+            .join(format!("greennode-docs-{}", std::process::id()));
         fs::create_dir_all(&dir).unwrap();
         fs::write(dir.join("CLI-Stale.md"), format!("{MARKER}\nold")).unwrap();
         fs::write(dir.join("CLI-Manual.md"), "manual").unwrap();
@@ -233,23 +300,6 @@ mod tests {
         assert!(dir.join("CLI-Manual.md").exists());
         generate(&dir, &registry).unwrap();
         assert_eq!(first, fs::read(dir.join("CLI.md")).unwrap());
-        fs::remove_dir_all(dir).unwrap();
-    }
-    #[test]
-    fn generated_docs_match_the_committed_pages() {
-        let dir =
-            std::env::temp_dir().join(format!("greennode-docs-golden-{}", std::process::id()));
-        let registry = crate::services::registered().unwrap();
-        generate(&dir, &registry).unwrap();
-        for (name, expected) in [
-            ("CLI.md", include_str!("../../../../docs/wiki/CLI.md")),
-            (
-                "CLI-Billing.md",
-                include_str!("../../../../docs/wiki/CLI-Billing.md"),
-            ),
-        ] {
-            assert_eq!(fs::read_to_string(dir.join(name)).unwrap(), expected);
-        }
         fs::remove_dir_all(dir).unwrap();
     }
 }

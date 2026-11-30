@@ -95,7 +95,7 @@ const JSON_DOMAINS: &[Field] = &[Field {
     required: true,
 }];
 const ANALYTICS_NOTES: &[&str] = &[
-    "Use generated CDN domains in CDNDomains. Analytics POST requests are allowed in read-only mode.",
+    "Uses generated CDN domains, not customer domains. Analytics calls use POST but remain reads, so read-only allows them.",
 ];
 
 const fn flag(input: &InputField<Input>) -> Field {
@@ -195,6 +195,11 @@ const fn name(rank: u16, code: &'static str) -> Option<RuleName> {
 
 pub(super) const SERVICE: Service = Service {
     name: "cdn",
+    short_help: "CDN IP ranges and vCDN resources, analytics, and writes",
+    notes: &[
+        "`list-ip-ranges` needs no credential. The other commands call the vCDN API with a vCDN API key, which is separate from the IAM login. Only the root user can make the key, in the vCDN Portal, with an expiry of up to one year. Store it with `greennode configure set vcdn_api_key -` (the key on stdin) or set `GREENNODE_VCDN_API_KEY`; there is no flag for it. Without a key a command exits 3 with error code `NoCredentials` and sends nothing.",
+        "Any key can read every key and certificate of the account, so keep its expiry short. The SDK sends no `Origin` header, so a key's `AllowOriginHeader` does not apply. A 401 (error code `Unauthorized`, exit 3) means the key is wrong or expired.",
+    ],
     error_rules: &[
         Rule {
             identity: "cdn:missing-api-key",
@@ -253,7 +258,7 @@ pub(super) const SERVICE: Service = Service {
             |_| cdn::ListIpRangesInput,
             &[],
             &[],
-            &["Reads the public CDN documentation without sending credentials."],
+            &[],
             None
         ),
         read!(
@@ -265,7 +270,9 @@ pub(super) const SERVICE: Service = Service {
             |_| cdn::ListCertificatesInput,
             &[],
             &[],
-            &["Returns certificate metadata. Use get-certificate for the public PEM chain."],
+            &[
+                "Lists every certificate of the account without its PEM text. The server also returns each private key; the CLI never prints it."
+            ],
             None
         ),
         read!(
@@ -277,7 +284,9 @@ pub(super) const SERVICE: Service = Service {
             |input: &Input| cdn::GetCertificateInput::new(&input.certificate_id),
             &[flag(&CERTIFICATE_ID)],
             &[],
-            &["Returns the certificate and CA chain as PEM text."],
+            &[
+                "Prints the certificate and CA chain as PEM text. The server also returns the private key; the CLI never prints it."
+            ],
             Some(
                 "greennode cdn get-certificate --certificate-id <certificate-id> --query Certificate"
             )
@@ -291,7 +300,9 @@ pub(super) const SERVICE: Service = Service {
             |_| cdn::ListApiKeysInput,
             &[],
             &[],
-            &["Current identifies the key used for the request."],
+            &[
+                "`Current` marks the key this command sent, so its `ExpiresAt` is the expiry of the key in use. The server also returns every key's token and the account email; the CLI never prints them."
+            ],
             None
         ),
         read!(
@@ -303,7 +314,7 @@ pub(super) const SERVICE: Service = Service {
             |_| cdn::ListWebAcceleratorsInput,
             &[],
             &[],
-            &["CDNDomain is the generated CNAME target."],
+            &["Lists portal-created Web Accelerators. `CDNDomain` is the generated CNAME target."],
             None
         ),
         read!(
@@ -351,7 +362,9 @@ pub(super) const SERVICE: Service = Service {
             Input::report,
             &[flag(&REPORT_FROM), flag(&REPORT_TO)],
             JSON_DOMAINS,
-            ANALYTICS_NOTES,
+            &[
+                "Uses generated CDN domains, not customer domains. Analytics calls use POST but remain reads, so read-only allows them."
+            ],
             Some(
                 "greennode cdn get-traffic-report --from <from> --to <to> --cli-input-json '{\"CDNDomains\":[\"<cdn-domain>\"]}' --query Items"
             )

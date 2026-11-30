@@ -53,7 +53,7 @@ async fn invoke(server: &Server, bearer: &str, args: &[&str]) -> (ExitCode, Vec<
         stdin_terminal: false,
         stdout_terminal: false,
         stderr_terminal: false,
-        clock: &SystemClock,
+        clock: std::sync::Arc::new(SystemClock),
         context: &context,
     })
     .await;

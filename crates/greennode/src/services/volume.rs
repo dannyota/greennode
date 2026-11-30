@@ -288,7 +288,9 @@ const GET_DEFAULT_VOLUME_TYPE: Operation = read!(
     &[],
     &[],
     "greennode volume get-default-volume-type --zone-id <zone-id> --query VolumeType",
-    &[],
+    &[
+        "--zone-id is required: the API defaults to the region's first zone, which can be disabled for the account and then reads as NotFound. Find an enabled zone's ID with portal list-zones."
+    ],
     GET_DEFAULT_VOLUME_TYPE_INPUT,
     get_default_volume_type,
     DEFAULT_VIEW
@@ -302,7 +304,10 @@ const GET_UNDERLYING_VOLUME: Operation = read!(
     &[],
     &[],
     "greennode volume get-underlying-volume --volume-id <volume-id> --query Volume",
-    &[],
+    &[
+        "Verified live: this output shape was read from a real encrypted volume.",
+        "The output does not carry the encryption type; use volume get-volume to read it.",
+    ],
     GET_UNDERLYING_VOLUME_INPUT,
     get_underlying_volume,
     DEFAULT_VIEW
@@ -316,7 +321,10 @@ const GET_VOLUME: Operation = read!(
     &[],
     &[],
     "greennode volume get-volume --volume-id <volume-id> --query Volume",
-    &[],
+    &[
+        "Verified live: this output shape was read from a real encrypted volume.",
+        "This command reads a volume's encryption type (EncryptionType); null means the volume is not encrypted.",
+    ],
     GET_VOLUME_INPUT,
     get_volume,
     DEFAULT_VIEW
@@ -344,7 +352,9 @@ const LIST_ENCRYPTION_TYPES: Operation = read!(
     &[],
     &[],
     "greennode volume list-encryption-types",
-    &[],
+    &[
+        "Lists the encryption types the project offers, live aes-xts-plain64_128 and aes-xts-plain64_256. Pass the ID to volume create-volume --encryption-type-id, or to compute create-server --root-disk-encryption-type-id and --data-disk-encryption-type-id."
+    ],
     LIST_ENCRYPTION_TYPES_INPUT,
     list_encryption_types,
     DEFAULT_VIEW
@@ -376,7 +386,10 @@ const LIST_VOLUME_TYPES: Operation = read!(
     &[],
     &[],
     "greennode volume list-volume-types --zone-id <zone-id>",
-    &["Use either `--zone-id` or `--volume-type-zone-id`. `--iops` filters by exact IOPS."],
+    &[
+        "Without a zone flag, lists the project's volume types. --volume-type-zone-id makes one request. --zone-id (a network zone, from portal list-zones) first lists that zone's volume type zones, then lists the types of each, one at a time: 1+M requests for M volume type zones. Setting both zone flags exits 2 before any request. --iops keeps only types whose IOPS equals it exactly, in every mode; 0 is no filter and a negative value exits 2. Rows follow the volume type zone order, and each row's VolumeTypeZoneID names the volume type zone it came from. A row's ZoneID is the API's own zone identifier, not the network zone name: filter rows by VolumeTypeZoneID or by the zone you asked for. --iops does not name one type: in HCM03-1A, --iops 3000 returns two types that are both named \"3000\" and priced differently for 10 GB (32,960 and 32,000 VND), so pick a type by ID, not by Name.",
+        "The command that finds each ID create-server takes is on [IDs for Create Server](https://github.com/dannyota/vngcloud/blob/v1.8.0/docs/wiki/IDs-for-Create-Server.md).",
+    ],
     LIST_VOLUME_TYPES_INPUT,
     list_volume_types,
     DEFAULT_VIEW
@@ -462,6 +475,8 @@ handler!(
 
 pub(super) const SERVICE: Service = Service {
     name: "volume",
+    short_help: "Block volumes, volume types, and snapshots",
+    notes: &[],
     error_rules: &[
         Rule {
             identity: "volume-discovery-incomplete",

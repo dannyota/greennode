@@ -17,7 +17,6 @@ const PROJECT: InheritedBinding = InheritedBinding {
     flag: field("project-id", "string", true),
     input_field: "ProjectID",
 };
-const REGION_NOTE: &str = "`Region` is a vStorage region name or ID from `storage list-regions`, set through `--cli-input-json`. With no `Region`, `hcm-3` maps to `HCM04` and `han-1` maps to `HAN02`.";
 
 const fn descriptor<T: 'static>(
     defaults: fn() -> T,
@@ -116,14 +115,52 @@ macro_rules! read {
 }
 
 mod auto_renew;
+mod buckets;
 mod catalog;
 mod keys;
+mod objects;
 mod projects;
+
+const RULES: [crate::cli::errors::Rule; projects::RULES.len() + objects::RULES.len()] = {
+    let mut combined = [projects::RULES[0]; projects::RULES.len() + objects::RULES.len()];
+    let mut index = 0;
+    while index < projects::RULES.len() {
+        combined[index] = projects::RULES[index];
+        index += 1;
+    }
+    while index < combined.len() {
+        combined[index] = objects::RULES[index - projects::RULES.len()];
+        index += 1;
+    }
+    combined
+};
 
 pub(super) const SERVICE: Service = Service {
     name: "storage",
-    error_rules: projects::RULES,
+    short_help: "vStorage regions, projects, and buckets",
+    notes: &[],
+    error_rules: &RULES,
     operations: &[
+        objects::LIST,
+        objects::HEAD,
+        objects::GET,
+        objects::PUT,
+        objects::COPY,
+        objects::DELETE,
+        buckets::LIST,
+        buckets::GET,
+        buckets::CREATE,
+        buckets::DELETE,
+        buckets::GET_CORS,
+        buckets::PUT_CORS,
+        buckets::DELETE_CORS,
+        buckets::GET_POLICY,
+        buckets::PUT_POLICY,
+        buckets::DELETE_POLICY,
+        buckets::GET_ENCRYPTION,
+        buckets::PUT_ENCRYPTION,
+        buckets::GET_VERSIONING,
+        buckets::PUT_VERSIONING,
         keys::ATTACH,
         keys::CREATE,
         keys::DELETE,
@@ -146,8 +183,7 @@ pub(super) const SERVICE: Service = Service {
             &[REGION],
             &[],
             &[
-                REGION_NOTE,
-                "Lists each paid package with its quota, status, and expiry."
+                "`Region` is a vStorage region name or UUID from `storage list-regions`, set only through `--cli-input-json`. Empty maps the global `--region`: `hcm-3` to `HCM04` and `han-1` to `HAN02`. A vStorage project is a paid package, so the list is empty until one is bought with create-project or in the console. Its `ID` is the value for `--project-id` in the bucket commands."
             ]
         ),
         read!(
@@ -171,8 +207,7 @@ pub(super) const SERVICE: Service = Service {
             &[REGION],
             &[PROJECT],
             &[
-                REGION_NOTE,
-                "Lists the project's keys by `UserKeyID` and `AccessKey`. No secret is listed or printed."
+                "`--project-id` is the global flag and takes a vStorage project ID from list-projects, not the account's vServer project: the environment variable and the profile setting do not fill it. Give it as --project-id or as ProjectID in --cli-input-json; the command exits 2 without either. `Region` is a vStorage region name or UUID from `storage list-regions`, set only through `--cli-input-json`. Empty maps the global `--region`: `hcm-3` to `HCM04` and `han-1` to `HAN02`. Lists the project's keys by `UserKeyID` and `AccessKey`. No secret is listed or printed. A key not attached to a service account has the rights of the IAM user that made it on every bucket of the project. Make keys only with an IAM user scoped to vStorage. A project holds at most ten keys."
             ]
         ),
     ],

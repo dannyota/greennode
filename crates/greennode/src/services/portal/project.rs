@@ -64,7 +64,7 @@ const QUOTA_INPUT: InputDescriptor<GetQuotaInput> = InputDescriptor {
 };
 
 macro_rules! op {
-    ($constant:ident, $name:literal, $sdk:literal, $help:literal, $input:ident, $handler:ident, $flags:expr) => {
+    ($constant:ident, $name:literal, $sdk:literal, $help:literal, $input:ident, $handler:ident, $flags:expr, $notes:expr) => {
         pub(super) const $constant: Operation = Operation {
             name: $name,
             sdk_operation: $sdk,
@@ -76,7 +76,7 @@ macro_rules! op {
             flags: $flags,
             json_fields: &[],
             extra_flags: &[],
-            notes: &[],
+            notes: $notes,
             handler: Some(Handler::new(&$input, |operation, matches, invocation| {
                 Box::pin(dispatch::management(
                     invocation, operation, matches, &$input, $handler,
@@ -92,7 +92,12 @@ op!(
     "List project zones",
     ZONES_INPUT,
     zones,
-    &[]
+    &[],
+    &[
+        "Prints Go field names: `ID`, `UUID`, `Name`, `ZoneType`, `IsDefault`, `Description`, `IsEnabled`, `VolumeCount`, `ServerCount`, `OpenStackZone`, and `IPRanges`. Absent or null pointer fields print as null in JSON; unknown fields are ignored. `ID` and `UUID` are separate fields, with no fallback.",
+        "A zone can report `IsEnabled` false with \"Contact to enable\" (seen for `HCM03-1A`) while quotes and creates there work. Use the flag as a hint, not a gate.",
+        "Responses are limited to 8 MiB, suppress captures, and reject reflected\ncredentials or conflicting known fields. Object reads reject arrays, scalars,\nnull, and conflicting envelopes with InvalidResponse."
+    ]
 );
 op!(
     QUOTAS,
@@ -101,7 +106,11 @@ op!(
     "List project quotas",
     QUOTAS_INPUT,
     quotas,
-    &[]
+    &[],
+    &[
+        "Values under a key that looks like a secret (password, token, credential, and similar, matched after lower-casing and stripping punctuation) print as `<redacted>`, at any depth.",
+        "Responses are limited to 8 MiB, suppress captures, and reject reflected\ncredentials or conflicting known fields. Object reads reject arrays, scalars,\nnull, and conflicting envelopes with InvalidResponse."
+    ]
 );
 op!(
     QUOTA,
@@ -110,7 +119,11 @@ op!(
     "Get a project quota",
     QUOTA_INPUT,
     quota,
-    &[NAME]
+    &[NAME],
+    &[
+        "Values under a key that looks like a secret (password, token, credential, and similar, matched after lower-casing and stripping punctuation) print as `<redacted>`, at any depth.",
+        "Responses are limited to 8 MiB, suppress captures, and reject reflected\ncredentials or conflicting known fields. Object reads reject arrays, scalars,\nnull, and conflicting envelopes with InvalidResponse."
+    ]
 );
 op!(
     TAG,
@@ -119,7 +132,11 @@ op!(
     "Get the project tag quota",
     TAG_INPUT,
     tag,
-    &[]
+    &[],
+    &[
+        "Values under a key that looks like a secret (password, token, credential, and similar, matched after lower-casing and stripping punctuation) print as `<redacted>`, at any depth.",
+        "Responses are limited to 8 MiB, suppress captures, and reject reflected\ncredentials or conflicting known fields. Object reads reject arrays, scalars,\nnull, and conflicting envelopes with InvalidResponse."
+    ]
 );
 
 #[derive(Serialize)]

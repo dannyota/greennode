@@ -229,7 +229,7 @@ fn main() -> ExitCode {
             stdin_terminal,
             stdout_terminal,
             stderr_terminal,
-            clock: &SystemClock,
+            clock: std::sync::Arc::new(SystemClock),
             context: &context,
         };
         #[cfg(unix)]

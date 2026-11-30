@@ -5,7 +5,7 @@ use std::{
 };
 
 const OUTPUT_CAP: usize = 64 << 20;
-const WRITE_SUCCEEDED: &[u8] =
+pub(super) const WRITE_SUCCEEDED: &[u8] =
     b"{\"error\":{\"code\":\"RequestFailed\",\"message\":\"write succeeded; do not retry\"}}\n";
 const WITHHELD: &[u8] =
     b"{\"error\":{\"code\":\"OutputWithheld\",\"message\":\"Command output withheld. Check the operation outcome before retrying.\"}}\n";
@@ -14,10 +14,16 @@ pub(super) struct Budget {
     work: ResponseOutputBudget,
     remaining: Cell<usize>,
     exhausted: Cell<bool>,
+    operation_completed: Cell<bool>,
 }
 
 tokio::task_local! {
     static RENDER_BUDGET: ResponseOutputBudget;
+    static OPERATION_COMPLETED: Cell<bool>;
+}
+
+pub(crate) fn mark_operation_completed() {
+    let _ = OPERATION_COMPLETED.try_with(|completed| completed.set(true));
 }
 
 pub(super) fn render_work(units: usize) -> Result<(), crate::cli::render::Error> {
@@ -47,11 +53,22 @@ impl Budget {
             work: ResponseOutputBudget::new(),
             remaining: Cell::new(OUTPUT_CAP - WRITE_SUCCEEDED.len()),
             exhausted: Cell::new(false),
+            operation_completed: Cell::new(false),
         }
     }
 
     pub(super) async fn rendering<T>(&self, render: impl std::future::Future<Output = T>) -> T {
-        RENDER_BUDGET.scope(self.work.clone(), render).await
+        RENDER_BUDGET
+            .scope(
+                self.work.clone(),
+                OPERATION_COMPLETED.scope(Cell::new(false), async {
+                    let result = render.await;
+                    self.operation_completed
+                        .set(OPERATION_COMPLETED.with(Cell::get));
+                    result
+                }),
+            )
+            .await
     }
 
     #[cfg(test)]
@@ -106,7 +123,7 @@ pub(super) fn publish(
     output: Stream<'_>,
     mut diagnostics: Stream<'_>,
     status: u8,
-    write: bool,
+    confirmed_output_failure: Option<&[u8]>,
 ) -> u8 {
     if !output.budget.work.close_admission() {
         return 1;
@@ -120,16 +137,25 @@ pub(super) fn publish(
             .work
             .reflects(&[&output.bytes, &diagnostics.bytes])
     {
-        if withheld_approved {
-            let _ = stderr.write_all(WITHHELD);
+        let recovery = ResponseOutputBudget::new();
+        let completed = confirmed_output_failure.filter(|line| {
+            output.budget.operation_completed.get()
+                && recovery.add_chunk(line.len())
+                && !recovery.reflects(&[line])
+        });
+        if let Some(line) = completed.or(withheld_approved.then_some(WITHHELD)) {
+            let _ = stderr.write_all(line);
         }
         return 1;
     }
     let output = stdout.write_all(&output.bytes);
-    if output.is_err() && write && status == 0 {
+    if output.is_err()
+        && status == 0
+        && let Some(message) = confirmed_output_failure
+    {
         let original = diagnostics.bytes.len();
-        if diagnostics.budget.work.add_chunk(WRITE_SUCCEEDED.len()) {
-            diagnostics.bytes.extend_from_slice(WRITE_SUCCEEDED);
+        if diagnostics.budget.work.add_chunk(message.len()) {
+            diagnostics.bytes.extend_from_slice(message);
             if diagnostics.budget.work.reflects(&[&diagnostics.bytes]) {
                 diagnostics.bytes.truncate(original);
             }
@@ -152,13 +178,14 @@ mod tests {
             work: ResponseOutputBudget::new(),
             remaining: Cell::new(12),
             exhausted: Cell::new(false),
+            operation_completed: Cell::new(false),
         };
         let (mut output, mut diagnostics) = (Stream::new(&budget), Stream::new(&budget));
         output.write_all(b"some output").unwrap();
         assert!(diagnostics.write_all(b"too much").is_err());
         let (mut stdout, mut stderr) = (Vec::new(), Vec::new());
         assert_eq!(
-            publish(&mut stdout, &mut stderr, output, diagnostics, 0, false),
+            publish(&mut stdout, &mut stderr, output, diagnostics, 0, None),
             1
         );
         assert!(stdout.is_empty());
@@ -180,13 +207,21 @@ mod tests {
             work: ResponseOutputBudget::new(),
             remaining: Cell::new(1),
             exhausted: Cell::new(false),
+            operation_completed: Cell::new(false),
         };
         let mut output = Stream::new(&budget);
         output.write_all(b"x").unwrap();
         let diagnostics = Stream::new(&budget);
         let mut stderr = Vec::new();
         assert_eq!(
-            publish(&mut Broken, &mut stderr, output, diagnostics, 0, true),
+            publish(
+                &mut Broken,
+                &mut stderr,
+                output,
+                diagnostics,
+                0,
+                Some(WRITE_SUCCEEDED)
+            ),
             1
         );
         assert_eq!(stderr, WRITE_SUCCEEDED);
@@ -229,7 +264,7 @@ mod tests {
                 seen: 0,
             };
             assert_eq!(
-                publish(&mut stdout, &mut stderr, output, diagnostics, 7, false),
+                publish(&mut stdout, &mut stderr, output, diagnostics, 7, None),
                 7
             );
             assert_eq!(stdout.seen, available - 1);
@@ -248,7 +283,14 @@ mod tests {
             .unwrap();
         let (mut stdout, mut stderr) = (Vec::new(), Vec::new());
         let code = greennode_sdk::testing::received_refusal_fixture(async {
-            publish(&mut stdout, &mut stderr, output, diagnostics, 0, true)
+            publish(
+                &mut stdout,
+                &mut stderr,
+                output,
+                diagnostics,
+                0,
+                Some(WRITE_SUCCEEDED),
+            )
         })
         .await;
         assert_eq!(code, 1);
@@ -340,7 +382,7 @@ mod tests {
                     .await;
                 let (mut stdout, mut stderr) = (Vec::new(), Vec::new());
                 assert_eq!(
-                    publish(&mut stdout, &mut stderr, output, diagnostics, 0, false),
+                    publish(&mut stdout, &mut stderr, output, diagnostics, 0, None),
                     0
                 );
                 assert!(stderr.is_empty());

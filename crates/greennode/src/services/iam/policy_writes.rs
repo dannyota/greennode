@@ -176,7 +176,9 @@ pub(super) const CREATE: Operation = Operation {
     json_fields: &[flag("Statements", "[]iam.Statement", true)],
     extra_flags: &[DOCUMENT_FILE],
     notes: &[
-        "Use a JSON document with a `statements` array (up to 64 KiB). `--document-file` takes precedence over `Statements` in `--cli-input-json`. The SDK refuses statements that grant IAM write actions.",
+        "Guard reads may run. Refuses before sending the mutation with error code PrivilegedChange when the statements grant an IAM write action; see the IAM design's guard rules. Never retried after a failure that may have already reached the server: list policies by --name before creating it again rather than repeating this command.",
+        "Statements has no flag of its own; set it with --document-file <path>, a JSON object in the console's own form, or --cli-input-json (Statements, its exact Go field name). --document-file wins when both are given. The file must be a regular file of at most 64 KiB, opened without following a FIFO or other special file, and is decoded with unknown fields refused: an AWS-style document (top-level Version and Statement, or a statement's own Action and Resource) exits 2 before any request instead of reaching the server as an empty policy. Keys match without regard to case, so get-policy's own Go field names (Statements, Effect, Actions, Resources) decode the same way as the console's lower-case ones. Repeated array and object fields are refused in nested structs in --cli-input-json and in policy documents supplied via --document-file. Example, granting a read-only vServer action:",
+        "```json\n{\"statements\": [{\"effect\": \"allow\", \"actions\": [\"vserver:ListServers\"], \"resources\": [\"*\"]}]}\n```",
     ],
     handler: Some(Handler::new(
         &CREATE_INPUT,
@@ -222,7 +224,9 @@ pub(super) const UPDATE: Operation = Operation {
     json_fields: &[flag("Statements", "*[]iam.Statement", false)],
     extra_flags: &[DOCUMENT_FILE],
     notes: &[
-        "Omitted fields retain their current values. The SDK refuses managed policies, privileged statements, and changes that would affect protected principals or groups.",
+        "Guard reads may run before the mutation. A managed policy returns ManagedPolicy. For other policies, SelfChange takes precedence over PrivilegedChange when the policy is attached to the caller directly, when the caller belongs to an attached group, or when the caller is a service account and the policy is attached to any service account. Otherwise, current or proposed IAM write permissions, or attachment to a protected principal or group, return PrivilegedChange. Sends a full PUT, filling any field left unset (Name, Description, Statements) from the policy's own current state first, so leaving out --document-file keeps the current statements rather than clearing them. The snapshot must explicitly identify the policy and carry its name and description. Sends once; an uncertain replacement returns NotSettled with the policy ID. Read and reconcile before another write.",
+        "Statements has no flag of its own; set it with --document-file <path>, a JSON object in the console's own form, or --cli-input-json (Statements, its exact Go field name). --document-file wins when both are given. The file must be a regular file of at most 64 KiB, opened without following a FIFO or other special file, and is decoded with unknown fields refused: an AWS-style document (top-level Version and Statement, or a statement's own Action and Resource) exits 2 before any request instead of reaching the server as an empty policy. Keys match without regard to case, so get-policy's own Go field names (Statements, Effect, Actions, Resources) decode the same way as the console's lower-case ones. Repeated array and object fields are refused in nested structs in --cli-input-json and in policy documents supplied via --document-file. Example, granting a read-only vServer action:",
+        "```json\n{\"statements\": [{\"effect\": \"allow\", \"actions\": [\"vserver:ListServers\"], \"resources\": [\"*\"]}]}\n```",
     ],
     handler: Some(Handler::new(
         &UPDATE_INPUT,

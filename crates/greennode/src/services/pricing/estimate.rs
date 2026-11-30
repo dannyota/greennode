@@ -154,6 +154,19 @@ fn read_error(error: InputError) -> InputError {
     })
 }
 
+pub(crate) const ESTIMATE_HELP: &str =
+    "Estimate specified monthly setup costs without buying resources.
+
+Supply a strict JSON setup with required Quantity on every row. Servers include
+their root and bundled data disk; Volumes count additional disks independently.
+Unverified IP kinds stay unknown. Known subtotal and nullable requested total
+exclude usage and unsupported products. Inspect Coverage and RequestedComplete;
+processing can succeed with unknown prices. Partial errors exit 1.
+
+Prices are VND, with VAT as returned, for independent units in this account.
+Quotes reserve no price or capacity and never represent a complete bill.
+See the pricing CLI reference for the full JSON schema and examples.";
+
 pub(super) const ESTIMATE: Operation = Operation {
     name: "estimate",
     sdk_operation: "pricing.Estimate",
@@ -168,41 +181,15 @@ pub(super) const ESTIMATE: Operation = Operation {
     json_fields: JSON_FIELDS,
     extra_flags: &[],
     notes: &[
-        "Provide a JSON setup object inline or in a regular file of at most 1 MiB. Input fields use exact Go names. Explicit flags override `AllowPartial` and `MaxRequests`.",
-        "Each group needs a unique `Key` and `Quantity` from 1 to 1000. A setup allows 1000 groups and 10000 summed units. Servers require explicit zone, flavor, image, root disk type and size. Explicit disabled catalog zones can be quoted. Supported server prices use unlicensed Ubuntu. Additional volumes are counted independently.",
-        "Public IP groups use `Kind` and, for `public-vip`, an explicit `Type` (public, public-vm or public-mkp). Unknown products retain unknown prices. Storage groups use an exact catalog `Type`, `QuotaGB` and an optional catalog `Region` name or ID. The configured region defaults to HCM04 for hcm-3 and HAN02 for han-1.",
-        "`DataDiskSize` and `DataDiskTypeID` add one disk per server unit. An optional volume `ServerKey` must reference a server in the same zone. An associated encrypted volume requires an encrypted server root. Encryption fields take the catalog's encryption type identifiers.",
-        r#"Example `setup.json` with synthetic selectors:
-
-```json
-{
-  "Servers": [
-    {
-      "Key": "web",
-      "Quantity": 2,
-      "ZoneID": "zone-1",
-      "FlavorID": "flavor-1",
-      "ImageID": "image-1",
-      "RootDiskSize": 20,
-      "RootDiskTypeID": "type-1"
-    }
-  ],
-  "Volumes": [
-    {
-      "Key": "extra",
-      "Quantity": 3,
-      "ServerKey": "web",
-      "ZoneID": "zone-1",
-      "VolumeTypeID": "type-1",
-      "Size": 10
-    }
-  ],
-  "PublicIPs": [{ "Key": "ip", "Kind": "floating-ip", "Quantity": 2 }],
-  "Storage": [{ "Key": "objects", "Quantity": 1, "Type": "Gold", "QuotaGB": 30 }]
-}
-```"#,
-        "The estimate covers specified recurring components only. Amounts are in VND, with VAT as returned. `RequestedMonthlyTotal` is unknown unless every requested group has a quote. Table, text and queries print coverage and pricing caveats on stderr.",
-        "`--allow-partial` prints surviving results and returns exit 1 when processing fails. The request budget defaults to 500 and accepts 1 through 2000 logical requests. The invocation has a ten-minute deadline.",
+        "Prices specified recurring components without ordering resources. Read-only\nprofiles can run this command. Quotes reserve neither prices nor capacity.\nQuantities project independent monthly units, without bulk discounts or shared\nallowances. All sums use VND, with VAT as returned; no extra VAT or discount is\napplied. This is an account-scoped estimate, not a commitment or a complete bill.",
+        "Supply one JSON object, inline or with --cli-input-json file://setup.json.\nBoth forms have a 1 MiB cap. Files must be regular files; FIFOs and directories\nrefuse before authentication. Duplicate, unknown, and case-mismatched fields at\nevery depth, trailing values, and nesting beyond 16 levels refuse with exit 2.\nJSON cannot supply credentials, endpoints, headers, or order options. Explicit\n--allow-partial and --max-requests override valid JSON controls.",
+        "Each row needs a unique Key and Quantity from 1 to 1000. At most 1000 rows and\n10000 summed quantities are allowed. Servers need explicit zone, flavor, image,\nroot size, and root type IDs. Pricing requires unlicensed Ubuntu with a usable\nminimum root size; other images can remain unknown. Explicit catalog zones are\neligible for quotes regardless of their enabled flag. Use returned encryption type keys,\nnever encryption key material.\nDataDiskSize and DataDiskTypeID specify one bundled disk per server unit,\nalready included in its quote. Volumes are additional disks counted once;\ntheir Quantity is never multiplied by a server group's Quantity. ServerKey\nrecords intended association only, requiring the same zone and an encrypted\nserver root for an encrypted associated volume. No attachment occurs.",
+        "PublicIPs Kind is public-vip, floating-ip, external-interface, or reservation.\nOnly public-vip accepts and requires Type: public, public-vm, or public-mkp.\nOther IP products remain unknown, without a free-IP deduction. Storage uses an\nexact returned Type, positive QuotaGB per package, and optional Region. Omitted\nRegion uses configured resolution, normally HCM04 for hcm-3 or HAN02 for han-1.",
+        "Example setup.json; replace synthetic selectors with returned catalog IDs:",
+        "```json\n{\n  \"Servers\": [{\"Key\": \"web\", \"Quantity\": 2, \"ZoneID\": \"zone-1\",\n    \"FlavorID\": \"flavor-1\", \"ImageID\": \"image-1\", \"RootDiskSize\": 20,\n    \"RootDiskTypeID\": \"type-1\", \"DataDiskSize\": 30,\n    \"DataDiskTypeID\": \"type-1\"}],\n  \"Volumes\": [{\"Key\": \"extra\", \"Quantity\": 3, \"ServerKey\": \"web\",\n    \"ZoneID\": \"zone-1\", \"VolumeTypeID\": \"type-1\", \"Size\": 10}],\n  \"PublicIPs\": [{\"Key\": \"ip\", \"Kind\": \"floating-ip\", \"Quantity\": 2}],\n  \"Storage\": [{\"Key\": \"objects\", \"Quantity\": 1, \"Type\": \"Gold\",\n    \"QuotaGB\": 30}]\n}\n```",
+        "JSON prints the full output. Table/text show unit prices, extended amounts,\nquantities, and separate per-unit breakdowns labeled included in server quote.\nNil amounts display as unknown. Known monthly subtotal sums valid amounts;\nRequested monthly total (specified components only) stays unknown unless every\nrequested row is quoted and processing completes. Display rounds to two\ndecimals only. Inspect Total.RequestedComplete and Coverage in automation;\nMetadata.Complete describes processing, while Total.CostComplete is always\nfalse. Exit 0 includes deliberate unknown and inapplicable results.",
+        "Bandwidth packages, vServer traffic, object egress/requests, software licenses,\nNAT, load balancers, backups, snapshots, PAYG, and negotiated discounts/credits\nremain unknown or excluded. Unspecified IP costs are excluded. Table/text and\nevery query, including JSON queries, print coverage and the estimate caveat on\nstderr so a query cannot hide those limits.",
+        "Errors normally return no output. --allow-partial preserves surviving rows,\nprints partial output on stdout and a structured error on stderr, and uses\nexit 1 even with --query. Failed rows retain unknown amounts. Authentication,\nthrottling, cancellation, and runtime limits stop further work; invalid setup\ninput always refuses the whole call. Arithmetic overflow also uses exit 1.\nThe request budget defaults to 500, accepts 1..2000, and counts logical reads\nand quotes rather than units or authentication. One invocation shares a\nten-minute deadline and serial request pacing. Authentication and token-cache waits honor the caller’s deadline and cancellation.\nSee [Billing and Pricing](https://github.com/dannyota/vngcloud/blob/v1.8.0/docs/wiki/Billing-and-Pricing.md) for the SDK estimate.",
     ],
     handler: Some(Handler::new(&INPUT, execute)),
 };

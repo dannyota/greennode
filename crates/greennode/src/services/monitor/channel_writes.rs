@@ -301,7 +301,9 @@ pub(super) const CREATE: Operation = write!(
         value
     },
     &[
-        "Pass Slack and Webhook addresses and all Headers through --cli-input-json file://channel.json. Email, Slack, SMS, and Telegram can validate an OTP supplied with its reference. Webhook refuses OTP fields. Channel credentials are masked before rendering or querying."
+        "For a negative Telegram chat ID, prefer --address=-<id>; a group upgraded to a supergroup gets a new ID starting with -100, so update the channel Address through --cli-input-json file://channel.json with a new OTP. Refuses a literal --address, or an inline --cli-input-json value that sets Address, for every Type except Email, SMS, or Telegram, with exit code 2, since another type's address can carry a bearer token. Refuses an inline --cli-input-json value that sets Headers for every Type, since Headers has no flag of its own and a Webhook channel's header value can hold a secret. Pass Address (and Headers) only through --cli-input-json file://channel.json. The write's own Output is redacted the same way a channel read is.",
+        "Email, Slack, SMS, and Telegram need an OTP to create or to change Address: run send-channel-otp first, then pass its Ref as --otp-ref and the code read from the address as --otp. A wrong or expired OTP exits with error code OTPRejected and sends no create or update; the validate step, like the create or update itself, is never retried after an ambiguous failure. Webhook needs neither flag.",
+        "Suppresses response captures during channel and check writes, including prerequisite and confirmation reads. Known credentials are withheld from error codes, messages, and retained causes. Reflections outside documented secret fields make a response invalid. After a write whose response was withheld, confirm the result with reads before deciding on another write.",
     ],
     "create-channel --name <name> --type Webhook --cli-input-json file://channel.json"
 );
@@ -328,7 +330,9 @@ pub(super) const UPDATE: Operation = write!(
         value
     },
     &[
-        "Pass Address and Headers through --cli-input-json file://channel.json. Omitted fields keep their current values. An empty Headers list clears the headers. An update that carries a validated OTP sends once."
+        "Refuses every literal --address, or an inline --cli-input-json value that sets Address or Headers, with exit code 2, since this Input carries no Type for the guard to check. Pass Address (and Headers) only through --cli-input-json file://channel.json. The write's own Output is redacted the same way a channel read is.",
+        "Email, Slack, SMS, and Telegram need an OTP to create or to change Address: run send-channel-otp first, then pass its Ref as --otp-ref and the code read from the address as --otp. A wrong or expired OTP exits with error code OTPRejected and sends no create or update; the validate step, like the create or update itself, is never retried after an ambiguous failure. Webhook needs neither flag.",
+        "Suppresses response captures during channel and check writes, including prerequisite and confirmation reads. Known credentials are withheld from error codes, messages, and retained causes. Reflections outside documented secret fields make a response invalid. After a write whose response was withheld, confirm the result with reads before deciding on another write.",
     ],
     "update-channel --channel-id <channel-id> --cli-input-json file://channel.json"
 );
@@ -343,7 +347,7 @@ pub(super) const DELETE: Operation = write!(
     &[],
     |input: &Input| sdk::DeleteChannelInput::new(&input.channel_id),
     std::convert::identity,
-    &["Requires --yes. GreenNode removes the deleted channel from checks that used it."],
+    &[],
     "delete-channel --channel-id <channel-id> --yes"
 );
 pub(super) const SEND: Operation = write!(
@@ -365,7 +369,7 @@ pub(super) const SEND: Operation = write!(
     },
     std::convert::identity,
     &[
-        "Use the returned Ref and the OTP received at the address to create or update a channel before it expires. Pass Slack addresses and all Headers through --cli-input-json file://channel.json. Webhook does not use an OTP."
+        "For a negative Telegram chat ID, prefer --address=-<id>. Refuses Type Webhook before any request; Webhook needs no OTP. Refuses a literal --address, or an inline --cli-input-json value that sets Address, for Type Slack, since a Slack address is a webhook URL that can carry a secret; refuses an inline --cli-input-json value that sets Headers for every Type. Prints Ref and ExpiresAt: give Ref to create-channel or update-channel as --otp-ref, with the code read from the address as --otp, before the OTP expires. Never retried after an ambiguous failure, since a retry could message the address a second time. Email and SMS allowances depend on the account and package; an available zero-price package advertises 20 messages but does not grant them automatically. OTP quota accounting is unverified. See Monitor Quotas. Suppresses response captures during channel and check writes, including prerequisite and confirmation reads. Known credentials are withheld from error codes, messages, and retained causes. Reflections outside documented secret fields make a response invalid. After a write whose response was withheld, confirm the result with reads before deciding on another write."
     ],
     "send-channel-otp --type Email --address <address>"
 );

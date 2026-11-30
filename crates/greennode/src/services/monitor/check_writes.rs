@@ -440,7 +440,6 @@ macro_rules! write {
         }
     };
 }
-const NOTIFICATION_NOTES: &str = "Repeat --in-alarm-channel-id, --up-channel-id, and --undetermined-channel-id for separate channel IDs. One empty occurrence clears its list. For updates, provide all three flags together or use JSON Notifications with In-alarm, Up, and Undetermined.";
 pub(super) const CREATE: Operation = write!(
     "create-check",
     "CreateCheck",
@@ -452,7 +451,11 @@ pub(super) const CREATE: Operation = write!(
     CREATE_JSON,
     NOTIFY_FLAGS,
     create,
-    &[NOTIFICATION_NOTES],
+    &[
+        "Notifications' In-alarm, Up, and Undetermined lists name channel IDs. Use repeatable --in-alarm-channel-id, --up-channel-id, and --undetermined-channel-id flags, one ID per occurrence; an empty value clears a list, but cannot be mixed with other values. Whitespace-only IDs are refused. On create, flags replace only supplied lists; on update all three flags are required together and replace JSON Notifications. Without flags, JSON Notifications replaces all three lists. JSON keys use the wire spelling In-alarm, not InAlarm; unrecognized keys are refused before any request.",
+        "Suppresses response captures during channel and check writes, including prerequisite and confirmation reads. Known credentials are withheld from error codes, messages, and retained causes. Reflections outside documented secret fields make a response invalid. After a write whose response was withheld, confirm the result with reads before deciding on another write.",
+        "Check response validation distinguishes ordinary request data from credentials in named header, query, and JSON fields, Bearer/Basic values, URL user info, and sent tokens. Ordinary values such as X-Old: 1 do not block an update, but remain redacted in diagnostics.",
+    ],
     "create-check --name <name> --url <url> --locations <locations>"
 );
 pub(super) const UPDATE: Operation = write!(
@@ -467,8 +470,10 @@ pub(super) const UPDATE: Operation = write!(
     NOTIFY_FLAGS,
     update,
     &[
-        NOTIFICATION_NOTES,
-        "Updates preserve the current enabled or disabled state. Pause, resume, and update serialize by CheckID within one SDK client."
+        "Notifications' In-alarm, Up, and Undetermined lists name channel IDs. Use repeatable --in-alarm-channel-id, --up-channel-id, and --undetermined-channel-id flags, one ID per occurrence; an empty value clears a list, but cannot be mixed with other values. Whitespace-only IDs are refused. On create, flags replace only supplied lists; on update all three flags are required together and replace JSON Notifications. Without flags, JSON Notifications replaces all three lists. JSON keys use the wire spelling In-alarm, not InAlarm; unrecognized keys are refused before any request.",
+        "Suppresses response captures during channel and check writes, including prerequisite and confirmation reads. Known credentials are withheld from error codes, messages, and retained causes. Reflections outside documented secret fields make a response invalid. After a write whose response was withheld, confirm the result with reads before deciding on another write.",
+        "Check response validation distinguishes ordinary request data from credentials in named header, query, and JSON fields, Bearer/Basic values, URL user info, and sent tokens. Ordinary values such as X-Old: 1 do not block an update, but remain redacted in diagnostics.",
+        "Within one SDK client, pause, resume, and update serialize calls for the same check ID. Canceled waiters send nothing; unrelated check IDs can progress independently.",
     ],
     "update-check --check-id <check-id> --name <name>"
 );
@@ -483,7 +488,7 @@ pub(super) const DELETE: Operation = write!(
     &[],
     &[],
     |input: &Input| sdk::DeleteCheckInput::new(&input.check_id),
-    &["Requires --yes. Deleting a check removes its history."],
+    &[],
     "delete-check --check-id <check-id> --yes"
 );
 pub(super) const PAUSE: Operation = write!(
@@ -498,7 +503,7 @@ pub(super) const PAUSE: Operation = write!(
     &[],
     |input: &Input| sdk::PauseCheckInput::new(&input.check_id),
     &[
-        "Toggles the check once when enabled and reads the result back. Changed is false for an already-paused check."
+        "Within one SDK client, pause, resume, and update serialize calls for the same check ID. Canceled waiters send nothing; unrelated check IDs can progress independently."
     ],
     "pause-check --check-id <check-id>"
 );
@@ -514,7 +519,7 @@ pub(super) const RESUME: Operation = write!(
     &[],
     |input: &Input| sdk::ResumeCheckInput::new(&input.check_id),
     &[
-        "Toggles the check once when disabled and reads the result back. Changed is false for an already-enabled check."
+        "Within one SDK client, pause, resume, and update serialize calls for the same check ID. Canceled waiters send nothing; unrelated check IDs can progress independently."
     ],
     "resume-check --check-id <check-id>"
 );
