@@ -1,7 +1,10 @@
-use std::collections::HashSet;
+use std::collections::BTreeMap;
+use std::ffi::OsString;
 use std::fmt::Write as _;
 use std::io::{self, Read};
 use std::path::Path;
+
+use greennode_sdk::go_case::go_lower;
 
 use super::gendocs_files::Directory;
 use crate::cli::op::{Kind, Service};
@@ -187,20 +190,17 @@ fn service_page(service: &Service) -> String {
 }
 
 pub(crate) fn generate(dir: &Path, registry: &Registry) -> io::Result<()> {
-    let dir = Directory::create(dir)?;
-    let existing = dir.pages()?;
+    let mut pages = BTreeMap::new();
     let mut services: Vec<_> = registry.services().iter().collect();
     services.sort_by_key(|service| service.name);
     let mut page = format!(
         "{MARKER}\n\n# CLI\n\nLive observations in these pages come from the vngcloud v1.8.0 baseline.\n\n## Services\n\n"
     );
-    let mut keep = HashSet::new();
     for service in services {
         let name = title(service.name);
         let file = format!("CLI-{name}.md");
         let _ = writeln!(page, "- [{name}]({file})");
-        dir.write(&file, &service_page(service))?;
-        keep.insert(file);
+        pages.insert(file, service_page(service));
     }
     page.push_str("\n## Global flags\n\n");
     table(
@@ -241,16 +241,41 @@ pub(crate) fn generate(dir: &Path, registry: &Registry) -> io::Result<()> {
         ]
         .map(|row| row.map(str::to_owned)),
     );
-    dir.write("CLI.md", &page)?;
-    for name in existing {
+    pages.insert("CLI.md".to_owned(), page);
+    let dir = Directory::create(dir)?;
+    publish(&dir, pages)
+}
+
+fn publish(dir: &Directory, pages: BTreeMap<String, String>) -> io::Result<()> {
+    let canonical: BTreeMap<_, _> = pages.keys().map(|name| (go_lower(name), name)).collect();
+    let mut aliases = BTreeMap::<&String, Vec<OsString>>::new();
+    let mut stale = Vec::new();
+    for name in dir.pages()? {
         let Some(page) = name.to_str() else { continue };
-        if !page.starts_with("CLI-") || !page.ends_with(".md") || keep.contains(page) {
+        if pages.contains_key(page) {
             continue;
         }
-        let mut prefix = vec![0; MARKER.len()];
-        if dir.read(&name)?.read_exact(&mut prefix).is_ok() && prefix == MARKER.as_bytes() {
-            dir.remove(&name)?;
+        let mut prefix = [0; MARKER.len()];
+        match dir.read(&name)?.read_exact(&mut prefix) {
+            Ok(()) => {}
+            Err(error) if error.kind() == io::ErrorKind::UnexpectedEof => {}
+            Err(error) => return Err(error),
         }
+        let marked = prefix == MARKER.as_bytes();
+        if let Some(canonical_name) = canonical.get(&go_lower(page)) {
+            if !marked {
+                return Err(io::ErrorKind::InvalidInput.into());
+            }
+            aliases.entry(canonical_name).or_default().push(name);
+        } else if marked {
+            stale.push(name);
+        }
+    }
+    for (name, contents) in &pages {
+        dir.write(name, contents, aliases.get(name).map_or(&[], Vec::as_slice))?;
+    }
+    for name in stale {
+        dir.remove(&name)?;
     }
     Ok(())
 }

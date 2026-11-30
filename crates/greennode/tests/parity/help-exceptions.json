@@ -519,8 +519,7 @@
     },
     {
       "commands": [
-        "greennode iam delete-policy",
-        "greennode iam update-policy"
+        "greennode iam delete-policy"
       ],
       "reason": "Resource or authorization guard reads may precede refusal; the mutation has not been sent.",
       "baseline": "Refuses, before any request, with error code ManagedPolicy",
@@ -597,6 +596,14 @@
       "reason": "Resource or authorization guard reads may precede refusal; the mutation has not been sent.",
       "baseline": "Refuses, before any request, with error code ServerRunning",
       "greennode": "Also refuses before sending the mutation with error code ServerRunning"
+    },
+    {
+      "commands": [
+        "greennode iam update-policy"
+      ],
+      "reason": "Policy guard reads precede refusal. After the managed-policy check, attachment to the caller returns SelfChange before the privileged statements or other protected attachment checks.",
+      "baseline": "Refuses, before any request, with error code ManagedPolicy when the policy is managed, and PrivilegedChange when its current or proposed statements grant an IAM write action, or it is attached to a protected principal or group; see the IAM design's guard rules.",
+      "greennode": "Guard reads may run before the mutation. A managed policy returns ManagedPolicy. For other policies, an attachment to the caller returns SelfChange before the privileged-statement check. Otherwise, current or proposed IAM write permissions, or attachment to a protected principal or group, return PrivilegedChange."
     }
   ]
 }

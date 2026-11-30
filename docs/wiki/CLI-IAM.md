@@ -764,16 +764,16 @@ greennode iam update-group --group-id <group-id> --description <description>
 
 Kind: Write, destructive.
 
-Guard reads may run. Refuses before sending the mutation with error code
-ManagedPolicy when the policy is managed, and PrivilegedChange when its current
-or proposed statements grant an IAM write action, or it is attached to a
-protected principal or group; see the IAM design's guard rules. Sends a full
-PUT, filling any field left unset (Name, Description, Statements) from the
-policy's own current state first, so leaving out --document-file keeps the
-current statements rather than clearing them. The snapshot must explicitly
-identify the policy and carry its name and description. Sends once; an uncertain
-replacement returns NotSettled with the policy ID. Read and reconcile before
-another write.
+Guard reads may run before the mutation. A managed policy returns ManagedPolicy.
+For other policies, an attachment to the caller returns SelfChange before the
+privileged-statement check. Otherwise, current or proposed IAM write
+permissions, or attachment to a protected principal or group, return
+PrivilegedChange. Sends a full PUT, filling any field left unset (Name,
+Description, Statements) from the policy's own current state first, so leaving
+out --document-file keeps the current statements rather than clearing them. The
+snapshot must explicitly identify the policy and carry its name and description.
+Sends once; an uncertain replacement returns NotSettled with the policy ID. Read
+and reconcile before another write.
 
 Statements has no flag of its own; set it with --document-file \<path>, a JSON
 object in the console's own form, or --cli-input-json (Statements, its exact Go

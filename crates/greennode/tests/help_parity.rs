@@ -7,7 +7,7 @@ use clap::Arg;
 
 use greennode::{
     cli::{command_with_registry, help_command},
-    services::registered,
+    services::{Registry, registered},
 };
 use serde::Deserialize;
 
@@ -237,6 +237,56 @@ fn flag_help_uses_the_same_precedence_as_clap() {
     );
 }
 
+fn check_wiki_notes(
+    registry: &Registry,
+    wiki: &BTreeMap<String, String>,
+    parts: &[&str],
+    expected: Option<&str>,
+) -> Result<(), String> {
+    let registered = registry.services().iter().any(|service| match parts {
+        [name] => service.name == *name,
+        [name, op] => {
+            service.name == *name
+                && service
+                    .operations
+                    .iter()
+                    .any(|operation| operation.name == *op)
+        }
+        _ => false,
+    });
+    match (registered, expected) {
+        (true, Some(expected)) => {
+            let key = format!("cli-{}", parts[0]);
+            let page = wiki
+                .get(&key)
+                .ok_or_else(|| format!("missing generated page {key}"))?;
+            let actual = wiki_notes(page, parts.get(1).copied());
+            if actual == expected {
+                Ok(())
+            } else {
+                Err(format!(
+                    "wiki notes:\n  Go: {expected:?}\n  Rust: {actual:?}"
+                ))
+            }
+        }
+        (true, None) => Err("missing wiki_notes in baseline".into()),
+        (false, Some(_)) => Err("unexpected wiki_notes for a built-in command".into()),
+        (false, None) => Ok(()),
+    }
+}
+
+#[test]
+fn wiki_notes_are_required_for_services_and_operations_even_when_empty() {
+    let registry = registered().unwrap();
+    let wiki = BTreeMap::new();
+    for path in [&["backup"][..], &["backup", "list-backends"]] {
+        assert_eq!(
+            check_wiki_notes(&registry, &wiki, path, None),
+            Err("missing wiki_notes in baseline".into())
+        );
+    }
+}
+
 #[test]
 fn shipped_command_help_matches_go() {
     let paths: Vec<String> =
@@ -290,13 +340,10 @@ fn shipped_command_help_matches_go() {
                 ));
             }
         }
-        if let Some(expected_notes) = &expected.wiki_notes {
-            let actual = wiki_notes(&wiki[&format!("cli-{}", parts[0])], parts.get(1).copied());
-            if &actual != expected_notes {
-                differences.push(format!(
-                    "{path} wiki notes:\n  Go: {expected_notes:?}\n  Rust: {actual:?}"
-                ));
-            }
+        if let Err(error) =
+            check_wiki_notes(&registry, &wiki, &parts, expected.wiki_notes.as_deref())
+        {
+            differences.push(format!("{path} {error}"));
         }
         let names: BTreeSet<_> = flags.keys().chain(expected.flags.keys()).collect();
         for name in names {

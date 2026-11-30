@@ -1,10 +1,12 @@
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::fs::File;
 use std::io::{self, Write};
 use std::path::{Component, Path};
 
 #[cfg(unix)]
-use rustix::fs::{AtFlags, CWD, Dir, FileType, Mode, OFlags, mkdirat, openat, statat, unlinkat};
+use rustix::fs::{
+    AtFlags, CWD, Dir, FileType, Mode, OFlags, fstat, mkdirat, openat, renameat, statat, unlinkat,
+};
 #[cfg(unix)]
 use rustix::io::Errno;
 
@@ -96,6 +98,9 @@ impl Directory {
                 kind == FileType::Symlink,
                 kind == FileType::RegularFile,
             )? {
+                if stat.st_nlink != 1 {
+                    return Err(io::ErrorKind::InvalidInput.into());
+                }
                 pages.push(name);
             }
         }
@@ -110,44 +115,72 @@ impl Directory {
             let name = entry.file_name();
             let metadata = std::fs::symlink_metadata(entry.path())?;
             if check_entry(&name, is_link(&metadata), metadata.is_file())? {
+                self.read(&name)?;
                 pages.push(name);
             }
         }
         Ok(pages)
     }
 
-    pub(super) fn write(&self, name: &str, contents: &str) -> io::Result<()> {
-        let mut file = self.open(name.as_ref(), true)?;
-        file.set_len(0)?;
-        file.write_all(contents.as_bytes())
-    }
-
-    pub(super) fn read(&self, name: &std::ffi::OsStr) -> io::Result<File> {
-        self.open(name, false)
+    pub(super) fn write(&self, name: &str, contents: &str, aliases: &[OsString]) -> io::Result<()> {
+        let nonce = getrandom::u64().map_err(|_| io::ErrorKind::Other)?;
+        let temporary = format!(".greennode-wiki-{nonce:016x}");
+        let mut file = self.create_page(&temporary)?;
+        let result = (|| {
+            file.write_all(contents.as_bytes())?;
+            drop(file);
+            for alias in aliases {
+                self.remove(alias)?;
+            }
+            self.replace(&temporary, name)
+        })();
+        if result.is_err() {
+            let _ = self.remove(temporary.as_ref());
+        }
+        result
     }
 
     #[cfg(unix)]
-    fn open(&self, name: &std::ffi::OsStr, write: bool) -> io::Result<File> {
-        let access = if write {
-            OFlags::WRONLY | OFlags::CREATE
-        } else {
-            OFlags::RDONLY
-        };
-        let fd = openat(
+    fn create_page(&self, name: &str) -> io::Result<File> {
+        Ok(openat(
             &self.fd,
             name,
-            access | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC,
+            OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC,
             Mode::RUSR | Mode::WUSR | Mode::RGRP | Mode::ROTH,
-        )?;
-        let file = File::from(fd);
-        if !file.metadata()?.is_file() {
-            return Err(io::ErrorKind::InvalidInput.into());
-        }
-        Ok(file)
+        )?
+        .into())
     }
 
     #[cfg(not(unix))]
-    fn open(&self, name: &std::ffi::OsStr, write: bool) -> io::Result<File> {
+    fn create_page(&self, name: &str) -> io::Result<File> {
+        File::create_new(self.path.join(name))
+    }
+
+    fn replace(&self, temporary: &str, name: &str) -> io::Result<()> {
+        #[cfg(unix)]
+        renameat(&self.fd, temporary, &self.fd, name)?;
+        #[cfg(not(unix))]
+        std::fs::rename(self.path.join(temporary), self.path.join(name))?;
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    pub(super) fn read(&self, name: &OsStr) -> io::Result<File> {
+        let fd = openat(
+            &self.fd,
+            name,
+            OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC,
+            Mode::empty(),
+        )?;
+        let stat = fstat(&fd)?;
+        if FileType::from_raw_mode(stat.st_mode) != FileType::RegularFile || stat.st_nlink != 1 {
+            return Err(io::ErrorKind::InvalidInput.into());
+        }
+        Ok(fd.into())
+    }
+
+    #[cfg(not(unix))]
+    pub(super) fn read(&self, name: &OsStr) -> io::Result<File> {
         let mut options = std::fs::OpenOptions::new();
         #[cfg(windows)]
         {
@@ -156,19 +189,19 @@ impl Directory {
                 windows_sys::Win32::Storage::FileSystem::FILE_FLAG_OPEN_REPARSE_POINT,
             );
         }
-        let file = options
-            .read(!write)
-            .write(write)
-            .create(write)
-            .open(self.path.join(name))?;
+        let file = options.read(true).open(self.path.join(name))?;
         let metadata = file.metadata()?;
         if !metadata.is_file() || is_link(&metadata) {
+            return Err(io::ErrorKind::InvalidInput.into());
+        }
+        #[cfg(windows)]
+        if winapi_util::file::information(&file)?.number_of_links() != 1 {
             return Err(io::ErrorKind::InvalidInput.into());
         }
         Ok(file)
     }
 
-    pub(super) fn remove(&self, name: &std::ffi::OsStr) -> io::Result<()> {
+    pub(super) fn remove(&self, name: &OsStr) -> io::Result<()> {
         #[cfg(unix)]
         unlinkat(&self.fd, name, AtFlags::empty())?;
         #[cfg(not(unix))]
@@ -177,7 +210,7 @@ impl Directory {
     }
 }
 
-fn check_entry(name: &std::ffi::OsStr, link: bool, regular: bool) -> io::Result<bool> {
+fn check_entry(name: &OsStr, link: bool, regular: bool) -> io::Result<bool> {
     let page = name.to_str().is_some_and(|name| {
         let name = greennode_sdk::go_case::go_lower(name);
         name == "cli.md" || (name.starts_with("cli-") && name.ends_with(".md"))

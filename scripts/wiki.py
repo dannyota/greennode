@@ -36,12 +36,18 @@ def open_directory(path, *, create=False):
         os.close(fd)
 
 
+def require_page(info, name):
+    if not stat.S_ISREG(info.st_mode):
+        raise ValueError(f"wiki entry must be a regular file: {name!r}")
+    if info.st_nlink != 1:
+        raise ValueError(f"wiki entry must have exactly one link: {name!r}")
+
+
 def names(directory):
     result = set()
     with os.scandir(directory) as entries:
         for entry in entries:
-            if not entry.is_file(follow_symlinks=False):
-                raise ValueError(f"wiki entry must be a regular file: {entry.name!r}")
+            require_page(entry.stat(follow_symlinks=False), entry.name)
             result.add(entry.name)
     return result
 
@@ -49,8 +55,7 @@ def names(directory):
 def open_page(directory, name):
     fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=directory)
     try:
-        if not stat.S_ISREG(os.fstat(fd).st_mode):
-            raise ValueError(f"wiki entry must be a regular file: {name!r}")
+        require_page(os.fstat(fd), name)
         return os.fdopen(fd, "rb")
     except BaseException:
         os.close(fd)
@@ -72,7 +77,7 @@ def differing_pages(committed, generated):
     return sorted(different)
 
 
-def publish_page(committed, generated, name):
+def publish_page(committed, generated, name, aliases):
     temporary = f".greennode-wiki-{secrets.token_hex(12)}"
     with open_page(generated, name) as source:
         fd = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW,
@@ -80,6 +85,8 @@ def publish_page(committed, generated, name):
         try:
             with os.fdopen(fd, "wb") as destination:
                 shutil.copyfileobj(source, destination)
+            for alias in aliases:
+                os.unlink(alias, dir_fd=committed)
             os.replace(temporary, name, src_dir_fd=committed, dst_dir_fd=committed)
         finally:
             try:
@@ -88,16 +95,32 @@ def publish_page(committed, generated, name):
                 pass
 
 
+def obsolete_pages(committed, existing, expected):
+    canonical = {name.lower() for name in expected}
+    aliases, stale = {}, []
+    for name in sorted(existing - expected):
+        folded = name.lower()
+        alias = folded in canonical
+        if not alias and not (folded.startswith("cli-") and folded.endswith(".md")):
+            continue
+        with open_page(committed, name) as page:
+            marked = page.read(len(MARKER)) == MARKER
+        if alias:
+            if not marked:
+                raise ValueError(f"unmarked wiki page conflicts with a generated name: {name!r}")
+            aliases.setdefault(folded, []).append(name)
+        elif marked:
+            stale.append(name)
+    return aliases, stale
+
+
 def publish(committed, generated):
     existing, expected = names(committed), names(generated)
+    aliases, stale = obsolete_pages(committed, existing, expected)
     for name in sorted(expected):
-        publish_page(committed, generated, name)
-    for name in sorted(existing - expected):
-        if name.startswith("CLI-") and name.endswith(".md"):
-            with open_page(committed, name) as page:
-                if page.read(len(MARKER)) != MARKER:
-                    continue
-            os.unlink(name, dir_fd=committed)
+        publish_page(committed, generated, name, aliases.get(name.lower(), ()))
+    for name in stale:
+        os.unlink(name, dir_fd=committed)
 
 
 def generate(stage, home):

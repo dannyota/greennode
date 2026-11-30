@@ -38,6 +38,51 @@ class WikiFiles(unittest.TestCase):
         self.assertEqual(current.read_bytes(), b"current")
         self.assertEqual(external.read_bytes(), b"outside-file-canary")
 
+    def test_rejects_hard_link_before_comparing_reading_or_publishing(self):
+        external = self.root / "outside"
+        external.write_bytes(b"outside-file-canary")
+        (self.destination / "CLI.md").write_bytes(b"current")
+        os.link(external, self.destination / "CLI-Volume.md")
+        (self.stage / "CLI.md").write_bytes(b"generated")
+        (self.stage / "CLI-Volume.md").write_bytes(b"new volume")
+        with wiki.open_directory(self.destination) as committed, wiki.open_directory(self.stage) as generated:
+            for action in (lambda: wiki.open_page(committed, "CLI-Volume.md").close(),
+                           lambda: wiki.differing_pages(committed, generated),
+                           lambda: wiki.publish(committed, generated)):
+                with self.subTest(action=action), self.assertRaisesRegex(ValueError, "CLI-Volume.md"):
+                    action()
+        self.assertEqual((self.destination / "CLI.md").read_bytes(), b"current")
+        self.assertEqual(external.read_bytes(), b"outside-file-canary")
+
+    def test_one_regeneration_replaces_marked_pages_with_canonical_spelling(self):
+        for name in ("CLI-volume.md", "cli.md"):
+            (self.destination / name).write_bytes(wiki.MARKER + b"\nold")
+        for name in ("CLI-Volume.md", "CLI.md"):
+            (self.stage / name).write_bytes(wiki.MARKER + b"\nnew")
+        with wiki.open_directory(self.destination) as committed, wiki.open_directory(self.stage) as generated:
+            wiki.publish(committed, generated)
+            self.assertEqual(wiki.differing_pages(committed, generated), [])
+        self.assertEqual(set(os.listdir(self.destination)), {"CLI.md", "CLI-Volume.md"})
+
+    def test_publish_preserves_a_handwritten_conflicting_case_alias(self):
+        manual = self.destination / "CLI-volume.md"
+        manual.write_bytes(b"manual")
+        (self.stage / "CLI-Volume.md").write_bytes(b"generated")
+        with wiki.open_directory(self.destination) as committed, wiki.open_directory(self.stage) as generated:
+            with self.assertRaisesRegex(ValueError, "CLI-volume.md"):
+                wiki.publish(committed, generated)
+        self.assertEqual(os.listdir(self.destination), ["CLI-volume.md"])
+        self.assertEqual(manual.read_bytes(), b"manual")
+
+    def test_publish_replaces_the_inode_without_changing_an_open_page(self):
+        page = self.destination / "CLI.md"
+        page.write_bytes(b"old")
+        (self.stage / "CLI.md").write_bytes(b"new")
+        with page.open("rb") as original, wiki.open_directory(self.destination) as committed, wiki.open_directory(self.stage) as generated:
+            wiki.publish(committed, generated)
+            self.assertEqual(original.read(), b"old")
+        self.assertEqual(page.read_bytes(), b"new")
+
     def test_generation_can_recreate_a_missing_wiki_directory(self):
         destination = self.root / "missing" / "wiki"
         with wiki.open_directory(destination, create=True) as committed:
