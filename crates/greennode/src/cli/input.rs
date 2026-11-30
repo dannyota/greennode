@@ -249,9 +249,8 @@ pub fn check_required<T: 'static>(
     descriptor: &InputDescriptor<T>,
     input: &ParsedOperationInput<T>,
 ) -> Result<(), InputError> {
-    let project_field = descriptor.project_binding.map(|(name, _)| name);
     for field in descriptor.fields {
-        if project_field != Some(field.json_name) && !field.meets_requirement(input) {
+        if !field.meets_requirement(input) {
             return Err(InputError(
                 field.flag.map_or(field.json_name, |flag| flag.name),
             ));
@@ -827,6 +826,28 @@ mod tests {
         );
         desc.project_binding = Some(("Name", project));
         assert!(validate_descriptor(&desc).is_ok());
+    }
+
+    #[test]
+    fn check_required_revalidates_project_binding_after_input_changes() {
+        const FIELDS: &[InputField<Staged>] = &[InputField {
+            json_name: "ProjectID",
+            flag: None,
+            secret: false,
+            nullable: false,
+            set_json: JsonSetter::Value(json_name),
+            set_flag: None,
+            requirement: Requirement::Nonzero(|input| !input.name.is_empty()),
+        }];
+        let desc = InputDescriptor {
+            fields: FIELDS,
+            project_binding: Some(("ProjectID", |input, value| input.name = value.to_owned())),
+            ..descriptor()
+        };
+        let mut input = parse(&desc, &matches(&["toy"]), None, Some("project-1")).unwrap();
+        assert_eq!(check_required(&desc, &input), Ok(()));
+        input.value.name.clear();
+        assert_eq!(check_required(&desc, &input), Err(InputError("ProjectID")));
     }
 
     #[test]
