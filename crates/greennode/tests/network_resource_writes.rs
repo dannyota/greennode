@@ -170,12 +170,7 @@ fn assert_routes(server: &Server, steps: &[Step]) {
 
 fn assert_golden(result: (ExitCode, Vec<u8>, Vec<u8>), command: &str, format: &str) {
     let (status, stdout, stderr) = result;
-    assert_eq!(
-        status,
-        ExitCode::SUCCESS,
-        "{command} {format}: {}",
-        String::from_utf8_lossy(&stderr)
-    );
+    assert_eq!(status, ExitCode::SUCCESS, "{command} {format} failed");
     assert!(stderr.is_empty());
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join(format!("tests/fixtures/network/{command}.{format}.golden"));
@@ -515,7 +510,19 @@ fn nat_create_matches_go_goldens() {
             response("201 Created", ACK),
             response("200 OK", fixture!("nat_write_inventory")),
         ]);
-        let billing = Server::start(vec![response("200 OK", BILLING)]);
+        let automatic = BILLING.replace(
+            r#""renewType":"MANUAL","renewPeriod":null"#,
+            r#""renewType":"AUTO-RENEW","renewPeriod":1"#,
+        );
+        let billing = Server::start(vec![
+            response("200 OK", &automatic),
+            response("200 OK", r#"{"code":200,"data":{"accountId":712400}}"#),
+            response(
+                "200 OK",
+                r#"{"code":200,"data":{"successAll":true,"errorAutoRenewResources":[]}}"#,
+            ),
+            response("200 OK", BILLING),
+        ]);
         let options = with_write_loopback(
             Product::Billing,
             options(Product::Vnetwork, &vnetwork),
@@ -534,7 +541,7 @@ fn nat_create_matches_go_goldens() {
             format,
         );
         assert_eq!(vnetwork.heads().len(), 8);
-        assert_eq!(billing.heads().len(), 1);
+        assert_eq!(billing.heads().len(), 4);
     }
 }
 
