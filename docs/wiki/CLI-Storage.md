@@ -23,6 +23,28 @@ Restricts the key to the specified service account.
 greennode storage attach-s3-key --user-key-id <user-key-id> --service-account-id <service-account-id> --project-id <project-id> --yes
 ```
 
+## create-bucket
+
+Kind: Write.
+
+`Region` is a vStorage region name or ID from `storage list-regions`, set
+through `--cli-input-json`. With no `Region`, `hcm-3` maps to `HCM04` and
+`han-1` maps to `HAN02`.
+
+With `--encryption`, waits for default encryption to be confirmed before
+returning. Upload only after confirmation.
+
+| Flag                                   | Type     | Required |
+| -------------------------------------- | -------- | -------- |
+| `--bucket`                             | `string` | yes      |
+| `--encryption`                         | `bool`   |          |
+| `--project-id`                         | `string` | yes      |
+| `Region` (via `--cli-input-json` only) | `string` |          |
+
+```sh
+greennode storage create-bucket --bucket <bucket> --project-id <project-id>
+```
+
 ## create-project
 
 Kind: Write.
@@ -73,6 +95,64 @@ contains only that secret and cannot be used as AWS credentials.
 
 ```sh
 greennode storage create-s3-key --project-id <project-id> --secret-file <secret-file>
+```
+
+## delete-bucket
+
+Kind: Write, destructive.
+
+`Region` is a vStorage region name or ID from `storage list-regions`, set
+through `--cli-input-json`. With no `Region`, `hcm-3` maps to `HCM04` and
+`han-1` maps to `HAN02`.
+
+Stop all writers and empty the bucket first. `--no-wait` returns after the
+delete is accepted.
+
+| Flag                                   | Type     | Required |
+| -------------------------------------- | -------- | -------- |
+| `--bucket`                             | `string` | yes      |
+| `--no-wait`                            | `bool`   |          |
+| `--project-id`                         | `string` | yes      |
+| `Region` (via `--cli-input-json` only) | `string` |          |
+
+```sh
+greennode storage delete-bucket --bucket <bucket> --project-id <project-id> --yes
+```
+
+## delete-bucket-cors
+
+Kind: Write.
+
+`Region` is a vStorage region name or ID from `storage list-regions`, set
+through `--cli-input-json`. With no `Region`, `hcm-3` maps to `HCM04` and
+`han-1` maps to `HAN02`.
+
+| Flag                                   | Type     | Required |
+| -------------------------------------- | -------- | -------- |
+| `--bucket`                             | `string` | yes      |
+| `--project-id`                         | `string` | yes      |
+| `Region` (via `--cli-input-json` only) | `string` |          |
+
+```sh
+greennode storage delete-bucket-cors --bucket <bucket> --project-id <project-id>
+```
+
+## delete-bucket-policy
+
+Kind: Write.
+
+`Region` is a vStorage region name or ID from `storage list-regions`, set
+through `--cli-input-json`. With no `Region`, `hcm-3` maps to `HCM04` and
+`han-1` maps to `HAN02`.
+
+| Flag                                   | Type     | Required |
+| -------------------------------------- | -------- | -------- |
+| `--bucket`                             | `string` | yes      |
+| `--project-id`                         | `string` | yes      |
+| `Region` (via `--cli-input-json` only) | `string` |          |
+
+```sh
+greennode storage delete-bucket-policy --bucket <bucket> --project-id <project-id>
 ```
 
 ## delete-project
@@ -154,6 +234,116 @@ Registers a vStorage sub-user and returns its principal ARN for bucket policies.
 
 ```sh
 greennode storage ensure-service-account-principal --service-account-id <service-account-id> --project-id <project-id>
+```
+
+## get-bucket
+
+Kind: Read.
+
+`Region` is a vStorage region name or ID from `storage list-regions`, set
+through `--cli-input-json`. With no `Region`, `hcm-3` maps to `HCM04` and
+`han-1` maps to `HAN02`.
+
+| Flag                                   | Type     | Required |
+| -------------------------------------- | -------- | -------- |
+| `--bucket`                             | `string` | yes      |
+| `--project-id`                         | `string` | yes      |
+| `Region` (via `--cli-input-json` only) | `string` |          |
+
+```sh
+greennode storage get-bucket --bucket <bucket> --project-id <project-id>
+```
+
+## get-bucket-cors
+
+Kind: Read.
+
+`Region` is a vStorage region name or ID from `storage list-regions`, set
+through `--cli-input-json`. With no `Region`, `hcm-3` maps to `HCM04` and
+`han-1` maps to `HAN02`.
+
+| Flag                                   | Type     | Required |
+| -------------------------------------- | -------- | -------- |
+| `--bucket`                             | `string` | yes      |
+| `--project-id`                         | `string` | yes      |
+| `Region` (via `--cli-input-json` only) | `string` |          |
+
+```sh
+greennode storage get-bucket-cors --bucket <bucket> --project-id <project-id>
+```
+
+## get-bucket-encryption
+
+Kind: Read.
+
+`Region` is a vStorage region name or ID from `storage list-regions`, set
+through `--cli-input-json`. With no `Region`, `hcm-3` maps to `HCM04` and
+`han-1` maps to `HAN02`.
+
+The input JSON field for `--bucket` is `BucketName`.
+
+| Flag                                       | Type     | Required |
+| ------------------------------------------ | -------- | -------- |
+| `--project-id`                             | `string` | yes      |
+| `--bucket`                                 | `string` | yes      |
+| `Region` (via `--cli-input-json` only)     | `string` |          |
+| `BucketName` (via `--cli-input-json` only) | `string` |          |
+
+```sh
+greennode storage get-bucket-encryption --project-id <project-id> --bucket <bucket>
+```
+
+## get-bucket-policy
+
+Kind: Read.
+
+`Region` is a vStorage region name or ID from `storage list-regions`, set
+through `--cli-input-json`. With no `Region`, `hcm-3` maps to `HCM04` and
+`han-1` maps to `HAN02`.
+
+| Flag                                   | Type     | Required |
+| -------------------------------------- | -------- | -------- |
+| `--bucket`                             | `string` | yes      |
+| `--project-id`                         | `string` | yes      |
+| `Region` (via `--cli-input-json` only) | `string` |          |
+
+```sh
+greennode storage get-bucket-policy --bucket <bucket> --project-id <project-id>
+```
+
+## get-bucket-versioning
+
+Kind: Read.
+
+`Region` is a vStorage region name or ID from `storage list-regions`, set
+through `--cli-input-json`. With no `Region`, `hcm-3` maps to `HCM04` and
+`han-1` maps to `HAN02`.
+
+| Flag                                   | Type     | Required |
+| -------------------------------------- | -------- | -------- |
+| `--bucket`                             | `string` | yes      |
+| `--project-id`                         | `string` | yes      |
+| `Region` (via `--cli-input-json` only) | `string` |          |
+
+```sh
+greennode storage get-bucket-versioning --bucket <bucket> --project-id <project-id>
+```
+
+## list-buckets
+
+Kind: Read.
+
+`Region` is a vStorage region name or ID from `storage list-regions`, set
+through `--cli-input-json`. With no `Region`, `hcm-3` maps to `HCM04` and
+`han-1` maps to `HAN02`.
+
+| Flag                                   | Type     | Required |
+| -------------------------------------- | -------- | -------- |
+| `--project-id`                         | `string` | yes      |
+| `Region` (via `--cli-input-json` only) | `string` |          |
+
+```sh
+greennode storage list-buckets --project-id <project-id>
 ```
 
 ## list-project-types
@@ -248,6 +438,95 @@ request charges.
 
 ```sh
 greennode storage list-storage-prices --type <type> --quota-gb <quota-gb>
+```
+
+## put-bucket-cors
+
+Kind: Write.
+
+`Region` is a vStorage region name or ID from `storage list-regions`, set
+through `--cli-input-json`. With no `Region`, `hcm-3` maps to `HCM04` and
+`han-1` maps to `HAN02`.
+
+Provide a non-empty `Rules` array through `--cli-input-json`. To clear every
+rule, use `delete-bucket-cors`.
+
+| Flag                                   | Type                 | Required |
+| -------------------------------------- | -------------------- | -------- |
+| `--bucket`                             | `string`             | yes      |
+| `--project-id`                         | `string`             | yes      |
+| `Region` (via `--cli-input-json` only) | `string`             |          |
+| `Rules` (via `--cli-input-json` only)  | `[]storage.CORSRule` | yes      |
+
+```sh
+greennode storage put-bucket-cors --project-id <project-id> --bucket <bucket> --cli-input-json '{"Rules":[{"AllowedOrigins":["https://app.example.com"],"AllowedMethods":["GET"]}]}'
+```
+
+## put-bucket-encryption
+
+Kind: Write.
+
+`Region` is a vStorage region name or ID from `storage list-regions`, set
+through `--cli-input-json`. With no `Region`, `hcm-3` maps to `HCM04` and
+`han-1` maps to `HAN02`.
+
+Set `--enabled=true` or `--enabled=false`. The command reads the target state
+once after the PUT.
+
+| Flag                                       | Type     | Required |
+| ------------------------------------------ | -------- | -------- |
+| `--enabled`                                | `*bool`  | yes      |
+| `--project-id`                             | `string` | yes      |
+| `--bucket`                                 | `string` | yes      |
+| `Region` (via `--cli-input-json` only)     | `string` |          |
+| `BucketName` (via `--cli-input-json` only) | `string` | yes      |
+
+```sh
+greennode storage put-bucket-encryption --project-id <project-id> --bucket <bucket> --enabled=true
+```
+
+## put-bucket-policy
+
+Kind: Write.
+
+`Region` is a vStorage region name or ID from `storage list-regions`, set
+through `--cli-input-json`. With no `Region`, `hcm-3` maps to `HCM04` and
+`han-1` maps to `HAN02`.
+
+Pass inline JSON or `file://` to `--policy`. A policy with a public principal
+requires `--yes`.
+
+| Flag                                   | Type     | Required |
+| -------------------------------------- | -------- | -------- |
+| `--bucket`                             | `string` | yes      |
+| `--policy`                             | `string` | yes      |
+| `--project-id`                         | `string` | yes      |
+| `Region` (via `--cli-input-json` only) | `string` |          |
+
+```sh
+greennode storage put-bucket-policy --project-id <project-id> --bucket <bucket> --policy file://policy.json
+```
+
+## put-bucket-versioning
+
+Kind: Write.
+
+`Region` is a vStorage region name or ID from `storage list-regions`, set
+through `--cli-input-json`. With no `Region`, `hcm-3` maps to `HCM04` and
+`han-1` maps to `HAN02`.
+
+Set `--enabled=true` or `--enabled=false`. Suspending versioning keeps existing
+versions.
+
+| Flag                                   | Type     | Required |
+| -------------------------------------- | -------- | -------- |
+| `--bucket`                             | `string` | yes      |
+| `--enabled`                            | `*bool`  | yes      |
+| `--project-id`                         | `string` | yes      |
+| `Region` (via `--cli-input-json` only) | `string` |          |
+
+```sh
+greennode storage put-bucket-versioning --project-id <project-id> --bucket <bucket> --enabled=true
 ```
 
 ## quote-create-project

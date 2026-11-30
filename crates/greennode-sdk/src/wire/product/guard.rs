@@ -1196,6 +1196,16 @@ fn third() {}
                 ".change_attachment(",
                 "volume/attachment.rs",
             ),
+            (
+                "storage/buckets/settings.rs",
+                ".write_evidence(",
+                "storage/key_writes.rs",
+            ),
+            (
+                "storage/buckets/writes.rs",
+                ".write_evidence(",
+                "storage/key_writes.rs",
+            ),
         ];
         let mut checked = 0;
         production_files(&root, |relative, text| {

@@ -66,6 +66,20 @@ pub(crate) struct CleanAbsence(CleanRequest);
 
 crate::error::debug_record!(CleanAbsence unit);
 
+pub(crate) fn storage_bucket_absence(
+    request: Option<&CleanRequest>,
+    code: Option<u64>,
+) -> Option<CleanAbsence> {
+    let request = request?;
+    (code == Some(404)
+        && request.matches(
+            "storage.GetBucket",
+            "GET",
+            "internal/v1/ceph/projects/{}/{}/details",
+        ))
+    .then(|| CleanAbsence(request.clone()))
+}
+
 pub(super) fn is_not_found_status(status: StatusCode) -> bool {
     status == StatusCode::NOT_FOUND
 }

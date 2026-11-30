@@ -1,0 +1,93 @@
+package cli
+
+import (
+	"net/http"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+func TestStorageBucketGoldens(t *testing.T) {
+	fixture := func(name string) http.HandlerFunc {
+		t.Helper()
+		body, err := os.ReadFile(filepath.Join("../../testdata/storage", name+".json"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return jsonHandler(http.StatusOK, string(body))
+	}
+	put := func(read, write string) http.HandlerFunc {
+		handlers := map[string]http.HandlerFunc{
+			http.MethodGet: fixture(read), http.MethodPut: fixture(write),
+		}
+		return func(w http.ResponseWriter, r *http.Request) {
+			handlers[r.Method](w, r)
+		}
+	}
+	details := "/internal/v1/ceph/projects/proj-s1/bucket-a/details"
+	var rows = []struct {
+		op      string
+		path    string
+		fixture string
+		extra   []string
+	}{
+		{"list-buckets", "/internal/v1/ceph/projects/proj-s1", "list_buckets", nil},
+		{"get-bucket", details, "get_bucket", nil},
+		{"create-bucket", storageBucketPath, "create_bucket", []string{"--encryption"}},
+		{"delete-bucket", storageBucketPath, "delete_bucket", []string{"--yes", "--no-wait"}},
+		{"get-bucket-cors", storageCORSPath, "get_bucket_cors_exposed", nil},
+		{"put-bucket-cors", storageCORSPath, "put_bucket_cors", []string{"--cli-input-json", corsOneRule}},
+		{"delete-bucket-cors", storageCORSPath, "delete_bucket_cors", nil},
+		{"get-bucket-policy", storageBucketPath + "/policy", "get_bucket_policy", nil},
+		{"put-bucket-policy", storageBucketPath + "/policy", "put_bucket_policy", []string{"--policy", policyNamed}},
+		{"delete-bucket-policy", storageBucketPath + "/policy", "delete_bucket_policy", nil},
+		{"get-bucket-encryption", storageBucketPath + "/encryption", "get_bucket_encryption_true", nil},
+		{"put-bucket-encryption", storageBucketPath + "/encryption", "put_bucket_encryption", []string{"--enabled=false"}},
+		{"get-bucket-versioning", storageVersioningPath, "get_bucket_versioning_enabled", nil},
+		{"put-bucket-versioning", storageVersioningPath, "put_bucket_versioning", []string{"--enabled=false"}},
+	}
+	for _, row := range rows {
+		for _, format := range []string{"json", "table", "text"} {
+			t.Run(row.op+"/"+format, func(t *testing.T) {
+				routes := map[string]func(http.ResponseWriter, *http.Request){row.path: fixture(row.fixture)}
+				switch row.op {
+				case "create-bucket":
+					routes[details] = fixture("get_bucket_created")
+					routes[storageBucketPath+"/encryption"] = put("get_bucket_encryption_true", "put_bucket_encryption")
+				case "delete-bucket":
+					routes[details] = jsonHandler(http.StatusOK, `{"code":200,"success":true,"data":{"name":"bucket-a","count":0,"size":0}}`)
+				case "put-bucket-encryption":
+					routes[row.path] = put("get_bucket_encryption_false", "put_bucket_encryption")
+				}
+				args := []string{"--output", format, "--project-id", "proj-s1", "storage", row.op}
+				if row.op != "list-buckets" {
+					args = append(args, "--bucket", "bucket-a")
+				}
+				result := runStorage(t, routes, append(args, row.extra...)...)
+				if result.err != nil || result.stderr != "" {
+					t.Fatal("bucket operation failed")
+				}
+				writeBucketGolden(t, row.op+"."+format+".golden", result.stdout)
+			})
+		}
+	}
+	t.Run("missing-policy-precedes-read-only", func(t *testing.T) {
+		path := filepath.Join(t.TempDir(), "missing.json")
+		result := runStorage(t, map[string]func(http.ResponseWriter, *http.Request){},
+			"--read-only", "--project-id", "proj-s1", "storage", "put-bucket-policy", "--bucket", "bucket-a", "--policy", "file://"+path)
+		if result.err == nil || exitCode(result.err) != 2 || result.fixture.requestCount() != 0 || result.stdout != "" || classify(result.err).Code != "InvalidUsage" {
+			t.Fatal("missing policy file did not win over the read-only guard")
+		}
+		if !strings.Contains(classify(result.err).Message, "--policy:") {
+			t.Fatal("missing policy file did not report the policy flag")
+		}
+	})
+}
+
+func writeBucketGolden(t *testing.T, name, output string) {
+	t.Helper()
+	if err := os.WriteFile(filepath.Join(os.Getenv("STORAGE_GOLDEN_DIR"), name), []byte(output), 0600); err != nil {
+		t.Fatal(err)
+	}
+}

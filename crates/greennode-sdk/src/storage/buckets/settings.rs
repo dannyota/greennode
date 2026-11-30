@@ -1,0 +1,658 @@
+use http::{Method, StatusCode};
+use serde::Serialize;
+
+use super::super::write_wire::{Change, not_sent, sent, unsettled};
+use super::*;
+use crate::ErrorClass;
+use crate::wire::product::redirect::Retry;
+
+const GET_CORS: Read = Read::get(
+    "storage.GetBucketCORS",
+    "internal/v1/ceph/projects/{}/buckets/{}/cors",
+);
+const GET_POLICY: Read = Read::get(
+    "storage.GetBucketPolicy",
+    "internal/v1/ceph/projects/{}/buckets/{}/policy",
+);
+const GET_VERSIONING: Read = Read::get(
+    "storage.GetBucketVersioning",
+    "internal/v1/ceph/projects/{}/buckets/{}/versioning",
+);
+const GET_ENCRYPTION: Read = Read::get(
+    "storage.GetBucketEncryption",
+    "internal/v1/ceph/projects/{}/buckets/{}/encryption",
+);
+
+const fn change(op: &'static str, read: Read, method: &'static Method, retry: Retry) -> Change {
+    Change {
+        op,
+        route: read.route,
+        method,
+        retry,
+        success: &[StatusCode::OK, StatusCode::NO_CONTENT],
+        sensitive: false,
+    }
+}
+
+const PUT_CORS: Change = change(
+    "storage.PutBucketCORS",
+    GET_CORS,
+    &Method::PUT,
+    Retry::Repeatable,
+);
+const DELETE_CORS: Change = change(
+    "storage.DeleteBucketCORS",
+    GET_CORS,
+    &Method::DELETE,
+    Retry::Repeatable,
+);
+const PUT_POLICY: Change = change(
+    "storage.PutBucketPolicy",
+    GET_POLICY,
+    &Method::PUT,
+    Retry::Repeatable,
+);
+const DELETE_POLICY: Change = change(
+    "storage.DeleteBucketPolicy",
+    GET_POLICY,
+    &Method::DELETE,
+    Retry::Repeatable,
+);
+const PUT_VERSIONING: Change = change(
+    "storage.PutBucketVersioning",
+    GET_VERSIONING,
+    &Method::PUT,
+    Retry::Repeatable,
+);
+const PUT_ENCRYPTION: Change = change(
+    "storage.PutBucketEncryption",
+    GET_ENCRYPTION,
+    &Method::PUT,
+    Retry::Once,
+);
+
+const ENCRYPTION_RECOVERY: &str = "check with GetBucketEncryption before retrying";
+
+crate::model::wire::model! {
+    @ true;
+    struct CORSReply {
+        rules: Vec<CORSRule> => "rules", "Rules";
+    }
+}
+
+crate::model::wire::model! {
+    @ true;
+    struct VersioningState {
+        enabled: bool => "versioning", "Enabled";
+        status: String => "versioningStatus", "Status";
+    }
+}
+
+crate::model::wire::model! {
+    @ true;
+    struct EncryptionState {
+        enabled: Option<bool> => "encryption", "Enabled";
+    }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "PascalCase")]
+struct RuleBody<'a> {
+    allowed_origins: &'a [String],
+    allowed_methods: &'a [String],
+    #[serde(skip_serializing_if = "<[String]>::is_empty")]
+    allowed_headers: &'a [String],
+    #[serde(skip_serializing_if = "<[String]>::is_empty")]
+    expose_headers: &'a [String],
+    #[serde(skip_serializing_if = "is_zero")]
+    max_age_seconds: i64,
+}
+
+fn is_zero(value: &i64) -> bool {
+    *value == 0
+}
+
+#[derive(Serialize)]
+struct Enabled {
+    enable: bool,
+}
+
+#[derive(Serialize)]
+struct Policy<'a> {
+    policy: &'a str,
+}
+
+#[derive(Debug)]
+pub(super) struct EncryptionMismatch;
+
+macro_rules! change_setting {
+    ($(#[$doc:meta])* $method:ident, $input:ty, $output:ident, $operation:ident, $body:expr) => {
+        $(#[$doc])*
+        pub async fn $method(
+            &self,
+            ctx: &RequestContext,
+            input: $input,
+        ) -> Result<$output, Failure<$output>> {
+            crate::wire::product::exit::finish!(async {
+                let (input, body) = $body(input).map_err(|error| not_sent(*error))?;
+                let mut evidence = self.write_evidence();
+                let region = self
+                    .bucket_region(
+                        ctx,
+                        $operation.op,
+                        &input.region,
+                        &input.project_id,
+                        &input.bucket,
+                        &mut evidence,
+                    )
+                    .await
+                    .map_err(|error| not_sent(*error))?;
+                let target = BucketTarget {
+                    region: &region,
+                    project: &input.project_id,
+                    bucket: &input.bucket,
+                };
+                self.change_bucket_setting(ctx, $operation, &target, body.as_ref(), &mut evidence)
+                    .await
+                    .map_err(change_failure)?;
+                Ok($output {})
+            })
+        }
+    };
+}
+
+#[expect(
+    clippy::result_large_err,
+    reason = "A write failure retains its dispatch state"
+)]
+impl Client {
+    /// Reads the configured cross-origin rules for a bucket.
+    pub async fn get_bucket_cors(
+        &self,
+        ctx: &RequestContext,
+        input: GetBucketCORSInput,
+    ) -> Result<GetBucketCORSOutput, Failure<GetBucketCORSOutput>> {
+        crate::wire::product::exit::finish!(async {
+            self.get_bucket_setting(
+                ctx,
+                GET_CORS,
+                (&input.region, &input.project_id, &input.bucket),
+                cors,
+            )
+            .await
+        })
+    }
+
+    /// Reads the bucket policy as JSON text.
+    pub async fn get_bucket_policy(
+        &self,
+        ctx: &RequestContext,
+        input: GetBucketPolicyInput,
+    ) -> Result<GetBucketPolicyOutput, Failure<GetBucketPolicyOutput>> {
+        crate::wire::product::exit::finish!(async {
+            self.get_bucket_setting(
+                ctx,
+                GET_POLICY,
+                (&input.region, &input.project_id, &input.bucket),
+                policy,
+            )
+            .await
+        })
+    }
+
+    /// Reads whether versioning is enabled and its current status.
+    pub async fn get_bucket_versioning(
+        &self,
+        ctx: &RequestContext,
+        input: GetBucketVersioningInput,
+    ) -> Result<GetBucketVersioningOutput, Failure<GetBucketVersioningOutput>> {
+        crate::wire::product::exit::finish!(async {
+            self.get_bucket_setting(
+                ctx,
+                GET_VERSIONING,
+                (&input.region, &input.project_id, &input.bucket),
+                versioning,
+            )
+            .await
+        })
+    }
+
+    /// Reads the default encryption state for future uploads.
+    pub async fn get_bucket_encryption(
+        &self,
+        ctx: &RequestContext,
+        input: GetBucketEncryptionInput,
+    ) -> Result<GetBucketEncryptionOutput, Failure<GetBucketEncryptionOutput>> {
+        crate::wire::product::exit::finish!(async {
+            self.get_bucket_setting(
+                ctx,
+                GET_ENCRYPTION,
+                (&input.region, &input.project_id, &input.bucket_name),
+                encryption,
+            )
+            .await
+        })
+    }
+
+    change_setting!(
+        /// Removes all bucket CORS rules.
+        delete_bucket_cors,
+        DeleteBucketCORSInput,
+        DeleteBucketCORSOutput,
+        DELETE_CORS,
+        |input| Ok::<_, Box<Error>>((input, None::<()>))
+    );
+    change_setting!(
+        /// Removes the bucket policy.
+        delete_bucket_policy,
+        DeleteBucketPolicyInput,
+        DeleteBucketPolicyOutput,
+        DELETE_POLICY,
+        |input| Ok::<_, Box<Error>>((input, None::<()>))
+    );
+    change_setting!(
+        /// Enables or suspends versioning.
+        put_bucket_versioning,
+        PutBucketVersioningInput,
+        PutBucketVersioningOutput,
+        PUT_VERSIONING,
+        |input: PutBucketVersioningInput| {
+            let enable = input
+                .enabled
+                .ok_or_else(|| invalid_input("storage.PutBucketVersioning requires Enabled"))?;
+            Ok::<_, Box<Error>>((input, Some(Enabled { enable })))
+        }
+    );
+
+    /// Replaces the bucket CORS rules.
+    pub async fn put_bucket_cors(
+        &self,
+        ctx: &RequestContext,
+        input: PutBucketCORSInput,
+    ) -> Result<PutBucketCORSOutput, Failure<PutBucketCORSOutput>> {
+        crate::wire::product::exit::finish!(async {
+            let body = cors_body(&input.rules).map_err(|error| not_sent(*error))?;
+            self.put_bucket_setting(
+                ctx,
+                PUT_CORS,
+                &input.region,
+                &input.project_id,
+                &input.bucket,
+                &body,
+            )
+            .await
+            .map_err(change_failure)?;
+            Ok(PutBucketCORSOutput {})
+        })
+    }
+
+    /// Replaces the bucket policy with the supplied JSON document.
+    pub async fn put_bucket_policy(
+        &self,
+        ctx: &RequestContext,
+        input: PutBucketPolicyInput,
+    ) -> Result<PutBucketPolicyOutput, Failure<PutBucketPolicyOutput>> {
+        crate::wire::product::exit::finish!(async {
+            policy::check_policy(PUT_POLICY.op, &input.policy).map_err(|error| not_sent(*error))?;
+            self.put_bucket_setting(
+                ctx,
+                PUT_POLICY,
+                &input.region,
+                &input.project_id,
+                &input.bucket,
+                &Policy {
+                    policy: &input.policy,
+                },
+            )
+            .await
+            .map_err(change_failure)?;
+            Ok(PutBucketPolicyOutput {})
+        })
+    }
+
+    /// Sets and confirms the bucket's default encryption state.
+    pub async fn put_bucket_encryption(
+        &self,
+        ctx: &RequestContext,
+        input: PutBucketEncryptionInput,
+    ) -> Result<PutBucketEncryptionOutput, Failure<PutBucketEncryptionOutput>> {
+        crate::wire::product::exit::finish!(async {
+            let enabled = input.enabled.ok_or_else(|| {
+                not_sent(*invalid_input(
+                    "storage.PutBucketEncryption requires Enabled",
+                ))
+            })?;
+            let mut evidence = self.write_evidence();
+            let region = self
+                .bucket_region(
+                    ctx,
+                    PUT_ENCRYPTION.op,
+                    &input.region,
+                    &input.project_id,
+                    &input.bucket_name,
+                    &mut evidence,
+                )
+                .await
+                .map_err(|error| not_sent(*error))?;
+            let target = BucketTarget {
+                region: &region,
+                project: &input.project_id,
+                bucket: &input.bucket_name,
+            };
+            self.set_bucket_encryption(ctx, &target, enabled, &mut evidence)
+                .await
+                .map_err(change_failure)?;
+            Ok(PutBucketEncryptionOutput {})
+        })
+    }
+
+    async fn get_bucket_setting<T>(
+        &self,
+        ctx: &RequestContext,
+        read: Read,
+        (region, project, bucket): (&str, &str, &str),
+        decode: impl FnOnce(Envelope, &mut Evidence) -> Result<T, Box<Error>>,
+    ) -> Result<T, Failure<T>> {
+        let mut evidence = self.bucket_evidence();
+        let region = self
+            .bucket_region(ctx, read.id, region, project, bucket, &mut evidence)
+            .await
+            .map_err(|error| read_failure(*error))?;
+        let target = BucketTarget {
+            region: &region,
+            project,
+            bucket,
+        };
+        self.read_bucket_setting(ctx, read, &target, &mut evidence, false, decode)
+            .await
+            .map_err(|error| read_failure(*error))
+    }
+
+    async fn put_bucket_setting(
+        &self,
+        ctx: &RequestContext,
+        change: Change,
+        region: &str,
+        project: &str,
+        bucket: &str,
+        body: &impl Serialize,
+    ) -> Result<(), Failure<()>> {
+        let mut evidence = self.write_evidence();
+        let region = self
+            .bucket_region(ctx, change.op, region, project, bucket, &mut evidence)
+            .await
+            .map_err(|error| not_sent(*error))?;
+        let target = BucketTarget {
+            region: &region,
+            project,
+            bucket,
+        };
+        self.change_bucket_setting(ctx, change, &target, Some(body), &mut evidence)
+            .await
+    }
+
+    async fn change_bucket_setting(
+        &self,
+        ctx: &RequestContext,
+        change: Change,
+        target: &BucketTarget<'_>,
+        body: Option<&impl Serialize>,
+        evidence: &mut Evidence,
+    ) -> Result<(), Failure<()>> {
+        let checkpoint = evidence.guard_checkpoint();
+        match change
+            .send_bucket(self, ctx, target.wire(&target.path()), body, evidence)
+            .await
+        {
+            Ok(ack) => ack.accepted(change.op, evidence, None),
+            Err(failure) => {
+                if is_empty_response(failure.error())
+                    && evidence.guard_checkpoint() > checkpoint
+                    && let Some(error) = self
+                        .probe_missing_bucket(ctx, target, change.op, evidence)
+                        .await
+                {
+                    return Err(sent(error));
+                }
+                Err(failure)
+            }
+        }
+    }
+
+    pub(super) async fn set_bucket_encryption(
+        &self,
+        ctx: &RequestContext,
+        target: &BucketTarget<'_>,
+        enabled: bool,
+        evidence: &mut Evidence,
+    ) -> Result<(), Failure<()>> {
+        if let Err(failure) = self
+            .change_bucket_setting(
+                ctx,
+                PUT_ENCRYPTION,
+                target,
+                Some(&Enabled { enable: enabled }),
+                evidence,
+            )
+            .await
+        {
+            let (error, output, dispatch) = failure.into_parts();
+            let error = if encryption_unknown(&error)
+                && dispatch == crate::WriteDispatch::MayHaveBeenSent
+            {
+                error.with_outer_detail(crate::RecoveryAdvice::new(
+                    "the change may have happened; check with GetBucketEncryption",
+                ))
+            } else {
+                error
+            };
+            return Err(Failure::new(error, output, dispatch));
+        }
+        let state = self
+            .read_bucket_setting(ctx, GET_ENCRYPTION, target, evidence, true, encryption)
+            .await
+            .and_then(|state| {
+                evidence.keep_decoded_operands(GET_ENCRYPTION.id, &state)?;
+                Guarded::latest_direct(state, evidence, GET_ENCRYPTION.id)?.into_checked(evidence)
+            })
+            .map_err(|cause| {
+                unsettled(
+                    PUT_ENCRYPTION.op,
+                    *cause,
+                    None,
+                    ENCRYPTION_RECOVERY,
+                    evidence,
+                )
+            })?;
+        if state.enabled != enabled {
+            return Err(unsettled(
+                PUT_ENCRYPTION.op,
+                Error::new(ErrorClass::NotSettled).with_outer_detail(EncryptionMismatch),
+                None,
+                ENCRYPTION_RECOVERY,
+                evidence,
+            ));
+        }
+        Ok(())
+    }
+}
+
+pub(super) fn encryption_unknown(error: &Error) -> bool {
+    if error.detail::<EncryptionMismatch>().is_some() {
+        return false;
+    }
+    if error.has_identity(ErrorClass::NotSettled) {
+        return true;
+    }
+    error.api_error().is_some_and(|api| !api.retryable() && (api.code() == "EmptyResponse" || matches!(api.observed_status(), None | Some(300..=399 | 500..=599 | 201..=203 | 205..=299))))
+}
+
+fn cors(reply: Envelope, evidence: &mut Evidence) -> Result<GetBucketCORSOutput, Box<Error>> {
+    let invalid = || {
+        invalid_response(
+            GET_CORS.id,
+            "the response's rules are not a list of CORS rules",
+            evidence,
+        )
+    };
+    let Some(raw) = reply.data() else {
+        return Ok(GetBucketCORSOutput::default());
+    };
+    let mut data = decode_field::<CORSReply>(raw, FieldNames::Compatible).ok_or_else(invalid)?;
+    for rule in &mut data.rules {
+        rule.expose_allowed_headers = rule
+            .exposed_headers
+            .as_ref()
+            .is_some_and(|headers| !headers.is_empty());
+    }
+    if !data.redact(evidence) {
+        return Err(invalid());
+    }
+    Ok(GetBucketCORSOutput { rules: data.rules })
+}
+
+fn policy(reply: Envelope, evidence: &mut Evidence) -> Result<GetBucketPolicyOutput, Box<Error>> {
+    let mut policy = reply
+        .data()
+        .map_or(Some(String::new()), |raw| {
+            serde_json::from_str(raw.get()).ok()
+        })
+        .ok_or_else(|| {
+            invalid_response(
+                GET_POLICY.id,
+                "the policy in the response is not a JSON string",
+                evidence,
+            )
+        })?;
+    if !policy.redact(evidence) {
+        return Err(invalid_response(
+            GET_POLICY.id,
+            "the policy in the response was withheld",
+            evidence,
+        ));
+    }
+    Ok(GetBucketPolicyOutput { policy })
+}
+
+fn versioning(
+    reply: Envelope,
+    evidence: &mut Evidence,
+) -> Result<GetBucketVersioningOutput, Box<Error>> {
+    let mut state = reply
+        .data()
+        .and_then(|raw| decode_field::<VersioningState>(raw, FieldNames::Compatible))
+        .ok_or_else(|| {
+            invalid_response(
+                GET_VERSIONING.id,
+                "the response has no versioning state",
+                evidence,
+            )
+        })?;
+    if !state.redact(evidence) {
+        return Err(invalid_response(
+            GET_VERSIONING.id,
+            "the response has no versioning state",
+            evidence,
+        ));
+    }
+    Ok(GetBucketVersioningOutput {
+        enabled: state.enabled,
+        status: state.status,
+    })
+}
+
+fn encryption(
+    reply: Envelope,
+    evidence: &mut Evidence,
+) -> Result<GetBucketEncryptionOutput, Box<Error>> {
+    let enabled = reply
+        .data()
+        .and_then(|raw| decode_field::<EncryptionState>(raw, FieldNames::Canonical))
+        .and_then(|state| state.enabled)
+        .ok_or_else(|| {
+            invalid_response(
+                GET_ENCRYPTION.id,
+                "the response has no boolean encryption state",
+                evidence,
+            )
+        })?;
+    if evidence.text_reflects(if enabled { "true" } else { "false" }) {
+        return Err(invalid_response(
+            GET_ENCRYPTION.id,
+            "the response has no boolean encryption state",
+            evidence,
+        ));
+    }
+    Ok(GetBucketEncryptionOutput { enabled })
+}
+
+fn cors_body(rules: &[CORSRule]) -> Result<Vec<RuleBody<'_>>, Box<Error>> {
+    let invalid = |reason: &str| invalid_input(&format!("storage.PutBucketCORS requires {reason}"));
+    if rules.is_empty() {
+        return Err(invalid(
+            "Rules to hold at least one rule; call DeleteBucketCORS to remove every rule",
+        ));
+    }
+    let mut body = Vec::with_capacity(rules.len());
+    for (index, rule) in rules.iter().enumerate() {
+        let origins = rule.allowed_origins.as_deref().unwrap_or_default();
+        let methods = rule.allowed_methods.as_deref().unwrap_or_default();
+        let headers = rule.allowed_headers.as_deref().unwrap_or_default();
+        if origins.is_empty() {
+            return Err(invalid(&format!(
+                "Rules[{index}].AllowedOrigins to hold at least one origin"
+            )));
+        }
+        for (item, origin) in origins.iter().enumerate() {
+            if origin.is_empty() {
+                return Err(invalid(&format!(
+                    "Rules[{index}].AllowedOrigins[{item}] to be non-empty"
+                )));
+            }
+            if origin.matches('*').count() > 1 {
+                return Err(invalid(&format!(
+                    "Rules[{index}].AllowedOrigins[{item}] to hold at most one *"
+                )));
+            }
+        }
+        if methods.is_empty() {
+            return Err(invalid(&format!(
+                "Rules[{index}].AllowedMethods to hold at least one method"
+            )));
+        }
+        for (item, method) in methods.iter().enumerate() {
+            if !matches!(method.as_str(), "GET" | "PUT" | "POST" | "DELETE" | "HEAD") {
+                return Err(invalid(&format!(
+                    "Rules[{index}].AllowedMethods[{item}] to be one of GET, PUT, POST, DELETE, HEAD"
+                )));
+            }
+        }
+        if rule.expose_allowed_headers && headers.is_empty() {
+            return Err(invalid(&format!(
+                "Rules[{index}].ExposeAllowedHeaders to be false when AllowedHeaders is empty"
+            )));
+        }
+        if rule.max_age_seconds < 0 {
+            return Err(invalid(&format!(
+                "Rules[{index}].MaxAgeSeconds to be at least 0"
+            )));
+        }
+        body.push(RuleBody {
+            allowed_origins: origins,
+            allowed_methods: methods,
+            allowed_headers: headers,
+            expose_headers: if rule.expose_allowed_headers {
+                headers
+            } else {
+                &[]
+            },
+            max_age_seconds: rule.max_age_seconds,
+        });
+    }
+    Ok(body)
+}
+
+fn change_failure<T>(failure: Failure<()>) -> Failure<T> {
+    let (error, _, dispatch) = failure.into_parts();
+    Failure::new(error, None, dispatch)
+}

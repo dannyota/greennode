@@ -1,0 +1,176 @@
+mod document;
+
+use document::{Document, Mode};
+use quick_xml::{escape, events::Event};
+
+#[allow(
+    dead_code,
+    reason = "Object list and copy will consume validated XML events"
+)]
+pub(super) fn visit_document(
+    raw: &[u8],
+    limit: usize,
+    roots: &[&str],
+    mut visit: impl FnMut(Event<'_>) -> Result<(), ()>,
+) -> Result<(), ()> {
+    let mut document = Document::new(raw, limit, Mode::Document(roots)).ok_or(())?;
+    loop {
+        let event = document.next()?;
+        if matches!(event, Event::Eof) {
+            return Ok(());
+        }
+        visit(event)?;
+    }
+}
+
+const MAX_ERROR_BYTES: usize = 64 * 1024;
+
+pub(super) fn error_code(raw: &[u8]) -> Option<&'static str> {
+    let mut reader = Document::new(raw, MAX_ERROR_BYTES, Mode::Error)?;
+    let mut depth = 0;
+    let mut root = false;
+    let mut code_seen = false;
+    let mut code_open = false;
+    let mut code = String::new();
+    loop {
+        match reader.next().ok()? {
+            Event::Start(tag) => {
+                let local = tag.local_name();
+                if depth == 0 {
+                    if root || local.as_ref() != "Error" {
+                        return None;
+                    }
+                    root = true;
+                }
+                if code_open {
+                    return None;
+                }
+                if depth == 1 && local.as_ref() == "Code" {
+                    if code_seen {
+                        return None;
+                    }
+                    code_seen = true;
+                    code_open = true;
+                }
+                depth += 1;
+            }
+            Event::End(_) => {
+                if depth == 2 {
+                    code_open = false;
+                }
+                depth -= 1;
+            }
+            Event::Text(value) => append(&mut code, &value.xml10_content(), code_open)?,
+            Event::CData(value) => append(&mut code, &value.xml10_content(), code_open)?,
+            Event::GeneralRef(value) => {
+                let mut encoded = String::from("&");
+                encoded.push_str(&value.xml10_content());
+                encoded.push(';');
+                append(&mut code, &escape::unescape(&encoded).ok()?, code_open)?;
+            }
+            Event::Comment(_) | Event::PI(_) | Event::Decl(_) => {}
+            Event::Eof if root && depth == 0 => break,
+            _ => return None,
+        }
+    }
+    [
+        "AccessDenied",
+        "InvalidAccessKeyId",
+        "SignatureDoesNotMatch",
+        "RequestTimeTooSkewed",
+        "NoSuchBucket",
+        "NoSuchKey",
+        "PreconditionFailed",
+        "SlowDown",
+        "InternalError",
+        "ServiceUnavailable",
+        "NotImplemented",
+    ]
+    .into_iter()
+    .find(|candidate| *candidate == code)
+}
+
+fn append(code: &mut String, text: &str, code_open: bool) -> Option<()> {
+    if code_open {
+        if text.len() > 64_usize.saturating_sub(code.len()) {
+            return None;
+        }
+        code.push_str(text);
+    }
+    Some(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn error_code_is_bounded_and_only_accepts_single_known_code() {
+        for valid in [
+            b"<?xml version=\"1.0\"?><Error><Code>NoSuchBucket</Code></Error>".as_slice(),
+            b"<Error><Code>NoSuchBuc&#107;et</Code><Message>ignored</Message></Error>",
+        ] {
+            assert_eq!(error_code(valid), Some("NoSuchBucket"));
+        }
+        for invalid in [
+            b"<Error><Code>NoSuchBucket</Code><Code>AccessDenied</Code></Error>".as_slice(),
+            b"<Error><Code>NoSuchBucket</Code></Error><Error/>",
+            b"<!DOCTYPE Error [<!ENTITY code 'NoSuchBucket'>]><Error><Code>&code;</Code></Error>",
+            b"<Error><Code>&unknown;</Code></Error>",
+            b"<Error><Code>ServiceText</Code></Error>",
+            b"<Error><Code>NoSuchBucket</Code></Wrong>",
+        ] {
+            assert!(error_code(invalid).is_none());
+        }
+        let mut large = vec![b' '; MAX_ERROR_BYTES];
+        large.extend_from_slice(b"<Error><Code>NoSuchBucket</Code></Error>");
+        assert!(error_code(&large).is_none());
+    }
+}
+
+#[cfg(test)]
+mod documents {
+    use super::*;
+
+    #[test]
+    fn document_validation_matches_baseline_bounds_and_namespaces() {
+        let permitted = ["Result", "Error"];
+        let check =
+            |raw: &str, limit| visit_document(raw.as_bytes(), limit, &permitted, |_| Ok(()));
+        for valid in [
+            "<!--first--><Result><!--last--></Result>\r\n",
+            r#"<?xml version='1.0' encoding="uTf-8" standalone='no'?><Result/>"#,
+            r#"<s:Result xmlns:s="http://s3.amazonaws.com/doc/2006-03-01/" a="x" s:a="y">&amp;&#x41;</s:Result>"#,
+            r#"<Result xmlns:p="urn:one" xmlns:q="urn:one"><Child xmlns:q="urn:two" p:a="1" q:a="2"/></Result>"#,
+        ] {
+            assert!(check(valid, valid.len()).is_ok());
+            assert!(check(valid, valid.len() - 1).is_err());
+        }
+        for invalid in [
+            "<Result/>\u{a0}",
+            "<Result><1wrong/></Result>",
+            "<Result/><Error/>",
+            "<Result>&#0;</Result>",
+            "<Result>&unknown;</Result>",
+            "<Result><?other x?></Result>",
+            "<p:Result/>",
+            r#"<Result xmlns="urn:wrong"/>"#,
+            r#"<Result xmlns:p="urn:a" xmlns:q="urn:a"><Child p:a="1" q:a="2"/></Result>"#,
+            r#"<Result xmlns:p="urn:a" xmlns:p="urn:a"/>"#,
+            r#"<?xml version="1.0"encoding="UTF-8"?><Result/>"#,
+            r#"<?xml version="1.0" standalone="no" encoding="UTF-8"?><Result/>"#,
+            r#" <?xml version="1.0"?><Result/>"#,
+            r#"<!DOCTYPE Result [<!ENTITY example 'x'>]><Result>&example;</Result>"#,
+        ] {
+            assert!(check(invalid, invalid.len()).is_err());
+        }
+        for depth in [16, 17] {
+            let body = format!(
+                "<Result>{}{}</Result>",
+                "<Child>".repeat(depth - 1),
+                "</Child>".repeat(depth - 1)
+            );
+            assert_eq!(check(&body, body.len()).is_ok(), depth == 16);
+        }
+    }
+}

@@ -131,12 +131,45 @@ impl Change {
         body: Option<&Value>,
         evidence: &mut Evidence,
     ) -> Result<Ack, Failure<()>> {
-        let session = &client.session;
         let body = body
             .map(crate::model::sorted_value::to_vec)
             .transpose()
             .map_err(|_| not_sent(*invalid_input(self.op)))?
             .map_or_else(Bytes::new, Bytes::from);
+        self.send_encoded(client, ctx, target, body, evidence, false)
+            .await
+    }
+
+    pub(super) async fn send_bucket(
+        self,
+        client: &Client,
+        ctx: &RequestContext,
+        target: Target<'_>,
+        body: Option<&impl serde::Serialize>,
+        evidence: &mut Evidence,
+    ) -> Result<Ack, Failure<()>> {
+        let mut encoded = Vec::new();
+        if let Some(body) = body {
+            body.serialize(&mut serde_json::Serializer::with_formatter(
+                &mut encoded,
+                crate::quote::go_marshal::GoMarshal,
+            ))
+            .map_err(|_| not_sent(*invalid_input(self.op)))?;
+        }
+        self.send_encoded(client, ctx, target, Bytes::from(encoded), evidence, true)
+            .await
+    }
+
+    async fn send_encoded(
+        self,
+        client: &Client,
+        ctx: &RequestContext,
+        target: Target<'_>,
+        body: Bytes,
+        evidence: &mut Evidence,
+        bucket: bool,
+    ) -> Result<Ack, Failure<()>> {
+        let session = &client.session;
         let base = session
             .endpoints()
             .storage
@@ -146,10 +179,15 @@ impl Change {
         let runtime = session
             .runtime(ctx, &mut jitter)
             .map_err(|error| not_sent(*error))?;
-        let operation = self.operation();
+        let mut operation = self.operation();
+        if bucket {
+            operation.allow_recovery = !matches!(self.retry, Retry::Once);
+            operation.report_redirect = true;
+        }
         let headers = [("region", target.region), ("region_id", target.region)];
         let options = Options {
             headers: &headers,
+            storage_bucket_segment: bucket.then_some(1),
             identifier_query_keys: &["projectId", "project_id", "iam_account_id", "region_id"],
             identifier_paths: if self.op == CREATE_PROJECT {
                 crate::quote::input::STORAGE_IDENTIFIERS
@@ -223,10 +261,27 @@ impl Change {
             };
             return Err(sent(evidence.screen_error(failure)));
         }
+        let retain = |evidence: &mut Evidence| -> Result<(), Failure<()>> {
+            let receipt = reply
+                .clean_receipt()
+                .ok_or_else(|| sent(unsafe_guard_response(self.op)))?;
+            receipt
+                .guard(())
+                .retain(evidence)
+                .map_err(|error| sent(*error))
+        };
         if status == StatusCode::NO_CONTENT {
             reply
                 .check_discarded_acknowledgement(self.op)
                 .map_err(|error| sent(*error))?;
+            if bucket
+                && matches!(
+                    self.op,
+                    "storage.PutBucketEncryption" | "storage.DeleteBucket"
+                )
+            {
+                retain(evidence)?;
+            }
             return Ok(Ack {
                 status: Some(204),
                 success: Some(true),
@@ -294,8 +349,27 @@ impl Change {
                     None => sent(*error),
                 });
             }
-            Err(error) => return Err(sent(*error)),
+            Err(error) => {
+                if bucket
+                    && reply.clean_receipt().is_some()
+                    && error
+                        .api_error()
+                        .is_some_and(|api| api.code() == "EmptyResponse")
+                {
+                    retain(evidence)?;
+                }
+                return Err(sent(*error));
+            }
         };
+        if bucket
+            && matches!(
+                self.op,
+                "storage.CreateBucket" | "storage.DeleteBucket" | "storage.PutBucketEncryption"
+            )
+            && ack.success == Some(true)
+        {
+            retain(evidence)?;
+        }
         ack.issued = issued;
         Ok(ack)
     }
