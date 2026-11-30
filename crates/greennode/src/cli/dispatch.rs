@@ -15,9 +15,8 @@ pub(crate) use management::{
     management_with_input_preparation, management_with_merged_guard, management_with_password,
     management_with_read_only_code, management_with_view, management_with_write_policy,
 };
-pub(crate) use output::RawText;
 pub use output::{ExecutionFailure, ExecutionResult, OutputView, RenderFailure};
-use output::{OutputError, render_output};
+pub(crate) use output::{OutputError, RawText, render_output};
 
 pub type FutureResult<'a, T> = Pin<Box<dyn Future<Output = T> + 'a>>;
 
@@ -29,7 +28,7 @@ pub enum Format {
 }
 
 impl Format {
-    fn parse(value: &str) -> Option<Self> {
+    pub(crate) fn parse(value: &str) -> Option<Self> {
         match value {
             "json" => Some(Self::Json),
             "table" => Some(Self::Table),

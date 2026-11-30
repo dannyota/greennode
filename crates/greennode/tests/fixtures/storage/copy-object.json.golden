@@ -1,0 +1,1 @@
+{"SourceBucket":"source-1","SourceKey":"source/a+b","Bucket":"bucket-1","Key":"archives/a+b","ETag":"\"tag\"","LastModified":"2026-01-02T03:04:05Z","VersionID":"version-1","SourceVersionID":"source-1","ServerSideEncryption":"AES256"}

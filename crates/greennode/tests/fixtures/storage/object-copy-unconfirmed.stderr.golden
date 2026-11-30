@@ -1,0 +1,1 @@
+{"error":{"code":"ObjectCopyUnconfirmed","message":"storage: object copy is unconfirmed; inspect the destination before deciding whether to repeat the copy","status":200,"operation":"storage.CopyObject"}}

@@ -2,7 +2,7 @@ use regex_lite::Regex;
 use std::sync::LazyLock;
 use time::{OffsetDateTime, UtcOffset, format_description::well_known::Rfc3339};
 
-pub(super) enum Layout {
+pub(crate) enum Layout {
     Rfc3339,
     ResponseTime,
 }
@@ -17,7 +17,7 @@ static RESPONSE_TIME: LazyLock<Result<Regex, regex_lite::Error>> = LazyLock::new
     clippy::disallowed_methods,
     reason = "Go time.Parse accepts ASCII RFC3339 timestamps"
 )]
-pub(super) fn parse_timestamp(text: &str, layout: Layout) -> Option<OffsetDateTime> {
+pub(crate) fn parse_timestamp(text: &str, layout: Layout) -> Option<OffsetDateTime> {
     let normalized = match layout {
         Layout::Rfc3339 => normalize_rfc3339(text)?,
         Layout::ResponseTime => {

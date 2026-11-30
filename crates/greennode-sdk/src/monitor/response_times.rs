@@ -3,9 +3,9 @@ use std::collections::HashSet;
 use serde::{Deserialize, Serialize, Serializer};
 use time::{Duration, OffsetDateTime, UtcOffset, format_description::well_known::Rfc3339};
 
-use super::timestamp::{Layout, parse_timestamp};
 use super::wire::{Family, Read, check_path_id, decode_projected, failure};
 use super::{Client, ResponseField};
+use crate::model::timestamp::{Layout, parse_timestamp};
 use crate::model::wire::WireField;
 use crate::wire::product::{evidence::Evidence, options::PathIds};
 use crate::wire::strict_json::{Shape, ShapeField};

@@ -1,4 +1,10 @@
+mod body;
+mod screen;
 mod sign;
+mod upload;
+
+pub(crate) use screen::{cli_scope, finish, reflect_configured};
+pub(crate) use sign::path_and_query;
 
 use std::{
     future::Future,
@@ -23,6 +29,7 @@ use super::{
     connection::{DialConnector, Trust, verified_connector},
     product::{
         evidence::SentCredentials,
+        exit,
         response::{BodyMatcher, ScanBudget},
         retry,
     },
@@ -75,7 +82,7 @@ impl Service<Uri> for Connector {
     }
 }
 
-type RequestBody = UnsyncBoxBody<Bytes, std::io::Error>;
+pub(crate) type RequestBody = UnsyncBoxBody<Bytes, std::io::Error>;
 
 pub(crate) enum Payload {
     Empty,
@@ -106,6 +113,7 @@ pub(crate) struct Reply {
     status: StatusCode,
     headers: HeaderMap,
     body: Option<Incoming>,
+    parked: Option<body::Parked>,
     #[cfg(test)]
     pub(crate) signature: Secret,
     screening: ReplyScreening,
@@ -139,20 +147,28 @@ impl Sender {
         timeout: Duration,
         clock: Arc<dyn Clock>,
     ) -> Result<Self, Error> {
-        let authority = match region {
-            "HCM04" => http::uri::Authority::from_static("hcm04.vstorage.vngcloud.vn"),
-            "HAN02" => http::uri::Authority::from_static("han02.vstorage.vngcloud.vn"),
-            _ => return Err(Error::new(ErrorClass::InvalidConfig)),
-        };
-        Self::build(
-            region,
-            authority,
-            access_key,
-            secret_key,
-            timeout,
-            clock,
-            Trust::webpki(),
-        )
+        #[cfg(any(test, feature = "test-support"))]
+        {
+            let _ = (region, access_key, secret_key, timeout, clock);
+            Err(test_origin_required())
+        }
+        #[cfg(not(any(test, feature = "test-support")))]
+        {
+            let authority = match region {
+                "HCM04" => http::uri::Authority::from_static("hcm04.vstorage.vngcloud.vn"),
+                "HAN02" => http::uri::Authority::from_static("han02.vstorage.vngcloud.vn"),
+                _ => return Err(Error::new(ErrorClass::InvalidConfig)),
+            };
+            Self::build(
+                region,
+                authority,
+                access_key,
+                secret_key,
+                timeout,
+                clock,
+                Trust::webpki(),
+            )
+        }
     }
 
     fn build(
@@ -193,20 +209,33 @@ impl Sender {
         timeout: Duration,
         clock: Arc<dyn Clock>,
     ) -> Result<Self, Error> {
-        let authority = server
-            .address
-            .to_string()
-            .parse()
-            .map_err(|_| Error::new(ErrorClass::InvalidConfig))?;
-        Self::build(
+        Self::loopback_region(
+            &Fixture::new(server),
             "HCM04",
-            authority,
             access,
             secret,
             timeout,
             clock,
-            Trust::test(server.root_der.clone()),
         )
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    pub(crate) fn loopback_region(
+        fixture: &Fixture,
+        region: &'static str,
+        access: Secret,
+        secret: Secret,
+        timeout: Duration,
+        clock: Arc<dyn Clock>,
+    ) -> Result<Self, Error> {
+        let authority = fixture
+            .address
+            .to_string()
+            .parse()
+            .map_err(|_| test_origin_required())?;
+        let trust = super::connection::FixtureTrust::trust(std::iter::once(&fixture.trust))
+            .map_err(|_| test_origin_required())?;
+        Self::build(region, authority, access, secret, timeout, clock, trust)
     }
 
     pub(crate) fn operation_context(
@@ -219,6 +248,22 @@ impl Sender {
             .checked_add(self.timeout)
             .ok_or_else(|| Error::new(ErrorClass::InvalidConfig))?;
         Ok(parent.child_with_deadline(deadline))
+    }
+
+    pub(crate) fn region(&self) -> &'static str {
+        self.region
+    }
+
+    pub(crate) fn check(&self, context: &RequestContext) -> Option<ContextEnd> {
+        context.check(self.clock.as_ref())
+    }
+
+    pub(crate) async fn within<T>(
+        &self,
+        context: &RequestContext,
+        future: impl Future<Output = T>,
+    ) -> Result<T, ContextEnd> {
+        bounded(context, self.clock.as_ref(), future).await
     }
 
     pub(crate) async fn send(
@@ -274,6 +319,16 @@ impl Sender {
         {
             return Err(invalid());
         }
+        #[cfg(any(test, feature = "test-support"))]
+        if !self
+            .authority
+            .host()
+            .trim_matches(['[', ']'])
+            .parse::<std::net::IpAddr>()
+            .is_ok_and(|host| host.is_loopback())
+        {
+            return Err(failure(test_origin_required(), false));
+        }
         let uri = Uri::builder()
             .scheme(http::uri::Scheme::HTTPS)
             .authority(self.authority.clone())
@@ -290,6 +345,31 @@ impl Sender {
         let signature = signing
             .apply(&method, &uri, &mut headers, &hash)
             .map_err(|_| invalid())?;
+        let mut observed = self.credentials();
+        observed.record_wire(&signature);
+        if !screen::admit(&observed) {
+            return Err(invalid());
+        }
+        let screening = ReplyScreening::new(self, signature.clone());
+        let request_failed = |end: Option<ContextEnd>, cause: Option<&str>| {
+            let reflects = |value: &str| screening.reflects(value);
+            let mut api = ApiError::without_fallback(
+                operation,
+                None,
+                SafeText::screened("RequestFailed", reflects),
+                SafeText::screened("object request failed", reflects),
+                false,
+            );
+            if let Some(cause) = cause {
+                api = api.with_request_cause(SafeText::screened(cause, reflects));
+            }
+            let mut error = Error::from_api(api).with_service_display();
+            if let Some(end) = end {
+                error = Error::from(end).with_cause(error).with_service_display();
+            }
+            error.screen_public(&reflects)
+        };
+        let head_request = method == Method::HEAD;
         let mut request = http::Request::new(body);
         *request.method_mut() = method;
         *request.uri_mut() = uri;
@@ -298,47 +378,77 @@ impl Sender {
             .headers_mut()
             .insert(header::CONNECTION, HeaderValue::from_static("close"));
         let connection = capture_connection(&mut request);
-        let response = bounded(&head, self.clock.as_ref(), self.http.request(request))
+        if let Some(end) = head.check(self.clock.as_ref()) {
+            return Err(failure(request_failed(Some(end), None), false));
+        }
+        let response = receive_head(&head, self.clock.as_ref(), self.http.request(request))
             .await
-            .map_err(|end| failure(end.into(), connection.connection_metadata().is_some()))?
+            .map_err(|end| {
+                failure(
+                    request_failed(Some(end), None),
+                    connection.connection_metadata().is_some(),
+                )
+            })?
             .map_err(|cause| {
                 let send::Error::Transport(kind, cause) = send::transport_failure(&cause) else {
                     unreachable!();
                 };
                 let failed_dial = kind == retry::SendFailure::FailedDial;
-                let screening = ReplyScreening::new(self, signature.clone());
-                let reflects = |value: &str| screening.reflects(value);
-                let api = ApiError::without_fallback(
-                    operation,
-                    None,
-                    SafeText::screened("RequestFailed", reflects),
-                    SafeText::screened("object request failed", reflects),
-                    false,
-                )
-                .with_request_cause(SafeText::screened(cause.message(), reflects));
-                let error = Error::from_api(api)
-                    .with_service_display()
-                    .screen_public(&reflects);
+                let end = head.check(self.clock.as_ref());
+                let error = request_failed(end, end.is_none().then(|| cause.message()));
                 failure(
                     error,
                     !failed_dial && connection.connection_metadata().is_some(),
                 )
             })?;
         let (parts, body) = response.into_parts();
-        if parts.status == StatusCode::SWITCHING_PROTOCOLS {
-            return Err(failure(Error::new(ErrorClass::Api), true));
+        if parts.status == StatusCode::SWITCHING_PROTOCOLS
+            || !valid_transfer_encoding(&parts.headers)
+            || ((head_request || parts.status == StatusCode::NO_CONTENT)
+                && !valid_content_length(&parts.headers))
+        {
+            return Err(failure(request_failed(None, None), true));
+        }
+        if !read && screen::scoped() {
+            exit::observe_signed(&observed, WriteDispatch::MayHaveBeenSent);
         }
         Ok(Reply {
             status: parts.status,
             headers: parts.headers,
             body: Some(body),
-            screening: ReplyScreening::new(self, signature.clone()),
+            parked: None,
+            screening,
             #[cfg(test)]
             signature,
             context,
             clock: self.clock.clone(),
         })
     }
+}
+
+#[expect(
+    clippy::disallowed_methods,
+    reason = "HTTP transfer codings are ASCII case insensitive"
+)]
+fn valid_transfer_encoding(headers: &HeaderMap) -> bool {
+    let mut values = headers.get_all(header::TRANSFER_ENCODING).iter();
+    values.next().is_none_or(|value| {
+        values.next().is_none()
+            && value
+                .as_bytes()
+                .iter()
+                .map(u8::to_ascii_lowercase)
+                .eq(*b"chunked")
+    })
+}
+
+fn valid_content_length(headers: &HeaderMap) -> bool {
+    let mut values = headers.get_all(header::CONTENT_LENGTH).iter();
+    values.next().is_none_or(|first| {
+        first.to_str().is_ok_and(|value| {
+            value.bytes().all(|byte| byte.is_ascii_digit()) && value.parse::<i64>().is_ok()
+        }) && values.all(|value| value == first)
+    })
 }
 
 struct ReplyScreening {
@@ -399,6 +509,40 @@ impl Reply {
         &self.headers
     }
 
+    pub(crate) fn check(&self) -> Option<ContextEnd> {
+        self.context.check(self.clock.as_ref())
+    }
+
+    pub(crate) fn close(&mut self) {
+        self.body = None;
+        self.parked = None;
+    }
+
+    pub(crate) fn park(&mut self) {
+        if let Some(body) = self.body.take() {
+            self.parked = Some(body::Parked::new(
+                body,
+                self.context.clone(),
+                self.clock.clone(),
+            ));
+        }
+    }
+
+    pub(crate) async fn chunk(&mut self) -> Result<Option<Bytes>, ReadFailure> {
+        let body = self.parked.as_mut().ok_or(ReadFailure::Closed)?;
+        while let Some(frame) = bounded(&self.context, self.clock.as_ref(), body.frame())
+            .await
+            .map_err(ReadFailure::Context)?
+        {
+            if let Ok(chunk) = frame.map_err(|_| ReadFailure::Network)?.into_data()
+                && !chunk.is_empty()
+            {
+                return Ok(Some(chunk));
+            }
+        }
+        Ok(None)
+    }
+
     pub(crate) async fn read(&mut self, max: usize) -> Result<Vec<u8>, ReadFailure> {
         let mut body = self.body.take().ok_or(ReadFailure::Closed)?;
         if body.size_hint().lower() > max as u64 {
@@ -421,6 +565,47 @@ impl Reply {
             }
         }
     }
+}
+
+#[cfg(any(test, feature = "test-support"))]
+#[derive(Clone)]
+pub(crate) struct Fixture {
+    address: std::net::SocketAddr,
+    trust: super::connection::FixtureTrust,
+}
+
+#[cfg(any(test, feature = "test-support"))]
+impl Fixture {
+    pub(crate) fn new(server: &crate::wire::test_server::Server) -> Self {
+        Self {
+            address: server.fixture().0,
+            trust: super::connection::FixtureTrust::new(server),
+        }
+    }
+}
+
+#[cfg(any(test, feature = "test-support"))]
+fn test_origin_required() -> Error {
+    Error::new(ErrorClass::InvalidConfig).with_detail(crate::RecoveryAdvice::new(
+        "S3 test builds require a loopback TLS fixture",
+    ))
+}
+
+async fn receive_head<T>(
+    context: &RequestContext,
+    clock: &dyn Clock,
+    future: impl Future<Output = T>,
+) -> Result<T, ContextEnd> {
+    let mut wait = std::pin::pin!(context.wait(clock));
+    let mut future = std::pin::pin!(future);
+    std::future::poll_fn(|cx| {
+        if let Poll::Ready(value) = future.as_mut().poll(cx) {
+            Poll::Ready(Ok(value))
+        } else {
+            wait.as_mut().poll(cx).map(Err)
+        }
+    })
+    .await
 }
 
 async fn bounded<T>(

@@ -51,7 +51,7 @@ fn truncated_not_found_is_request_failed() {
         stdin_terminal: false,
         stdout_terminal: false,
         stderr_terminal: false,
-        clock: &SystemClock,
+        clock: std::sync::Arc::new(SystemClock),
         context: &context,
     }));
     assert_eq!(status, ExitCode::from(1));
@@ -119,7 +119,7 @@ fn list_matches_baseline_output_formats() {
             stdin_terminal: false,
             stdout_terminal: false,
             stderr_terminal: false,
-            clock: &SystemClock,
+            clock: std::sync::Arc::new(SystemClock),
             context: &context,
         }));
         assert_eq!(status, ExitCode::SUCCESS);
@@ -214,7 +214,7 @@ fn writes_match_baseline_output_formats() {
             stdin_terminal: false,
             stdout_terminal: false,
             stderr_terminal: false,
-            clock: &SystemClock,
+            clock: std::sync::Arc::new(SystemClock),
             context: &context,
         }));
         assert_eq!(status, ExitCode::SUCCESS);
@@ -280,7 +280,7 @@ fn tagging_errors_have_baseline_messages() {
             stdin_terminal: false,
             stdout_terminal: false,
             stderr_terminal: false,
-            clock: &SystemClock,
+            clock: std::sync::Arc::new(SystemClock),
             context: &context,
         }));
         assert_eq!(status, ExitCode::from(1));
@@ -378,7 +378,7 @@ fn system_tag_errors_match_baseline_goldens() {
             stdin_terminal: false,
             stdout_terminal: false,
             stderr_terminal: false,
-            clock: &SystemClock,
+            clock: std::sync::Arc::new(SystemClock),
             context: &context,
         }));
         assert_eq!(status, ExitCode::from(1), "{name}");
@@ -436,7 +436,7 @@ fn non_utf8_key_is_a_usage_error_without_a_request() {
             stdin_terminal: false,
             stdout_terminal: false,
             stderr_terminal: false,
-            clock: &SystemClock,
+            clock: std::sync::Arc::new(SystemClock),
             context: &context,
         }));
     assert_eq!(status, ExitCode::from(2));

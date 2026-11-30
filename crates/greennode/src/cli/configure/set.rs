@@ -343,7 +343,7 @@ fn resolve_target(
 fn check(invocation: &Invocation<'_>) -> Result<()> {
     invocation
         .context
-        .check(invocation.clock)
+        .check(invocation.clock.as_ref())
         .map_or(Ok(()), |end| Err(greennode_sdk::Error::from(end).into()))
 }
 

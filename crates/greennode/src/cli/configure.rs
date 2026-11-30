@@ -329,7 +329,7 @@ mod tests {
             stdin_terminal: false,
             stdout_terminal: false,
             stderr_terminal: false,
-            clock: &greennode_sdk::SystemClock,
+            clock: std::sync::Arc::new(greennode_sdk::SystemClock),
             context: &context,
         };
         let runtime = tokio::runtime::Builder::new_current_thread()

@@ -1,11 +1,8 @@
+use crate::model::timestamp::{Layout, parse_timestamp};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use time::{Duration, OffsetDateTime, UtcOffset, format_description::well_known::Rfc3339};
 
-use super::super::{
-    Client, ResponseField,
-    timestamp::{Layout, parse_timestamp},
-    wire::failure,
-};
+use super::super::{Client, ResponseField, wire::failure};
 use super::catalog::{
     ACTIVE, read_class_packages, read_classes, read_settings, status_eligibility,
 };

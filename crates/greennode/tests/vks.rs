@@ -60,7 +60,7 @@ fn invoke(region: &str, args: &[&str], server: &Server) -> (ExitCode, Vec<u8>, V
         stdin_terminal: false,
         stdout_terminal: false,
         stderr_terminal: false,
-        clock: &SystemClock,
+        clock: std::sync::Arc::new(SystemClock),
         context: &context,
     }));
     assert!(!String::from_utf8_lossy(&stdout).contains(BEARER));

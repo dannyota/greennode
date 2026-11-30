@@ -202,7 +202,7 @@ mod tests {
             stdin_terminal: true,
             stdout_terminal: false,
             stderr_terminal: false,
-            clock: &SystemClock,
+            clock: std::sync::Arc::new(SystemClock),
             context,
         }
     }

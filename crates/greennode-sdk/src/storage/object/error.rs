@@ -9,46 +9,175 @@ use super::{ObjectClient, xml};
 
 const ERROR_BYTES: usize = 64 * 1024;
 
-#[allow(
-    dead_code,
-    reason = "Native object operations will classify signed replies here"
-)]
-impl ObjectClient {
-    pub(super) async fn response_error(&self, operation: &'static str, reply: &mut Reply) -> Error {
+use crate::wire::s3::SendFailure;
+use crate::{ContextEnd, Failure, RecoveryAdvice, WriteDispatch};
+
+/// A create-only upload was refused because the destination already exists.
+pub struct ObjectExists;
+
+crate::error::debug_record!(ObjectExists unit);
+
+/// A mutation may have reached the object store without confirmed acceptance.
+#[derive(Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum ObjectUnconfirmed {
+    /// Inspect the destination before repeating the copy.
+    Copy,
+    /// Inspect the current key and version history before repeating the deletion.
+    Delete,
+    /// Download and compare before repeating the upload.
+    Put,
+}
+
+crate::error::debug_record!(ObjectUnconfirmed; Copy, Delete, Put);
+
+impl ObjectUnconfirmed {
+    fn operation(self) -> &'static str {
+        match self {
+            Self::Copy => "storage.CopyObject",
+            Self::Delete => "storage.DeleteObject",
+            Self::Put => "storage.PutObject",
+        }
+    }
+
+    fn advice(self) -> &'static str {
+        match self {
+            Self::Copy => {
+                "storage: object copy is unconfirmed; inspect the destination before deciding whether to repeat the copy"
+            }
+            Self::Delete => {
+                "storage: object delete is unconfirmed; inspect the current key and version history before deciding whether to delete again"
+            }
+            Self::Put => {
+                "storage: object write is unconfirmed; download and compare before retrying"
+            }
+        }
+    }
+
+    pub(super) fn rejected<T>(self, failure: SendFailure) -> Failure<T> {
+        let error = if failure.dispatch == WriteDispatch::MayHaveBeenSent {
+            self.unconfirmed(failure.error)
+        } else {
+            failure.error
+        };
+        Failure::new(error, None, failure.dispatch)
+    }
+
+    pub(super) fn unconfirmed(self, error: Error) -> Error {
+        let text = format!("{}: {error}", self.advice());
+        error
+            .without_retryable_api()
+            .with_outer_detail(self)
+            .with_joined_service_display(text)
+    }
+
+    pub(super) async fn response_failure<T>(
+        self,
+        client: &ObjectClient,
+        reply: &mut Reply,
+        create_only: bool,
+    ) -> Failure<T> {
         let status = reply.observed_status();
-        let (code, cause) = match reply.read(ERROR_BYTES).await {
+        let mut error = client
+            .response_error_with_condition(self.operation(), reply, create_only)
+            .await;
+        if !status.is_client_error() {
+            error = self
+                .unconfirmed(error)
+                .screen_public(&|value| reply.reflects(value));
+        }
+        Failure::new(error, None, WriteDispatch::MayHaveBeenSent)
+    }
+
+    pub(super) fn confirmation_failure<T>(
+        self,
+        reply: &Reply,
+        code: &'static str,
+        end: Option<ContextEnd>,
+    ) -> Failure<T> {
+        let error = object_error(self.operation(), Some(reply), code, end);
+        let error = self
+            .unconfirmed(error)
+            .screen_public(&|value| reply.reflects(value));
+        Failure::new(error, None, WriteDispatch::MayHaveBeenSent)
+    }
+}
+
+pub(super) fn invalid<T>(message: &str, dispatch: WriteDispatch) -> Failure<T> {
+    let error = Error::new(ErrorClass::InvalidInput).with_detail(RecoveryAdvice::new(message));
+    Failure::new(error, None, dispatch)
+}
+
+pub(super) fn object_error(
+    operation: &'static str,
+    reply: Option<&Reply>,
+    code: &'static str,
+    end: Option<ContextEnd>,
+) -> Error {
+    let status = reply.map(Reply::observed_status);
+    let reflects = |value: &str| reply.is_some_and(|reply| reply.reflects(value));
+    let message = match ApiError::fallback_code(status.map(|status| status.as_u16())) {
+        "Unauthorized" => "object authentication failed",
+        "Forbidden" => "object permission denied",
+        "NotFound" => "object bucket or key not found",
+        "Throttled" => "object request rate limited",
+        _ => match code {
+            "ObjectExists" => "object already exists",
+            "IncompleteObject" => "object body ended before its declared length",
+            "ObjectTooLarge" => "object exceeds the download limit",
+            "ObjectBodyClosed" => "object body is closed",
+            "InvalidResponse" => "invalid object response",
+            _ => "object request failed",
+        },
+    };
+    let api = ApiError::without_fallback(
+        operation,
+        status.map(|status| status.as_u16()),
+        SafeText::screened(code, reflects),
+        SafeText::screened(message, reflects),
+        status == Some(StatusCode::TOO_MANY_REQUESTS),
+    );
+    let class = api.http_class().unwrap_or(ErrorClass::Api);
+    let mut error = Error::from_api(api).with_http_identity(class);
+    if let Some(end) = end {
+        error = Error::from(end).with_cause(error);
+    }
+    if code == "ObjectExists" {
+        error = error.with_outer_detail(ObjectExists);
+    }
+    error.with_service_display().screen_public(&reflects)
+}
+
+impl ObjectClient {
+    #[cfg(test)]
+    pub(super) async fn response_error(&self, operation: &'static str, reply: &mut Reply) -> Error {
+        self.response_error_with_condition(operation, reply, false)
+            .await
+    }
+
+    pub(super) async fn response_error_with_condition(
+        &self,
+        operation: &'static str,
+        reply: &mut Reply,
+        create_only: bool,
+    ) -> Error {
+        let (mut code, end) = match reply.read(ERROR_BYTES).await {
             Ok(raw) => {
                 let raw = Zeroizing::new(raw);
-                (xml::error_code(&raw).unwrap_or("S3Error"), None)
+                let code = xml::error_code(&raw)
+                    .filter(|code| self.metadata_value(reply, code, 64))
+                    .unwrap_or("S3Error");
+                (code, None)
             }
-            Err(ReadFailure::Context(end)) => ("S3Error", Some(Error::from(end))),
+            Err(ReadFailure::Context(end)) => ("S3Error", Some(end)),
             Err(ReadFailure::Network | ReadFailure::TooLarge | ReadFailure::Closed) => {
                 ("S3Error", None)
             }
         };
-        let reflects = |value: &str| reply.reflects(value);
-        let message = match ApiError::fallback_code(Some(status.as_u16())) {
-            "Unauthorized" => "object authentication failed",
-            "Forbidden" => "object permission denied",
-            "NotFound" => "object bucket or key not found",
-            "Throttled" => "object request rate limited",
-            _ => "object request failed",
-        };
-        let code = if reflects(code) { "S3Error" } else { code };
-        let api = ApiError::without_fallback(
-            operation,
-            Some(status.as_u16()),
-            SafeText::screened(code, reflects),
-            SafeText::screened(message, reflects),
-            status == StatusCode::TOO_MANY_REQUESTS,
-        );
-        let class = api.http_class().unwrap_or(ErrorClass::Api);
-        let error = Error::from_api(api).with_http_identity(class);
-        let error = match cause {
-            Some(cause) => cause.with_cause(error),
-            None => error,
-        };
-        error.with_service_display().screen_public(&reflects)
+        if create_only && reply.observed_status() == StatusCode::PRECONDITION_FAILED {
+            code = "ObjectExists";
+        }
+        object_error(operation, Some(reply), code, end.or_else(|| reply.check()))
     }
 }
 

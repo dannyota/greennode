@@ -57,7 +57,7 @@ fn invoke(args: &[&str], server: &Server) -> (ExitCode, Vec<u8>, Vec<u8>) {
         stdin_terminal: false,
         stdout_terminal: false,
         stderr_terminal: false,
-        clock: &SystemClock,
+        clock: std::sync::Arc::new(SystemClock),
         context: &context,
     }));
     for stream in [&stdout, &stderr] {

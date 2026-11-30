@@ -107,6 +107,10 @@ impl<'a> Document<'a> {
         Ok(event)
     }
 
+    pub(super) fn namespace(&self, name: QName<'_>) -> Result<Cow<'_, str>, ()> {
+        namespace_name(self.reader.resolver().resolve_element(name).0)
+    }
+
     fn text(&self, text: &str, strict: bool) -> Result<(), ()> {
         if !text.chars().all(valid_character)
             || (self.depth == 0

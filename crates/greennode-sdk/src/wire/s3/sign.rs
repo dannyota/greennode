@@ -22,7 +22,7 @@ fn encode(value: &str, path: bool) -> String {
     encoded
 }
 
-pub(super) fn path_and_query(path: &str, query: &[(&str, &str)]) -> String {
+pub(crate) fn path_and_query(path: &str, query: &[(&str, &str)]) -> String {
     let mut target = encode(path, true);
     let mut pairs: Vec<_> = query
         .iter()

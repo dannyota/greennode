@@ -1,0 +1,1 @@
+{"Bucket":"bucket-1","Key":"archives/a+b","ContentLength":14,"ETag":"\"tag\"","ContentType":"application/octet-stream","LastModified":"2026-01-02T03:04:05Z","Metadata":{"label":"archive"},"VersionID":"version-1","ServerSideEncryption":"AES256"}

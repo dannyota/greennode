@@ -324,6 +324,7 @@ records verbatim.
 | [clap](https://crates.io/crates/clap) 4.6.10, MIT or Apache-2.0              | Recent release; use builder, `std`, `help`, `usage`, `error-context`, no derive or color feature needed for the frame. `clap_builder` uses `clap_lex` and `anstyle`; exclude optional terminal width, colors and suggestion stack.       |
 | [Tokio](https://crates.io/crates/tokio) 1.54.1, MIT                          | Shared SDK runtime, released October 2026. Add `signal` for [Ctrl-C](https://docs.rs/tokio/latest/tokio/signal/fn.ctrl_c.html); shared timer and Unix signal support bring `mio` and `signal-hook-registry`, Windows uses `windows-sys`. |
 | [rustix](https://crates.io/crates/rustix) 1.1.6, Apache-2.0 or MIT available | October 2026 release. Use safe Unix [termios](https://docs.rs/rustix/latest/rustix/termios/) and `poll`. Rustix uses `bitflags` and platform `errno`/`libc` or `linux-raw-sys`. No direct console FFI.                                   |
+| [nix](https://crates.io/crates/nix) 0.32.0, MIT                              | Linux and macOS only. Safe `unistd::close` that reports close errors, which rustix's `close` drops; object downloads and upload snapshots check it before publication as the baseline does. No default features; brings `cfg_aliases`.   |
 
 On Unix use the injected stdin handle, keep normal line editing, turn echo alone
 off during secret input and restore the mode on every exit. Wait on stdin
@@ -375,16 +376,15 @@ sorted by UTF-8 bytes. The built-ins are exactly `greennode`,
 [release gate](release.md) checks that the previous tag's inventory is a subset
 of the candidate's.
 
-Use injected streams, sources, terminal and clock in frame tests. Use temp homes
-and loopback HTTP in service tests. Assert exact stdout, stderr and exit
-together, especially partial output and competing failure classes. Prove zero
-requests for local refusals, quote reads but no mutation for price refusal, and
-the declared mutation sequence after all checks. Test S3 named-profile absence
-and malformed latch on reads with zero requests and no S3 credential opens.
-Exercise both prefixes, file selection, guard priority, quote reads, EOF,
-cancellation, Unix echo restoration, Windows prompt refusal and pipe input, lock
-contention, permission checks and atomic replacement. Test projections against
-the [baseline goldens][goldens].
+Use injected streams, sources, terminal and clock in frame tests, temp homes and
+loopback HTTP in service tests. Assert stdout, stderr and exit together,
+especially partial output and competing failure classes. Prove zero requests for
+local refusals, quote reads but no mutation for price refusal, and the declared
+mutation sequence after all checks. Test S3 named-profile absence and malformed
+latch on reads with no requests or S3 credential opens. Exercise both prefixes,
+file selection, guard priority, quote reads, EOF, cancellation, echo
+restoration, Windows prompt refusal and pipe input, lock contention, permissions
+and atomic replacement. Test projections against [goldens].
 
 [baseline]: https://github.com/dannyota/vngcloud/blob/v1.8.0/docs/design/cli.md
 [reads]:

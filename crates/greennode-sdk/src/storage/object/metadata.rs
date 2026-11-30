@@ -1,5 +1,7 @@
 use std::collections::BTreeMap;
 
+use time::{OffsetDateTime, UtcOffset, format_description::well_known::Rfc3339};
+
 use crate::wire::s3::Reply;
 
 use super::ObjectClient;
@@ -8,10 +10,6 @@ const USER_PREFIX: &str = "x-amz-meta-";
 const USER_FIELDS: usize = 64;
 const USER_BYTES: usize = 8192;
 
-#[allow(
-    dead_code,
-    reason = "Native object operations will project screened response metadata"
-)]
 impl ObjectClient {
     pub(super) fn metadata_value(&self, reply: &Reply, value: &str, bound: usize) -> bool {
         value.len() <= bound
@@ -29,6 +27,52 @@ impl ObjectClient {
         let mut values = headers.iter();
         let value = std::str::from_utf8(values.next()?.as_bytes()).ok()?;
         (values.next().is_none() && self.metadata_value(reply, value, bound)).then_some(value)
+    }
+
+    pub(super) fn xml_time(&self, reply: &Reply, value: &str) -> Option<OffsetDateTime> {
+        if !self.metadata_value(reply, value, 128) {
+            return None;
+        }
+        self.screen_time(
+            reply,
+            crate::model::timestamp::parse_timestamp(
+                value,
+                crate::model::timestamp::Layout::Rfc3339,
+            )?,
+        )
+    }
+
+    pub(super) fn screen_time(
+        &self,
+        reply: &Reply,
+        value: OffsetDateTime,
+    ) -> Option<OffsetDateTime> {
+        let value = value.checked_to_offset(UtcOffset::UTC)?;
+        let normalized = value.format(&Rfc3339).ok()?;
+        let (date, clock) = normalized.strip_suffix('Z')?.split_once('T')?;
+        let go_display = format!("{date} {clock} +0000 UTC");
+        let go_debug = format!(
+            "time.Date({}, time.{}, {}, {}, {}, {}, {}, time.UTC)",
+            value.year(),
+            value.month(),
+            value.day(),
+            value.hour(),
+            value.minute(),
+            value.second(),
+            value.nanosecond()
+        );
+        let forms = [
+            format!("\"{normalized}\""),
+            normalized,
+            value.to_string(),
+            format!("{value:?}"),
+            go_display,
+            go_debug,
+        ];
+        forms
+            .iter()
+            .all(|form| !reply.metadata_reflects(form))
+            .then_some(value)
     }
 
     pub(super) fn user_metadata(&self, reply: &Reply) -> BTreeMap<String, String> {

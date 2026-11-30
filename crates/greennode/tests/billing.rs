@@ -81,7 +81,7 @@ fn invoke_with_source(
         stdin_terminal: false,
         stdout_terminal: false,
         stderr_terminal: false,
-        clock: &SystemClock,
+        clock: std::sync::Arc::new(SystemClock),
         context: &context,
     }));
     assert!(!String::from_utf8_lossy(&stdout).contains(bearer));

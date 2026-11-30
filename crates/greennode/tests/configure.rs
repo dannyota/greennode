@@ -686,7 +686,7 @@ fn invoke_configure(
         stdin_terminal: terminal,
         stdout_terminal: false,
         stderr_terminal: false,
-        clock: &SystemClock,
+        clock: std::sync::Arc::new(SystemClock),
         context: &context,
     }));
     (exit, stdout, stderr)
@@ -858,7 +858,7 @@ mod interactive {
             stdin_terminal: true,
             stdout_terminal: false,
             stderr_terminal: false,
-            clock: &SystemClock,
+            clock: std::sync::Arc::new(SystemClock),
             context,
         };
         let runtime = tokio::runtime::Builder::new_current_thread()

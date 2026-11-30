@@ -1,0 +1,1 @@
+{"error":{"code":"InvalidUsage","message":"native create-only copy is unavailable; copy-object requires --replace --yes"}}
