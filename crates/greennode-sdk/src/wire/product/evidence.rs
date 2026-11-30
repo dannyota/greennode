@@ -354,7 +354,10 @@ impl Evidence {
     }
 
     pub(crate) fn for_redaction(&self) -> Self {
-        Self::from_credentials(&self.credentials)
+        Self {
+            credentials: self.credentials.detached(),
+            ..Self::default()
+        }
     }
 
     pub(crate) fn from_credentials(credentials: &SentCredentials) -> Self {

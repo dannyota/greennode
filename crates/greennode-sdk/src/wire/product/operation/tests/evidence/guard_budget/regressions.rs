@@ -230,7 +230,9 @@ async fn receipt_regression_classification_attaches_one_absence_witness() {
         assert_eq!(
             inner
                 .chain()
-                .filter(|error| error.own_detail::<absence::CleanAbsence>().is_some())
+                .filter(|error| error
+                    .own_receipt_detail::<absence::CleanAbsence>()
+                    .is_some())
                 .count(),
             1
         );

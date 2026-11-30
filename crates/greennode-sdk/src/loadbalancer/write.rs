@@ -147,7 +147,7 @@ pub(super) fn reject<O>(
 #[derive(Clone)]
 pub(super) struct BusyRefusal(Guarded<()>);
 
-crate::error::debug_record!(BusyRefusal unit);
+impl crate::error::ReceiptDetail for BusyRefusal {}
 
 impl BusyRefusal {
     pub(super) fn from_receipt(

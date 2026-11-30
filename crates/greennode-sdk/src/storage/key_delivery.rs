@@ -125,7 +125,7 @@ impl CreateS3KeyOutput {
                     failure.write_dispatch() == WriteDispatch::MayHaveBeenSent
                         && (failure
                             .error()
-                            .detail::<KeyAlreadyGone>()
+                            .receipt_detail::<KeyAlreadyGone>()
                             .is_some_and(|gone| {
                                 evidence
                                     .use_answer(

@@ -314,7 +314,7 @@ impl<'a> ChildWriter<'a> {
             .await;
         match first {
             Err(failure)
-                if let Some(busy) = failure.error().internal_detail::<BusyRefusal>().cloned() =>
+                if let Some(busy) = failure.error().receipt_detail::<BusyRefusal>().cloned() =>
             {
                 self.ready(ctx, busy_child)
                     .await
@@ -426,7 +426,7 @@ impl<'a> ChildWriter<'a> {
                     error = error.with_outer_detail(CompleteRefusal);
                 }
                 if let Some(busy) = busy {
-                    error = error.with_private_detail(busy);
+                    error = error.with_receipt_detail(busy);
                 }
                 Failure::new(error, None, WriteDispatch::MayHaveBeenSent)
             })?;

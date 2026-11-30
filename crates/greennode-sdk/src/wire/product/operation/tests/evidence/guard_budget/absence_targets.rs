@@ -129,26 +129,33 @@ async fn an_absence_decision_needs_every_resource_id_of_its_route() {
     assert_eq!(server.requests(), 2);
 }
 
-async fn partial_record_list(ids: &[&str]) {
+async fn partial_record_list(ids: &[&str]) -> bool {
     let server = Server::start(vec![response("404 Not Found", b"{}")]);
     exit::scope(async {
         let mut evidence = Evidence::new();
         let records = "zones/{}/records/{}";
         let error = record_404_error(&server, &mut evidence, records).await;
         let target = AbsenceRoute::global("test.get", "GET", records);
-        let _ = evidence.use_absence(&error, target, ids);
+        let decided = evidence.use_absence(&error, target, ids).unwrap();
+        decided || evidence.guard_checkpoint() != 0
     })
-    .await;
+    .await
 }
 
 #[tokio::test]
-#[should_panic(expected = "needs all its resource IDs")]
+#[cfg_attr(
+    debug_assertions,
+    should_panic(expected = "needs all its resource IDs")
+)]
 async fn a_partial_resource_id_list_cannot_be_passed() {
-    partial_record_list(&["record-1"]).await;
+    assert!(!partial_record_list(&["record-1"]).await);
 }
 
 #[tokio::test]
-#[should_panic(expected = "needs all its resource IDs")]
+#[cfg_attr(
+    debug_assertions,
+    should_panic(expected = "needs all its resource IDs")
+)]
 async fn an_empty_resource_id_list_cannot_be_passed() {
-    partial_record_list(&[]).await;
+    assert!(!partial_record_list(&[]).await);
 }

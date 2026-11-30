@@ -34,7 +34,7 @@ pub(super) struct ProjectWriteRefused;
 
 pub(super) struct KeyAlreadyGone(pub(super) Guarded<()>);
 
-crate::error::debug_record!(KeyAlreadyGone unit);
+impl crate::error::ReceiptDetail for KeyAlreadyGone {}
 
 #[derive(Clone, Copy)]
 pub(super) struct Change {
@@ -215,7 +215,7 @@ impl Change {
                 && failure.api_error().is_some_and(|api| api.code() == "114")
             {
                 match reply.clean_receipt().map(|receipt| receipt.guard(())) {
-                    Some(Ok(proof)) => failure.with_outer_detail(KeyAlreadyGone(proof)),
+                    Some(Ok(proof)) => failure.with_receipt_detail(KeyAlreadyGone(proof)),
                     Some(Err(refusal)) => refusal.with_cause(failure),
                     None => failure,
                 }
@@ -414,7 +414,7 @@ impl Ack {
         let error = api(op, self.status, &code, message, evidence);
         let error = match &self.proof {
             Some(proof) if op == DELETE_KEY.op && self.status == Some(200) && code == "114" => {
-                error.with_outer_detail(KeyAlreadyGone(proof.clone()))
+                error.with_receipt_detail(KeyAlreadyGone(proof.clone()))
             }
             _ => error,
         };

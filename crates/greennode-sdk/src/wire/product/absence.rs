@@ -199,7 +199,27 @@ enum AbsenceReceipt {
     Classified(ClassifiedSource),
 }
 
-crate::error::debug_record!(CleanAbsence unit);
+impl crate::error::ReceiptDetail for CleanAbsence {}
+
+struct AbsenceWitness(Arc<RequestDescriptor>);
+
+crate::error::debug_record!(AbsenceWitness unit);
+
+enum AbsenceLayer<'a> {
+    Witness(&'a Arc<RequestDescriptor>),
+    Receipt(&'a CleanAbsence),
+}
+
+fn absence_layer(error: &Error) -> Option<AbsenceLayer<'_>> {
+    error
+        .own_receipt_detail::<CleanAbsence>()
+        .map(AbsenceLayer::Receipt)
+        .or_else(|| {
+            error
+                .own_detail::<AbsenceWitness>()
+                .map(|witness| AbsenceLayer::Witness(&witness.0))
+        })
+}
 
 #[derive(Clone)]
 pub(crate) struct ClassifiedSource {
@@ -244,10 +264,9 @@ impl ClassifiedSource {
     }
 }
 
-#[derive(Clone)]
 struct ServerStatusProof(ClassifiedSource);
 
-crate::error::debug_record!(ServerStatusProof unit);
+impl crate::error::ReceiptDetail for ServerStatusProof {}
 
 pub(super) fn is_not_found_status(status: StatusCode) -> bool {
     status == StatusCode::NOT_FOUND
@@ -301,28 +320,52 @@ impl Error {
     }
 
     pub(crate) fn clean_absence_proof(&self) -> Option<CleanAbsence> {
-        self.internal_detail::<CleanAbsence>().cloned()
+        self.chain()
+            .find_map(absence_layer)
+            .map(|layer| match layer {
+                AbsenceLayer::Receipt(absence) => absence.clone(),
+                AbsenceLayer::Witness(witness) => CleanAbsence {
+                    witness: witness.clone(),
+                    proof: None,
+                },
+            })
     }
 
     pub(crate) fn with_clean_absence(self, proof: Option<CleanAbsence>) -> Self {
-        match proof {
-            Some(proof)
-                if !self
-                    .internal_detail::<CleanAbsence>()
-                    .is_some_and(|earlier| {
-                        Arc::ptr_eq(&earlier.witness, &proof.witness)
-                            && (matches!(earlier.proof, Some(AbsenceReceipt::Classified(_)))
-                                || match &proof.proof {
-                                    None => true,
-                                    Some(AbsenceReceipt::Legacy(_)) => earlier.proof.is_some(),
-                                    Some(AbsenceReceipt::Classified(_)) => false,
-                                })
-                    }) =>
-            {
-                self.with_outer_detail(proof)
-            }
-            _ => self,
+        let Some(absence) = proof else {
+            return self;
+        };
+        if self.clean_absence_proof().is_some_and(|earlier| {
+            Arc::ptr_eq(&earlier.witness, &absence.witness)
+                && (matches!(earlier.proof, Some(AbsenceReceipt::Classified(_)))
+                    || match &absence.proof {
+                        None => true,
+                        Some(AbsenceReceipt::Legacy(_)) => earlier.proof.is_some(),
+                        Some(AbsenceReceipt::Classified(_)) => false,
+                    })
+        }) {
+            return self;
         }
+        let witnessed = self.chain().any(|layer| {
+            layer
+                .own_detail::<AbsenceWitness>()
+                .is_some_and(|witness| Arc::ptr_eq(&witness.0, &absence.witness))
+        });
+        let error = if witnessed {
+            self
+        } else {
+            self.with_outer_detail(AbsenceWitness(absence.witness.clone()))
+        };
+        if absence.proof.is_some() {
+            error.with_receipt_detail(absence)
+        } else {
+            error
+        }
+    }
+
+    pub(crate) fn remove_absence(&mut self) {
+        self.remove_receipt_details::<CleanAbsence>();
+        self.remove_details::<AbsenceWitness>(|_| true);
     }
 
     pub(super) fn with_classified_source(self, source: ClassifiedSource) -> Self {
@@ -332,19 +375,23 @@ impl Error {
                 proof: Some(AbsenceReceipt::Classified(source)),
             }))
         } else {
-            self.with_private_detail(ServerStatusProof(source))
+            self.with_receipt_detail(ServerStatusProof(source))
         }
     }
 
     pub(crate) fn classified_source(&self) -> Option<&ClassifiedSource> {
         for error in self.chain() {
-            if let Some(absence) = error.own_detail::<CleanAbsence>() {
-                return match &absence.proof {
-                    Some(AbsenceReceipt::Classified(source)) => Some(source),
-                    _ => None,
-                };
+            match absence_layer(error) {
+                Some(AbsenceLayer::Receipt(absence)) => {
+                    return match &absence.proof {
+                        Some(AbsenceReceipt::Classified(source)) => Some(source),
+                        _ => None,
+                    };
+                }
+                Some(AbsenceLayer::Witness(_)) => return None,
+                None => {}
             }
-            if let Some(proof) = error.own_detail::<ServerStatusProof>() {
+            if let Some(proof) = error.own_receipt_detail::<ServerStatusProof>() {
                 return Some(&proof.0);
             }
         }
@@ -352,7 +399,6 @@ impl Error {
     }
 
     pub(crate) fn without_response_sources(mut self) -> Self {
-        self.update_details::<CleanAbsence>(|absence| absence.proof = None);
         self.remove_private_details();
         self
     }
@@ -381,7 +427,7 @@ impl super::evidence::Evidence {
         }
         let Some(proof) = error
             .chain()
-            .filter_map(Error::own_detail::<CleanAbsence>)
+            .filter_map(Error::own_receipt_detail::<CleanAbsence>)
             .filter(|absence| {
                 absence
                     .witness
@@ -417,21 +463,12 @@ impl super::evidence::Evidence {
     }
 }
 
-fn matching_absence<'a>(
-    error: &'a Error,
-    operation: &str,
-    method: &str,
-    route: &str,
-) -> Option<&'a CleanAbsence> {
-    error
-        .chain()
-        .filter_map(Error::own_detail::<CleanAbsence>)
-        .find(|proof| proof.witness.matches(operation, method, route))
-}
-
 /// Reports whether a complete, credential-screened HTTP 404 answered this operation, method and route template.
 pub fn confirms_absence(error: &Error, operation: &str, method: &str, route: &str) -> bool {
-    matching_absence(error, operation, method, route).is_some()
+    error
+        .chain()
+        .filter_map(Error::own_detail::<AbsenceWitness>)
+        .any(|witness| witness.0.matches(operation, method, route))
 }
 
 #[derive(Debug)]

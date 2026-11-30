@@ -22,6 +22,16 @@ pub(crate) use provenance::ApiProvenance;
 mod recovery;
 pub use recovery::{RecoveryAction, RecoveryAdvice};
 
+pub(crate) trait ReceiptDetail: Any + Send + Sync {}
+
+struct PrivateReceipt<T>(T);
+
+impl<T> fmt::Debug for PrivateReceipt<T> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("PrivateReceipt")
+    }
+}
+
 /// Stable categories for operation failures.
 #[derive(Clone, Copy, Eq, PartialEq)]
 #[non_exhaustive]
@@ -424,25 +434,28 @@ impl Error {
         error
     }
 
+    pub(crate) fn with_receipt_detail<T: ReceiptDetail>(self, detail: T) -> Self {
+        self.with_private_detail(PrivateReceipt(detail))
+    }
+
+    pub(crate) fn receipt_detail<T: ReceiptDetail>(&self) -> Option<&T> {
+        self.chain().find_map(Self::own_receipt_detail)
+    }
+
+    pub(crate) fn own_receipt_detail<T: ReceiptDetail>(&self) -> Option<&T> {
+        self.own_detail::<PrivateReceipt<T>>()
+            .map(|receipt| &receipt.0)
+    }
+
+    pub(crate) fn remove_receipt_details<T: ReceiptDetail>(&mut self) {
+        self.remove_details::<PrivateReceipt<T>>(|_| true);
+    }
+
     pub(crate) fn remove_private_details(&mut self) {
         let mut error = Some(self);
         while let Some(node) = error {
             if node.detail.as_ref().is_some_and(Detail::is_private) {
                 node.detail = None;
-            }
-            error = node.cause.0.as_deref_mut();
-        }
-    }
-
-    pub(crate) fn update_details<T: Any>(&mut self, update: impl Fn(&mut T)) {
-        let mut error = Some(self);
-        while let Some(node) = error {
-            if let Some(detail) = node
-                .detail
-                .as_mut()
-                .and_then(|detail| detail.value_mut().downcast_mut())
-            {
-                update(detail);
             }
             error = node.cause.0.as_deref_mut();
         }

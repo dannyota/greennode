@@ -285,7 +285,7 @@ impl Client {
         let first = self.send_child_delete(ctx, &child, &mut evidence).await;
         match first {
             Err(failure)
-                if let Some(busy) = failure.error().internal_detail::<BusyRefusal>().cloned() =>
+                if let Some(busy) = failure.error().receipt_detail::<BusyRefusal>().cloned() =>
             {
                 self.wait_child_ready(ctx, &child, &mut evidence)
                     .await
@@ -622,7 +622,7 @@ impl Client {
                     error = child.in_use_refusal(error.with_outer_detail(in_use), evidence);
                 }
                 if let Some(busy) = busy {
-                    error = error.with_private_detail(busy);
+                    error = error.with_receipt_detail(busy);
                 }
                 Failure::new(error, None, WriteDispatch::MayHaveBeenSent)
             })?;

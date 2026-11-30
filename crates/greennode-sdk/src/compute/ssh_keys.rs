@@ -121,7 +121,7 @@ impl CreateSshKeyOutput {
                     let error = failure.error();
                     failure.write_dispatch() == WriteDispatch::MayHaveBeenSent
                         && (error
-                            .internal_detail::<KeyAlreadyGone>()
+                            .receipt_detail::<KeyAlreadyGone>()
                             .is_some_and(|gone| {
                                 evidence
                                     .use_answer(&gone.0, DELETE_ABSENCE, &[id])
@@ -382,10 +382,10 @@ fn valid_key_output(key: &mut SshKey, evidence: &Evidence) -> bool {
 
 struct KeyAlreadyGone(crate::wire::product::guard::Guarded<()>);
 
-crate::error::debug_record!(KeyAlreadyGone unit);
+impl crate::error::ReceiptDetail for KeyAlreadyGone {}
 
 fn already_gone(error: &Error) -> bool {
-    error.internal_detail::<KeyAlreadyGone>().is_some()
+    error.receipt_detail::<KeyAlreadyGone>().is_some()
 }
 
 pub(super) fn key_already_gone(
@@ -405,7 +405,7 @@ pub(super) fn key_already_gone(
         )
     {
         error = match body.guard(()) {
-            Ok(proof) => error.with_outer_detail(KeyAlreadyGone(proof)),
+            Ok(proof) => error.with_receipt_detail(KeyAlreadyGone(proof)),
             Err(refusal) => refusal.with_cause(error),
         };
     }

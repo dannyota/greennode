@@ -48,7 +48,7 @@ async fn a_missing_key_reply_without_a_receipt_slot_is_a_typed_refusal() {
         else {
             panic!("a missing key reply was accepted");
         };
-        assert!(failure.error().detail::<KeyAlreadyGone>().is_none());
+        assert!(failure.error().receipt_detail::<KeyAlreadyGone>().is_none());
         assert!(failure.error().detail::<RefusedGuard>().is_some());
         drop(filler);
     })
@@ -77,4 +77,29 @@ async fn a_discarded_key_keeps_no_response_receipts() {
         assert!(issued.evidence.cached_checks().is_empty(), "{status}");
         assert_eq!(server.requests(), 3);
     }
+}
+
+#[tokio::test]
+async fn a_missing_key_receipt_never_reaches_a_public_error() {
+    let server = Server::start(vec![reply("404 Not Found", KEY_GONE)]);
+    let client = client(&server);
+    let (ctx, _) = RequestContext::new();
+    let target = Target {
+        region: "hcm-3",
+        path: &["key-1"],
+        query: &[],
+    };
+    let mut evidence = Evidence::for_write();
+    let Err(failure) = DELETE_KEY
+        .send(&client, &ctx, target, None, &mut evidence)
+        .await
+    else {
+        panic!("a missing key reply was accepted");
+    };
+    let error = failure.into_parts().0;
+    assert!(error.detail::<KeyAlreadyGone>().is_none());
+    assert!(error.receipt_detail::<KeyAlreadyGone>().is_some());
+    let public = evidence.screen_public_error(error);
+    assert!(public.receipt_detail::<KeyAlreadyGone>().is_none());
+    assert_eq!(server.requests(), 1);
 }

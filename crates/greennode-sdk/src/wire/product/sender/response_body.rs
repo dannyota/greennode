@@ -245,15 +245,15 @@ impl Response {
             .map_err(|mut error| {
                 match self.classified_source(operation, allowed_server_errors, evidence) {
                     Some(Ok(source)) => {
-                        error.remove_details::<absence::CleanAbsence>(|_| true);
+                        error.remove_absence();
                         Box::new(error.with_classified_source(source))
                     }
                     Some(Err(refusal)) => {
-                        error.remove_details::<absence::CleanAbsence>(|_| true);
+                        error.remove_absence();
                         Box::new(refusal.with_cause(*error))
                     }
                     None => {
-                        error.remove_details::<absence::CleanAbsence>(|_| true);
+                        error.remove_absence();
                         error
                     }
                 }

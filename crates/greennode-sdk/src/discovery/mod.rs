@@ -33,6 +33,7 @@ pub(crate) trait InventoryLimits: Send {
 #[derive(Default)]
 pub(crate) struct Discovery {
     selected: Mutex<Option<Project>>,
+    published: std::sync::RwLock<Option<std::sync::Arc<str>>>,
     proof: std::sync::RwLock<Option<(std::sync::Arc<str>, CachedProof)>>,
     configured: bool,
     #[cfg(test)]
@@ -42,11 +43,12 @@ pub(crate) struct Discovery {
 pub(crate) fn leads_with_session_project(discovery: Option<&Discovery>, path: &[&str]) -> bool {
     path.first().is_some_and(|first| {
         discovery.is_some_and(|discovery| {
-            discovery.selected.try_lock().is_ok_and(|selected| {
-                selected
-                    .as_ref()
-                    .is_some_and(|project| project.id == *first)
-            })
+            discovery
+                .published
+                .read()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .as_deref()
+                .is_some_and(|project| project == *first)
         })
     })
 }
@@ -124,6 +126,11 @@ impl Discovery {
         });
         let configured = selected.is_some();
         Self {
+            published: std::sync::RwLock::new(
+                selected
+                    .as_ref()
+                    .map(|project| std::sync::Arc::from(project.id.as_str())),
+            ),
             selected: Mutex::new(selected),
             proof: std::sync::RwLock::new(None),
             configured,
@@ -252,6 +259,11 @@ impl Discovery {
                 .unwrap_or_else(std::sync::PoisonError::into_inner) =
                 Some((std::sync::Arc::from(selected.id.as_str()), proof));
         }
+        *self
+            .published
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) =
+            Some(std::sync::Arc::from(selected.id.as_str()));
         *state = Some(selected.clone());
         Ok(selected)
     }
