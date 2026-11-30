@@ -288,9 +288,6 @@ fn record_value(raw: &RawValue) -> Result<RecordValue, ()> {
     )
 }
 
-const WAIT_NOTE: &str = "Each readiness or settlement wait shares the earlier of the caller's deadline and 60 seconds. Sends the write once. Read the current state before another write if the outcome is uncertain.";
-const REPLACEMENT_NOTE: &str = "Reads a matching zone with a description and a non-null VPC list before replacing either field. Use `--cli-input-json '{\"VPCIDs\":[]}'` to detach all VPCs.";
-
 macro_rules! write {
     ($name:ident, $input:ident, $descriptor:ident, $method:ident, $command:literal, $sdk:literal, $help:literal, $kind:ident,
         $flags:expr, $json:expr, $example:expr, $notes:expr) => {
@@ -345,7 +342,9 @@ write!(
     &[DOMAIN, VPCS, DESCRIPTION, NO_WAIT],
     &[],
     "greennode dns create-hosted-zone --domain-name <domain-name> --vpc-ids <vpc-id>",
-    &[WAIT_NOTE]
+    &[
+        "Polling requests and sleeps share the earlier caller or 60-second operation deadline. Late responses cannot confirm success, and confirmation must identify the requested resource. A pre-write operation timeout returns ZoneBusy without a mutation, including when a read stalls. Caller cancellation or an earlier caller deadline returns the context error instead. TXT payloads compare exactly, so old and OLD never confirm the same update."
+    ]
 );
 write!(
     UPDATE_ZONE,
@@ -359,7 +358,9 @@ write!(
     &[HOSTED_ZONE_ID, UPDATE_VPCS, UPDATE_DESCRIPTION, NO_WAIT],
     &[],
     "greennode dns update-hosted-zone --hosted-zone-id <hosted-zone-id> --description <description>",
-    &[REPLACEMENT_NOTE, WAIT_NOTE]
+    &[
+        "Reads the requested zone before replacing its description and VPC list. The snapshot must explicitly contain the matching ID, status, description, and a non-null VPC list. Missing or conflicting evidence refuses the PUT. An explicit empty VPC list remains valid. Sends the replacement once; uncertain outcomes retain partial output with NotSettled. Read and reconcile the zone before another write. Polling requests and sleeps share the earlier caller or 60-second operation deadline. Late responses cannot confirm success, and confirmation must identify the requested resource. A pre-write operation timeout returns ZoneBusy without a mutation, including when a read stalls. Caller cancellation or an earlier caller deadline returns the context error instead. TXT payloads compare exactly, so old and OLD never confirm the same update."
+    ]
 );
 write!(
     DELETE_ZONE,
@@ -373,7 +374,9 @@ write!(
     &[HOSTED_ZONE_ID, NO_WAIT],
     &[],
     "greennode dns delete-hosted-zone --hosted-zone-id <hosted-zone-id> --yes",
-    &[WAIT_NOTE]
+    &[
+        "Polling requests and sleeps share the earlier caller or 60-second operation deadline. Late responses cannot confirm success, and confirmation must identify the requested resource. A pre-write operation timeout returns ZoneBusy without a mutation, including when a read stalls. Caller cancellation or an earlier caller deadline returns the context error instead. TXT payloads compare exactly, so old and OLD never confirm the same update."
+    ]
 );
 write!(
     CREATE_RECORD,
@@ -395,7 +398,9 @@ write!(
     ],
     &[VALUES],
     "greennode dns create-record --hosted-zone-id <hosted-zone-id> --type <type> --cli-input-json '{\"Values\":[{\"Value\":\"<value>\"}]}'",
-    &[WAIT_NOTE]
+    &[
+        "Polling requests and sleeps share the earlier caller or 60-second operation deadline. Late responses cannot confirm success, and confirmation must identify the requested resource. A pre-write operation timeout returns ZoneBusy without a mutation, including when a read stalls. Caller cancellation or an earlier caller deadline returns the context error instead. TXT payloads compare exactly, so old and OLD never confirm the same update."
+    ]
 );
 write!(
     UPDATE_RECORD,
@@ -419,8 +424,7 @@ write!(
     &[UPDATE_VALUES],
     "greennode dns update-record --hosted-zone-id <hosted-zone-id> --record-id <record-id> --ttl <ttl>",
     &[
-        WAIT_NOTE,
-        "TXT values compare exactly during settlement. `--no-wait` still reads the record once after the update."
+        "Polling requests and sleeps share the earlier caller or 60-second operation deadline. Late responses cannot confirm success, and confirmation must identify the requested resource. A pre-write operation timeout returns ZoneBusy without a mutation, including when a read stalls. Caller cancellation or an earlier caller deadline returns the context error instead. TXT payloads compare exactly, so old and OLD never confirm the same update."
     ]
 );
 write!(
@@ -435,7 +439,9 @@ write!(
     &[HOSTED_ZONE_ID, RECORD_ID, NO_WAIT],
     &[],
     "greennode dns delete-record --hosted-zone-id <hosted-zone-id> --record-id <record-id> --yes",
-    &[WAIT_NOTE]
+    &[
+        "Polling requests and sleeps share the earlier caller or 60-second operation deadline. Late responses cannot confirm success, and confirmation must identify the requested resource. A pre-write operation timeout returns ZoneBusy without a mutation, including when a read stalls. Caller cancellation or an earlier caller deadline returns the context error instead. TXT payloads compare exactly, so old and OLD never confirm the same update."
+    ]
 );
 
 #[cfg(test)]

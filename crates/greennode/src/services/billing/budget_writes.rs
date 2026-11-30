@@ -152,8 +152,6 @@ const UPDATE_INPUT: InputDescriptor<BudgetInput> = InputDescriptor {
     ..CREATE_INPUT
 };
 
-const WRITE_NOTE: &str = "Budget writes are sent once and never follow redirects. Responses are limited to\n8 MiB. If the outcome is unconfirmed, read current budgets before retrying.";
-
 pub(super) const CREATE_BUDGET: Operation = Operation {
     name: "create-budget",
     sdk_operation: "billing.CreateBudget",
@@ -165,7 +163,9 @@ pub(super) const CREATE_BUDGET: Operation = Operation {
     flags: &[NAME, PERIOD_TYPE, TYPE, LIMIT_AMOUNT, STATUS],
     json_fields: &[],
     extra_flags: &[],
-    notes: &[WRITE_NOTE],
+    notes: &[
+        "Budget and threshold writes are sent once and never follow redirects. Responses are limited to 8 MiB. A lost, oversized, or malformed reply can leave the outcome unconfirmed; read current budgets or thresholds before deliberately retrying. Malformed successful replies return InvalidResponse with the observed HTTP status.",
+    ],
     handler: Some(Handler::new(
         &CREATE_INPUT,
         |operation, matches, invocation| {
@@ -198,7 +198,9 @@ pub(super) const UPDATE_BUDGET: Operation = Operation {
     ],
     json_fields: &[],
     extra_flags: &[],
-    notes: &[WRITE_NOTE],
+    notes: &[
+        "Budget and threshold writes are sent once and never follow redirects. Responses are limited to 8 MiB. A lost, oversized, or malformed reply can leave the outcome unconfirmed; read current budgets or thresholds before deliberately retrying. Malformed successful replies return InvalidResponse with the observed HTTP status.",
+    ],
     handler: Some(Handler::new(
         &UPDATE_INPUT,
         |operation, matches, invocation| {
@@ -224,7 +226,9 @@ pub(super) const DELETE_BUDGET: Operation = Operation {
     flags: &[BUDGET_UUID],
     json_fields: &[],
     extra_flags: &[],
-    notes: &[WRITE_NOTE],
+    notes: &[
+        "Budget and threshold writes are sent once and never follow redirects. Responses are limited to 8 MiB. A lost, oversized, or malformed reply can leave the outcome unconfirmed; read current budgets or thresholds before deliberately retrying. Malformed successful replies return InvalidResponse with the observed HTTP status.",
+    ],
     handler: Some(Handler::new(
         &GET_INPUT,
         |operation, matches, invocation| {

@@ -67,7 +67,7 @@ pub(super) const CREATE: Operation = Operation {
     json_fields: &[],
     extra_flags: &[SECRET_FILE],
     notes: &[
-        "Saves the issued private key to a new file with mode 0600. If saving fails, attempts to delete the new key.",
+        "Prefer import-ssh-key instead: it never has GreenNode see the private key at all. Needs --secret-file <path>: GreenNode generates the key pair here and returns the private key once, and this command writes it only to that file, at mode 0600, never to stdout, stderr, --debug, or an error message; the printed PrivateKey field always reads \"[redacted]\", and a SecretFile field names the path. --secret-file must not already exist, symlink included, checked before any request. If writing it fails after the create, the new key is deleted through the SDK and the command exits 1 with error code SecretFileFailed; if that delete also fails, the message names the key only by its ID.",
     ],
     handler: Some(Handler::new(
         &CREATE_INPUT,
@@ -145,7 +145,9 @@ server_operation!(
     "compute.ImportSSHKey",
     Write,
     "Import ssh key",
-    "Uploads one line of SSH public key material. The private key stays with the caller.",
+    &[
+        "Preferred over create-ssh-key: PublicKey is made elsewhere, for example by\nssh-keygen, so the private key never reaches GreenNode at all. Refuses a\nPublicKey that spans more than one line, or that contains the text \"PRIVATE\nKEY\", before any request; neither error ever quotes the value. Only RSA public\nkeys are accepted: ed25519 and ECDSA keys are refused by the server with 400\n\"Invalid public key\"."
+    ],
     sdk::ImportSshKeyInput,
     import_ssh_key,
     &[KEY_NAME, PUBLIC_KEY],
@@ -164,7 +166,9 @@ server_operation!(
     "compute.DeleteSSHKey",
     DestructiveWrite,
     "Delete ssh key",
-    "Deletes the specified SSH key. An already deleted key returns `NotFound`.",
+    &[
+        "Deleting a key a server still uses has not been checked live: whether the API refuses it, and what happens to the server if it does not, are both unknown."
+    ],
     sdk::DeleteSshKeyInput,
     delete_ssh_key,
     &[SSH_KEY_ID],

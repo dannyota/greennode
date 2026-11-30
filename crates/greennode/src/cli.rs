@@ -1,6 +1,7 @@
 mod configure;
 pub mod dispatch;
 pub mod errors;
+mod flag_help;
 mod gendocs;
 pub mod input;
 pub mod op;
@@ -13,6 +14,8 @@ pub(crate) mod secret_file;
 mod stdin;
 
 pub use root::command_with_registry;
+#[doc(hidden)]
+pub use root::help_command;
 pub use stdin::{BlockingStdin, Stdin};
 
 pub struct Invocation<'a> {
@@ -242,6 +245,8 @@ mod tests {
 
     const SERVICE: Service = Service {
         name: "stub",
+        short_help: "",
+        notes: &[],
         operations: &[OPERATION],
         error_rules: &[
             Rule {
@@ -266,11 +271,15 @@ mod tests {
             SERVICE,
             Service {
                 name: "exit-only",
+                short_help: "",
+                notes: &[],
                 error_rules: &[EXIT_ONLY],
                 ..SERVICE
             },
             Service {
                 name: "plain",
+                short_help: "",
+                notes: &[],
                 error_rules: &[],
                 ..SERVICE
             },

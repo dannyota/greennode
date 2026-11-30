@@ -136,6 +136,21 @@ fn version_help_includes_full_path_and_globals() {
 }
 
 #[test]
+fn nat_create_help_includes_the_vpc_warning_and_recovery_steps() {
+    let output = greennode(&["network", "create-nat-instance", "--help"]);
+    assert!(output.status.success());
+    assert!(output.stderr.is_empty());
+    let help = String::from_utf8(output.stdout).unwrap();
+    for text in [
+        "Use a disposable VPC for testing; never test in a production VPC.",
+        "Do not repeat create while purchase or renewal is unresolved.",
+        "Input type: *float64; required (may be supplied via --cli-input-json)",
+    ] {
+        assert!(help.contains(text), "missing help text {text}");
+    }
+}
+
+#[test]
 fn no_arguments_print_help() {
     let output = greennode::<&str>(&[]);
     assert!(output.status.success());

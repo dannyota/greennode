@@ -25,6 +25,10 @@ matches, into `.reference/`.
 
 ## Making a change
 
+Run `make wiki` after editing command notes or fields. It builds greennode and
+regenerates the formatted CLI reference. `make wiki-check` checks the generated
+pages, and `make check` includes that check.
+
 1. Write a failing test. Tests use loopback servers and toy credentials, never a
    real account.
 2. Make the smallest change that passes it.

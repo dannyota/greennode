@@ -158,8 +158,7 @@ pub(super) const ATTACH: Operation = write!(
     &[KEY, ACCOUNT],
     &[],
     &[
-        REGION_NOTE,
-        "Restricts the key to the specified service account."
+        "`--project-id` is the global flag and takes a vStorage project ID from list-projects, not the account's vServer project: the environment variable and the profile setting do not fill it. Give it as --project-id or as ProjectID in --cli-input-json; the command exits 2 without either. `Region` is a vStorage region name or UUID from `storage list-regions`, set only through `--cli-input-json`. Empty maps the global `--region`: `hcm-3` to `HCM04` and `han-1` to `HAN02`. Needs `--yes`: the key loses its creator's rights on every bucket and acts as the service account, whose rights come only from bucket policies that name its principal (see ensure-service-account-principal), so a running app that uses the key can lose access. `--service-account-id` is the IAM service account ID as iam list-service-accounts prints it, without the `sa-` prefix. An attached key still lists the project's buckets and creates buckets whatever the bucket policies say. The data plane follows within 3 seconds. The server refuses with error code `114` (exit 1) and says why: the key is already attached with this service account, or with another one (checked first, so any attach of an attached key gives one of these), `StatusCode=404` for an unknown service account, or `S3 key not found`. The call is sent once and never retried. If it fails with a 5xx or a network error, the message says the change may have happened: run list-s3-keys and read `SubUserID`, which is empty for an unrestricted key. A rerun that answers \"already attached with this service account\" means the first try took effect."
     ]
 );
 pub(super) const DETACH: Operation = write!(
@@ -172,8 +171,7 @@ pub(super) const DETACH: Operation = write!(
     &[KEY],
     &[],
     &[
-        REGION_NOTE,
-        "Restores the key's original permissions in the project."
+        "`--project-id` is the global flag and takes a vStorage project ID from list-projects, not the account's vServer project: the environment variable and the profile setting do not fill it. Give it as --project-id or as ProjectID in --cli-input-json; the command exits 2 without either. `Region` is a vStorage region name or UUID from `storage list-regions`, set only through `--cli-input-json`. Empty maps the global `--region`: `hcm-3` to `HCM04` and `han-1` to `HAN02`. Needs `--yes`: the key has its creator's rights on every bucket of the project again, at once. The server refuses a key that is not attached with error code `114` (exit 1) and the message `This S3 key is not attached to any service account.`; an unknown key is `S3 key not found`. The call is sent once and never retried. If it fails with a 5xx or a network error, the message says the change may have happened: run list-s3-keys and read `SubUserID`. A rerun that answers \"not attached\" means the first try took effect."
     ]
 );
 pub(super) const DELETE: Operation = write!(
@@ -185,7 +183,9 @@ pub(super) const DELETE: Operation = write!(
     delete,
     &[KEY],
     &[],
-    &[REGION_NOTE, "Revokes the key immediately."]
+    &[
+        "`--project-id` is the global flag and takes a vStorage project ID from list-projects, not the account's vServer project: the environment variable and the profile setting do not fill it. Give it as --project-id or as ProjectID in --cli-input-json; the command exits 2 without either. `Region` is a vStorage region name or UUID from `storage list-regions`, set only through `--cli-input-json`. Empty maps the global `--region`: `hcm-3` to `HCM04` and `han-1` to `HAN02`. Needs `--yes`: a deleted key stops working at once and cannot be restored. The server answers success for a `UserKeyID` it does not know, and refuses a repeat delete of a deleted key with error code `114` (exit 1)."
+    ]
 );
 pub(super) const PRINCIPAL: Operation = write!(
     "ensure-service-account-principal",
@@ -197,8 +197,7 @@ pub(super) const PRINCIPAL: Operation = write!(
     &[ACCOUNT],
     &[],
     &[
-        REGION_NOTE,
-        "Registers a vStorage sub-user and returns its principal ARN for bucket policies."
+        "`--project-id` is the global flag and takes a vStorage project ID from list-projects, not the account's vServer project: the environment variable and the profile setting do not fill it. Give it as --project-id or as ProjectID in --cli-input-json; the command exits 2 without either. `Region` is a vStorage region name or UUID from `storage list-regions`, set only through `--cli-input-json`. Empty maps the global `--region`: `hcm-3` to `HCM04` and `han-1` to `HAN02`. `--service-account-id` is the IAM service account ID as iam list-service-accounts prints it, without the `sa-` prefix. Makes the service account's storage sub-user if it does not exist and prints `SubUserID` and `PrincipalARN`, the value a bucket policy puts in its `Principal`. It is a write, so a read-only profile refuses it with exit 2 before any request. It needs no `--yes`: a repeat returns the same sub-user, and the sub-user costs nothing and has no rights until a bucket policy names it. The console API cannot delete a sub-user. It is named from the service account's name, not its ID, so a new service account with the name of a deleted one may get the same principal and inherit any bucket policy that still names it: remove a service account from its bucket policies before deleting it. A response whose sub-user is not a service account's (no `:sa-` segment) is refused with error code `NotServiceAccountPrincipal` (exit 1) and prints nothing, so an IAM user's own principal never reaches a policy."
     ]
 );
 pub(super) const CREATE: Operation = write!(
@@ -211,9 +210,7 @@ pub(super) const CREATE: Operation = write!(
     &[],
     &[SECRET_FILE, OPTIONAL_ACCOUNT],
     &[
-        REGION_NOTE,
-        "Writes the one-time credentials to a new owner-only AWS shared credentials file. The command attaches the key before writing the file when `--service-account-id` is supplied.",
-        "If creation is unconfirmed, the command returns `NotSettled`. When no attachment was requested and the response supplied a safe one-time secret, the file contains only that secret and cannot be used as AWS credentials."
+        "`--project-id` is the global flag and takes a vStorage project ID from list-projects, not the account's vServer project: the environment variable and the profile setting do not fill it. Give it as --project-id or as ProjectID in --cli-input-json; the command exits 2 without either. `Region` is a vStorage region name or UUID from `storage list-regions`, set only through `--cli-input-json`. Empty maps the global `--region`: `hcm-3` to `HCM04` and `han-1` to `HAN02`. Needs `--secret-file <path>`: the server returns the secret once, and the command writes it only to that file, at mode 0600, in the AWS shared credentials format (`[default]` with `aws_access_key_id` and `aws_secret_access_key`), which rclone and the AWS CLI read through `AWS_SHARED_CREDENTIALS_FILE`. The file holds no region or endpoint. The path must not exist, symlink included, and its directory must exist; both are checked before any request. The printed `SecretKey` is always `[redacted]` and `SecretFile` names the path. If writing the file fails, or the response holds no secret, the command deletes the new key and exits 1 with error code `SecretFileFailed`; if that delete also fails, the message names the key by its ID so it can be deleted with delete-s3-key. If the create fails in a way that may have reached the server, the message says a key may exist: compare a pre-create key baseline and establish creation ownership before cleanup. An unfamiliar `UserKeyID` alone never authorizes deletion. With `--service-account-id <id>` the command creates the key, attaches it to that service account, and only then writes the secret file, so a secret for an unrestricted key never reaches disk. `--service-account-id` is the IAM service account ID as iam list-service-accounts prints it, without the `sa-` prefix. It is checked before any request and needs no `--yes`, since the key is new. If the attach fails for any reason, a 5xx included, the command deletes the key, writes no file, and exits 1 with the attach's error code; if that delete also fails, the message names the key by its ID. The printed `SubUserID` stays empty because it comes from the create response, and `ServiceAccountID` names the account; list-s3-keys shows the attach as `SubUserID`. An attached key still lists the project's buckets and creates buckets whatever the bucket policies say. Set up one bucket in this order: create the bucket, create the service account, run ensure-service-account-principal, write a bucket policy that allows the `PrincipalARN`, then run this command with `--service-account-id`. Without the flag the key has the IAM user's rights on every bucket. A key not attached to a service account has the rights of the IAM user that made it on every bucket of the project. Make keys only with an IAM user scoped to vStorage. A project holds at most ten keys."
     ]
 );
 

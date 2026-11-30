@@ -42,7 +42,7 @@ pub(super) const UPDATE: Operation = operation!(
     Write; UpdateServiceAccountInput, || sdk::UpdateServiceAccountInput::new(""), update_service_account,
     "update-service-account", "UpdateServiceAccount", "Update an IAM service account",
     Some("greennode iam update-service-account --service-account-id <service-account-id>"),
-    &["Updates only the fields supplied. Confirms the service-account identity with a read after the update."], [
+    &["Refuses, before any request, with error code SelfChange when the service account is the caller's own token, or the caller's own type is a service account (every service account target is refused then, not only the caller's own ID), and PrivilegedChange when the target holds a policy that grants an IAM write right; see the IAM design's guard rules. Neither guard has a flag or Input field that turns it off. Accepted updates whose response handling or confirmation fails return partial output with NotSettled. Check settlement before nested HTTP or context errors, and read the account before another write."], [
         SERVICE_ACCOUNT_ID => required_string!(sdk::UpdateServiceAccountInput, service_account_id, SERVICE_ACCOUNT_ID, "ServiceAccountID"),
         OPTIONAL_DESCRIPTION => string_field!(sdk::UpdateServiceAccountInput, description, OPTIONAL_DESCRIPTION, "Description", Requirement::Optional, Some),
         LIFE_SPAN => LIFE_SPAN_FIELD,
@@ -112,7 +112,7 @@ pub(super) const CREATE: Operation = Operation {
     json_fields: &[],
     extra_flags: &[SECRET_FILE],
     notes: &[
-        "Creates the account once and saves the issued secret to a new private file. Confirm creation with `list-service-accounts` before another write if the result is uncertain.",
+        "Needs a new --secret-file path, including no existing symlink. The client secret is returned once and saved at mode 0600; printed ClientSecret is redacted. Persist every non-empty secret before handling an SDK error. A failed confirmation retains the attributable create ID and secret. A missing, invalid, or unsafe create ID returns WriteError::CreateUnconfirmed with the secret retained and an empty ID, which grants no cleanup authority. Dependent reads withhold captures and reject credential reflections. After secret-file failure, cleanup retains the issued secret and accumulated credentials as private values through every guard and request. Cleanup messages omit IDs because credentials can refresh during cleanup. For SDK cleanup, use `created.cleanup_input()` with `delete_service_account` when the create returned a verified ID. Missing secrets return WriteError::NoSecret. The create sends once; reconcile with list-service-accounts before another create. A name match alone never proves ownership. Recover ClientID for a safe create ID with get-service-account --service-account-id <id>, never another create. Configure a fresh profile using client_id and stdin-only client_secret, then set read_only last; see [Configuration](https://github.com/dannyota/vngcloud/blob/v1.8.0/docs/wiki/Configuration.md#service-account-profile).",
     ],
     example: Some("greennode iam create-service-account --name <name> --secret-file <secret-file>"),
     presence_required_fields: &[],
@@ -138,7 +138,8 @@ pub(super) const RESET: Operation = Operation {
     kind: Kind::DestructiveWrite,
     flags: &[SERVICE_ACCOUNT_ID],
     notes: &[
-        "Rotates the secret once and saves it to a new private file. Treat the previous secret as revoked after an uncertain result.",
+        "Needs --secret-file <path>, checked the same way as create-service-account: must not already exist, symlink included, checked before any request. The previous secret stops working for new exchanges when the reset request lands; if the response then holds no client secret at all, or if writing --secret-file fails, there is no way to get it back, so the command exits 1 with error code SecretFileFailed naming the service account and telling the caller to run reset-service-account-secret again, rather than deleting anything. Never retried after a failure that may have already reached the server: no read shows whether the secret changed, so treat the previous secret as replaced. Replace the protected credentials, rebuild configs, and restart consumers. Old issued tokens and cache entries may survive; reset does not promise immediate token revocation or automatic cache purging. A read_only profile needs a trusted editor or provisioner for rotation.",
+        "Refuses, before any request, with error code SelfChange when the service account is the caller's own token, or the caller's own type is a service account (every service account target is refused then, not only the caller's own ID), and PrivilegedChange when the target holds a policy that grants an IAM write right; see the IAM design's guard rules. Neither guard has a flag or Input field that turns it off.",
     ],
     example: Some(
         "greennode iam reset-service-account-secret --service-account-id <service-account-id> --secret-file <secret-file> --yes",

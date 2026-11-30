@@ -93,9 +93,7 @@ const GET_QUOTE: Operation = Operation {
     json_fields: &[RESOURCE_INFO],
     extra_flags: &[],
     notes: &[
-        "Prices are VND totals that include VAT. The API gives no VAT breakdown. For vMonitor, use the monitor service's quote commands.",
-        "Empty `--action` sends `create`. Only exact `--action resize` accepts a negative `OptimumPrice`. A negative amount is the expected credit in VND for the remaining period. Zero is a valid quote.",
-        "Responses are limited to 1 MiB. Quote requests refuse redirects. Malformed successful replies return `InvalidResponse` with the observed HTTP status.",
+        "For vMonitor, use monitor quote-create-notification-quota, monitor quote-create-synthetic-quota, monitor quote-renew-synthetic-quota, or monitor quote-create-log-project instead. Prices are VND totals that include VAT; the API gives no VAT breakdown. Empty --action sends create. Only exact --action resize accepts a negative OptimumPrice, for any resource type. Missing, null, malformed, and nonfinite prices are refused; zero is a valid quote read. Responses are limited to 1 MiB. Quotes refuse redirects. Malformed successful replies return InvalidResponse with the observed HTTP status. OptimumPrice is the signed quoted adjustment in VND for the remaining period. A negative value is an expected credit, not a confirmed refund. JSON, table, and text retain the minus sign.",
     ],
     handler: Some(Handler::new(&GET_INPUT, get_quote)),
 };
@@ -125,6 +123,8 @@ fn run_quote<'a>(
 
 pub(super) const SERVICE: Service = Service {
     name: "pricing",
+    short_help: "Price quotes for resources",
+    notes: &[],
     operations: &[GET_QUOTE, estimate::ESTIMATE],
     error_rules: &[
         Rule {

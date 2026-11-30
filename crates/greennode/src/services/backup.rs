@@ -109,6 +109,11 @@ const POLICIES_INPUT: InputDescriptor<ListPoliciesInput> = InputDescriptor {
 
 pub(super) const SERVICE: Service = Service {
     name: "backup",
+    short_help: "Backup backends and policies",
+    notes: &[
+        "Works in `hcm-3` and `han-1`. `--project-id` does not scope these reads.\nBackup Center is separate from `volume` snapshots; see\n[Backup Center](https://github.com/dannyota/vngcloud/blob/v1.8.0/docs/wiki/Backup.md).",
+        "Every list prints `{\"Items\": [...]}` with page metadata beside `Items`,\nso a `--query` starts with `Items`.",
+    ],
     error_rules: &[],
     operations: &[
         Operation {
@@ -123,7 +128,7 @@ pub(super) const SERVICE: Service = Service {
             json_fields: &[],
             extra_flags: &[],
             notes: &[
-                "Reads one policy in `hcm-3` or `han-1`. `--project-id` has no effect. Hourly,\nweekly, and monthly schedule details are omitted.",
+                "Reads one policy in `hcm-3` or `han-1`. `--project-id` has no effect. Hourly, weekly, and monthly schedule details are omitted.",
             ],
             handler: Some(Handler::new(
                 &GET_INPUT,
@@ -145,7 +150,7 @@ pub(super) const SERVICE: Service = Service {
             flags: &[],
             json_fields: &[],
             extra_flags: &[],
-            notes: &["Reads token-scoped backends in `hcm-3` or `han-1`."],
+            notes: &[],
             handler: Some(Handler::new(
                 &BACKENDS_INPUT,
                 |operation, matches, invocation| {
@@ -174,8 +179,7 @@ pub(super) const SERVICE: Service = Service {
             json_fields: &[],
             extra_flags: &[],
             notes: &[
-                "Reads one token-scoped page in `hcm-3` or `han-1`. `--page` defaults to 1 and\n`--size` defaults to 200.",
-                "The output includes cadence enable flags and daily schedule settings.",
+                "Reads one page. `--page` defaults to 1 and `--size` defaults to 200.\nHourly, weekly, and monthly schedule details are not included, only their\nenable flags.",
             ],
             handler: Some(Handler::new(
                 &POLICIES_INPUT,

@@ -6,11 +6,27 @@
 
 Kind: Write, destructive.
 
-`Region` is a vStorage region name or ID from `storage list-regions`, set
-through `--cli-input-json`. With no `Region`, `hcm-3` maps to `HCM04` and
-`han-1` maps to `HAN02`.
-
-Restricts the key to the specified service account.
+`--project-id` is the global flag and takes a vStorage project ID from
+list-projects, not the account's vServer project: the environment variable and
+the profile setting do not fill it. Give it as --project-id or as ProjectID in
+--cli-input-json; the command exits 2 without either. `Region` is a vStorage
+region name or UUID from `storage list-regions`, set only through
+`--cli-input-json`. Empty maps the global `--region`: `hcm-3` to `HCM04` and
+`han-1` to `HAN02`. Needs `--yes`: the key loses its creator's rights on every
+bucket and acts as the service account, whose rights come only from bucket
+policies that name its principal (see ensure-service-account-principal), so a
+running app that uses the key can lose access. `--service-account-id` is the IAM
+service account ID as iam list-service-accounts prints it, without the `sa-`
+prefix. An attached key still lists the project's buckets and creates buckets
+whatever the bucket policies say. The data plane follows within 3 seconds. The
+server refuses with error code `114` (exit 1) and says why: the key is already
+attached with this service account, or with another one (checked first, so any
+attach of an attached key gives one of these), `StatusCode=404` for an unknown
+service account, or `S3 key not found`. The call is sent once and never retried.
+If it fails with a 5xx or a network error, the message says the change may have
+happened: run list-s3-keys and read `SubUserID`, which is empty for an
+unrestricted key. A rerun that answers "already attached with this service
+account" means the first try took effect.
 
 | Flag                                   | Type     | Required |
 | -------------------------------------- | -------- | -------- |
@@ -27,13 +43,18 @@ greennode storage attach-s3-key --user-key-id <user-key-id> --service-account-id
 
 Kind: Write.
 
-`Region` is a vStorage region name or ID from `storage list-regions`, set
-through `--cli-input-json`. With no `Region`, `hcm-3` maps to `HCM04` and
-`han-1` maps to `HAN02`.
-
-Orders one monthly package with auto-renew disabled. `--max-price` bounds the
-quote in VND. If the outcome is unconfirmed, check projects, pending orders, and
-billing before retrying.
+`Region` is a vStorage region name or UUID from `storage list-regions`, set only
+through `--cli-input-json`. Empty maps the global `--region`: `hcm-3` to `HCM04`
+and `han-1` to `HAN02`. Requires `--name`, `--type`, and `--quota-gb`. Buys a
+one-month package and charges the account balance at once; auto-renew is always
+off. Run `quote-create-project` first: `--max-price` must be at least the quote;
+default 0 buys nothing. The cap protects the quote, not the server's debit,
+because the API has no price lock. Sends one order and never retries.
+`--no-wait` skips readiness polling only. On `NotSettled` or `PaymentRequired`
+(exit 1), run `storage list-projects` in the same region and check pending
+orders in the console before trying again. Example:
+`greennode storage create-project --region hcm-3 --name backups --type Gold --quota-gb 30 --max-price 30000`.
+Prices are VND totals that include VAT; the API gives no VAT breakdown.
 
 | Flag                                   | Type      | Required |
 | -------------------------------------- | --------- | -------- |
@@ -52,17 +73,44 @@ greennode storage create-project --name <name> --type <type> --quota-gb <quota-g
 
 Kind: Write.
 
-`Region` is a vStorage region name or ID from `storage list-regions`, set
-through `--cli-input-json`. With no `Region`, `hcm-3` maps to `HCM04` and
-`han-1` maps to `HAN02`.
-
-Writes the one-time credentials to a new owner-only AWS shared credentials file.
-The command attaches the key before writing the file when `--service-account-id`
-is supplied.
-
-If creation is unconfirmed, the command returns `NotSettled`. When no attachment
-was requested and the response supplied a safe one-time secret, the file
-contains only that secret and cannot be used as AWS credentials.
+`--project-id` is the global flag and takes a vStorage project ID from
+list-projects, not the account's vServer project: the environment variable and
+the profile setting do not fill it. Give it as --project-id or as ProjectID in
+--cli-input-json; the command exits 2 without either. `Region` is a vStorage
+region name or UUID from `storage list-regions`, set only through
+`--cli-input-json`. Empty maps the global `--region`: `hcm-3` to `HCM04` and
+`han-1` to `HAN02`. Needs `--secret-file <path>`: the server returns the secret
+once, and the command writes it only to that file, at mode 0600, in the AWS
+shared credentials format (`[default]` with `aws_access_key_id` and
+`aws_secret_access_key`), which rclone and the AWS CLI read through
+`AWS_SHARED_CREDENTIALS_FILE`. The file holds no region or endpoint. The path
+must not exist, symlink included, and its directory must exist; both are checked
+before any request. The printed `SecretKey` is always `[redacted]` and
+`SecretFile` names the path. If writing the file fails, or the response holds no
+secret, the command deletes the new key and exits 1 with error code
+`SecretFileFailed`; if that delete also fails, the message names the key by its
+ID so it can be deleted with delete-s3-key. If the create fails in a way that
+may have reached the server, the message says a key may exist: compare a
+pre-create key baseline and establish creation ownership before cleanup. An
+unfamiliar `UserKeyID` alone never authorizes deletion. With
+`--service-account-id <id>` the command creates the key, attaches it to that
+service account, and only then writes the secret file, so a secret for an
+unrestricted key never reaches disk. `--service-account-id` is the IAM service
+account ID as iam list-service-accounts prints it, without the `sa-` prefix. It
+is checked before any request and needs no `--yes`, since the key is new. If the
+attach fails for any reason, a 5xx included, the command deletes the key, writes
+no file, and exits 1 with the attach's error code; if that delete also fails,
+the message names the key by its ID. The printed `SubUserID` stays empty because
+it comes from the create response, and `ServiceAccountID` names the account;
+list-s3-keys shows the attach as `SubUserID`. An attached key still lists the
+project's buckets and creates buckets whatever the bucket policies say. Set up
+one bucket in this order: create the bucket, create the service account, run
+ensure-service-account-principal, write a bucket policy that allows the
+`PrincipalARN`, then run this command with `--service-account-id`. Without the
+flag the key has the IAM user's rights on every bucket. A key not attached to a
+service account has the rights of the IAM user that made it on every bucket of
+the project. Make keys only with an IAM user scoped to vStorage. A project holds
+at most ten keys.
 
 | Flag                                   | Type     | Required |
 | -------------------------------------- | -------- | -------- |
@@ -79,12 +127,18 @@ greennode storage create-s3-key --project-id <project-id> --secret-file <secret-
 
 Kind: Write, destructive.
 
-`Region` is a vStorage region name or ID from `storage list-regions`, set
-through `--cli-input-json`. With no `Region`, `hcm-3` maps to `HCM04` and
-`han-1` maps to `HAN02`.
-
-Requires a complete inventory showing an empty project. Stop bucket writers
-before deleting.
+`--project-id` is the global flag and takes a vStorage project ID from
+list-projects, not the account's vServer project: the environment variable and
+the profile setting do not fill it. Give it as --project-id or as ProjectID in
+--cli-input-json; the command exits 2 without either. `Region` is a vStorage
+region name or UUID from `storage list-regions`, set only through
+`--cli-input-json`. Empty maps the global `--region`: `hcm-3` to `HCM04` and
+`han-1` to `HAN02`. Needs `--yes`. Refuses a project that still has buckets with
+`ProjectNotEmpty` (exit 1). An explicitly null isNext marker in either list
+blocks deletion; omission or false remains valid. Stop bucket writers first. The
+unused value is refunded to the balance. Sends one DELETE and never retries.
+`--no-wait` skips removal polling. On `NotSettled` (exit 1), list projects in
+the same region and inspect billing before another attempt.
 
 | Flag                                   | Type     | Required |
 | -------------------------------------- | -------- | -------- |
@@ -100,11 +154,16 @@ greennode storage delete-project --project-id <project-id> --yes
 
 Kind: Write, destructive.
 
-`Region` is a vStorage region name or ID from `storage list-regions`, set
-through `--cli-input-json`. With no `Region`, `hcm-3` maps to `HCM04` and
-`han-1` maps to `HAN02`.
-
-Revokes the key immediately.
+`--project-id` is the global flag and takes a vStorage project ID from
+list-projects, not the account's vServer project: the environment variable and
+the profile setting do not fill it. Give it as --project-id or as ProjectID in
+--cli-input-json; the command exits 2 without either. `Region` is a vStorage
+region name or UUID from `storage list-regions`, set only through
+`--cli-input-json`. Empty maps the global `--region`: `hcm-3` to `HCM04` and
+`han-1` to `HAN02`. Needs `--yes`: a deleted key stops working at once and
+cannot be restored. The server answers success for a `UserKeyID` it does not
+know, and refuses a repeat delete of a deleted key with error code `114` (exit
+1).
 
 | Flag                                   | Type     | Required |
 | -------------------------------------- | -------- | -------- |
@@ -120,11 +179,20 @@ greennode storage delete-s3-key --user-key-id <user-key-id> --project-id <projec
 
 Kind: Write, destructive.
 
-`Region` is a vStorage region name or ID from `storage list-regions`, set
-through `--cli-input-json`. With no `Region`, `hcm-3` maps to `HCM04` and
-`han-1` maps to `HAN02`.
-
-Restores the key's original permissions in the project.
+`--project-id` is the global flag and takes a vStorage project ID from
+list-projects, not the account's vServer project: the environment variable and
+the profile setting do not fill it. Give it as --project-id or as ProjectID in
+--cli-input-json; the command exits 2 without either. `Region` is a vStorage
+region name or UUID from `storage list-regions`, set only through
+`--cli-input-json`. Empty maps the global `--region`: `hcm-3` to `HCM04` and
+`han-1` to `HAN02`. Needs `--yes`: the key has its creator's rights on every
+bucket of the project again, at once. The server refuses a key that is not
+attached with error code `114` (exit 1) and the message
+`This S3 key is not attached to any service account.`; an unknown key is
+`S3 key not found`. The call is sent once and never retried. If it fails with a
+5xx or a network error, the message says the change may have happened: run
+list-s3-keys and read `SubUserID`. A rerun that answers "not attached" means the
+first try took effect.
 
 | Flag                                   | Type     | Required |
 | -------------------------------------- | -------- | -------- |
@@ -140,11 +208,26 @@ greennode storage detach-s3-key --user-key-id <user-key-id> --project-id <projec
 
 Kind: Write.
 
-`Region` is a vStorage region name or ID from `storage list-regions`, set
-through `--cli-input-json`. With no `Region`, `hcm-3` maps to `HCM04` and
-`han-1` maps to `HAN02`.
-
-Registers a vStorage sub-user and returns its principal ARN for bucket policies.
+`--project-id` is the global flag and takes a vStorage project ID from
+list-projects, not the account's vServer project: the environment variable and
+the profile setting do not fill it. Give it as --project-id or as ProjectID in
+--cli-input-json; the command exits 2 without either. `Region` is a vStorage
+region name or UUID from `storage list-regions`, set only through
+`--cli-input-json`. Empty maps the global `--region`: `hcm-3` to `HCM04` and
+`han-1` to `HAN02`. `--service-account-id` is the IAM service account ID as iam
+list-service-accounts prints it, without the `sa-` prefix. Makes the service
+account's storage sub-user if it does not exist and prints `SubUserID` and
+`PrincipalARN`, the value a bucket policy puts in its `Principal`. It is a
+write, so a read-only profile refuses it with exit 2 before any request. It
+needs no `--yes`: a repeat returns the same sub-user, and the sub-user costs
+nothing and has no rights until a bucket policy names it. The console API cannot
+delete a sub-user. It is named from the service account's name, not its ID, so a
+new service account with the name of a deleted one may get the same principal
+and inherit any bucket policy that still names it: remove a service account from
+its bucket policies before deleting it. A response whose sub-user is not a
+service account's (no `:sa-` segment) is refused with error code
+`NotServiceAccountPrincipal` (exit 1) and prints nothing, so an IAM user's own
+principal never reaches a policy.
 
 | Flag                                   | Type     | Required |
 | -------------------------------------- | -------- | -------- |
@@ -160,12 +243,18 @@ greennode storage ensure-service-account-principal --service-account-id <service
 
 Kind: Read.
 
-`Region` is a vStorage region name, set through `--cli-input-json`. With no
-`Region`, `hcm-3` maps to `HCM04` and `han-1` maps to `HAN02`.
-
-Reads joined project and billing renewal state. `--period-months` previews 1, 3,
-6, or 12 months. The estimate uses today's monthly create quote and includes
-VAT. Pricing failure returns null prices and `PriceStatus` Unavailable.
+`--project-id` is the global flag and takes a vStorage project ID from
+list-projects, not the account's vServer project: the environment variable and
+the profile setting do not fill it. Give it as --project-id or as ProjectID in
+--cli-input-json; the command exits 2 without either. `Region` is a vStorage
+region name from `storage list-regions`, set only through `--cli-input-json`.
+Empty maps the global `--region`: `hcm-3` to `HCM04` and `han-1` to `HAN02`.
+Reads joined project and billing renewal state. --period-months previews 1, 3,
+6, or 12 months without changing the configured period. The quoted renewal
+charge is today's monthly create quote times preview months, VAT included.
+NextCharge is an estimate for the configured period, not a promised charge date
+or amount. Pricing failure succeeds with PriceStatus Unavailable and null
+prices. Tables show unavailable prices and none scheduled when renewal is off.
 
 | Flag                                   | Type     | Required |
 | -------------------------------------- | -------- | -------- |
@@ -181,12 +270,12 @@ greennode storage get-project-auto-renew --region hcm-3 --project-id project-1
 
 Kind: Read.
 
-`Region` is a vStorage region name or ID from `storage list-regions`, set
-through `--cli-input-json`. With no `Region`, `hcm-3` maps to `HCM04` and
-`han-1` maps to `HAN02`.
-
-Lists regional package types and offers. Quotes use the minimum monthly package
-quota and include VAT.
+`Region` is a vStorage region name or UUID from `storage list-regions`, set only
+through `--cli-input-json`. Empty maps the global `--region`: `hcm-3` to `HCM04`
+and `han-1` to `HAN02`. Prices are VND per month for one month. Shows each
+type's monthly price at the region's minimum quota, plus the minimum and maximum
+quota in GB. Prices are VND totals that include VAT; the API gives no VAT
+breakdown.
 
 | Flag                                   | Type     | Required |
 | -------------------------------------- | -------- | -------- |
@@ -200,11 +289,11 @@ greennode storage list-project-types
 
 Kind: Read.
 
-`Region` is a vStorage region name or ID from `storage list-regions`, set
-through `--cli-input-json`. With no `Region`, `hcm-3` maps to `HCM04` and
-`han-1` maps to `HAN02`.
-
-Lists each paid package with its quota, status, and expiry.
+`Region` is a vStorage region name or UUID from `storage list-regions`, set only
+through `--cli-input-json`. Empty maps the global `--region`: `hcm-3` to `HCM04`
+and `han-1` to `HAN02`. A vStorage project is a paid package, so the list is
+empty until one is bought with create-project or in the console. Its `ID` is the
+value for `--project-id` in the bucket commands.
 
 | Flag                                   | Type     | Required |
 | -------------------------------------- | -------- | -------- |
@@ -230,12 +319,16 @@ greennode storage list-regions
 
 Kind: Read.
 
-`Region` is a vStorage region name or ID from `storage list-regions`, set
-through `--cli-input-json`. With no `Region`, `hcm-3` maps to `HCM04` and
-`han-1` maps to `HAN02`.
-
-Lists the project's keys by `UserKeyID` and `AccessKey`. No secret is listed or
-printed.
+`--project-id` is the global flag and takes a vStorage project ID from
+list-projects, not the account's vServer project: the environment variable and
+the profile setting do not fill it. Give it as --project-id or as ProjectID in
+--cli-input-json; the command exits 2 without either. `Region` is a vStorage
+region name or UUID from `storage list-regions`, set only through
+`--cli-input-json`. Empty maps the global `--region`: `hcm-3` to `HCM04` and
+`han-1` to `HAN02`. Lists the project's keys by `UserKeyID` and `AccessKey`. No
+secret is listed or printed. A key not attached to a service account has the
+rights of the IAM user that made it on every bucket of the project. Make keys
+only with an IAM user scoped to vStorage. A project holds at most ten keys.
 
 | Flag                                   | Type     | Required |
 | -------------------------------------- | -------- | -------- |
@@ -250,12 +343,20 @@ greennode storage list-s3-keys --project-id <project-id>
 
 Kind: Read.
 
-`Region` is a vStorage region name or ID from `storage list-regions`, set
-through `--cli-input-json`. With no `Region`, `hcm-3` maps to `HCM04` and
-`han-1` maps to `HAN02`.
-
-Discovers monthly quota prices, including VAT. Quotes exclude PAYG, egress, and
-request charges.
+Returns Items and Metadata for account-scoped monthly quotes. Unknown costs
+remain null in JSON and print unknown in table/text. Price per GB is the
+effective rate at the quoted size, not a marginal tariff. Table/text notes print
+on stderr. With --allow-partial, incomplete output prints before the error and
+exits 1, even with --query. Sort before queries with --sort-by name,
+monthly-price, or unit-price and --descending. Unknown numeric values sort last
+in either direction. Default MaxRequests is 500 (range 1..2000). Catalog reads
+and quotes run serially with a ten-minute child deadline and at least 500 ms
+between request starts. Quotes reserve no future price or capacity. QuotaGB 0
+uses the monthly package minimum. Type is an exact catalog name. Region is a
+JSON-only storage region override accepting a catalog name or UUID; the global
+--region still configures vServer. The default for hcm-3 is HCM04. PAYG, egress,
+and request charges are excluded. Published egress rules conflict, so those
+costs remain unknown.
 
 | Flag                                   | Type     | Required |
 | -------------------------------------- | -------- | -------- |
@@ -275,24 +376,28 @@ greennode storage list-storage-prices --type <type> --quota-gb <quota-gb>
 
 Kind: Write.
 
-`Region` is a vStorage region name, set through `--cli-input-json`. With no
-`Region`, `hcm-3` maps to `HCM04` and `han-1` maps to `HAN02`.
-
-Requires `--enabled=true` or `--enabled=false`, or a non-null JSON `Enabled`.
-Enabling authorizes repeated future charges until disabled. `--period-months`
-accepts 1, 3, 6, or 12. Omission selects one month when off or keeps the
-configured period when on.
-
-`--max-price` checks today's estimated renewal charge: monthly quote times
-months, VAT included. The cap is required for enable and period changes; an
-unchanged setting needs no new cap. The cap applies only to this request.
-Disable needs no price or quote; omit `--period-months` when disabling. Disable
-does not cancel a charge already in progress.
-
-Sends one PUT without `--yes` or a prompt. A read-only profile refuses before
-any request. On `NotSettled`, read the state and reconcile both inventories
-before changing it again. Another actor can change the setting after
-confirmation.
+`--project-id` is the global flag and takes a vStorage project ID from
+list-projects, not the account's vServer project: the environment variable and
+the profile setting do not fill it. Give it as --project-id or as ProjectID in
+--cli-input-json; the command exits 2 without either. `Region` is a vStorage
+region name from `storage list-regions`, set only through `--cli-input-json`.
+Empty maps the global `--region`: `hcm-3` to `HCM04` and `han-1` to `HAN02`.
+Requires explicit --enabled=true or --enabled=false, or a non-null JSON Enabled
+boolean. Enabling authorizes repeated future charges until disabled.
+--period-months accepts 1, 3, 6, or 12; omission selects one month when off or
+keeps the configured period when on. --max-price checks today's estimated
+renewal charge: monthly quote times months, VAT included. The cap is required
+for enable and period changes; an unchanged setting needs no new cap. The cap is
+not saved for later renewals and is not a lifetime spending limit. Disable needs
+no price or quote; omit --period-months when disabling. Disable does not cancel
+a charge already in progress. Read-only profiles refuse before any request.
+Sends one PUT and never retries or prompts. No --yes is required. On NotSettled
+(exit 1), run get-project-auto-renew and reconcile before a new deliberate
+setting. AutoRenewRejected, PriceAboveMax, Unpriced, and API failures exit 1;
+invalid input and read-only exit 2; NotFound exits 4. Another actor can change
+the setting after confirmation. Read get-project-auto-renew before choosing a
+cap. Example caps are illustrative. Disable with greennode storage
+put-project-auto-renew --region hcm-3 --project-id project-1 --enabled=false.
 
 | Flag                                   | Type      | Required |
 | -------------------------------------- | --------- | -------- |
@@ -310,12 +415,15 @@ greennode storage put-project-auto-renew --region hcm-3 --project-id project-1 -
 
 Kind: Read.
 
-`Region` is a vStorage region name or ID from `storage list-regions`, set
-through `--cli-input-json`. With no `Region`, `hcm-3` maps to `HCM04` and
-`han-1` maps to `HAN02`.
-
-Quotes a one-month vStorage package without placing an order. The price includes
-VAT.
+`Region` is a vStorage region name or UUID from `storage list-regions`, set only
+through `--cli-input-json`. Empty maps the global `--region`: `hcm-3` to `HCM04`
+and `han-1` to `HAN02`. Prices are VND per month for one month.
+`quote-create-project --type Gold --quota-gb 30` prices a package without
+ordering. The quota must be within the region's limits. The type is the catalog
+`Name`, such as `Gold` or `Instant-Archive-2`. `Name`, `MaxPrice`, and `NoWait`
+apply only to purchase and are ignored in JSON input. Example:
+`greennode storage quote-create-project --region hcm-3 --type Gold --quota-gb 30`.
+Prices are VND totals that include VAT; the API gives no VAT breakdown.
 
 | Flag                                     | Type      | Required |
 | ---------------------------------------- | --------- | -------- |

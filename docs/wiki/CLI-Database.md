@@ -6,23 +6,23 @@
 
 Kind: Write.
 
-Requires `--yes`, SDK IAM-user sign-in, and default database, vServer, and auth
-endpoints in `hcm-3`. Creates a private, single-node MySQL 8.0 instance with
-automatic backup off and spends credits through IAM Auto Payment. The flavor's
-`MonthlyCost` is a catalog estimate. The service provides no quote API or price
-check. Choose IDs from the catalogs for one zone.
-
-Use an instance name of 1 to 20 ASCII letters, digits, hyphens, or underscores,
-starting with a letter or digit. The master password takes 8 to 32 ASCII
-letters, digits, or `$ ^ _ < >`, starts with a letter, and ends with a letter or
-digit. Supply it via `--password-file` with a private file or `-` for
-nonterminal stdin. The command refuses passwords in argv, JSON input, or
-environment variables. API input errors report only recognized field names.
-
-Sends one create and waits up to 30 minutes for `ACTIVE`. A 404 during this wait
-means the instance may still be becoming visible. On `NotSettled` or
-`WriteFailed`, partial output holds only the known instance ID. Inspect
-inventory and billing before another mutation.
+Requires --yes. Creates one private, single-node MySQL 8.0 instance with
+automatic backup off, paid from credits through IAM Auto Payment. The
+`monthlyCost` of a flavor from `list-database-flavors` is a catalog estimate,
+not a quote; no quote API is available, so no price is checked before the
+charge. The instance name is 1 to 20 letters, digits, hyphens, or underscores,
+starting with a letter or digit. A 400 reply names only the rejected input
+fields, as `invalid input rejected by the API: Name, Password`, with fixed text
+and no provider message or value. Choose every ID from the matching
+`list-database-*` catalog for one zone. The master password must be 8 to 32
+characters of letters, digits, and `$ ^ _ < >`, start with a letter, and end
+with a letter or digit; it is checked before any request. It comes only from
+`--password-file`, a private file or `-` for stdin, and never from argv, JSON
+input, or the environment. The create is sent once and never resent. It waits up
+to 30 minutes for ACTIVE, treating a 404 right after the create as not yet
+visible. On NotSettled or WriteFailed the partial output on stdout holds only
+the instance ID, when one is known; inspect inventory and billing before another
+mutation. Deleting does not promise a refund.
 
 | Flag                | Type     | Required |
 | ------------------- | -------- | -------- |
@@ -45,16 +45,13 @@ greennode database create-database-instance --name <name> --zone-id <zone-id> --
 
 Kind: Write, destructive.
 
-Requires `--yes`, SDK IAM-user sign-in, and default database, vServer, and auth
-endpoints in `hcm-3`. The instance must be `ACTIVE` MySQL in the selected
-project and a database zone of the region, with no backups or replicas. Shared
-instances are refused.
-
-Deletes the instance and its data without taking a final backup or purging
-backups. The command waits up to 30 minutes for confirmed absence before setting
-`Deleted` to true. On `NotSettled`, inspect the instance ID in the partial
-output and check inventory and billing before another mutation. A refund is
-uncertain.
+Requires --yes. Refuses, sending nothing, unless the instance is an ACTIVE MySQL
+instance that is not shared, is in the selected project and a database zone of
+this region, and has no backups and no replicas. Sends no final backup and no
+backup purge, and waits up to 30 minutes for confirmed absence; `Deleted` is
+true only after that. Deleting does not promise a refund. On NotSettled the
+partial output holds the instance ID; inspect inventory and billing before
+another mutation.
 
 | Flag   | Type     | Required |
 | ------ | -------- | -------- |

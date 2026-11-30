@@ -2,6 +2,15 @@
 
 # CLI: VKS
 
+Reads Kubernetes cluster inventory, versions, and quota, and creates and deletes
+private clusters. Works in `hcm-3` and `han-1`; create and delete are verified
+live only in `hcm-3`. `--project-id` does not select a VKS workspace. Reads work
+under `--read-only`. Output contains account data. See
+[VKS](https://github.com/dannyota/vngcloud/blob/v1.8.0/docs/wiki/VKS.md) for the
+SDK models and scope.
+
+Every list prints `{"Items": [...]}`, so a `--query` starts with `Items`.
+
 ## create-cluster
 
 Kind: Write.
@@ -15,8 +24,8 @@ node group, flavor, and disks. Auto-renew is off. ACTIVE means provisioned, not
 workload ready. Cluster names must have 5 to 20 characters; node group names
 must have 5 to 15. Names use lowercase letters, digits, and hyphens, starting
 and ending with a letter or digit. The disk type, flavor, and subnet must be in
-the same zone. Use `network get-subnet` for ZoneID and
-`volume get-default-volume-type --zone-id <that zone>` for the disk type.
+the same zone. Use network get-subnet for ZoneID and volume
+get-default-volume-type --zone-id \<that zone> for the disk type.
 
 | Flag                  | Type       | Required |
 | --------------------- | ---------- | -------- |
@@ -81,11 +90,6 @@ Kind: Read.
 
 Pages start at 0, with a default size of 10. Each call reads one page. Request
 the next page with `--page 1`. Use `--size` to set the page size.
-
-VKS reads work in `hcm-3` and `han-1` and support `--read-only`. `--project-id`
-does not select a VKS workspace. Output contains account data.
-
-Every list prints `{"Items": [...]}`, so a `--query` starts with `Items`.
 
 | Flag     | Type  | Required |
 | -------- | ----- | -------- |

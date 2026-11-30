@@ -148,6 +148,8 @@ fn inherited_project_binding_matches_storage_baseline() {
     };
     let registry = Registry::new(&[Service {
         name: "storage",
+        short_help: "vStorage regions, projects, and buckets",
+        notes: &[],
         error_rules: &[],
         operations: &[ATTACH],
     }])
@@ -370,6 +372,8 @@ fn comparison_rejects_extra_clap_flag() {
 fn comparison_rejects_empty_registered_service() {
     let registry = Registry::new(&[Service {
         name: "toy",
+        short_help: "",
+        notes: &[],
         error_rules: &[],
         operations: &[],
     }])
@@ -414,6 +418,8 @@ const OP: Operation = Operation {
 fn toy() -> Registry {
     Registry::new(&[Service {
         name: "toy",
+        short_help: "",
+        notes: &[],
         error_rules: &[],
         operations: &[OP],
     }])

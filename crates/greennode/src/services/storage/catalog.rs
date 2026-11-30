@@ -24,8 +24,7 @@ pub(super) const LIST_TYPES: Operation = read!(
     &[REGION],
     &[],
     &[
-        REGION_NOTE,
-        "Lists regional package types and offers. Quotes use the minimum monthly package quota and include VAT."
+        "`Region` is a vStorage region name or UUID from `storage list-regions`, set only through `--cli-input-json`. Empty maps the global `--region`: `hcm-3` to `HCM04` and `han-1` to `HAN02`. Prices are VND per month for one month. Shows each type's monthly price at the region's minimum quota, plus the minimum and maximum quota in GB. Prices are VND totals that include VAT; the API gives no VAT breakdown."
     ]
 );
 
@@ -107,8 +106,7 @@ pub(super) const QUOTE_PROJECT: Operation = read!(
     ],
     &[],
     &[
-        REGION_NOTE,
-        "Quotes a one-month vStorage package without placing an order. The price includes VAT."
+        "`Region` is a vStorage region name or UUID from `storage list-regions`, set only through `--cli-input-json`. Empty maps the global `--region`: `hcm-3` to `HCM04` and `han-1` to `HAN02`. Prices are VND per month for one month. `quote-create-project --type Gold --quota-gb 30` prices a package without ordering. The quota must be within the region's limits. The type is the catalog `Name`, such as `Gold` or `Instant-Archive-2`. `Name`, `MaxPrice`, and `NoWait` apply only to purchase and are ignored in JSON input. Example: `greennode storage quote-create-project --region hcm-3 --type Gold --quota-gb 30`. Prices are VND totals that include VAT; the API gives no VAT breakdown."
     ]
 );
 
@@ -208,8 +206,7 @@ pub(super) const LIST_PRICES: Operation = Operation {
     json_fields: &[REGION],
     extra_flags: &[],
     notes: &[
-        REGION_NOTE,
-        "Discovers monthly quota prices, including VAT. Quotes exclude PAYG, egress, and request charges.",
+        "Returns Items and Metadata for account-scoped monthly quotes. Unknown costs remain null in JSON and print unknown in table/text. Price per GB is the effective rate at the quoted size, not a marginal tariff. Table/text notes print on stderr. With --allow-partial, incomplete output prints before the error and exits 1, even with --query. Sort before queries with --sort-by name, monthly-price, or unit-price and --descending. Unknown numeric values sort last in either direction. Default MaxRequests is 500 (range 1..2000). Catalog reads and quotes run serially with a ten-minute child deadline and at least 500 ms between request starts. Quotes reserve no future price or capacity. QuotaGB 0 uses the monthly package minimum. Type is an exact catalog name. Region is a JSON-only storage region override accepting a catalog name or UUID; the global --region still configures vServer. The default for hcm-3 is HCM04. PAYG, egress, and request charges are excluded. Published egress rules conflict, so those costs remain unknown.",
     ],
     handler: Some(Handler::new(&PRICES, |operation, matches, invocation| {
         Box::pin(dispatch::management_with_view(

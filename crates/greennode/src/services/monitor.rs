@@ -366,6 +366,8 @@ fn render_dashboards(
 
 pub(super) const SERVICE: Service = Service {
     name: "monitor",
+    short_help: "vMonitor synthetic checks",
+    notes: &[],
     error_rules: &[
         Rule {
             identity: "monitor-check-unexpected-status",
@@ -513,7 +515,7 @@ pub(super) const SERVICE: Service = Service {
             |input: &Input| GetCheckAlarmInput::new(&input.check_id),
             OutputView::default(),
             &[
-                "Reads the current alarm and its location states through the check's HistoryAlarmID. An empty alarm reference is NotFound (exit 4). An unknown definition can return server error 500 (exit 1). A check's Status reports whether it runs. MonitorStatus reports its alarm state."
+                "Reads the current alarm state and its location states through the check's HistoryAlarmID. An empty alarm reference is NotFound (exit 4). An unknown definition can return server error 500 (exit 1), rather than NotFound. Status on a check is its ENABLED/DISABLED run state; MonitorStatus is its alarm state."
             ],
             "get-check-alarm --check-id <check-id> --query Alarm"
         ),
@@ -539,7 +541,7 @@ pub(super) const SERVICE: Service = Service {
             |input: &Input| GetNotificationQuotaInput::new(&input.kind),
             quota::notification_view(),
             &[
-                "--kind accepts Email or SMS, case insensitively. Reads quota identity, status, expiry, and AutoRenew. Table and text timestamps show UTC. A missing quota is NotFound (exit 4)."
+                "--kind accepts Email or SMS, case insensitively. Reads quota identity, status, expiry, and AutoRenew. Table/text timestamps show UTC. A missing quota is NotFound (exit 4)."
             ],
             "get-notification-quota --kind Email --query Quota"
         ),
@@ -553,7 +555,7 @@ pub(super) const SERVICE: Service = Service {
             |input: &Input| GetNotificationQuotaUsageInput::new(&input.kind),
             quota::notification_usage_view(),
             &[
-                "--kind accepts Email, case insensitively. Reads message consumption and descriptions. A missing quota is NotFound (exit 4). SMS usage is refused before requests."
+                "--kind accepts Email, case insensitively. Reads message consumption and descriptions. A missing quota is NotFound (exit 4). SMS refuses locally before requests."
             ],
             "get-notification-quota-usage --kind Email --query Usage"
         ),
@@ -572,7 +574,7 @@ pub(super) const SERVICE: Service = Service {
             },
             OutputView::default(),
             &[
-                "HTTP checks only. --start and --end are RFC 3339. --end defaults to now and --start to 24 hours before --end. The window is at most 24 hours. Values are average response times in milliseconds per probe location, in 5-minute buckets for a 24-hour window. Use get-check-alarm for location names."
+                "HTTP checks only. --start and --end are RFC 3339; --end defaults to now and --start to 24 hours before --end. The window is at most 24 hours. Values are average response times in milliseconds per probe location, in 5-minute buckets for a 24-hour window. Use get-check-alarm for location names."
             ],
             "list-check-response-times --check-id <check-id>"
         ),
@@ -590,28 +592,28 @@ pub(super) const SERVICE: Service = Service {
             },
             dashboard_view(),
             &[
-                "Lists custom dashboards by default. --system lists dashboards GreenNode generates per resource. The read omits widgets. There is no delete command."
+                "Lists custom dashboards by default; --system lists dashboards GreenNode generates per resource. Widgets are not returned; there is no delete command."
             ],
             "list-dashboards"
         ),
         read!(
             "list-synthetic-packages",
             "ListSyntheticPackages",
-            "List synthetic quota classes and packages",
+            "List class options, class unit packages, and separate v1 packages; v1 auto-renew eligibility stays unknown",
             list_synthetic_packages,
             LIST_SYNTHETIC_PACKAGES,
             [],
             |_: &Input| ListSyntheticPackagesInput,
             quota::catalog_view(),
             &[
-                "Lists class options, class unit packages, and v1 packages separately, with their own identifiers. Class Packages shows unit API, location, tier, and monthly unit price. Options join only by exact package ID within the class. The v1 catalog cannot establish class option prices. Disabled classes stay visible. AutoRenewEligible is unknown without provider evidence. Settings periods are shown separately. Known free periods are capped by the free maximum. Read-only settings allow this read."
+                "Lists class options, class unit packages, and v1 packages separately, with their own identifiers. Class Packages shows unit API, location, tier, and monthly unit price. Options join only by exact package ID within the class. There is no evidenced join: class option prices stay unknown even when v1 free10 costs 0 VND. Disabled classes stay visible. AutoRenewEligible is unknown (nil) without provider evidence. Settings periods are shown separately; known free periods are capped by the free maximum. Read-only settings allow this read."
             ],
             "list-synthetic-packages"
         ),
         read!(
             "quota-status",
             "GetQuotaStatus",
-            "Read the sequential quota status snapshot",
+            "Read sequential quota status; --kind selects synthetic, email, or sms; suggested writes require explicit guards from a fresh read",
             get_quota_status,
             QUOTA_STATUS,
             [KIND],
@@ -620,7 +622,7 @@ pub(super) const SERVICE: Service = Service {
             },
             quota::status_view(),
             &[
-                "--kind optionally selects synthetic, email, or sms, case insensitively. Omitted means all three. Returns a sequential snapshot with one UTC AsOf. Synthetic uses quota, detail, class catalog, and settings reads, with detail price and class and an unknown package name. Notification price is the current list price. Missing quotas produce none rows and exit 0. Failed rows print partial output, ignore --query, and exit 1 as QuotaStatusIncomplete. Null means unknown. False and zero remain distinct. RenewWindowOpen describes the catalog-eligible free Synthetic timing window. NextSafeCommand suggests renewal inside the free window or recovery for expired free trash, only with POC and auto-renew off. Suggested writes require explicit guards from a fresh read. Table and text show time left in days, hours, and minutes. Rows without errors have a blank Error cell. Read-only settings allow this read."
+                "--kind optionally selects synthetic, email, or sms, case insensitively; omitted means all three. Returns a sequential snapshot with one UTC AsOf, not permission to write. Synthetic uses quota, detail, class catalog, and settings reads, with detail price and class and an unknown package name. Notification price is the current list price, not a historical billed price. Missing quotas produce none rows and exit 0. Failed rows print partial output, ignore --query, and exit 1 as QuotaStatusIncomplete. Null means unknown; false and zero remain distinct. RenewWindowOpen describes the catalog-eligible free Synthetic timing window. NextSafeCommand suggests renewal inside the free window or recovery for expired free trash, only with POC and auto-renew off; otherwise it suggests reads. Suggested writes require explicit guards from a fresh read. Table/text time left uses days, hours and minutes; rows without errors have a blank Error cell. Read-only settings allow this read."
             ],
             "quota-status --kind synthetic"
         ),
@@ -638,7 +640,7 @@ pub(super) const SERVICE: Service = Service {
             },
             OutputView::default(),
             &[
-                "Estimates one month of Email or SMS capacity without ordering. Omitting --package-id selects the unique zero-price package. An existing quota is refused. MaxPrice and NoWait are ignored. Prices are in VND. Email pre-VAT treatment is inferred and SMS VAT treatment is unverified. GuardPrice is the higher of list and quote prices."
+                "Estimates one month of Email or SMS capacity without ordering. An omitted --package-id selects the unique zero-price package. Refuses an existing quota. Ignores MaxPrice and NoWait supplied through JSON; their flags are hidden. Prices are in VND; Email pre-VAT treatment is inferred and SMS VAT treatment is unverified. GuardPrice is the higher of list and quote prices. A quote never authorizes a purchase."
             ],
             "quote-create-notification-quota --kind Email",
             [MAX_PRICE, NO_WAIT],
@@ -658,7 +660,7 @@ pub(super) const SERVICE: Service = Service {
             ),
             OutputView::default(),
             &[
-                "Estimates one month of a selected free package after verifying quota absence and eligibility in the class catalog. Uses class unit prices. Paid offers are refused. MaxPrice and NoWait are ignored. Read-only permits this quote."
+                "Requires --class-id, --package-id, and --quantity. Estimates a selected free package for one month after exact quota absence and eligibility checks against the account's catalog. Only Basic with 10 API tests and one location is live-verified. Ignores MaxPrice and NoWait; their flags are hidden. Uses class unit prices, never v1 prices. Paid classes refuse. Read-only permits this quote; it never sends an order. See [free Synthetic create](https://github.com/dannyota/vngcloud/blob/v1.8.0/docs/wiki/Monitor-Synthetic-Quota.md#free-synthetic-create)."
             ],
             "quote-create-synthetic-quota --class-id <class-id> --package-id <package-id> --quantity <quantity>",
             [MAX_PRICE, NO_WAIT],
@@ -674,7 +676,7 @@ pub(super) const SERVICE: Service = Service {
             |input: &Input| RenewSyntheticQuotaInput::new(&input.expected_end_time),
             OutputView::default(),
             &[
-                "Estimates one month from the active quota and its identity-checked detail. ExpectedEndTime must be RFC 3339 and match the quota expiry. MaxPrice, MaxDaysLeft, and NoWait are ignored. Read-only permits this quote."
+                "Estimates one frozen month from the ACTIVE quota and identity-checked detail. Requires RFC 3339 ExpectedEndTime. Ignores MaxPrice, MaxDaysLeft, and NoWait; their flags are hidden. A quote never authorizes a write. See [Monitor Synthetic Quota](https://github.com/dannyota/vngcloud/blob/v1.8.0/docs/wiki/Monitor-Synthetic-Quota.md#synthetic-recovery-and-renewal)."
             ],
             "quote-renew-synthetic-quota --expected-end-time <expected-end-time>",
             [MAX_PRICE, MAX_DAYS_LEFT, NO_WAIT],

@@ -46,8 +46,8 @@ async fn account_policy_docs_name_both_guard_refusals() {
             .split("\n## ")
             .next()
             .unwrap();
-        assert!(section.contains("`SelfChange`"));
-        assert!(section.contains("`PrivilegedChange`"));
+        assert!(section.contains("error code SelfChange"));
+        assert!(section.contains("PrivilegedChange when the policy grants an IAM write action"));
     }
 }
 

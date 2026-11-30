@@ -1,4 +1,4 @@
-.PHONY: help check fmt lint test deny lengths comments absence pins parity parity-list release-checks docs crate-age tools-outdated hooks-install reference
+.PHONY: help check fmt lint test deny lengths comments absence pins parity parity-list release-checks docs wiki wiki-check crate-age tools-outdated hooks-install reference
 
 SHELL := bash
 .SHELLFLAGS := -Eeuo pipefail -c
@@ -15,7 +15,7 @@ BASELINE_COMMIT := 85458dfb6b373116be410ec8be845257ad545f96
 help: ## Show the targets
 	@grep -E '^[a-z-]+:.*## ' $(MAKEFILE_LIST) | sed -E 's/^([a-z-]+):.*## /\1\t/'
 
-check: lengths comments absence pins parity release-checks docs fmt lint test ## Run every check that works offline
+check: lengths comments absence pins parity release-checks docs wiki-check fmt lint test ## Run every check that works offline
 
 fmt: ## Check Rust formatting; fix with cargo fmt --all
 	cargo fmt --all -- --check
@@ -71,6 +71,15 @@ docs: ## Check Markdown with Prettier and markdownlint; needs npm ci --ignore-sc
 	@test -x $(BIN)/prettier -a -x $(BIN)/markdownlint-cli2 || { echo "run npm ci --ignore-scripts first" >&2; exit 1; }
 	$(BIN)/prettier --check "**/*.md"
 	$(BIN)/markdownlint-cli2 "**/*.md"
+
+wiki: ## Regenerate the CLI wiki from the built binary
+	bash scripts/generate-wiki.sh docs/wiki
+
+wiki-check: ## Compare the regenerated CLI wiki with the committed pages
+	@mkdir -p target
+	@dir=$$(mktemp -d target/wiki.XXXXXX); trap 'rm -rf -- "$$dir"' EXIT; \
+		bash scripts/generate-wiki.sh "$$dir"; \
+		diff -ru docs/wiki "$$dir" || { echo "Run make wiki to regenerate docs/wiki" >&2; exit 1; }
 
 crate-age: ## Fail on crate versions newer than 24 hours since BASE_REF, default origin/master
 	python3 -I scripts/test/check-crate-age-test.py

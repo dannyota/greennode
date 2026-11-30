@@ -182,16 +182,7 @@ pub(super) const CREATE_CLUSTER: Operation = Operation {
     json_fields: &[],
     extra_flags: &[],
     notes: &[
-        "Requires --yes. There is no quote API. Worker servers and disks, the private cluster's \
-        managed load balancer, and four service endpoints incur charges. The order is prepaid for \
-        one month from credits; a one-node private cluster debited about 2,137,000 VND at create \
-        in one recorded run, and deleting it refunded the unused value. That figure is an example, \
-        not an estimate; cost depends on the node group, flavor, and disks. Auto-renew is off. \
-        ACTIVE means provisioned, not workload ready. Cluster names must have 5 to 20 characters; \
-        node group names must have 5 to 15. Names use lowercase letters, digits, and hyphens, \
-        starting and ending with a letter or digit. The disk type, flavor, and subnet must be in \
-        the same zone. Use `network get-subnet` for ZoneID and \
-        `volume get-default-volume-type --zone-id <that zone>` for the disk type.",
+        "Requires --yes. There is no quote API. Worker servers and disks, the private cluster's managed load balancer, and four service endpoints incur charges. The order is prepaid for one month from credits; a one-node private cluster debited about 2,137,000 VND at create in one recorded run, and deleting it refunded the unused value. That figure is an example, not an estimate; cost depends on the node group, flavor, and disks. Auto-renew is off. ACTIVE means provisioned, not workload ready. Cluster names must have 5 to 20 characters; node group names must have 5 to 15. Names use lowercase letters, digits, and hyphens, starting and ending with a letter or digit. The disk type, flavor, and subnet must be in the same zone. Use network get-subnet for ZoneID and volume get-default-volume-type --zone-id <that zone> for the disk type.",
     ],
     handler: Some(Handler::new(&INPUT, |operation, matches, invocation| {
         Box::pin(dispatch::management(

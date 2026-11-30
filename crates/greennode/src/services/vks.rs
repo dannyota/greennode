@@ -81,11 +81,13 @@ const QUOTA_INPUT: InputDescriptor<GetQuotaInput> = InputDescriptor {
     guard: None,
 };
 
-const SCOPE: &str = "VKS reads work in `hcm-3` and `han-1` and support `--read-only`. `--project-id`\n\
-    does not select a VKS workspace. Output contains account data.";
-
 pub(super) const SERVICE: Service = Service {
     name: "vks",
+    short_help: "Kubernetes clusters and node groups",
+    notes: &[
+        "Reads Kubernetes cluster inventory, versions, and quota, and creates and deletes private clusters.\nWorks in `hcm-3` and `han-1`; create and delete are verified live only in `hcm-3`.\n`--project-id` does not select a VKS workspace. Reads work under `--read-only`.\nOutput contains account data.\nSee [VKS](https://github.com/dannyota/vngcloud/blob/v1.8.0/docs/wiki/VKS.md) for the SDK models and scope.",
+        "Every list prints `{\"Items\": [...]}`, so a `--query` starts with `Items`.",
+    ],
     error_rules: &[],
     operations: &[
         create::CREATE_CLUSTER,
@@ -106,10 +108,7 @@ pub(super) const SERVICE: Service = Service {
             json_fields: &[],
             extra_flags: &[],
             notes: &[
-                "Pages start at 0, with a default size of 10. Each call reads one page. Request\n\
-                 the next page with `--page 1`. Use `--size` to set the page size.",
-                SCOPE,
-                "Every list prints `{\"Items\": [...]}`, so a `--query` starts with `Items`.",
+                "Pages start at 0, with a default size of 10. Each call reads one page.\nRequest the next page with `--page 1`. Use `--size` to set the page size.",
             ],
             handler: Some(Handler::new(
                 &LIST_INPUT,

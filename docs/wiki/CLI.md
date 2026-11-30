@@ -2,6 +2,8 @@
 
 # CLI
 
+Live observations in these pages come from the vngcloud v1.8.0 baseline.
+
 ## Services
 
 - [Backup](CLI-Backup.md)

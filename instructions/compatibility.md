@@ -49,7 +49,7 @@ Billing is the template; copy its shape:
 - CLI: `src/services/<service>.rs` or `<service>/`, one input descriptor per operation with `pre_guard` set, registered in `services/mod.rs`; output keys, table columns and text come from the SDK projection.
 - Goldens: JSON, table and text for every command, generated in-process from the baseline with `scripts/billing-goldens/` (copy it per service), stored under `crates/greennode/tests/fixtures/<service>/`.
 - Tests: SDK loopback tests per operation; CLI in-process tests that build `Config` through the SDK `test-support` feature and compare stdout with the goldens; built-binary tests only for offline paths.
-- Finish with `shipped-commands.json` entries and the `docs/wiki/CLI-<Service>.md` page from `gen-docs`.
+- Finish with `shipped-commands.json` entries and `make wiki` to regenerate `docs/wiki` from `gen-docs` with the repository’s Markdown formatting. `make wiki-check` compares the result with the committed pages. Help must match the Go-rendered `tests/parity/help-v1.8.0.json` (regenerate with `scripts/help-goldens/`); a deliberate difference goes in `help-exceptions.json` with its reason.
 
 ## Limits of fixture tests
 

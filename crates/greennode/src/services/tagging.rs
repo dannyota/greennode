@@ -52,6 +52,10 @@ const INPUT: InputDescriptor<ListResourceTagsInput> = InputDescriptor {
 
 pub(super) const SERVICE: Service = Service {
     name: "tagging",
+    short_help: "Resource tags, any resource type",
+    notes: &[
+        "One tag API on the vServer gateway serves every resource type: there is no per-resource tag command, only ResourceID.",
+    ],
     error_rules: &[
         Rule {
             identity: "tagging-system-tag",

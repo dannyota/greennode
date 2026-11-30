@@ -7,7 +7,6 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 use zeroize::Zeroizing;
 
-pub(crate) const HELP: &str = "Private file holding the master password, or - for stdin";
 pub(crate) const FIELD: super::op::Field = super::op::Field {
     name: "password-file",
     go_type: "string",

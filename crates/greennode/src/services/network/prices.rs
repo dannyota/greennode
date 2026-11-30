@@ -123,9 +123,7 @@ pub(super) const OPERATION: Operation = Operation {
     json_fields: &[],
     extra_flags: &[DESCENDING, SORT],
     notes: &[
-        "Quotes the public, public-vm, and public-mkp virtual IP types separately. Floating IP, external-interface, and reservation prices remain unknown. Bandwidth and NAT costs are excluded.",
-        "Use `--sort-by name` or `--sort-by monthly-price`. Unknown prices sort last. Table and text coverage notes print on stderr.",
-        "The request limit defaults to 500, with a maximum of 2000. Discovery needs space for three quotes and any uncached project lookup. With `--allow-partial`, usable results print before the incomplete coverage error.",
+        "Returns Items and Metadata for account-scoped public-IP quotes. Quotes public-vip types public, public-vm, and public-mkp separately without a period. Equal amounts do not establish interchangeable products. IP-month rows retain unknown Floating IP, external-interface, and reservation charges. Bandwidth tariffs and capacity units remain unverified and excluded. NAT costs are excluded; use list-nat-zones, list-nat-packages, and quote-create-nat-instance separately. Unknown costs are null in JSON and print unknown in table/text. Table/text notes print on stderr. With --allow-partial, incomplete output prints before the error and exits 1, even with --query. Sort before queries with --sort-by name or monthly-price and --descending; unknown numeric values sort last in either direction. MaxRequests defaults to 500 (range 1..2000). Three quotes plus an uncached project read must fit before quotes start. Requests run serially with a ten-minute child deadline and at least 500 ms between starts, including retries. Quotes reserve no future price or capacity.",
     ],
     handler: Some(Handler::new(&INPUT, |operation, matches, invocation| {
         Box::pin(dispatch::management_with_view(

@@ -2,12 +2,24 @@
 
 # CLI: CDN
 
+`list-ip-ranges` needs no credential. The other commands call the vCDN API with
+a vCDN API key, which is separate from the IAM login. Only the root user can
+make the key, in the vCDN Portal, with an expiry of up to one year. Store it
+with `greennode configure set vcdn_api_key -` (the key on stdin) or set
+`GREENNODE_VCDN_API_KEY`; there is no flag for it. Without a key a command exits
+3 with error code `NoCredentials` and sends nothing.
+
+Any key can read every key and certificate of the account, so keep its expiry
+short. The SDK sends no `Origin` header, so a key's `AllowOriginHeader` does not
+apply. A 401 (error code `Unauthorized`, exit 3) means the key is wrong or
+expired.
+
 ## delete-web-accelerator
 
 Kind: Write, destructive.
 
-Deletes the CDN and its generated CNAME target after verifying the CDN ID and
-status. Pass `--yes` to confirm.
+Requires detail with explicit status and matching CDN ID before deleting.
+Deletes the CDN and its generated CNAME target. Pass --yes to confirm.
 
 | Flag       | Type     | Required |
 | ---------- | -------- | -------- |
@@ -21,11 +33,10 @@ greennode cdn delete-web-accelerator --cdn-id <cdn-id> --yes
 
 Kind: Write, destructive.
 
-Verifies the CDN ID and status before writing. Confirms the toggle with reads at
-0, 2, 4, and 8 seconds.
-
-Use `--no-wait` to skip settlement after confirmation. If the CDN does not
-settle, stdout holds the last safe detail and the command exits 1.
+Requires detail with explicit status and matching CDN ID before toggling.
+Returns WebAccelerator and Changed. It confirms with reads at 0, 2, 4, and 8
+seconds. --no-wait skips only the settle wait. A CDN that does not settle prints
+its last read on stdout and exits 1.
 
 | Flag        | Type     | Required |
 | ----------- | -------- | -------- |
@@ -40,11 +51,10 @@ greennode cdn disable-web-accelerator --cdn-id <cdn-id> --yes
 
 Kind: Write.
 
-Verifies the CDN ID and status before writing. Confirms the toggle with reads at
-0, 2, 4, and 8 seconds.
-
-Use `--no-wait` to skip settlement after confirmation. If the CDN does not
-settle, stdout holds the last safe detail and the command exits 1.
+Requires detail with explicit status and matching CDN ID before toggling.
+Returns WebAccelerator and Changed. It confirms with reads at 0, 2, 4, and 8
+seconds. --no-wait skips only the settle wait. A CDN that does not settle prints
+its last read on stdout and exits 1.
 
 | Flag        | Type     | Required |
 | ----------- | -------- | -------- |
@@ -59,8 +69,8 @@ greennode cdn enable-web-accelerator --cdn-id <cdn-id>
 
 Kind: Read.
 
-Use generated CDN domains in CDNDomains. Analytics POST requests are allowed in
-read-only mode.
+Uses generated CDN domains, not customer domains. Analytics calls use POST but
+remain reads, so read-only allows them.
 
 | Flag                                       | Type       | Required |
 | ------------------------------------------ | ---------- | -------- |
@@ -77,7 +87,8 @@ greennode cdn get-cache-status --cli-input-json '{"CDNDomains":["<cdn-domain>"]}
 
 Kind: Read.
 
-Returns the certificate and CA chain as PEM text.
+Prints the certificate and CA chain as PEM text. The server also returns the
+private key; the CLI never prints it.
 
 | Flag               | Type     | Required |
 | ------------------ | -------- | -------- |
@@ -91,8 +102,8 @@ greennode cdn get-certificate --certificate-id <certificate-id> --query Certific
 
 Kind: Read.
 
-Use generated CDN domains in CDNDomains. Analytics POST requests are allowed in
-read-only mode.
+Uses generated CDN domains, not customer domains. Analytics calls use POST but
+remain reads, so read-only allows them.
 
 | Flag                                       | Type       | Required |
 | ------------------------------------------ | ---------- | -------- |
@@ -109,8 +120,8 @@ greennode cdn get-http-codes --cli-input-json '{"CDNDomains":["<cdn-domain>"]}' 
 
 Kind: Read.
 
-Use generated CDN domains in CDNDomains. Analytics POST requests are allowed in
-read-only mode.
+Uses generated CDN domains, not customer domains. Analytics calls use POST but
+remain reads, so read-only allows them.
 
 | Flag                                       | Type       | Required |
 | ------------------------------------------ | ---------- | -------- |
@@ -127,8 +138,8 @@ greennode cdn get-request-rate --cli-input-json '{"CDNDomains":["<cdn-domain>"]}
 
 Kind: Read.
 
-Use generated CDN domains in CDNDomains. Analytics POST requests are allowed in
-read-only mode.
+Uses generated CDN domains, not customer domains. Analytics calls use POST but
+remain reads, so read-only allows them.
 
 | Flag                                       | Type       | Required |
 | ------------------------------------------ | ---------- | -------- |
@@ -145,8 +156,8 @@ greennode cdn get-traffic --cli-input-json '{"CDNDomains":["<cdn-domain>"]}' --p
 
 Kind: Read.
 
-Use generated CDN domains in CDNDomains. Analytics POST requests are allowed in
-read-only mode.
+Uses generated CDN domains, not customer domains. Analytics calls use POST but
+remain reads, so read-only allows them.
 
 | Flag                                       | Type       | Required |
 | ------------------------------------------ | ---------- | -------- |
@@ -174,7 +185,9 @@ greennode cdn get-web-accelerator --cdn-id <cdn-id> --query WebAccelerator
 
 Kind: Read.
 
-Current identifies the key used for the request.
+`Current` marks the key this command sent, so its `ExpiresAt` is the expiry of
+the key in use. The server also returns every key's token and the account email;
+the CLI never prints them.
 
 No fields.
 
@@ -186,7 +199,8 @@ greennode cdn list-api-keys
 
 Kind: Read.
 
-Returns certificate metadata. Use get-certificate for the public PEM chain.
+Lists every certificate of the account without its PEM text. The server also
+returns each private key; the CLI never prints it.
 
 No fields.
 
@@ -198,8 +212,6 @@ greennode cdn list-certificates
 
 Kind: Read.
 
-Reads the public CDN documentation without sending credentials.
-
 No fields.
 
 ```sh
@@ -210,7 +222,8 @@ greennode cdn list-ip-ranges
 
 Kind: Read.
 
-CDNDomain is the generated CNAME target.
+Lists portal-created Web Accelerators. `CDNDomain` is the generated CNAME
+target.
 
 No fields.
 
@@ -222,8 +235,9 @@ greennode cdn list-web-accelerators
 
 Kind: Write.
 
-Supply `Paths` through `--cli-input-json`. Wait at least 30 seconds between
-purges of a CDN. Each purge counts against the package's daily limit.
+Purges exact cached paths. Supply Paths through --cli-input-json. Wait at least
+30 seconds before another purge of the same CDN. Each purge consumes the
+package's daily purge limit; the Basic package permits five per day.
 
 | Flag                                  | Type       | Required |
 | ------------------------------------- | ---------- | -------- |
@@ -238,10 +252,9 @@ greennode cdn purge-paths --cdn-domain <cdn-domain> --cli-input-json '{"Paths":[
 
 Kind: Write.
 
-Merges changes into a fresh detail with an explicit status and a matching CDN
-ID. Supply lists through `--cli-input-json`.
-
-Use `--no-wait` to return after one follow-up read.
+Requires detail with explicit status and matching CDN ID before writing. Merges
+changes into a fresh CDN read. Use --cli-input-json for every list. --no-wait
+makes one follow-up read and skips the settle wait.
 
 | Flag                                               | Type                    | Required |
 | -------------------------------------------------- | ----------------------- | -------- |

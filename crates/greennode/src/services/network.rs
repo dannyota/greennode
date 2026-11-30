@@ -85,11 +85,6 @@ const BANDWIDTH_INPUT: InputDescriptor<ListBandwidthPackagesInput> = InputDescri
     guard: None,
 };
 
-const NAT_NOTES: &[&str] = &[
-    "Reads in `hcm-3` or `han-1` with IAM or service-account authentication. Read-only profiles can run this command.",
-    "An omitted `--zone-id` requires a unique zone mapping for the selected region.",
-];
-
 macro_rules! read {
     ($command:literal, $sdk:literal, $help:literal, $example:literal, $flags:expr, $notes:expr, $input:ident, $run:ident) => {
         Operation {
@@ -158,6 +153,8 @@ mod resource_writes;
 
 pub(super) const SERVICE: Service = Service {
     name: "network",
+    short_help: "VPCs, security groups, and network interfaces",
+    notes: &[],
     error_rules: &[
         prices::DISCOVERY_INCOMPLETE,
         resource_writes::SYSTEM_GROUP,
@@ -211,7 +208,9 @@ pub(super) const SERVICE: Service = Service {
             "Get a Public NAT instance",
             "greennode network get-nat-instance --nat-id <nat-id>",
             &[NAT_ID, ZONE_ID],
-            NAT_NOTES,
+            &[
+                "Reads in `hcm-3` or `han-1` with IAM or service-account authentication. Read-only profiles can run this command.\nAn omitted `--zone-id` requires a unique zone mapping for the selected region.\nSee [Network NAT](https://github.com/dannyota/vngcloud/blob/v1.8.0/docs/wiki/Network-NAT.md) for fields and routing."
+            ],
             DETAIL_INPUT,
             get_nat_instance
         ),
@@ -231,7 +230,9 @@ pub(super) const SERVICE: Service = Service {
             "List a Public NAT instance's inbound rules",
             "greennode network list-nat-inbound-rules --nat-id <nat-id>",
             &[NAT_ID, ZONE_ID],
-            NAT_NOTES,
+            &[
+                "Reads in `hcm-3` or `han-1` with IAM or service-account authentication. Read-only profiles can run this command.\nAn omitted `--zone-id` requires a unique zone mapping for the selected region.\nSee [Network NAT](https://github.com/dannyota/vngcloud/blob/v1.8.0/docs/wiki/Network-NAT.md) for fields and routing."
+            ],
             RULES_INPUT,
             list_nat_inbound_rules
         ),

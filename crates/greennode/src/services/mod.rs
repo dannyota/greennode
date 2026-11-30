@@ -205,6 +205,8 @@ mod tests {
     };
     const TOY: Service = Service {
         name: "toy",
+        short_help: "",
+        notes: &[],
         error_rules: &[],
         operations: &[OP],
     };
@@ -223,6 +225,8 @@ mod tests {
         assert!(Registry::new(&[TOY]).is_ok());
         const DUP: Service = Service {
             name: "toy",
+            short_help: "",
+            notes: &[],
             error_rules: &[],
             operations: &[OP, OP],
         };
@@ -238,18 +242,28 @@ mod tests {
         for services in [
             &[Service {
                 name: "version",
+                short_help: "Print the vngcloud version",
+                notes: &[],
                 ..TOY
             }][..],
             &[Service {
                 name: "help",
+                short_help: "Help about any command",
+                notes: &[
+                    "Help provides help for any command in the application.\nSimply type greennode help [path to command] for full details.",
+                ],
                 ..TOY
             }],
             &[Service {
                 name: "configure",
+                short_help: "",
+                notes: &[],
                 ..TOY
             }],
             &[Service {
                 name: "__command-inventory",
+                short_help: "",
+                notes: &[],
                 ..TOY
             }],
         ] {
@@ -264,6 +278,8 @@ mod tests {
         assert!(
             Registry::new(&[Service {
                 name: "toy",
+                short_help: "",
+                notes: &[],
                 error_rules: &[],
                 operations: &[BAD]
             }])
@@ -290,15 +306,21 @@ mod tests {
         for services in [
             &[Service {
                 name: "Bad-Name",
+                short_help: "",
+                notes: &[],
                 ..TOY
             }][..],
             &[Service {
                 name: "toy",
+                short_help: "",
+                notes: &[],
                 error_rules: &[],
                 operations: &[BAD_OP],
             }],
             &[Service {
                 name: "toy",
+                short_help: "",
+                notes: &[],
                 error_rules: &[],
                 operations: &[BAD_FIELD_OP],
             }],
@@ -326,6 +348,8 @@ mod tests {
         assert!(
             Registry::new(&[Service {
                 name: "toy",
+                short_help: "",
+                notes: &[],
                 error_rules: &[],
                 operations: &[BAD]
             }])
@@ -349,6 +373,8 @@ mod tests {
         assert!(
             Registry::new(&[Service {
                 name: "toy",
+                short_help: "",
+                notes: &[],
                 error_rules: &[],
                 operations: &[BAD]
             }])
@@ -375,6 +401,8 @@ mod tests {
         assert!(matches!(
             Registry::new(&[Service {
                 name: "toy",
+                short_help: "",
+                notes: &[],
                 error_rules: &[],
                 operations: &[BAD_OP]
             }]),
@@ -385,6 +413,8 @@ mod tests {
         assert!(matches!(
             Registry::new(&[Service {
                 name: "toy",
+                short_help: "",
+                notes: &[],
                 error_rules: &[],
                 operations: &[BAD_EXTRA]
             }]),

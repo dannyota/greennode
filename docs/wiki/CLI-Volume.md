@@ -6,8 +6,20 @@
 
 Kind: Write.
 
-Returns `Changed: false` if the volume is already attached to this server. Waits
-up to five minutes to confirm attachment unless `--no-wait` is set.
+Already attached to --server-id: Changed is false and nothing is sent. Attached
+to a different server, the PUT reaches the server, which refuses it with its own
+error. Keeps the transport's normal PUT retries: a repeat is refused as already
+attached, never a second charge. Without --no-wait, waits up to 5 minutes for
+the volume to read IN-USE with --server-id among its attached servers; ERROR
+during that wait is WriteFailed, and the bound running out is NotSettled, a
+rerun is safe, since this command always reads first.
+
+An encrypted volume attached live to a server created with encrypted disks.
+Attaching one to any other server is untested, and the server may refuse it.
+
+If this resource is managed by OpenTofu or Terraform, a write made here drifts
+from that tracked state; keep such a resource's writes in the tool that manages
+it.
 
 | Flag          | Type     | Required |
 | ------------- | -------- | -------- |
@@ -23,11 +35,26 @@ greennode volume attach-volume --volume-id <volume-id> --server-id <server-id>
 
 Kind: Write.
 
-Checks the exact name through the volume inventory and quotes the order before
-sending it. A quote must be positive and at most `--max-price`.
+Orders nothing above --max-price, default 0: a bare create-volume refuses with
+error code PriceAboveMax until --max-price is raised to at least the quoted
+price. A quote of 0 is refused as Unpriced whatever --max-price says. Refuses,
+before any request, a volume already named --name exactly. The order itself is
+never retried after a failure that may have already reached the server; list
+volumes by name before ordering again rather than repeating this command.
+Without --no-wait, waits up to 5 minutes for the new volume to reach AVAILABLE,
+then prints it; a timeout, or ERROR during that wait, is NotSettled or
+WriteFailed, and this create must not be repeated. --no-wait returns at once
+with only the new volume's UUID and Name set.
 
-An uncertain order may have created a volume. Check the inventory for the exact
-name before repeating the command.
+--encryption-type-id creates an encrypted volume. The ID comes from volume
+list-encryption-types: aes-xts-plain64_128 or aes-xts-plain64_256. An unknown ID
+is refused by the server. An encrypted volume costs the same price as a plain
+one of the same size and type, live. Read the encryption type back with volume
+get-volume; get-underlying-volume does not carry it.
+
+If this resource is managed by OpenTofu or Terraform, a write made here drifts
+from that tracked state; keep such a resource's writes in the tool that manages
+it. Prices are VND totals that include VAT; the API gives no VAT breakdown.
 
 | Flag                   | Type      | Required |
 | ---------------------- | --------- | -------- |
@@ -48,10 +75,20 @@ greennode volume create-volume --name <name> --zone-id <zone-id> --size <size> -
 
 Kind: Write, destructive.
 
-Requires `--yes` and a fresh read confirming the volume is detached. Deletion
-destroys the volume's data.
+Destroys the volume's data; there is no undo. Refuses, before any request, with
+error code VolumeInUse when a pre-delete read shows the volume attached to a
+server; detach it first. Without --no-wait, waits up to 5 minutes for the volume
+to reach 404 or DELETED; a timeout, or ERROR during that wait, is NotSettled or
+WriteFailed, but a rerun is always safe, since this command reads the volume
+first every time.
 
-Waits up to five minutes for `404` or `DELETED` unless `--no-wait` is set.
+If this resource is managed by OpenTofu or Terraform, a write made here drifts
+from that tracked state; keep such a resource's writes in the tool that manages
+it. The detail UUID must match --volume-id. Deletion requires AVAILABLE or
+ERROR, a null or empty serverId, a present empty serverIdList, and no listed
+serverNameList entries. A missing serverId, a missing or null serverIdList,
+conflicting, or unknown state sends no DELETE. Polling requests and sleeps use
+the earlier caller or five-minute deadline; late success cannot settle a write.
 
 | Flag          | Type     | Required |
 | ------------- | -------- | -------- |
@@ -66,11 +103,25 @@ greennode volume delete-volume --volume-id <volume-id> --yes
 
 Kind: Write, destructive.
 
-Requires `--yes`. Refuses to detach a boot volume or detach when the boot volume
-cannot be confirmed.
+Needs --yes: detaching a volume can lose unwritten data if it is still mounted.
+Not attached to --server-id: Changed is false and nothing is sent. Otherwise
+always reads --server-id next, --allow-running included, since the boot-volume
+guard below needs that read regardless. Refuses, before any request, with error
+code BootVolume when the volume is --server-id's own boot volume, or when that
+read cannot confirm --server-id's boot volume at all; a server cannot boot
+without one. Refuses, before any request, with error code ServerRunning when
+--server-id is not STOPPED and --allow-running is not set, since the volume may
+be mounted there and detaching it under a mounted filesystem can lose unwritten
+data; stop the server first, or unmount it yourself and pass --allow-running to
+skip only this status check. Keeps the transport's normal PUT retries: a repeat
+is refused as already available, never a second charge. Without --no-wait, waits
+up to 5 minutes for the volume to read AVAILABLE; ERROR during that wait is
+WriteFailed, and the bound running out is NotSettled, a rerun is safe, since
+this command always reads first.
 
-`--allow-running` skips the stopped-server check. Unmount the volume before
-detaching it from a running server.
+If this resource is managed by OpenTofu or Terraform, a write made here drifts
+from that tracked state; keep such a resource's writes in the tool that manages
+it.
 
 | Flag              | Type     | Required |
 | ----------------- | -------- | -------- |
@@ -87,6 +138,10 @@ greennode volume detach-volume --volume-id <volume-id> --server-id <server-id> -
 
 Kind: Read.
 
+--zone-id is required: the API defaults to the region's first zone, which can be
+disabled for the account and then reads as NotFound. Find an enabled zone's ID
+with portal list-zones.
+
 | Flag        | Type     | Required |
 | ----------- | -------- | -------- |
 | `--zone-id` | `string` | yes      |
@@ -99,6 +154,10 @@ greennode volume get-default-volume-type --zone-id <zone-id> --query VolumeType
 
 Kind: Read.
 
+Verified live: this output shape was read from a real encrypted volume.
+
+The output does not carry the encryption type; use volume get-volume to read it.
+
 | Flag          | Type     | Required |
 | ------------- | -------- | -------- |
 | `--volume-id` | `string` | yes      |
@@ -110,6 +169,11 @@ greennode volume get-underlying-volume --volume-id <volume-id> --query Volume
 ## get-volume
 
 Kind: Read.
+
+Verified live: this output shape was read from a real encrypted volume.
+
+This command reads a volume's encryption type (EncryptionType); null means the
+volume is not encrypted.
 
 | Flag          | Type     | Required |
 | ------------- | -------- | -------- |
@@ -135,8 +199,10 @@ greennode volume get-volume-type --volume-type-id <volume-type-id> --query Volum
 
 Kind: Read.
 
-Visits up to 50 pages per inventory. Conflicting or incomplete pages fail
-without an aggregate.
+Reads every volume page and every snapshot page per volume, up to 50 pages per
+list. Missing lists, conflicting fields, repeated pages or IDs, unstable totals,
+count mismatches, and wrong parent volumes fail without partial aggregate
+output.
 
 No fields.
 
@@ -148,6 +214,11 @@ greennode volume list-all-snapshots
 
 Kind: Read.
 
+Lists the encryption types the project offers, live aes-xts-plain64_128 and
+aes-xts-plain64_256. Pass the ID to volume create-volume --encryption-type-id,
+or to compute create-server --root-disk-encryption-type-id and
+--data-disk-encryption-type-id.
+
 No fields.
 
 ```sh
@@ -158,8 +229,11 @@ greennode volume list-encryption-types
 
 Kind: Read.
 
-Supported regions are `hcm-3` and `han-1`. Use `HCM-03` or `HAN-01` to find a
-backend ID.
+Works in `hcm-3` and `han-1`. Find the snapshot backend ID with
+`greennode volume list-snapshot-backends --name HCM-03` (`HAN-01` in `han-1`),
+then pass the ID to `list-snapshot-policies --backend-id <id>`. Snapshot backend
+IDs are not Backup Center IDs. Every list prints `{"Items": [...]}`, so a
+`--query` starts with `Items`.
 
 | Flag     | Type     | Required |
 | -------- | -------- | -------- |
@@ -173,8 +247,11 @@ greennode volume list-snapshot-backends --name <name>
 
 Kind: Read.
 
-Use a backend ID from `list-snapshot-backends`. The default page is 1 and the
-default size is 10.
+Works in `hcm-3` and `han-1`. Uses the profile's project and reads one page:
+page 1 and size 10 by default. Weekly and monthly schedule details are not
+included; only their enable flags are returned. Every list prints
+`{"Items": [...]}`, so a `--query` starts with `Items`. Find the backend ID with
+[list-snapshot-backends](CLI-Volume.md#list-snapshot-backends).
 
 | Flag           | Type     | Required |
 | -------------- | -------- | -------- |
@@ -190,6 +267,9 @@ greennode volume list-snapshot-policies --backend-id <backend-id>
 
 Kind: Read.
 
+Unverified live: no populated response has been captured, so this output shape
+comes from GreenNode's official SDK.
+
 | Flag          | Type     | Required |
 | ------------- | -------- | -------- |
 | `--volume-id` | `string` | yes      |
@@ -204,12 +284,21 @@ greennode volume list-snapshots --volume-id <volume-id>
 
 Kind: Read.
 
-An explicitly selected catalog zone can be quoted even when disabled. Size 0
-uses each type’s minimum. Sizes outside the offering bounds remain inapplicable.
-
-Use `--sort-by name`, `--sort-by monthly-price`, or `--sort-by unit-price` with
-optional `--descending`. `--allow-partial` prints safe results and exits 1 when
-discovery is incomplete.
+Returns Items and Metadata for account-scoped monthly quotes. Unknown costs
+remain null in JSON and print unknown in table/text. Price per GB is the
+effective rate at the quoted size, not a marginal tariff. Table/text notes print
+on stderr. With --allow-partial, incomplete output prints before the error and
+exits 1, even with --query. Sort before queries with --sort-by name,
+monthly-price, or unit-price and --descending. Unknown numeric values sort last
+in either direction. Default MaxRequests is 500 (range 1..2000). Catalog reads
+and quotes run serially with a ten-minute child deadline and at least 500 ms
+between request starts. Quotes reserve no future price or capacity. Size 0 uses
+each type's minimum. Encryption defaults to all; none omits encryption from the
+quote, and an exact returned key selects that encryption type. Without
+--zone-id, catalog-disabled zones remain inapplicable. An explicitly selected
+catalog zone is eligible for quotes regardless of its flag. Sizes outside an
+offering's bounds remain inapplicable. Quotes exclude snapshots, backups, and
+server CES.
 
 | Flag               | Type     | Required |
 | ------------------ | -------- | -------- |
@@ -243,8 +332,21 @@ greennode volume list-volume-type-zones
 
 Kind: Read.
 
-Use either `--zone-id` or `--volume-type-zone-id`. `--iops` filters by exact
-IOPS.
+Without a zone flag, lists the project's volume types. --volume-type-zone-id
+makes one request. --zone-id (a network zone, from portal list-zones) first
+lists that zone's volume type zones, then lists the types of each, one at a
+time: 1+M requests for M volume type zones. Setting both zone flags exits 2
+before any request. --iops keeps only types whose IOPS equals it exactly, in
+every mode; 0 is no filter and a negative value exits 2. Rows follow the volume
+type zone order, and each row's VolumeTypeZoneID names the volume type zone it
+came from. A row's ZoneID is the API's own zone identifier, not the network zone
+name: filter rows by VolumeTypeZoneID or by the zone you asked for. --iops does
+not name one type: in HCM03-1A, --iops 3000 returns two types that are both
+named "3000" and priced differently for 10 GB (32,960 and 32,000 VND), so pick a
+type by ID, not by Name.
+
+The command that finds each ID create-server takes is on
+[IDs for Create Server](https://github.com/dannyota/vngcloud/blob/v1.8.0/docs/wiki/IDs-for-Create-Server.md).
 
 | Flag                    | Type     | Required |
 | ----------------------- | -------- | -------- |
@@ -286,7 +388,20 @@ greennode volume list-volumes-by-server --server-id <server-id>
 
 Kind: Read.
 
-Quotes without ordering. `--name` and `--auto-renew` do not affect the quote.
+Never orders anything: prices the volume CreateVolumeInput describes without
+sending a create. OptimumPrice and every other price are VND a month, one
+prepaid period. Needs only --zone-id, --size, and --volume-type-id; --name is
+optional here and required by create-volume. The CLI does not send --name or any
+other unpriced field to the billing gateway. Ignores MaxPrice and NoWait even
+when an inline --cli-input-json value sets them: both govern only an actual
+create.
+
+--encryption-type-id creates an encrypted volume. The ID comes from volume
+list-encryption-types: aes-xts-plain64_128 or aes-xts-plain64_256. An unknown ID
+is refused by the server. An encrypted volume costs the same price as a plain
+one of the same size and type, live. Read the encryption type back with volume
+get-volume; get-underlying-volume does not carry it. Prices are VND totals that
+include VAT; the API gives no VAT breakdown.
 
 | Flag                                     | Type      | Required |
 | ---------------------------------------- | --------- | -------- |
@@ -307,7 +422,14 @@ greennode volume quote-create-volume --zone-id <zone-id> --size <size> --volume-
 
 Kind: Read.
 
-Reads the existing volume before quoting its resize.
+Reads the volume first, on every call, for its current size and type, then
+prices the grow --size describes without sending it. OptimumPrice is the signed
+quoted adjustment in VND for the remaining period. A negative value is an
+expected credit, not a confirmed refund. JSON, table, and text retain the minus
+sign. This read accepts credits; resize-volume still refuses nonpositive quotes.
+Ignores MaxPrice and NoWait, which govern only an actual resize. Runs in
+read-only mode. Prices are VND totals that include VAT; the API gives no VAT
+breakdown.
 
 | Flag                                     | Type      | Required |
 | ---------------------------------------- | --------- | -------- |
@@ -324,11 +446,27 @@ greennode volume quote-resize-volume --volume-id <volume-id> --size <size>
 
 Kind: Write, destructive.
 
-Requires `--yes`. The requested size must exceed the current size and the quote
-must be positive and at most `--max-price`.
+Needs --yes: a resize can charge more, and this design only grows a volume.
+Sends nothing above --max-price, default 0: a bare resize-volume refuses with
+error code PriceAboveMax until --max-price is raised to at least the quoted
+price. A quote at or below zero is refused as Unpriced, with the amount in the
+message. MaxPrice is VND for the quoted adjustment. Refuses, before any request,
+with error code InvalidUsage when --size is at or below the volume's current
+size, since shrinking would cut off the end of the data, and with error code
+UnexpectedStatus when the volume is neither AVAILABLE nor IN-USE. Resends the
+volume's own current volume type, so a type never changes by accident. The
+resize is sent at most once and never retried after a failure that may have
+already reached the server; check get-volume rather than repeating this command,
+since a repeat risks a second charge. Without --no-wait, waits up to 5 minutes
+for a read showing the new size with Status AVAILABLE or IN-USE; ERROR during
+that wait is WriteFailed, and the bound running out is NotSettled either way,
+check get-volume rather than repeating this command. The filesystem inside a
+server that has this volume attached must still be grown separately; this
+command only grows the block device.
 
-Use `get-volume` to check an uncertain outcome. Grow the filesystem separately
-after the block device settles.
+If this resource is managed by OpenTofu or Terraform, a write made here drifts
+from that tracked state; keep such a resource's writes in the tool that manages
+it. Prices are VND totals that include VAT; the API gives no VAT breakdown.
 
 | Flag          | Type      | Required |
 | ------------- | --------- | -------- |

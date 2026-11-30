@@ -114,7 +114,9 @@ pub(super) const ATTACH_VOLUME: Operation = write!(
     ],
     "greennode volume attach-volume --volume-id <volume-id> --server-id <server-id>",
     &[
-        "Returns `Changed: false` if the volume is already attached to this server. Waits up to five minutes to confirm attachment unless `--no-wait` is set."
+        "Already attached to --server-id: Changed is false and nothing is sent. Attached to a different server, the PUT reaches the server, which refuses it with its own error. Keeps the transport's normal PUT retries: a repeat is refused as already attached, never a second charge. Without --no-wait, waits up to 5 minutes for the volume to read IN-USE with --server-id among its attached servers; ERROR during that wait is WriteFailed, and the bound running out is NotSettled, a rerun is safe, since this command always reads first.",
+        "An encrypted volume attached live to a server created with encrypted disks. Attaching one to any other server is untested, and the server may refuse it.",
+        "If this resource is managed by OpenTofu or Terraform, a write made here drifts from that tracked state; keep such a resource's writes in the tool that manages it.",
     ],
     ATTACH_VOLUME_INPUT,
     attach_volume
@@ -209,8 +211,9 @@ pub(super) const CREATE_VOLUME: Operation = write!(
     ],
     "greennode volume create-volume --name <name> --zone-id <zone-id> --size <size> --volume-type-id <volume-type-id>",
     &[
-        "Checks the exact name through the volume inventory and quotes the order before sending it. A quote must be positive and at most `--max-price`.",
-        "An uncertain order may have created a volume. Check the inventory for the exact name before repeating the command."
+        "Orders nothing above --max-price, default 0: a bare create-volume refuses with error code PriceAboveMax until --max-price is raised to at least the quoted price. A quote of 0 is refused as Unpriced whatever --max-price says. Refuses, before any request, a volume already named --name exactly. The order itself is never retried after a failure that may have already reached the server; list volumes by name before ordering again rather than repeating this command. Without --no-wait, waits up to 5 minutes for the new volume to reach AVAILABLE, then prints it; a timeout, or ERROR during that wait, is NotSettled or WriteFailed, and this create must not be repeated. --no-wait returns at once with only the new volume's UUID and Name set.",
+        "--encryption-type-id creates an encrypted volume. The ID comes from volume list-encryption-types: aes-xts-plain64_128 or aes-xts-plain64_256. An unknown ID is refused by the server. An encrypted volume costs the same price as a plain one of the same size and type, live. Read the encryption type back with volume get-volume; get-underlying-volume does not carry it.",
+        "If this resource is managed by OpenTofu or Terraform, a write made here drifts from that tracked state; keep such a resource's writes in the tool that manages it. Prices are VND totals that include VAT; the API gives no VAT breakdown.",
     ],
     CREATE_VOLUME_INPUT,
     create_volume
@@ -255,8 +258,8 @@ pub(super) const DELETE_VOLUME: Operation = write!(
     ],
     "greennode volume delete-volume --volume-id <volume-id> --yes",
     &[
-        "Requires `--yes` and a fresh read confirming the volume is detached. Deletion destroys the volume's data.",
-        "Waits up to five minutes for `404` or `DELETED` unless `--no-wait` is set."
+        "Destroys the volume's data; there is no undo. Refuses, before any request, with error code VolumeInUse when a pre-delete read shows the volume attached to a server; detach it first. Without --no-wait, waits up to 5 minutes for the volume to reach 404 or DELETED; a timeout, or ERROR during that wait, is NotSettled or WriteFailed, but a rerun is always safe, since this command reads the volume first every time.",
+        "If this resource is managed by OpenTofu or Terraform, a write made here drifts from that tracked state; keep such a resource's writes in the tool that manages it. The detail UUID must match --volume-id. Deletion requires AVAILABLE or ERROR, a null or empty serverId, a present empty serverIdList, and no listed serverNameList entries. A missing serverId, a missing or null serverIdList, conflicting, or unknown state sends no DELETE. Polling requests and sleeps use the earlier caller or five-minute deadline; late success cannot settle a write.",
     ],
     DELETE_VOLUME_INPUT,
     delete_volume
@@ -315,8 +318,8 @@ pub(super) const DETACH_VOLUME: Operation = write!(
     ],
     "greennode volume detach-volume --volume-id <volume-id> --server-id <server-id> --yes",
     &[
-        "Requires `--yes`. Refuses to detach a boot volume or detach when the boot volume cannot be confirmed.",
-        "`--allow-running` skips the stopped-server check. Unmount the volume before detaching it from a running server."
+        "Needs --yes: detaching a volume can lose unwritten data if it is still mounted. Not attached to --server-id: Changed is false and nothing is sent. Otherwise always reads --server-id next, --allow-running included, since the boot-volume guard below needs that read regardless. Refuses, before any request, with error code BootVolume when the volume is --server-id's own boot volume, or when that read cannot confirm --server-id's boot volume at all; a server cannot boot without one. Refuses, before any request, with error code ServerRunning when --server-id is not STOPPED and --allow-running is not set, since the volume may be mounted there and detaching it under a mounted filesystem can lose unwritten data; stop the server first, or unmount it yourself and pass --allow-running to skip only this status check. Keeps the transport's normal PUT retries: a repeat is refused as already available, never a second charge. Without --no-wait, waits up to 5 minutes for the volume to read AVAILABLE; ERROR during that wait is WriteFailed, and the bound running out is NotSettled, a rerun is safe, since this command always reads first.",
+        "If this resource is managed by OpenTofu or Terraform, a write made here drifts from that tracked state; keep such a resource's writes in the tool that manages it.",
     ],
     DETACH_VOLUME_INPUT,
     detach_volume
@@ -375,8 +378,8 @@ pub(super) const RESIZE_VOLUME: Operation = write!(
     ],
     "greennode volume resize-volume --volume-id <volume-id> --size <size> --yes",
     &[
-        "Requires `--yes`. The requested size must exceed the current size and the quote must be positive and at most `--max-price`.",
-        "Use `get-volume` to check an uncertain outcome. Grow the filesystem separately after the block device settles."
+        "Needs --yes: a resize can charge more, and this design only grows a volume. Sends nothing above --max-price, default 0: a bare resize-volume refuses with error code PriceAboveMax until --max-price is raised to at least the quoted price. A quote at or below zero is refused as Unpriced, with the amount in the message. MaxPrice is VND for the quoted adjustment. Refuses, before any request, with error code InvalidUsage when --size is at or below the volume's current size, since shrinking would cut off the end of the data, and with error code UnexpectedStatus when the volume is neither AVAILABLE nor IN-USE. Resends the volume's own current volume type, so a type never changes by accident. The resize is sent at most once and never retried after a failure that may have already reached the server; check get-volume rather than repeating this command, since a repeat risks a second charge. Without --no-wait, waits up to 5 minutes for a read showing the new size with Status AVAILABLE or IN-USE; ERROR during that wait is WriteFailed, and the bound running out is NotSettled either way, check get-volume rather than repeating this command. The filesystem inside a server that has this volume attached must still be grown separately; this command only grows the block device.",
+        "If this resource is managed by OpenTofu or Terraform, a write made here drifts from that tracked state; keep such a resource's writes in the tool that manages it. Prices are VND totals that include VAT; the API gives no VAT breakdown.",
     ],
     RESIZE_VOLUME_INPUT,
     resize_volume

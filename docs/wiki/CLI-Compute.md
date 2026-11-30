@@ -6,22 +6,70 @@
 
 Kind: Write.
 
-Checks inventory and price before placing one order. Supply an SSH key or
-`--user-data-file` for cloud-init login.
+Orders nothing above --max-price, default 0: a bare create-server refuses with
+error code PriceAboveMax until --max-price is raised to at least the quoted
+price. A quote of 0 is refused as Unpriced whatever --max-price says. Refuses,
+before any quote or order request, a server already named --name exactly. Needs
+at least one --security-group-id; the SDK picks no default, so the project's own
+default group (open to the world on several ports) is only used when named
+explicitly. Set exactly one of --ssh-key-id or --user-data-file. GreenNode
+refuses both together. With user data, the cloud-config must install authorized
+keys, for example with ssh_authorized_keys. In observed creates, key-only
+cloud-config was accepted and cloud-config with a shell runcmd got HTTP 403.
+Cloud-init user data comes only from --user-data-file \<path>, read once at most
+64 KiB: it has no plain string flag, and an inline or file:// --cli-input-json
+value that sets UserData is refused outright, since either could put a secret on
+argv or in a JSON file that shell history or a process listing keeps; user data
+never reaches stdout, stderr, or --debug output. The order itself is never
+retried after a failure that may have already reached the server; list servers
+by name before ordering again rather than repeating this command. Without
+--no-wait, waits up to 15 minutes for the new server to reach ACTIVE, then
+prints it; a timeout, or ERROR during that wait, is NotSettled or WriteFailed,
+and this create must not be repeated. --no-wait returns at once with only the
+new server's UUID and Name set.
 
-With `--attach-floating-ip`, create checks the named security groups before the
-quote and again before ordering. The `OpenLogin` refusal covers unrestricted TCP
-login on ports 22, 234, 3389, and 3490. `--allow-open-login` requires
-`--attach-floating-ip` and bypasses only the login-exposure check. Use narrow
-source prefixes and consider disabling password login in the guest. Rules can
-still change after the final check.
+--root-disk-encryption-type-id and --data-disk-encryption-type-id encrypt that
+disk. The ID comes from volume list-encryption-types: aes-xts-plain64_128 or
+aes-xts-plain64_256. An unknown ID is refused by the server.
+--data-disk-encryption-type-id needs --data-disk-size and --data-disk-type-id.
+Either flag sets encryptionVolume, which the billing gateway prices as a
+surcharge on the flavor, 85,140 VND a month on s2-general-1x2 live, not on disk
+size.
 
-The monthly server quote includes the IP in `han-1` and `hcm-3`. Other regions
-add a conservative Elastic IP estimate in the same zone. `--max-price` caps the
-estimate. After `ACTIVE`, create allows up to two more minutes to confirm the
-address and IP ID. With `--no-wait`, the address remains unobserved. Verify
-console detach/release controls and permissions before creating. IP management
-commands are unavailable; server deletion does not prove release.
+The command that finds each ID create-server takes is on
+[IDs for Create Server](https://github.com/dannyota/vngcloud/blob/v1.8.0/docs/wiki/IDs-for-Create-Server.md).
+
+If this resource is managed by OpenTofu or Terraform, a write made here drifts
+from that tracked state; keep such a resource's writes in the tool that manages
+it.
+
+--attach-floating-ip includes the IP only for monthly creates in han-1 and
+hcm-3, using the resolved region before quoting. There, MaxPrice and
+MonthlyPrice use one server quote and a FLOATING IP line priced at 0, with nil
+current price and description: Included in server order for the verified
+configuration. A 347800 VND server reference remains 347800 with the included
+IP. Every other region quotes the server then the Elastic IP in the same zone.
+Their sum supplies totals, MaxPrice, and MonthlyPrice: 347800 + 120000 = 467800
+VND in the reference. IP lines describe a conservative quoted charge; an extra
+create charge is unconfirmed. No runtime ledger lookup occurs. The quote makes
+no exposure reads and has no override flag. The default create explicitly sends
+attachFloating false. Prices can change before send; MaxPrice cannot lock the
+final bill.
+
+Public create checks all named groups before quoting and again before send.
+Union coverage from anywhere on TCP 22, 234, 3389, or 3490, or unproven rule
+encodings, returns OpenLogin. Reads allow 1 to 64 groups, 4096 rules total, 8
+MiB per response, and 30 s for the guard. --allow-open-login on create bypasses
+only exposure evaluation and requires public opt-in. Permissions, identity,
+limits, changed snapshots, and price guards still refuse.
+
+Use narrow source prefixes and consider disabling guest passwords through user
+data or guest configuration. A later rule change can open access after the final
+read. Public create waits up to 2 min more after ACTIVE for an internal address
+and IP ID; --no-wait leaves settlement unobserved. Verify console detach/release
+controls and permissions before a live create; IP management commands are
+unavailable and server delete does not prove release. Prices are VND totals that
+include VAT; the API gives no VAT breakdown.
 
 | Flag                             | Type       | Required |
 | -------------------------------- | ---------- | -------- |
@@ -56,8 +104,9 @@ greennode compute create-server --name <name> --zone-id <zone-id> --flavor-id <f
 
 Kind: Write.
 
-Creates a group with a placement policy. Inspect `list-server-groups` after an
-unconfirmed create.
+A duplicate --name fails with the server's own message at status 400. The
+group's policy cannot change after create; update-server-group has no
+--policy-id flag.
 
 | Flag            | Type     | Required |
 | --------------- | -------- | -------- |
@@ -73,8 +122,15 @@ greennode compute create-server-group --name <name> --policy-id <policy-id>
 
 Kind: Write.
 
-Saves the issued private key to a new file with mode 0600. If saving fails,
-attempts to delete the new key.
+Prefer import-ssh-key instead: it never has GreenNode see the private key at
+all. Needs --secret-file \<path>: GreenNode generates the key pair here and
+returns the private key once, and this command writes it only to that file, at
+mode 0600, never to stdout, stderr, --debug, or an error message; the printed
+PrivateKey field always reads "[redacted]", and a SecretFile field names the
+path. --secret-file must not already exist, symlink included, checked before any
+request. If writing it fails after the create, the new key is deleted through
+the SDK and the command exits 1 with error code SecretFileFailed; if that delete
+also fails, the message names the key only by its ID.
 
 | Flag            | Type     | Required |
 | --------------- | -------- | -------- |
@@ -89,8 +145,23 @@ greennode compute create-ssh-key --name <name> --secret-file <secret-file>
 
 Kind: Write, destructive.
 
-The boot volume is always deleted. Data volumes are retained unless
-`--delete-volumes` is set.
+Destroys the server; there is no undo. Without --delete-volumes, every attached
+data volume stays and keeps being billed. The boot volume always goes with the
+server, with or without --delete-volumes. Without --no-wait, this command reads
+each kept volume back after the delete settles and prints the still-existing
+ones as KeptVolumeIDs, so nothing costing money goes unnoticed; with --no-wait,
+KeptVolumeIDs instead names every volume the server held before the delete,
+unconfirmed. With --delete-volumes, every attached volume is sent for deletion
+with the server, data included, and DeletedVolumeIDs names them; a timeout or
+ERROR during the wait below still prints DeletedVolumeIDs, but only as requested
+for deletion, not confirmed deleted. Without --no-wait, waits up to 10 minutes
+for the server to reach 404 or DELETED; a timeout, or ERROR during that wait, is
+NotSettled or WriteFailed, but a rerun is always safe, since this command reads
+the server first every time.
+
+If this resource is managed by OpenTofu or Terraform, a write made here drifts
+from that tracked state; keep such a resource's writes in the tool that manages
+it.
 
 | Flag               | Type     | Required |
 | ------------------ | -------- | -------- |
@@ -106,7 +177,10 @@ greennode compute delete-server --server-id <server-id> --yes
 
 Kind: Write, destructive.
 
-Checks group membership before requesting deletion.
+Refuses, before any write, a group with any server attached, found by a
+pre-delete list scan. Whether the server itself refuses a delete as in use for
+some other reason, and what status that refusal carries, has not been confirmed
+live.
 
 | Flag                | Type     | Required |
 | ------------------- | -------- | -------- |
@@ -120,7 +194,8 @@ greennode compute delete-server-group --server-group-id <server-group-id> --yes
 
 Kind: Write, destructive.
 
-Deletes the specified SSH key. An already deleted key returns `NotFound`.
+Deleting a key a server still uses has not been checked live: whether the API
+refuses it, and what happens to the server if it does not, are both unknown.
 
 | Flag           | Type     | Required |
 | -------------- | -------- | -------- |
@@ -135,7 +210,20 @@ greennode compute delete-ssh-key --ssh-key-id <ssh-key-id> --yes
 Kind: Read.
 
 PublicIP is the canonical floating address derived from internal interfaces.
-Conflicting, invalid, private, or absent addresses leave it empty.
+External Interfaces never supply it; empty or ambiguous values do not prove that
+no IP is allocated. Server read and rename responses are limited to 8 MiB and
+reject unsafe partial data. Guarded operations suppress response captures and
+recheck retained server output. The SDK limits each operation to 256 credentials
+and 256 KiB of credentials, 1,024 wire forms and 1 MiB, and 256 redaction values
+and 128 KiB. CLI JSON adds PublicIP; strict JSON consumers may need updates. See
+[Public address](https://github.com/dannyota/vngcloud/blob/v1.8.0/docs/wiki/Compute-Servers.md#public-address).
+
+Read the bare address with:
+
+```sh
+greennode compute get-server --server-id <server-id> \
+  --query Server.PublicIP --output text
+```
 
 | Flag          | Type     | Required |
 | ------------- | -------- | -------- |
@@ -149,9 +237,21 @@ greennode compute get-server --server-id <server-id>
 
 Kind: Read.
 
-Console logs can hold passwords and keys. Text output writes the log without an
-added newline. Terminals escape controls other than newline and tab. A query
-that returns a string uses the same text rules.
+In observed reads the log covered only the current boot. Logs can hold passwords
+and keys. This read works in read-only profiles and needs no `--yes`. Output
+defaults to the profile's setting, otherwise JSON.
+
+JSON prints a `Log` string; table output has one Log column. `--output text`
+without a query writes the log with no label, quotes, or added newline. Pipes
+and files receive the bytes unchanged, including control characters. On a
+terminal, controls other than newline and tab are escaped. An empty log writes
+zero text bytes.
+
+`--query` runs on the revealed `{"Log":"..."}` object. A text query returning a
+string follows the same byte and terminal rules; other results use normal
+rendering. Runtime query failures exit 1 with `QueryFailed` and the message
+`console log query failed; result withheld`. Logs never reach stderr, errors, or
+debug output.
 
 | Flag          | Type     | Required |
 | ------------- | -------- | -------- |
@@ -165,6 +265,10 @@ greennode compute get-server-console-log --server-id <server-id>
 
 Kind: Read.
 
+A deleted, or otherwise unknown, group ID reads as NotFound: the server answers
+with status 200 and no data rather than 404, and this command reports the same
+NotFound error either way.
+
 | Flag                | Type     | Required |
 | ------------------- | -------- | -------- |
 | `--server-group-id` | `string` | yes      |
@@ -176,6 +280,8 @@ greennode compute get-server-group --server-group-id <server-group-id>
 ## get-ssh-key
 
 Kind: Read.
+
+SSHKey never includes a private key; see import-ssh-key and create-ssh-key.
 
 | Flag           | Type     | Required |
 | -------------- | -------- | -------- |
@@ -189,8 +295,12 @@ greennode compute get-ssh-key --ssh-key-id <ssh-key-id>
 
 Kind: Write.
 
-Uploads one line of SSH public key material. The private key stays with the
-caller.
+Preferred over create-ssh-key: PublicKey is made elsewhere, for example by
+ssh-keygen, so the private key never reaches GreenNode at all. Refuses a
+PublicKey that spans more than one line, or that contains the text "PRIVATE
+KEY", before any request; neither error ever quotes the value. Only RSA public
+keys are accepted: ed25519 and ECDSA keys are refused by the server with 400
+"Invalid public key".
 
 | Flag           | Type     | Required |
 | -------------- | -------- | -------- |
@@ -205,15 +315,28 @@ greennode compute import-ssh-key --name <name> --public-key <public-key>
 
 Kind: Read.
 
-Quotes price only the instance component of a reference server. Use
-`--root-disk-type-id` to select a catalog disk type. The default uses a 3000
-IOPS disk.
-
-Without `--zone-id`, disabled zones retain catalog rows without quotes. Select a
-disabled zone explicitly to quote its rows.
-
-Memory bounds and `--sort-by ram` use the raw catalog units. `--allow-partial`
-retains results if discovery is incomplete.
+Returns Items and Metadata for account-scoped monthly quotes. Unknown costs
+remain null in JSON and print unknown in table/text. Price per GB is the
+effective rate at the quoted size, not a marginal tariff. Table/text notes print
+on stderr. With --allow-partial, incomplete output prints before the error and
+exits 1, even with --query. Sort before queries with --sort-by name,
+monthly-price, or unit-price and --descending. Unknown numeric values sort last
+in either direction. Default MaxRequests is 500 (range 1..2000). Catalog reads
+and quotes run serially with a ten-minute child deadline and at least 500 ms
+between request starts. Quotes reserve no future price or capacity. Family,
+platform, and name are exact matches. RAM bounds compare raw catalog memory with
+unknown units. Use --sort-by ram for raw RAM or unit-price for the raw RAM rate.
+GiB values remain unknown. Each quote reports only the INSTANCE TYPE component
+of its recorded supported unlicensed Ubuntu reference. The default root type has
+3000 IOPS; --root-disk-type-id selects a returned type. Root size is the greater
+of the image and type minima and must fit the type maximum. The quote's root
+line is not verified against the selected type. Root disks, data disks, CES,
+licensing, IPs, bandwidth, traffic, snapshots, backups, and NAT are excluded.
+Without --zone-id, catalog-disabled zones remain inapplicable. An explicitly
+selected catalog zone is eligible for quotes regardless of its flag. Sold-out
+flavors remain visible unless --available-only. Missing reference support leaves
+unknown prices. A refused reference fails without fallback. Non-public populated
+custom and GPU branches remain fixture-gated.
 
 | Flag                   | Type     | Required |
 | ---------------------- | -------- | -------- |
@@ -239,6 +362,9 @@ greennode compute list-flavor-prices
 
 Kind: Read.
 
+Filters client side: the API always returns every zone's flavor zones, and
+--zone-id only narrows what this command then prints.
+
 | Flag        | Type     | Required |
 | ----------- | -------- | -------- |
 | `--zone-id` | `string` |          |
@@ -250,6 +376,22 @@ greennode compute list-flavor-zones
 ## list-flavors
 
 Kind: Read.
+
+Set exactly one of --flavor-zone-id and --zone-id: neither, or both, exits 2
+with the SDK's message before any request. --flavor-zone-id makes one request.
+--zone-id (a network zone, from portal list-zones) first lists that zone's
+flavor zones, then lists the flavors of each, one at a time: 1+N requests for N
+flavor zones. --name keeps only flavors whose Name equals it exactly, case
+included; use --query with contains() for a partial match. Rows follow the
+flavor zone order. FlavorZoneID distinguishes flavor zones; the SDK preserves
+the API's value and fills an empty value from the flavor zone used for that
+request. The provider's ZoneID is an internal zone UUID; if omitted by the API,
+the SDK fills ZoneID from --zone-id; with only --flavor-zone-id, it stays empty.
+Sold-out flavors stay listed with IsSoldOut true; drop them with --query
+"Items[?!IsSoldOut]".
+
+The command that finds each ID create-server takes is on
+[IDs for Create Server](https://github.com/dannyota/vngcloud/blob/v1.8.0/docs/wiki/IDs-for-Create-Server.md).
 
 | Flag               | Type     | Required |
 | ------------------ | -------- | -------- |
@@ -275,6 +417,9 @@ greennode compute list-gpu-images
 
 Kind: Read.
 
+The command that finds each ID create-server takes is on
+[IDs for Create Server](https://github.com/dannyota/vngcloud/blob/v1.8.0/docs/wiki/IDs-for-Create-Server.md).
+
 | Flag        | Type     | Required |
 | ----------- | -------- | -------- |
 | `--zone-id` | `string` |          |
@@ -286,6 +431,11 @@ greennode compute list-os-images
 ## list-server-group-members
 
 Kind: Read.
+
+Walks every parent page, up to 50 pages and 500000 parent rows. Repeated IDs or
+pages, changing totals, and incomplete inventories return InvalidResponse
+without partial output. Child collections must be explicit arrays with valid,
+unique child UUIDs; missing or null arrays fail instead of implying empty.
 
 No fields.
 
@@ -307,6 +457,10 @@ greennode compute list-server-group-policies
 
 Kind: Read.
 
+Uses --offset as the zero-based first item and --limit as the maximum item
+count, default 10000. SDK and JSON input use Offset and Limit; migrate Page and
+Size.
+
 | Flag       | Type     | Required |
 | ---------- | -------- | -------- |
 | `--name`   | `string` |          |
@@ -321,6 +475,11 @@ greennode compute list-server-groups
 
 Kind: Read.
 
+Walks every parent page, up to 50 pages and 500000 parent rows. Repeated IDs or
+pages, changing totals, and incomplete inventories return InvalidResponse
+without partial output. Child collections must be explicit arrays with valid,
+unique child UUIDs; missing or null arrays fail instead of implying empty.
+
 No fields.
 
 ```sh
@@ -332,7 +491,15 @@ greennode compute list-server-security-groups
 Kind: Read.
 
 PublicIP is the canonical floating address derived from internal interfaces.
-Conflicting, invalid, private, or absent addresses leave it empty.
+External Interfaces never supply it; empty or ambiguous values do not prove that
+no IP is allocated. Server read and rename responses are limited to 8 MiB and
+reject unsafe partial data. Guarded operations suppress response captures and
+recheck retained server output. The SDK limits each operation to 256 credentials
+and 256 KiB of credentials, 1,024 wire forms and 1 MiB, and 256 redaction values
+and 128 KiB. CLI JSON adds PublicIP; strict JSON consumers may need updates. See
+[Public address](https://github.com/dannyota/vngcloud/blob/v1.8.0/docs/wiki/Compute-Servers.md#public-address).
+
+Select addresses with `--query 'Items[].PublicIP'`.
 
 | Flag     | Type  | Required |
 | -------- | ----- | -------- |
@@ -374,10 +541,59 @@ greennode compute list-user-images
 
 Kind: Read.
 
-Quotes the priced server fields without ordering. With `--attach-floating-ip`,
-the server quote includes the IP for monthly creates in `han-1` and `hcm-3`. In
-other regions the quote adds a conservative Elastic IP estimate from the same
-zone.
+Never orders anything: prices the server CreateServerInput describes without
+sending a create. OptimumPrice and every other price are VND a month, one
+prepaid period. Needs only the flags that set the price: --zone-id, --flavor-id,
+--image-id, --root-disk-size, --root-disk-type-id, and the data disk pair
+--data-disk-size with --data-disk-type-id when there is a data disk. --name,
+--vpc-id, --subnet-id, and --security-group-id are optional here and required by
+create-server. --ssh-key-id is optional here; create-server needs exactly one of
+--ssh-key-id or --user-data-file. The CLI does not send them or any other
+unpriced field to the billing gateway, but still checks the shape of each one
+that is set, so a bad ID fails here as it will at the create. Refuses
+--cli-input-json that sets UserData, since it can hold secrets. Ignores MaxPrice
+and NoWait, which govern only an actual create. The gateway's ROOT DISK text
+shows the volume type ID where the size belongs; the size is the
+--root-disk-size value.
+
+--root-disk-encryption-type-id and --data-disk-encryption-type-id encrypt that
+disk. The ID comes from volume list-encryption-types: aes-xts-plain64_128 or
+aes-xts-plain64_256. An unknown ID is refused by the server.
+--data-disk-encryption-type-id needs --data-disk-size and --data-disk-type-id.
+Either flag sets encryptionVolume, which the billing gateway prices as a
+surcharge on the flavor, 85,140 VND a month on s2-general-1x2 live, not on disk
+size.
+
+The command that finds each ID create-server takes is on
+[IDs for Create Server](https://github.com/dannyota/vngcloud/blob/v1.8.0/docs/wiki/IDs-for-Create-Server.md).
+
+--attach-floating-ip includes the IP only for monthly creates in han-1 and
+hcm-3, using the resolved region before quoting. There, MaxPrice and
+MonthlyPrice use one server quote and a FLOATING IP line priced at 0, with nil
+current price and description: Included in server order for the verified
+configuration. A 347800 VND server reference remains 347800 with the included
+IP. Every other region quotes the server then the Elastic IP in the same zone.
+Their sum supplies totals, MaxPrice, and MonthlyPrice: 347800 + 120000 = 467800
+VND in the reference. IP lines describe a conservative quoted charge; an extra
+create charge is unconfirmed. No runtime ledger lookup occurs. The quote makes
+no exposure reads and has no override flag. The default create explicitly sends
+attachFloating false. Prices can change before send; MaxPrice cannot lock the
+final bill.
+
+Public create checks all named groups before quoting and again before send.
+Union coverage from anywhere on TCP 22, 234, 3389, or 3490, or unproven rule
+encodings, returns OpenLogin. Reads allow 1 to 64 groups, 4096 rules total, 8
+MiB per response, and 30 s for the guard. --allow-open-login on create bypasses
+only exposure evaluation and requires public opt-in. Permissions, identity,
+limits, changed snapshots, and price guards still refuse.
+
+Use narrow source prefixes and consider disabling guest passwords through user
+data or guest configuration. A later rule change can open access after the final
+read. Public create waits up to 2 min more after ACTIVE for an internal address
+and IP ID; --no-wait leaves settlement unobserved. Verify console detach/release
+controls and permissions before a live create; IP management commands are
+unavailable and server delete does not prove release. Prices are VND totals that
+include VAT; the API gives no VAT breakdown.
 
 | Flag                                           | Type       | Required |
 | ---------------------------------------------- | ---------- | -------- |
@@ -411,7 +627,11 @@ greennode compute quote-create-server --zone-id <zone-id> --flavor-id <flavor-id
 
 Kind: Read.
 
-Quotes a server flavor change. A negative amount indicates a credit.
+Never sends a resize. OptimumPrice is the signed quoted adjustment in VND for
+the remaining period. A negative value is an expected credit, not a confirmed
+refund. JSON, table, and text retain the minus sign. Ignores MaxPrice and
+NoWait, which govern only an actual resize. Runs in read-only mode. Prices are
+VND totals that include VAT; the API gives no VAT breakdown.
 
 | Flag                                     | Type      | Required |
 | ---------------------------------------- | --------- | -------- |
@@ -428,8 +648,23 @@ greennode compute quote-resize-server --server-id <server-id> --flavor-id <flavo
 
 Kind: Write, destructive.
 
-Reboots an active server. Inspect `get-server` and the console after an
-unconfirmed reboot.
+Needs --yes: a reboot interrupts what runs on the server. Needs the server
+ACTIVE first; any other status refuses with error code UnexpectedStatus, nothing
+sent. Without --no-wait, waits up to 5 minutes for a read showing ACTIVE at
+least 10 seconds after the reboot was sent, since an immediate read can still
+show the pre-reboot ACTIVE state before REBOOTING even appears; ERROR during
+that wait is WriteFailed. The bound running out is NotSettled; a rerun reads the
+server first, but ACTIVE is exactly what this command's own precondition needs,
+so a rerun that reads ACTIVE again reboots the server a second time rather than
+treating the first reboot as done, since neither read can tell a settled reboot
+from a server that never left ACTIVE.
+
+If this resource is managed by OpenTofu or Terraform, a write made here drifts
+from that tracked state; keep such a resource's writes in the tool that manages
+it.
+
+After an uncertain result, read with compute get-server and inspect the console.
+Do not repeat reboot to check whether the first reboot settled.
 
 | Flag          | Type     | Required |
 | ------------- | -------- | -------- |
@@ -444,7 +679,12 @@ greennode compute reboot-server --server-id <server-id> --yes
 
 Kind: Write.
 
-Returns the server from the rename response.
+Free: no quote, no --max-price, and no wait, since the response carries the
+renamed server directly. Keeps the transport's normal PUT retries.
+
+If this resource is managed by OpenTofu or Terraform, a write made here drifts
+from that tracked state; keep such a resource's writes in the tool that manages
+it.
 
 | Flag          | Type     | Required |
 | ------------- | -------- | -------- |
@@ -459,8 +699,24 @@ greennode compute rename-server --server-id <server-id> --name <name>
 
 Kind: Write, destructive.
 
-Changes the flavor of an active or stopped server. The signed quote can be a
-credit. Inspect `get-server` after an unconfirmed resize.
+Needs --yes: a resize restarts the server and may charge more. --max-price caps
+a positive quoted adjustment in VND, default 0. A negative quote passes without
+--max-price; zero is refused as Unpriced. QuotedAdjustment retains the signed
+quote, not the final charge or a confirmed refund. A concurrent flavor, price,
+or discount change can turn a quoted credit into a charge even with --max-price
+0: the API cannot enforce the cap on the final charge. Refuses invalid
+--max-price before any request. The same flavor is InvalidUsage; a server
+outside ACTIVE or STOPPED is UnexpectedStatus. Sends the resize once. After
+uncertainty or a failed wait, check get-server to reconcile before considering
+another write. Without --no-wait, waits up to 15 minutes, polling every 5
+seconds, for the new flavor and ACTIVE or STOPPED. ERROR is WriteFailed; a
+timeout is NotSettled. Partial output retains the signed quote and last server.
+--no-wait returns the pre-resize server with the quote. The root disk grows
+through resize-volume on BootVolumeID.
+
+If this resource is managed by OpenTofu or Terraform, a write made here drifts
+from that tracked state; keep such a resource's writes in the tool that manages
+it. Prices are VND totals that include VAT; the API gives no VAT breakdown.
 
 | Flag          | Type      | Required |
 | ------------- | --------- | -------- |
@@ -477,7 +733,21 @@ greennode compute resize-server --server-id <server-id> --flavor-id <flavor-id> 
 
 Kind: Write.
 
-Starts a stopped server. An active server returns with `Changed` set to false.
+Already ACTIVE: Changed is false and nothing is sent. Any status but STOPPED or
+ACTIVE refuses with error code UnexpectedStatus, nothing sent, so a start is
+never sent to a server mid-create.
+
+Reads the server first and sends its own PUT at most once: a resend would act on
+a status read that only grows staler. A status the server itself proves it never
+acted on (a 4xx) is returned as is; any other failure after the send is
+NotSettled, and the recovery is to run this command again, since it always reads
+first. Without --no-wait, waits up to 5 minutes for the server to reach ACTIVE;
+ERROR during that wait is WriteFailed, and the bound running out is NotSettled
+either way, a rerun is safe.
+
+If this resource is managed by OpenTofu or Terraform, a write made here drifts
+from that tracked state; keep such a resource's writes in the tool that manages
+it.
 
 | Flag          | Type     | Required |
 | ------------- | -------- | -------- |
@@ -492,7 +762,22 @@ greennode compute start-server --server-id <server-id>
 
 Kind: Write, destructive.
 
-Stops an active server. A stopped server returns with `Changed` set to false.
+Needs --yes: stopping a server cuts off what runs on it and loses what it holds
+only in memory, unlike start-server, which undoes it. Already STOPPED: Changed
+is false and nothing is sent. Any status but ACTIVE or STOPPED refuses with
+error code UnexpectedStatus, nothing sent.
+
+Reads the server first and sends its own PUT at most once: a resend would act on
+a status read that only grows staler. A status the server itself proves it never
+acted on (a 4xx) is returned as is; any other failure after the send is
+NotSettled, and the recovery is to run this command again, since it always reads
+first. Without --no-wait, waits up to 5 minutes for the server to reach STOPPED;
+ERROR during that wait is WriteFailed, and the bound running out is NotSettled
+either way, a rerun is safe.
+
+If this resource is managed by OpenTofu or Terraform, a write made here drifts
+from that tracked state; keep such a resource's writes in the tool that manages
+it.
 
 | Flag          | Type     | Required |
 | ------------- | -------- | -------- |
@@ -506,8 +791,6 @@ greennode compute stop-server --server-id <server-id> --yes
 ## update-server-group
 
 Kind: Write.
-
-Changes the group name or description. An empty description clears it.
 
 | Flag                | Type      | Required |
 | ------------------- | --------- | -------- |
