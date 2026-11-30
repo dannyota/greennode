@@ -188,6 +188,9 @@ impl Client {
                         {
                             *timeout
                         }
+                        Err(auth) if auth.has_identity(ErrorClass::Auth) => {
+                            settlement_error(*auth, CREATE.id, &id, None, Some(recovery), &evidence)
+                        }
                         _ => settlement_error(
                             *error,
                             CREATE.id,

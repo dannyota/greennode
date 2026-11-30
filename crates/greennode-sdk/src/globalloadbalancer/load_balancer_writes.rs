@@ -14,7 +14,7 @@ use crate::wire::product::{
     evidence::Evidence, identifier, operation::Operation, options::Options,
 };
 use crate::wire::strict_json::{self, Shape, ShapeField};
-use crate::{Error, Failure, RequestContext};
+use crate::{Error, Failure, RequestContext, WriteDispatch};
 
 const COLLECTION: &str = "v1/global-load-balancers";
 const RESOURCE: &str = "v1/global-load-balancers/{}";
@@ -178,9 +178,9 @@ impl Client {
                     .map_err(|_| {
                         write.finish(Settlement::Unknown("create request unconfirmed"), None)
                     })?;
-                receipt.bind_id(accepted.load_balancer.0.id).map_err(|_| {
-                    write.finish(Settlement::Unknown("create request unconfirmed"), None)
-                })?
+                receipt
+                    .bind_id(&accepted.load_balancer.0.id)
+                    .map_err(|error| Failure::new(*error, None, WriteDispatch::MayHaveBeenSent))?
             } else if reply.status.is_client_error() {
                 return Err(Failure::new(
                     rejected_response(&operation, &reply, Some(&body), None),
@@ -430,8 +430,8 @@ impl Write<'_> {
             .map_err(|failure| Box::new(failure.into_parts().0))?;
         target.checked(&self.evidence)?;
         match reply.status {
-            StatusCode::OK => Guarded::latest(
-                decode_with(
+            StatusCode::OK => {
+                let detail = decode_with(
                     &operation,
                     reply
                         .clean_receipt()
@@ -443,9 +443,10 @@ impl Write<'_> {
                         .body(),
                     &DETAIL_SHAPE,
                     strict_json::validate_canonical_shape,
-                )?,
-                &self.evidence,
-            ),
+                )?;
+                reply.accept_read();
+                Guarded::latest(detail, &self.evidence)
+            }
             _ => {
                 let error = rejected_response(&operation, &reply, None, Some("response withheld"));
                 Err(Box::new(error.with_clean_absence(reply.clean_absence())))

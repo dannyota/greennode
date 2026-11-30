@@ -77,7 +77,7 @@ impl Index {
         &self,
         value: &str,
         work: &mut usize,
-    ) -> Option<usize> {
+    ) -> Option<Option<usize>> {
         *work = work.checked_sub(value.len())?;
         let digest = digest(value);
         for id in 0..self.layout.roots {
@@ -86,11 +86,11 @@ impl Index {
             if root.len() == value.len() && root.digest_is(&digest) {
                 *work = work.checked_sub(value.len())?;
                 if self.bytes.equals(root.offset(), value.as_bytes()) {
-                    return Some(id);
+                    return Some(Some(id));
                 }
             }
         }
-        None
+        Some(None)
     }
 
     fn find_root(&self, value: &str, digest: &[u8; 32]) -> Option<(usize, u8)> {

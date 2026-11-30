@@ -4,6 +4,8 @@ mod outbound;
 mod peer;
 mod projection;
 mod receipts;
+use receipts::GuardRecord;
+pub(super) use receipts::PendingRead;
 mod roles;
 
 pub(crate) use manifest::SigninManifest;
@@ -262,6 +264,7 @@ type CachedCheckFn =
 pub(crate) struct CachedCheck {
     bytes: usize,
     check: Arc<CachedCheckFn>,
+    _charge: Arc<super::exit::ReceiptCharge>,
 }
 
 impl CachedCheck {
@@ -282,7 +285,7 @@ impl CachedCheck {
 pub(crate) struct Evidence {
     credentials: SentCredentials,
     cached: Vec<CachedCheck>,
-    guards: Vec<super::exit::RetainedReceipt>,
+    guards: Vec<GuardRecord>,
     acknowledged: Option<super::guard::AcknowledgedId>,
     guard_scope: Option<Arc<std::sync::atomic::AtomicUsize>>,
     write_flow: bool,
@@ -413,46 +416,41 @@ impl Evidence {
     }
 
     pub(crate) fn guard_checkpoint(&self) -> usize {
-        self.guards.len()
+        self.guards
+            .iter()
+            .rposition(|record| record.proof().is_some())
+            .map_or(0, |index| index + 1)
     }
 
     pub(crate) fn discard_guards_after(&mut self, checkpoint: usize) {
         self.guards.truncate(checkpoint);
     }
 
-    pub(super) fn guards_after(&self, checkpoint: usize) -> &[super::exit::RetainedReceipt] {
-        &self.guards[checkpoint..]
+    pub(super) fn guards_after(&self, checkpoint: usize) -> Vec<super::exit::RetainedReceipt> {
+        self.guards
+            .iter()
+            .skip(checkpoint)
+            .filter_map(GuardRecord::proof)
+            .collect()
     }
 
     pub(super) fn last_guard(&self) -> Option<super::exit::RetainedReceipt> {
-        self.guards.last().cloned()
-    }
-
-    pub(crate) fn keep_decoded_operands(
-        &mut self,
-        operation: &'static str,
-        value: &impl super::output::PublicOutput,
-    ) -> Result<(), Box<crate::Error>> {
-        let invalid = || Box::new(super::operation::unsafe_guard_response(operation));
-        self.guards
-            .last()
-            .and_then(|proof| proof.keep_decoded_operands(operation, value))
-            .ok_or_else(invalid)
+        self.guards.last().and_then(GuardRecord::proof)
     }
 
     pub(super) fn price_proof(
         &mut self,
         price: super::guard::DecisionPrice,
     ) -> Option<super::exit::RetainedReceipt> {
-        let proof = self.guards.last()?;
-        proof.attach_price(price).then(|| proof.clone())
+        let proof = self.last_guard()?;
+        proof.attach_price(price).then_some(proof)
     }
 
     pub(super) fn recheck_guards(
         &self,
         credentials: &SentCredentials,
     ) -> Option<Box<crate::Error>> {
-        super::guard::check_proofs(&self.guards, credentials)
+        super::guard::check_proofs(&self.guards_after(0), credentials)
     }
 
     pub(crate) fn recheck_read_proofs(&self) -> Result<(), Box<crate::Error>> {
@@ -464,36 +462,34 @@ impl Evidence {
         &self,
         credentials: &SentCredentials,
     ) -> Option<Box<crate::Error>> {
-        let length = self
-            .guards
-            .iter()
-            .map(|proof| proof.input_bytes())
-            .sum::<usize>()
-            + self
-                .cached
-                .iter()
-                .map(CachedCheck::input_bytes)
-                .sum::<usize>();
-        let budget = ScanBudget::for_decision(length);
-        super::guard::check_proofs_with(&self.guards, credentials, &budget).or_else(|| {
-            self.cached
-                .iter()
-                .find_map(|check| check.run(credentials, &budget))
-        })
+        self.check_read_proofs_with_budget(
+            credentials,
+            &ScanBudget::for_decision(
+                self.read_proof_bytes()
+                    .saturating_add(credentials.receipt_work_bytes()),
+            ),
+        )
     }
 
-    pub(crate) fn keep_cached_check(
-        &mut self,
-        bytes: usize,
-        check: impl Fn(&SentCredentials, &ScanBudget) -> Option<Box<crate::Error>>
-        + Send
-        + Sync
-        + 'static,
-    ) {
-        self.cached.push(CachedCheck {
-            bytes,
-            check: Arc::new(check),
-        });
+    pub(super) fn read_proof_bytes(&self) -> usize {
+        self.guards
+            .iter()
+            .filter_map(GuardRecord::proof)
+            .map(|proof| proof.input_bytes())
+            .chain(self.cached.iter().map(CachedCheck::input_bytes))
+            .fold(0usize, usize::saturating_add)
+    }
+
+    pub(super) fn check_read_proofs_with_budget(
+        &self,
+        credentials: &SentCredentials,
+        budget: &ScanBudget,
+    ) -> Option<Box<crate::Error>> {
+        super::guard::check_proofs_with(&self.guards_after(0), credentials, budget).or_else(|| {
+            self.cached
+                .iter()
+                .find_map(|check| check.run(credentials, budget))
+        })
     }
 
     pub(crate) fn cached_checks(&self) -> &[CachedCheck] {

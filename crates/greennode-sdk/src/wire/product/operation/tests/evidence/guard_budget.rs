@@ -1,3 +1,4 @@
+mod regressions;
 mod reservation;
 
 use super::*;
@@ -17,16 +18,21 @@ async fn an_attempt_credits_each_guard_once_with_cached_checks_enabled() {
             assert!(evidence.keep_guard_for_test("test.guard", RECEIPT));
         }
         let allowance = allowance.clone();
-        evidence.keep_cached_check(
-            if keep_receipt { 0 } else { RECEIPT.len() },
-            move |_, budget| {
-                allowance
-                    .lock()
-                    .unwrap()
-                    .push(budget.spent() + budget.remaining());
-                None
-            },
-        );
+        evidence
+            .keep_cached_check(
+                "test.guard",
+                if keep_receipt { 0 } else { RECEIPT.len() },
+                move || {
+                    move |_, budget| {
+                        allowance
+                            .lock()
+                            .unwrap()
+                            .push(budget.spent() + budget.remaining());
+                        None
+                    }
+                },
+            )
+            .unwrap();
         assert!(
             call_evidence(
                 &server,
@@ -63,7 +69,7 @@ fn receipt(
         request_identity().direct_identity().unwrap(),
         ReceiptPolicy::Guard,
     )
-    .capture((), class, evidence, |_, _, _| Some(()))
+    .guard_source((), class, evidence)
 }
 
 fn selected(values: &[&str]) -> sender::SentCredentials {
@@ -304,6 +310,21 @@ async fn classified_error(
     if follow_redirect {
         op.retry = redirect::Retry::Repeatable;
     }
+    let reply = raw_receipt(server, evidence, &op).await;
+    match reply {
+        Ok(reply) => *reply
+            .classify_with_source(op.id, op.success, (true, false, op.retry), allow, evidence)
+            .unwrap_err(),
+        Err(failure) => failure.into_parts().0,
+    }
+}
+
+#[allow(clippy::result_large_err)]
+async fn raw_receipt(
+    server: &Server,
+    evidence: &mut Evidence,
+    op: &Operation,
+) -> Result<sender::Response, Failure<()>> {
     let clients = sender::Clients {
         pooled: PooledClient::new(HeadLimit::Api, Trust::test(server.root_der.clone())).unwrap(),
         one_send: OneSendClient::new(HeadLimit::Api, Trust::test(server.root_der.clone())).unwrap(),
@@ -311,7 +332,7 @@ async fn classified_error(
     let (ctx, _) = crate::RequestContext::new();
     let clock = TestClock::new(time::OffsetDateTime::UNIX_EPOCH);
     let base = crate::endpoint::Base::parse(&server.origin).unwrap();
-    let reply = execute_raw(
+    execute_raw(
         sender::Runtime {
             configured_credentials: None,
             client: &clients,
@@ -323,7 +344,7 @@ async fn classified_error(
             jitter: &mut || 0,
         },
         &base,
-        &op,
+        op,
         &Options::DEFAULT,
         &["first"],
         &[("page", "2")],
@@ -331,13 +352,7 @@ async fn classified_error(
         bytes::Bytes::new(),
         evidence,
     )
-    .await;
-    match reply {
-        Ok(reply) => *reply
-            .classify_with_source(op.id, op.success, (true, false, op.retry), allow, evidence)
-            .unwrap_err(),
-        Err(failure) => failure.into_parts().0,
-    }
+    .await
 }
 
 #[tokio::test]
@@ -466,12 +481,18 @@ fn acknowledgement_conversion_refuses_declared_parents() {
     .with_pool(evidence.receipt_pool())
     .guard("record-one".to_owned())
     .unwrap();
-    assert!(legacy.acknowledged_id(|value| Some(value)).is_some());
+    assert!(
+        legacy
+            .acknowledged_id(|value| Some(value))
+            .unwrap()
+            .is_some()
+    );
     let declared = receipt(&evidence, ReceiptClass::Ordinary, b"{}").unwrap();
     assert!(
         legacy
             .with_proofs_of(&declared)
             .acknowledged_id(|value| Some(value))
+            .unwrap()
             .is_none()
     );
 }
@@ -527,11 +548,6 @@ async fn receipt_caps_refuse_before_body_copy_or_operand_capture() {
             "a refused receipt copied the body"
         );
         drop(receipts.pop());
-        assert!(
-            capture()
-                .capture((), ReceiptClass::Ordinary, &evidence, |_, _, _| None)
-                .is_err()
-        );
         let accepted =
             capture().guard_source(Recorded(&recorded), ReceiptClass::Ordinary, &evidence);
         assert!(accepted.is_ok());

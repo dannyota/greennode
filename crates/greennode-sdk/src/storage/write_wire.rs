@@ -267,7 +267,7 @@ impl Change {
                 && let Some(receipt) = reply.clean_receipt()
             {
                 if let Some(id) = ack.id(self.op) {
-                    ack.acknowledged = Some(receipt.bind_id(id)?);
+                    ack.acknowledged = Some(receipt.bind_id(&id)?);
                 } else if self.op == CREATE_PROJECT {
                     ack.proof = Some(receipt.guard(())?);
                 }

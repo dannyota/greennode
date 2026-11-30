@@ -282,7 +282,7 @@ impl Client {
                 )));
             }
             receipt.ok_or_else(|| maybe_sent(CREATE.invalid(reply.status, &evidence)))?
-                .bind_id(check.id.clone()).map_err(|error| maybe_sent(*error))?
+                .bind_id(&check.id).map_err(|error| maybe_sent(*error))?
                 .recheck(&evidence).map_err(|error| maybe_sent(*error))?;
             Ok(CreateCheckOutput { check })
         }; monitor)
@@ -380,7 +380,7 @@ impl Client {
             }
             else {
                 receipt.ok_or_else(|| maybe_sent(UPDATE.invalid(reply.status, &evidence)))?
-                    .bind_id(check.id.clone()).map_err(|error| maybe_sent(*error))?
+                    .bind_id(&check.id).map_err(|error| maybe_sent(*error))?
                     .recheck(&evidence).map_err(|error| maybe_sent(*error))?;
             }
             privacy

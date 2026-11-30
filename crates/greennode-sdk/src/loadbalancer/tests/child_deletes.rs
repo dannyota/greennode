@@ -83,6 +83,12 @@ async fn a_busy_refusal_rereads_then_resends_the_delete_only_once() {
         .delete_listener(&ctx, listener_input(true))
         .await
         .unwrap_err();
+    assert!(
+        failure
+            .error()
+            .internal_detail::<super::super::write::BusyRefusal>()
+            .is_none()
+    );
     assert_eq!(failure.error().api_error().unwrap().status(), Some(409));
     assert_eq!(failure.write_dispatch(), WriteDispatch::MayHaveBeenSent);
     assert_eq!(server.requests(), 6);
@@ -459,5 +465,31 @@ async fn no_wait_child_delete_refuses_transport_reflection_in_accepted_body() {
         .unwrap_err();
     assert_eq!(failure.write_dispatch(), WriteDispatch::MayHaveBeenSent);
     assert!(failure.error().has_identity(ErrorClass::NotSettled));
+    assert_eq!(server.requests(), 3);
+}
+
+#[tokio::test]
+async fn receipt_regression_busy_delete_keeps_the_cap_refusal_and_dispatch() {
+    use crate::wire::product::{evidence::Evidence, exit, operation::RefusedGuard};
+    let server = Server::start(vec![
+        lb_status("CREATED"),
+        response("200 OK", LISTENER_READY),
+        response("409 Conflict", r#"{"message":"listener is not ready"}"#),
+    ]);
+    let client = client(&server, CANARY);
+    let (ctx, _) = RequestContext::new();
+    exit::scope(async {
+        let mut retained = Evidence::new();
+        for _ in 0..510 {
+            assert!(retained.keep_guard_for_test("test.guard", b"{}"));
+        }
+        let failure = client
+            .delete_listener(&ctx, listener_input(true))
+            .await
+            .unwrap_err();
+        assert_eq!(failure.write_dispatch(), WriteDispatch::MayHaveBeenSent);
+        assert!(failure.error().detail::<RefusedGuard>().is_some());
+    })
+    .await;
     assert_eq!(server.requests(), 3);
 }

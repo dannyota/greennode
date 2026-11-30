@@ -64,7 +64,7 @@ pub(in crate::monitor::quota::writes) fn decode_order(
         OrderReference::Missing
     } else {
         let receipt = reply
-            .acknowledged_id(&id)
+            .acknowledged_id(&id)?
             .ok_or_else(|| mutation.invalid(reply.status, evidence))?;
         OrderReference::Acknowledged(Arc::new(receipt))
     };

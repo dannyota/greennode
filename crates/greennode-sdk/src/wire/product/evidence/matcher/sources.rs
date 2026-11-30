@@ -159,6 +159,9 @@ impl SentCredentials {
         shared: &SharedIndex,
         budget: &ScanBudget,
     ) -> Option<impl Fn(u8) -> Option<SourceSelection>> {
+        if self.has_incomplete_signin() {
+            return None;
+        }
         budget.charge(1).then_some(())?;
         if !self.imported.is_empty() && !shared.same(&self.matcher.shared) {
             return None;
@@ -188,7 +191,7 @@ impl SentCredentials {
                     }
                     for (value, roles) in self.values.iter().zip(&self.sources) {
                         *work = work.checked_sub(1)?;
-                        let id = index.root_id_with_work(value.expose_secret(), work)?;
+                        let id = index.root_id_with_work(value.expose_secret(), work)??;
                         if !index.has_screening_roles(id, roles.0) {
                             return None;
                         }

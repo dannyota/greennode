@@ -69,6 +69,13 @@ impl Client {
                         .filter(|zone| !zone.id.is_empty())
                         .map(|zone| zone.id.as_str())
                 })
+                .map_err(|error| {
+                    create_failure::<(), _>(CREATE_ZONE)(Failure::new(
+                        *error,
+                        None,
+                        WriteDispatch::MayHaveBeenSent,
+                    ))
+                })?
                 .ok_or_else(|| missing_id(CREATE_ZONE, status))?
             else {
                 return Err(missing_id(CREATE_ZONE, status));
@@ -247,6 +254,13 @@ impl Client {
                         .filter(|record| !record.id.is_empty())
                         .map(|record| record.id.as_str())
                 })
+                .map_err(|error| {
+                    create_failure::<(), _>(CREATE_RECORD)(Failure::new(
+                        *error,
+                        None,
+                        WriteDispatch::MayHaveBeenSent,
+                    ))
+                })?
                 .ok_or_else(|| missing_id(CREATE_RECORD, status))?
             else {
                 return Err(missing_id(CREATE_RECORD, status));

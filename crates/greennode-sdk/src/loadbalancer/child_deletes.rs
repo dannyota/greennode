@@ -579,19 +579,24 @@ impl Client {
             return Ok(reply);
         }
         let busy = if status.is_client_error() {
-            reply.clean_receipt().and_then(|receipt| {
-                BusyRefusal::from_receipt(receipt, evidence.credentials(), |message| {
-                    message_has_phrase(
-                        message,
-                        &[
-                            b"is not ready",
-                            b"is updating",
-                            b"is creating",
-                            b"is deleting",
-                        ],
-                    )
+            reply
+                .clean_receipt()
+                .map(|receipt| {
+                    BusyRefusal::from_receipt(receipt, evidence.credentials(), |message| {
+                        message_has_phrase(
+                            message,
+                            &[
+                                b"is not ready",
+                                b"is updating",
+                                b"is creating",
+                                b"is deleting",
+                            ],
+                        )
+                    })
                 })
-            })
+                .transpose()
+                .map_err(|error| Failure::new(*error, None, WriteDispatch::MayHaveBeenSent))?
+                .flatten()
         } else {
             None
         };
@@ -615,7 +620,7 @@ impl Client {
                     error = child.in_use_refusal(error.with_outer_detail(in_use), evidence);
                 }
                 if let Some(busy) = busy {
-                    error = error.with_outer_detail(busy);
+                    error = error.with_private_detail(busy);
                 }
                 Failure::new(error, None, WriteDispatch::MayHaveBeenSent)
             })?;

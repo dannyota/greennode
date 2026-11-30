@@ -112,7 +112,12 @@ impl<'a> Workflow<'a> {
         let resource = id.recheck(&self.evidence).map_err(refusal)?;
         self.evidence.keep_acknowledgement(id).map_err(refusal)?;
         let result = settle(self, resource).await;
-        id.recheck(&self.evidence).map_err(refusal)?;
+        if let Err(error) = id.recheck(&self.evidence) {
+            return Err(match result {
+                Err(failure) if !self.evidence.can_retain_partial() => discard_partial(failure),
+                _ => refusal(error),
+            });
+        }
         result
     }
 

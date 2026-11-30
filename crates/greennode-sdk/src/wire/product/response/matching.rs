@@ -46,6 +46,7 @@ pub(crate) struct BodyMatcher<'a> {
     credentials: Option<&'a SentCredentials>,
     work: Work<'a>,
     prepared: OnceCell<Option<std::sync::Arc<PreparedSelection>>>,
+    meter_setup: bool,
 }
 
 impl<'a> BodyMatcher<'a> {
@@ -54,6 +55,7 @@ impl<'a> BodyMatcher<'a> {
             credentials: Some(credentials),
             work: Work::Owned(super::active_budget().unwrap_or_else(|| ScanBudget::new(len))),
             prepared: OnceCell::new(),
+            meter_setup: false,
         }
     }
 
@@ -62,6 +64,17 @@ impl<'a> BodyMatcher<'a> {
             credentials: Some(credentials),
             work: Work::Shared(budget),
             prepared: OnceCell::new(),
+            meter_setup: false,
+        }
+    }
+
+    pub(in crate::wire::product) fn for_receipt(
+        credentials: &'a SentCredentials,
+        budget: &'a ScanBudget,
+    ) -> Self {
+        Self {
+            meter_setup: true,
+            ..Self::shared(credentials, budget)
         }
     }
 
@@ -73,6 +86,7 @@ impl<'a> BodyMatcher<'a> {
             credentials: None,
             work: Work::Shared(budget),
             prepared: OnceCell::from(Some(selection)),
+            meter_setup: false,
         }
     }
 
@@ -85,6 +99,7 @@ impl<'a> BodyMatcher<'a> {
             credentials: Some(credentials),
             work: Work::Owned(ScanBudget::with_total(remaining)),
             prepared: OnceCell::new(),
+            meter_setup: false,
         }
     }
 
@@ -106,8 +121,9 @@ impl<'a> BodyMatcher<'a> {
                 if let Some(selection) = self.budget().cached_selection(&key) {
                     return Some(selection);
                 }
-                credentials.prepare_matcher()?;
-                let (shared, selector) = credentials.matcher_selection()?;
+                let budget = self.meter_setup.then(|| self.budget());
+                credentials.prepare_matcher_with(budget)?;
+                let (shared, selector) = credentials.matcher_selection_with(budget)?;
                 let selection = shared
                     .read(|index| self.budget().spend(|work| index.select(selector, work)))??;
                 let selection = std::sync::Arc::new(PreparedSelection { shared, selection });

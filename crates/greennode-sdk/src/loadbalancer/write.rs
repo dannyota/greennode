@@ -154,10 +154,11 @@ impl BusyRefusal {
         receipt: CleanReceipt<'_>,
         credentials: &SentCredentials,
         busy: impl FnOnce(&str) -> bool,
-    ) -> Option<Self> {
-        response::inspect_error_message(&receipt, credentials, busy)
-            .filter(|busy| *busy)
-            .and_then(|_| receipt.guard(()).ok().map(Self))
+    ) -> Result<Option<Self>, Box<Error>> {
+        if response::inspect_error_message(&receipt, credentials, busy) == Some(true) {
+            return receipt.guard(()).map(Self).map(Some);
+        }
+        Ok(None)
     }
 
     pub(super) fn retain(&self, evidence: &mut Evidence) -> Result<(), Box<Error>> {

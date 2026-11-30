@@ -62,6 +62,8 @@ impl Response {
             clean_peer,
             receipt_screen,
             receipt_policy,
+            receipt: guard::ReceiptSlot::default(),
+            pending_read: None,
             project_output: inputs.project_output
                 && (inputs.redact_output || reflection.is_clean()),
             write_response: matches!(op.class, redirect::Classification::Write),
@@ -94,10 +96,11 @@ impl Response {
             return None;
         }
         let request = self.request.as_ref()?.direct_identity()?;
-        let pool = self
-            .approval
-            .as_ref()
-            .and_then(|(index, _)| index.receipt_pool());
+        let pool = self.receipt.pool.clone().or_else(|| {
+            self.approval
+                .as_ref()
+                .and_then(|(index, _)| index.receipt_pool())
+        });
         Some(
             guard::CleanReceipt::new(
                 &self.body,
@@ -105,11 +108,26 @@ impl Response {
                 request,
                 self.receipt_policy,
             )
-            .with_pool(pool),
+            .with_slot(pool, &self.receipt, &self.work),
         )
     }
 
+    pub(crate) fn accept_read(&self) {
+        if let Some(read) = &self.pending_read {
+            read.accept();
+        }
+    }
+
     pub(crate) fn decode_projection<T>(
+        &self,
+        decode: impl FnOnce(&[u8]) -> Result<T, Box<crate::Error>>,
+    ) -> Result<T, Box<crate::Error>> {
+        let value = self.decode_projected_body(decode)?;
+        self.accept_read();
+        Ok(value)
+    }
+
+    fn decode_projected_body<T>(
         &self,
         decode: impl FnOnce(&[u8]) -> Result<T, Box<crate::Error>>,
     ) -> Result<T, Box<crate::Error>> {
@@ -219,7 +237,10 @@ impl Response {
         self.classify(operation, success, rules, false)
             .map_err(|mut error| {
                 match self.classified_source(operation, allowed_server_errors, evidence) {
-                    Some(Ok(source)) => Box::new(error.with_classified_source(source)),
+                    Some(Ok(source)) => {
+                        error.remove_details::<absence::CleanAbsence>(|_| true);
+                        Box::new(error.with_classified_source(source))
+                    }
                     Some(Err(refusal)) => {
                         error.remove_details::<absence::CleanAbsence>(|_| true);
                         Box::new(refusal.with_cause(*error))
@@ -255,24 +276,17 @@ impl Response {
         } else {
             guard::ReceiptPolicy::All
         };
+        let pool = evidence.receipt_pool();
         let body = guard::CleanReceipt::new(
             &self.body,
             self.reflection.clean()?,
             request.clone(),
             policy,
-        );
-        let mode = request.classified_mode();
+        )
+        .with_slot(pool, &self.receipt, &self.work);
         Some(
-            body.capture(
-                (),
-                guard::ReceiptClass::Ordinary,
-                evidence,
-                |_, proof, _| {
-                    proof.classified_mode(mode);
-                    Some(())
-                },
-            )
-            .map(|proof| absence::ClassifiedSource::new(request, self.status, proof)),
+            body.classified()
+                .map(|proof| absence::ClassifiedSource::new(request, self.status, proof)),
         )
     }
 

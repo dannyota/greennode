@@ -164,3 +164,50 @@ fn source_setup_debits_before_initializing_the_index_or_masks() {
         (true, true, true)
     );
 }
+
+#[tokio::test]
+async fn receipt_regression_failed_raw_projection_releases_the_pending_slot() {
+    let server = Server::start(vec![response("200 OK", b"{}")]);
+    exit::scope(async {
+        let mut evidence = Evidence::new();
+        for _ in 0..511 {
+            assert!(evidence.keep_guard_for_test("test.guard", b"{}"));
+        }
+        let mut op = declaration();
+        op.reflection = Reflection::Guard;
+        let reply = raw_receipt(&server, &mut evidence, &op).await.unwrap();
+        assert!(receipt(&evidence, ReceiptClass::Ordinary, b"{}").is_err());
+        let decoded =
+            reply.decode_projection(|_| Err::<(), _>(Box::new(crate::Error::new(ErrorClass::Api))));
+        assert!(decoded.is_err());
+        drop(reply);
+        assert_eq!(evidence.guard_checkpoint(), 511);
+        assert!(receipt(&evidence, ReceiptClass::Ordinary, b"{}").is_ok());
+    })
+    .await;
+    assert_eq!(server.requests(), 1);
+}
+
+#[tokio::test]
+async fn receipt_regression_failed_preflight_releases_untransferred_reads() {
+    let mut evidence = Evidence::new();
+    for _ in 0..511 {
+        assert!(evidence.keep_guard_for_test("test.guard", b"{}"));
+    }
+    let failed = Guarded::<()>::read_preflight(
+        &mut evidence,
+        async |evidence| {
+            assert!(evidence.keep_guard_for_test("test.guard", b"{}"));
+            Err(Box::new(crate::Error::new(ErrorClass::NotFound)))
+        },
+        std::convert::identity,
+    )
+    .await;
+    assert!(
+        failed
+            .err()
+            .is_some_and(|error| error.class() == ErrorClass::NotFound)
+    );
+    assert_eq!(evidence.guard_checkpoint(), 511);
+    assert!(receipt(&evidence, ReceiptClass::Ordinary, b"{}").is_ok());
+}

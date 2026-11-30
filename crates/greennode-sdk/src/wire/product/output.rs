@@ -48,24 +48,33 @@ impl Operands {
         Screen::Clean
     }
 
-    fn record(&mut self, text: &str, identifier: bool, limit: usize) -> bool {
+    fn field_bytes(text: &str) -> usize {
         if text.is_empty() {
+            return 0;
+        }
+        text.len()
+            .saturating_add(2 * std::mem::size_of::<Operand>())
+    }
+
+    fn record(&mut self, text: &str, identifier: bool, limit: usize) -> bool {
+        let bytes = Self::field_bytes(text);
+        if bytes == 0 {
             return false;
         }
-        let bytes = self
+        let Some(total) = self
             .bytes
-            .saturating_add(text.len())
-            .saturating_add(2 * std::mem::size_of::<Operand>());
-        if bytes > limit {
+            .checked_add(bytes)
+            .filter(|total| *total <= limit)
+        else {
             return true;
-        }
+        };
         let text = Zeroizing::new(text.to_owned());
         self.fields.push(if identifier {
             Operand::Identifier(text)
         } else {
             Operand::Text(text)
         });
-        self.bytes = bytes;
+        self.bytes = total;
         false
     }
 }
@@ -74,7 +83,8 @@ pub(crate) struct FieldScan<'a>(Scan<'a>);
 
 enum Scan<'a> {
     Screen(Box<BodyMatcher<'a>>),
-    Record(RefCell<Operands>, usize),
+    Measure(&'a ScanBudget, std::cell::Cell<usize>),
+    Record(&'a ScanBudget, RefCell<Operands>, usize),
 }
 
 impl<'a> FieldScan<'a> {
@@ -95,18 +105,43 @@ impl<'a> FieldScan<'a> {
     fn charge(&self, units: usize) -> bool {
         match &self.0 {
             Scan::Screen(matcher) => matcher.budget().charge(units),
-            Scan::Record(_, _) => true,
+            Scan::Measure(budget, _) | Scan::Record(budget, _, _) => budget.charge(units),
         }
     }
 
-    pub(super) fn record(value: &impl PublicOutput, limit: usize) -> Option<Operands> {
-        let scan = Self(Scan::Record(RefCell::default(), limit));
-        if value.public_reflects(&scan, false) {
+    pub(super) fn measure(
+        value: &(impl PublicOutput + ?Sized),
+        budget: &'a ScanBudget,
+    ) -> Option<usize> {
+        let scan = Self(Scan::Measure(budget, std::cell::Cell::new(0)));
+        if !budget.charge(1) || value.public_reflects(&scan, false) {
             return None;
         }
         match scan.0 {
-            Scan::Record(operands, _) => Some(operands.into_inner()),
-            Scan::Screen(_) => None,
+            Scan::Measure(_, bytes) => Some(bytes.get()),
+            _ => None,
+        }
+    }
+
+    pub(super) fn record(
+        value: &(impl PublicOutput + ?Sized),
+        limit: usize,
+        budget: &'a ScanBudget,
+    ) -> Option<Operands> {
+        let scan = Self(Scan::Record(budget, RefCell::default(), limit));
+        if !budget.charge(1) || value.public_reflects(&scan, false) {
+            return None;
+        }
+        match scan.0 {
+            Scan::Record(_, operands, _) => Some(operands.into_inner()),
+            _ => None,
+        }
+    }
+
+    fn format(&self, work: usize) -> bool {
+        match &self.0 {
+            Scan::Screen(_) => true,
+            Scan::Measure(budget, _) | Scan::Record(budget, _, _) => budget.charge(work),
         }
     }
 
@@ -136,8 +171,20 @@ impl<'a> FieldScan<'a> {
                 }
                 matcher.scan(text.as_bytes(), identifier)
             }
-            Scan::Record(operands, limit) => {
-                if operands.borrow_mut().record(text, identifier, *limit) {
+            Scan::Measure(budget, bytes) => {
+                let Some(total) = bytes.get().checked_add(Operands::field_bytes(text)) else {
+                    return Screen::Indeterminate;
+                };
+                if !budget.charge(text.len().saturating_add(1)) {
+                    return Screen::Indeterminate;
+                }
+                bytes.set(total);
+                Screen::Clean
+            }
+            Scan::Record(budget, operands, limit) => {
+                if !budget.charge(text.len().saturating_add(1))
+                    || operands.borrow_mut().record(text, identifier, *limit)
+                {
                     Screen::Indeterminate
                 } else {
                     Screen::Clean
@@ -149,9 +196,10 @@ impl<'a> FieldScan<'a> {
     fn number(&self, number: f64, text: &str, identifier: bool, include_sdk_float: bool) -> bool {
         self.text(text, identifier)
             || (number.is_finite()
-                && crate::output_number::any_spelling(number, include_sdk_float, |spelling| {
-                    spelling != text && self.text(spelling, identifier)
-                }))
+                && (!self.format(48 + number.abs().log10().abs().min(324.0) as usize)
+                    || crate::output_number::any_spelling(number, include_sdk_float, |spelling| {
+                        spelling != text && self.text(spelling, identifier)
+                    })))
     }
 }
 
@@ -235,7 +283,7 @@ macro_rules! display_values {
     ($($ty:ty),*) => {$(
         impl PublicOutput for $ty {
             fn public_reflects(&self, scan: &FieldScan<'_>, identifier: bool) -> bool {
-                scan.text(&self.to_string(), identifier)
+                !scan.format(std::mem::size_of::<Self>()) || scan.text(&self.to_string(), identifier)
             }
         }
     )*};
@@ -255,7 +303,7 @@ macro_rules! wide_integers {
     ($($ty:ty),*) => {$(
         impl PublicOutput for $ty {
             fn public_reflects(&self, scan: &FieldScan<'_>, identifier: bool) -> bool {
-                scan.number(*self as f64, &self.to_string(), identifier, false)
+                !scan.format(48) || scan.number(*self as f64, &self.to_string(), identifier, false)
             }
         }
     )*};
@@ -265,7 +313,7 @@ wide_integers!(i64, u64, usize);
 
 impl PublicOutput for f64 {
     fn public_reflects(&self, scan: &FieldScan<'_>, identifier: bool) -> bool {
-        scan.number(*self, &self.to_string(), identifier, true)
+        !scan.format(32) || scan.number(*self, &self.to_string(), identifier, true)
     }
 }
 
@@ -319,7 +367,7 @@ mod tests {
             let budget = ScanBudget::new(0);
             let scan = FieldScan::shared(&evidence, &budget);
             assert_eq!(value.public_reflects(&scan, false), reflected);
-            let operands = FieldScan::record(&value, 4096).unwrap();
+            let operands = FieldScan::record(&value, 4096, &ScanBudget::new(0)).unwrap();
             let matcher = BodyMatcher::with_work(evidence.credentials(), 4096);
             assert_eq!(!operands.screen(&matcher).is_clean(), reflected);
         };

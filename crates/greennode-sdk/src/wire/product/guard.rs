@@ -1,12 +1,15 @@
 mod cached;
 pub(crate) use cached::CachedProof;
 mod proof;
-pub(super) use proof::Proof;
+pub(super) use proof::{BoundId, Proof};
+mod receipt;
+pub(super) use receipt::ReceiptSlot;
+pub(crate) use receipt::{CleanReceipt, ReceiptPolicy};
 
 use super::{
     evidence::Evidence,
     operation::unsafe_guard_response,
-    response::{BodyMatcher, Clean, ScanBudget},
+    response::{BodyMatcher, ScanBudget},
 };
 use crate::wire::strict_json::Shape;
 use crate::{Error, ErrorClass};
@@ -15,7 +18,7 @@ use http::StatusCode;
 pub(crate) use super::exit::{ReceiptClass, SourceSet};
 use super::operation::{Operation, Output, Reflection, execute_with_evidence};
 use super::{
-    exit::{ReceiptPool, RetainedReceipt, SourceApproval},
+    exit::{RetainedReceipt, SourceApproval},
     options::Options,
     redirect, sender,
 };
@@ -101,7 +104,11 @@ pub(super) fn check_proofs(
     check_proofs_with(
         proofs,
         credentials,
-        &ScanBudget::for_decision(proofs.iter().map(|proof| proof.input_bytes()).sum()),
+        &ScanBudget::for_decision(
+            credentials
+                .receipt_work_bytes()
+                .saturating_add(proofs.iter().map(|proof| proof.input_bytes()).sum()),
+        ),
     )
 }
 
@@ -112,6 +119,9 @@ pub(super) fn check_proofs_with(
 ) -> Option<Box<Error>> {
     if proofs.is_empty() {
         return None;
+    }
+    if credentials.has_incomplete_signin() {
+        return proofs.first().map(|proof| proof.refusal());
     }
     let setup = credentials
         .receipt_filter_work()
@@ -132,9 +142,9 @@ pub(super) fn check_proofs_with(
     receipt_test_counts::LEGACY_SETUP.with(|count| count.set(count.get() + 1));
     let transport = credentials.transport_only();
     let guard = credentials.guard_credentials();
-    let all = BodyMatcher::shared(credentials, budget);
-    let guard = BodyMatcher::shared(&guard, budget);
-    let transport = BodyMatcher::shared(&transport, budget);
+    let all = BodyMatcher::for_receipt(credentials, budget);
+    let guard = BodyMatcher::for_receipt(&guard, budget);
+    let transport = BodyMatcher::for_receipt(&transport, budget);
     retained.iter().find_map(|proof| {
         let matcher = match proof.policy {
             ReceiptPolicy::All | ReceiptPolicy::Catalogue => &all,
@@ -167,176 +177,74 @@ impl<'a> Decision<'a> {
 }
 
 pub(crate) fn decide<T>(
-    proofs: &Evidence,
+    evidence: &Evidence,
     evaluate: impl FnOnce(Decision<'_>) -> T,
 ) -> Result<T, Box<Error>> {
-    let credentials = proofs.credentials();
-    credentials
-        .prepare_matcher()
-        .ok_or_else(|| guard_refusal(""))?;
-    let approval =
-        SourceApproval::current(credentials.index_owner()).ok_or_else(|| guard_refusal(""))?;
-    proofs.recheck_read_proofs()?;
+    decide_with_sources(evidence, &SourceSet::default(), evaluate)
+}
+
+pub(crate) fn decide_with_sources<T>(
+    evidence: &Evidence,
+    sources: &SourceSet,
+    evaluate: impl FnOnce(Decision<'_>) -> T,
+) -> Result<T, Box<Error>> {
+    let bytes = evidence
+        .read_proof_bytes()
+        .saturating_add(sources.input_bytes().unwrap_or(0));
+    let credentials = evidence.credentials();
+    let budget = ScanBudget::for_decision(bytes.saturating_add(credentials.receipt_work_bytes()));
+    let approval = approve_sources(sources, credentials, &budget)?;
+    if let Some(error) = evidence.check_read_proofs_with_budget(credentials, &budget) {
+        return Err(error);
+    }
     approval
-        .release(evaluate(Decision(proofs)))
+        .release(evaluate(Decision(evidence)))
         .ok_or_else(|| guard_refusal(""))
 }
 
-#[derive(Clone)]
+fn approve_sources(
+    sources: &SourceSet,
+    credentials: &super::evidence::SentCredentials,
+    budget: &ScanBudget,
+) -> Result<SourceApproval, Box<Error>> {
+    if sources.is_empty() {
+        credentials
+            .prepare_matcher_with(Some(budget))
+            .ok_or_else(|| guard_refusal(""))?;
+    }
+    super::exit::check_sources(sources, credentials, budget)
+}
+
 pub(crate) struct Guarded<T> {
     value: T,
     proofs: Vec<RetainedReceipt>,
     sources: SourceSet,
 }
 
-#[derive(Clone, Copy, Debug, Default)]
-pub(crate) enum ReceiptPolicy {
-    #[default]
-    All,
-    Transport,
-    Guard,
-    Catalogue,
-    PrivateIssuance(&'static [&'static str]),
-}
-
-pub(crate) struct CleanReceipt<'a> {
-    body: &'a [u8],
-    clean: Clean,
-    request: super::absence::RequestIdentity,
-    policy: ReceiptPolicy,
-    pool: Option<ReceiptPool>,
-}
-
-impl<'a> CleanReceipt<'a> {
-    pub(super) fn new(
-        body: &'a [u8],
-        clean: Clean,
-        request: super::absence::RequestIdentity,
-        policy: ReceiptPolicy,
-    ) -> Self {
+impl Clone for Guarded<()> {
+    fn clone(&self) -> Self {
         Self {
-            body,
-            clean,
-            request,
-            policy,
-            pool: None,
+            value: (),
+            proofs: self.proofs.clone(),
+            sources: self.sources.clone(),
         }
-    }
-
-    pub(crate) fn body(&self) -> &[u8] {
-        self.body
-    }
-
-    pub(super) fn with_pool(mut self, pool: Option<ReceiptPool>) -> Self {
-        self.pool = pool;
-        self
-    }
-
-    fn into_proof(self) -> Proof {
-        let mut proof = Proof::new(self.request.operation(), self.body, self.clean);
-        proof.request = Some(self.request);
-        proof.policy = self.policy;
-        proof
-    }
-
-    pub(super) fn retain(
-        self,
-        pool: &ReceiptPool,
-        class: ReceiptClass,
-        discovery: bool,
-    ) -> Option<RetainedReceipt> {
-        pool.capture(class, self.body.len(), |_| {
-            let mut proof = self.into_proof();
-            if discovery {
-                proof.discovery_stream();
-            }
-            Some(proof)
-        })
-    }
-
-    fn retain_direct(mut self) -> Result<RetainedReceipt, Box<Error>> {
-        let id = self.request.operation();
-        let pool = self.pool.take().ok_or_else(|| guard_refusal(id))?;
-        let class = if matches!(self.policy, ReceiptPolicy::Catalogue) {
-            ReceiptClass::Page
-        } else {
-            ReceiptClass::Ordinary
-        };
-        self.retain(&pool, class, false)
-            .ok_or_else(|| guard_refusal(id))
-    }
-
-    pub(crate) fn guard<T>(self, value: T) -> Result<Guarded<T>, Box<Error>> {
-        Ok(Guarded::legacy(value, vec![self.retain_direct()?]))
-    }
-}
-
-impl CleanReceipt<'_> {
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "guarded producers migrate under docs/design/sdk-sources.md"
-        )
-    )]
-    pub(crate) fn guard_source<T: super::output::PublicOutput>(
-        self,
-        value: T,
-        class: ReceiptClass,
-        evidence: &Evidence,
-    ) -> Result<Guarded<T>, Box<Error>> {
-        self.capture(value, class, evidence, |value, proof, charge| {
-            proof.keep_operands(charge.capture_operands(value)?)
-        })
-    }
-
-    pub(super) fn capture<T>(
-        self,
-        value: T,
-        class: ReceiptClass,
-        evidence: &Evidence,
-        finish: impl FnOnce(&T, &mut Proof, &super::exit::ReceiptCharge) -> Option<()>,
-    ) -> Result<Guarded<T>, Box<Error>> {
-        let id = self.request.operation();
-        let pool = evidence.receipt_pool().ok_or_else(|| guard_refusal(id))?;
-        let receipt = pool
-            .capture(class, self.body.len(), |charge| {
-                let mut proof = self.into_proof();
-                finish(&value, &mut proof, charge)?;
-                Some(proof)
-            })
-            .ok_or_else(|| guard_refusal(id))?;
-        let sources = SourceSet::one(receipt);
-        Ok(Guarded {
-            value,
-            proofs: Vec::new(),
-            sources,
-        })
     }
 }
 
 #[derive(Clone)]
 pub(crate) struct AcknowledgedId {
-    id: std::sync::Arc<String>,
+    id: std::sync::Arc<BoundId>,
     proof: RetainedReceipt,
-    revoked: std::sync::Arc<std::sync::atomic::AtomicBool>,
 }
 
 crate::error::debug_record!(AcknowledgedId unit);
 
-impl CleanReceipt<'_> {
-    pub(crate) fn bind_id(self, id: String) -> Result<AcknowledgedId, Box<Error>> {
-        Ok(AcknowledgedId::new(id, self.retain_direct()?))
-    }
-}
-
 impl AcknowledgedId {
-    fn new(id: String, proof: RetainedReceipt) -> Self {
-        Self {
-            id: std::sync::Arc::new(id),
-            proof,
-            revoked: std::sync::Arc::default(),
-        }
+    fn new(id: &str, proof: RetainedReceipt) -> Result<Self, Box<Error>> {
+        let id = proof
+            .keep_acknowledged_id(id)
+            .ok_or_else(|| proof.refusal())?;
+        Ok(Self { id, proof })
     }
 
     pub(super) fn attach(&self, evidence: &Evidence) -> Result<Self, Box<Error>> {
@@ -347,14 +255,13 @@ impl AcknowledgedId {
         Ok(Self {
             id: self.id.clone(),
             proof,
-            revoked: self.revoked.clone(),
         })
     }
 
     pub(crate) fn recheck<'a>(&'a self, evidence: &Evidence) -> Result<&'a str, Box<Error>> {
         match self.refusal(evidence.credentials()) {
             Some(error) => Err(error),
-            None => Ok(&self.id),
+            None => Ok(self.id.value.as_str()),
         }
     }
 
@@ -363,18 +270,23 @@ impl AcknowledgedId {
         credentials: &super::evidence::SentCredentials,
     ) -> Option<Box<Error>> {
         use std::sync::atomic::Ordering;
-        if self.revoked.load(Ordering::Relaxed) {
+        if self.id.revoked.load(Ordering::Relaxed) {
             return Some(Box::new(unsafe_guard_response(self.proof.id)));
         }
-        let budget = ScanBudget::for_decision(self.proof.input_bytes() + self.id.len());
+        let budget = ScanBudget::for_decision(
+            self.proof
+                .input_bytes()
+                .saturating_add(self.id.value.len())
+                .saturating_add(credentials.receipt_work_bytes()),
+        );
         let refusal = check_proofs_with(std::slice::from_ref(&self.proof), credentials, &budget)
             .or_else(|| {
-                BodyMatcher::shared(credentials, &budget)
-                    .reflects(self.id.as_bytes(), true)
+                BodyMatcher::for_receipt(credentials, &budget)
+                    .reflects(self.id.value.as_bytes(), true)
                     .then(|| Box::new(unsafe_guard_response(self.proof.id)))
             });
         if refusal.is_some() {
-            self.revoked.store(true, Ordering::Relaxed);
+            self.id.revoked.store(true, Ordering::Relaxed);
         }
         refusal
     }
@@ -429,21 +341,35 @@ impl<T> Acknowledgement<T> {
     pub(crate) fn into_id(
         self,
         select: impl FnOnce(&T) -> Option<&str>,
-    ) -> Option<(T, AcknowledgedId)> {
-        let Guarded {
+    ) -> Result<Option<(T, AcknowledgedId)>, Box<Error>> {
+        let Some(Guarded {
             value,
             mut proofs,
             sources,
-        } = self.received?;
+        }) = self.received
+        else {
+            return Ok(None);
+        };
         if !sources.is_empty() {
-            return None;
+            return Ok(None);
         }
-        let id = select(&value)?.to_owned();
-        Some((value, AcknowledgedId::new(id, proofs.pop()?)))
+        let Some((id, proof)) = select(&value).zip(proofs.pop()) else {
+            return Ok(None);
+        };
+        let acknowledged = AcknowledgedId::new(id, proof)?;
+        Ok(Some((value, acknowledged)))
     }
 }
 
 impl<T> Guarded<T> {
+    fn declared(value: T, proof: RetainedReceipt) -> Self {
+        Self {
+            value,
+            proofs: Vec::new(),
+            sources: SourceSet::one(proof),
+        }
+    }
+
     fn legacy(value: T, proofs: Vec<RetainedReceipt>) -> Self {
         Self {
             value,
@@ -455,18 +381,19 @@ impl<T> Guarded<T> {
     pub(crate) fn acknowledged_id(
         &self,
         select: impl FnOnce(&T) -> Option<&str>,
-    ) -> Option<AcknowledgedId> {
+    ) -> Result<Option<AcknowledgedId>, Box<Error>> {
         if !self.sources.is_empty() {
-            return None;
+            return Ok(None);
         }
         let [proof] = self.proofs.as_slice() else {
-            return None;
+            return Ok(None);
         };
-        proof.request.as_ref()?;
-        Some(AcknowledgedId::new(
-            select(&self.value)?.to_owned(),
-            proof.clone(),
-        ))
+        if proof.request.is_none() {
+            return Ok(None);
+        }
+        select(&self.value)
+            .map(|id| AcknowledgedId::new(id, proof.clone()))
+            .transpose()
     }
 
     pub(crate) fn register_acknowledgement(
@@ -475,7 +402,7 @@ impl<T> Guarded<T> {
         select: impl FnOnce(&T) -> Option<&str>,
     ) -> Result<(), Box<Error>> {
         let id = self
-            .acknowledged_id(select)
+            .acknowledged_id(select)?
             .ok_or_else(|| Box::new(unsafe_guard_response("")))?;
         evidence.keep_acknowledgement(&id)
     }
@@ -489,12 +416,14 @@ impl<T> Guarded<T> {
         let scope = evidence.guard_reads();
         let result = read(evidence).await;
         drop(scope);
-        if result.is_err()
-            && let Some(error) = evidence.recheck_guards(evidence.credentials())
-        {
-            return Err(invalid(error));
+        match result {
+            Ok(value) => Self::from_checkpoint(value, evidence, checkpoint).map_err(invalid),
+            Err(error) => {
+                let refusal = evidence.recheck_guards(evidence.credentials());
+                evidence.discard_guards_after(checkpoint);
+                Err(refusal.map_or(error, invalid))
+            }
         }
-        Self::from_checkpoint(result?, evidence, checkpoint).map_err(invalid)
     }
 
     pub(crate) fn retain(&self, evidence: &mut Evidence) -> Result<(), Box<Error>> {
@@ -528,7 +457,7 @@ impl<T> Guarded<T> {
         evidence: &Evidence,
         checkpoint: usize,
     ) -> Result<Self, Box<Error>> {
-        let proofs = evidence.guards_after(checkpoint).to_vec();
+        let proofs = evidence.guards_after(checkpoint);
         if proofs.is_empty() {
             return Err(Box::new(unsafe_guard_response("")));
         }
@@ -559,8 +488,14 @@ impl<T> Guarded<T> {
         evidence: &Evidence,
         map: impl FnOnce(T) -> Result<U, Box<Error>>,
     ) -> Result<Guarded<U>, Box<Error>> {
-        self.recheck(evidence)?;
-        let value = map(self.value)?;
+        let budget = ScanBudget::for_decision(
+            self.input_bytes()
+                .saturating_add(evidence.credentials().receipt_work_bytes()),
+        );
+        let approval = self.approve(evidence.credentials(), &budget)?;
+        let value = approval
+            .release(map(self.value))
+            .ok_or_else(|| guard_refusal(""))??;
         Ok(Guarded {
             value,
             proofs: self.proofs,
@@ -598,30 +533,35 @@ impl<T> Guarded<T> {
             .ok_or_else(|| guard_refusal(""))
     }
 
+    fn approve(
+        &self,
+        credentials: &super::evidence::SentCredentials,
+        budget: &ScanBudget,
+    ) -> Result<SourceApproval, Box<Error>> {
+        let approval = approve_sources(&self.sources, credentials, budget)?;
+        if let Some(error) = check_proofs_with(&self.proofs, credentials, budget) {
+            return Err(error);
+        }
+        Ok(approval)
+    }
+
     pub(crate) fn recheck_with(
         &self,
         credentials: &super::evidence::SentCredentials,
         budget: &ScanBudget,
     ) -> Result<&T, Box<Error>> {
-        if !self.sources.is_empty() {
-            let approval = super::exit::check_sources(&self.sources, credentials, budget)?;
-            if let Some(error) = check_proofs_with(&self.proofs, credentials, budget) {
-                return Err(error);
-            }
-            return approval
-                .release(&self.value)
-                .ok_or_else(|| guard_refusal(""));
-        }
-        match check_proofs_with(&self.proofs, credentials, budget) {
-            Some(error) => Err(error),
-            None => Ok(&self.value),
-        }
+        self.approve(credentials, budget)?
+            .release(&self.value)
+            .ok_or_else(|| guard_refusal(""))
     }
 
     pub(crate) fn recheck(&self, evidence: &Evidence) -> Result<&T, Box<Error>> {
         self.recheck_with(
             evidence.credentials(),
-            &ScanBudget::for_decision(self.input_bytes()),
+            &ScanBudget::for_decision(
+                self.input_bytes()
+                    .saturating_add(evidence.credentials().receipt_work_bytes()),
+            ),
         )
     }
 }

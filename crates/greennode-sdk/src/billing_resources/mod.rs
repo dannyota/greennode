@@ -94,6 +94,7 @@ pub(crate) async fn list(
     }
     let receipt = if evidence.guards_reads() {
         evidence.keep_decoded_operands(op.id, &projection)?;
+        reply.accept_read();
         Guarded::latest_direct((), evidence, op.id)?
     } else {
         receipt.guard(())?

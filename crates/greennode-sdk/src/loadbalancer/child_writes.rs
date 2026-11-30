@@ -405,9 +405,14 @@ impl<'a> ChildWriter<'a> {
         }
         let refusal = status.is_client_error();
         let busy = if refusal {
-            reply.clean_receipt().and_then(|receipt| {
-                BusyRefusal::from_receipt(receipt, self.evidence.credentials(), busy_message)
-            })
+            reply
+                .clean_receipt()
+                .map(|receipt| {
+                    BusyRefusal::from_receipt(receipt, self.evidence.credentials(), busy_message)
+                })
+                .transpose()
+                .map_err(|error| Failure::new(*error, None, WriteDispatch::MayHaveBeenSent))?
+                .flatten()
         } else {
             None
         };
@@ -421,7 +426,7 @@ impl<'a> ChildWriter<'a> {
                     error = error.with_outer_detail(CompleteRefusal);
                 }
                 if let Some(busy) = busy {
-                    error = error.with_outer_detail(busy);
+                    error = error.with_private_detail(busy);
                 }
                 Failure::new(error, None, WriteDispatch::MayHaveBeenSent)
             })?;
@@ -507,7 +512,7 @@ impl<'a> ChildWriter<'a> {
             Failure::new(error, None, WriteDispatch::MayHaveBeenSent)
         })?;
         let acknowledgement = receipt
-            .bind_id(id.clone())
+            .bind_id(&id)
             .and_then(|acknowledgement| {
                 self.evidence.keep_acknowledgement(&acknowledgement)?;
                 Ok(acknowledgement)

@@ -27,7 +27,6 @@ impl ClassifiedMode {
     }
 }
 
-#[derive(Clone)]
 struct RequestDescriptor {
     operation: &'static str,
     method: Method,
@@ -42,7 +41,7 @@ impl RequestDescriptor {
 
 #[derive(Clone)]
 pub(super) struct RequestIdentity {
-    descriptor: RequestDescriptor,
+    descriptor: Arc<RequestDescriptor>,
     target: Arc<Zeroizing<String>>,
     direct: bool,
     classified_mode: ClassifiedMode,
@@ -88,11 +87,11 @@ impl RequestIdentity {
         classified_mode: ClassifiedMode,
     ) -> Self {
         Self {
-            descriptor: RequestDescriptor {
+            descriptor: Arc::new(RequestDescriptor {
                 operation,
                 method: method.clone(),
                 route,
-            },
+            }),
             target: Arc::new(Zeroizing::new(requested.as_str().to_owned())),
             direct: requested.as_str() == answered.as_str(),
             classified_mode,
@@ -101,7 +100,7 @@ impl RequestIdentity {
 }
 
 #[derive(Clone)]
-pub(crate) struct CleanRequest(RequestDescriptor);
+pub(crate) struct CleanRequest(Arc<RequestDescriptor>);
 
 crate::error::debug_record!(CleanRequest unit);
 
@@ -113,7 +112,7 @@ impl CleanRequest {
 
 #[derive(Clone)]
 pub(crate) struct CleanAbsence {
-    witness: RequestDescriptor,
+    witness: Arc<RequestDescriptor>,
     source: Option<ClassifiedSource>,
 }
 
@@ -180,8 +179,10 @@ impl Response {
         if !is_not_found_status(self.status) {
             return None;
         }
+        let witness = self.clean_request()?.0;
+        self.accept_read();
         Some(CleanAbsence {
-            witness: self.clean_request()?.0,
+            witness,
             source: None,
         })
     }
@@ -192,35 +193,31 @@ impl Error {
         let remapped = self
             .retain_status_visibility(classified.api_error())
             .with_clean_absence(classified.clean_absence_proof());
-        match classified.internal_detail::<ServerStatusProof>() {
-            Some(proof) => remapped.with_outer_detail(proof.clone()),
-            None => remapped,
+        match classified.classified_source() {
+            Some(source) if !is_not_found_status(source.status) => {
+                remapped.with_classified_source(source.clone())
+            }
+            _ => remapped,
         }
     }
 
     pub(crate) fn clean_absence_proof(&self) -> Option<CleanAbsence> {
-        let mut proofs = self
-            .chain()
-            .filter_map(|error| error.own_detail::<CleanAbsence>());
-        let first = proofs.next()?;
-        let proof = if first.source.is_some() {
-            first
-        } else {
-            proofs.find(|proof| proof.source.is_some()).unwrap_or(first)
-        };
-        Some(proof.clone())
+        self.internal_detail::<CleanAbsence>().cloned()
     }
 
     pub(crate) fn with_clean_absence(self, proof: Option<CleanAbsence>) -> Self {
         match proof {
-            Some(proof) if proof.source.is_some() => self
-                .with_outer_detail(CleanAbsence {
-                    witness: proof.witness.clone(),
-                    source: None,
-                })
-                .with_outer_detail(proof),
-            Some(proof) => self.with_outer_detail(proof),
-            None => self,
+            Some(proof)
+                if !self
+                    .internal_detail::<CleanAbsence>()
+                    .is_some_and(|earlier| {
+                        Arc::ptr_eq(&earlier.witness, &proof.witness)
+                            && (proof.source.is_none() || earlier.source.is_some())
+                    }) =>
+            {
+                self.with_outer_detail(proof)
+            }
+            _ => self,
         }
     }
 
@@ -231,33 +228,25 @@ impl Error {
                 source: Some(source),
             }))
         } else {
-            self.with_outer_detail(ServerStatusProof(source))
+            self.with_private_detail(ServerStatusProof(source))
         }
     }
 
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "classified consumers migrate under docs/design/sdk-sources.md"
-        )
-    )]
     pub(crate) fn classified_source(&self) -> Option<&ClassifiedSource> {
-        self.chain().find_map(|error| {
-            error
-                .own_detail::<CleanAbsence>()
-                .and_then(|proof| proof.source.as_ref())
-                .or_else(|| {
-                    error
-                        .own_detail::<ServerStatusProof>()
-                        .map(|proof| &proof.0)
-                })
-        })
+        for error in self.chain() {
+            if let Some(absence) = error.own_detail::<CleanAbsence>() {
+                return absence.source.as_ref();
+            }
+            if let Some(proof) = error.own_detail::<ServerStatusProof>() {
+                return Some(&proof.0);
+            }
+        }
+        None
     }
 
     pub(crate) fn without_response_sources(mut self) -> Self {
-        self.remove_details::<CleanAbsence>(|proof| proof.source.is_some());
-        self.remove_details::<ServerStatusProof>(|_| true);
+        self.update_details::<CleanAbsence>(|proof| proof.source = None);
+        self.remove_private_details();
         self
     }
 }

@@ -205,7 +205,7 @@ impl Client {
         let mut slot = self.lock_bounded(&self.guard.caller, ctx).await?;
         if let Some(caller) = slot.as_ref() {
             check_cached_caller(caller, evidence)?;
-            keep_caller_check(caller, evidence);
+            keep_caller_check(caller, evidence).map_err(|error| not_sent(*error))?;
             return self.classified(caller.clone(), op, evidence);
         }
         let fetched: super::GetCallerIdentityOutput = self
@@ -243,7 +243,7 @@ impl Client {
             ));
         }
         let fetched = self.classified(fetched, op, evidence)?;
-        keep_caller_check(&fetched, evidence);
+        keep_caller_check(&fetched, evidence).map_err(|error| not_sent(*error))?;
         *slot = Some(fetched.clone());
         drop(slot);
         Ok(fetched)
@@ -454,36 +454,54 @@ fn unsafe_cached<O>(op: &str) -> Failure<O> {
     not_sent(unsafe_cached_error(op))
 }
 
-fn keep_caller_check(caller: &super::GetCallerIdentityOutput, evidence: &mut Evidence) {
-    let caller = caller.clone();
-    let account_id = caller.account_id.to_string();
-    let bytes =
-        caller.user_id.len() + account_id.len() + caller.user_type.len() + caller.username.len();
-    evidence.keep_cached_check(bytes, move |credentials, budget| {
-        let matcher = crate::wire::product::response::BodyMatcher::shared(credentials, budget);
-        (matcher.reflects(caller.user_id.as_bytes(), true)
-            || matcher.reflects(account_id.as_bytes(), true)
-            || matcher.reflects(caller.user_type.as_bytes(), false)
-            || matcher.reflects(caller.username.as_bytes(), false)
-            || crate::output_number::any_spelling(caller.account_id as f64, false, |text| {
-                !budget.credit(text.len()) || matcher.reflects(text.as_bytes(), false)
-            }))
-        .then(|| Box::new(unsafe_cached_error("iam.GetCallerIdentity")))
-    });
+fn keep_caller_check(
+    caller: &super::GetCallerIdentityOutput,
+    evidence: &mut Evidence,
+) -> Result<(), Box<Error>> {
+    let bytes = [
+        caller.user_id.len(),
+        caller.user_type.len(),
+        caller.username.len(),
+        20,
+    ]
+    .into_iter()
+    .fold(0usize, usize::saturating_add);
+    evidence.keep_cached_check("iam.GetCallerIdentity", bytes, || {
+        let caller = caller.clone();
+        let account_id = caller.account_id.to_string();
+        move |credentials, budget| {
+            let matcher = crate::wire::product::response::BodyMatcher::shared(credentials, budget);
+            (matcher.reflects(caller.user_id.as_bytes(), true)
+                || matcher.reflects(account_id.as_bytes(), true)
+                || matcher.reflects(caller.user_type.as_bytes(), false)
+                || matcher.reflects(caller.username.as_bytes(), false)
+                || crate::output_number::any_spelling(caller.account_id as f64, false, |text| {
+                    !budget.credit(text.len()) || matcher.reflects(text.as_bytes(), false)
+                }))
+            .then(|| Box::new(unsafe_cached_error("iam.GetCallerIdentity")))
+        }
+    })
 }
 
-pub(super) fn keep_actions_check(names: &[String], evidence: &mut Evidence) {
-    let names = names.to_vec();
-    evidence.keep_cached_check(
-        names.iter().map(String::len).sum(),
+pub(super) fn keep_actions_check(
+    names: &[String],
+    evidence: &mut Evidence,
+) -> Result<(), Box<Error>> {
+    let bytes = names
+        .iter()
+        .fold(std::mem::size_of_val(names), |bytes, name| {
+            bytes.saturating_add(name.len())
+        });
+    evidence.keep_cached_check("iam.ListActions", bytes, || {
+        let names = names.to_vec();
         move |credentials, budget| {
             let matcher = crate::wire::product::response::BodyMatcher::shared(credentials, budget);
             names
                 .iter()
                 .any(|name| matcher.reflects(name.as_bytes(), false))
                 .then(|| Box::new(unsafe_cached_error("iam.ListActions")))
-        },
-    );
+        }
+    })
 }
 
 #[expect(clippy::result_large_err, reason = "The SDK returns Failure by value")]
@@ -506,5 +524,21 @@ pub(super) fn check_cached_actions<O>(
         Ok(())
     } else {
         Err(unsafe_cached("iam.ListActions"))
+    }
+}
+
+#[cfg(test)]
+mod receipt_tests {
+    use super::*;
+
+    #[test]
+    fn receipt_regression_cached_actions_use_the_shared_byte_cap() {
+        let mut evidence = Evidence::new();
+        let body = vec![b' '; 8 << 20];
+        keep_actions_check(&["CreateRecords".to_owned()], &mut evidence).unwrap();
+        for _ in 0..7 {
+            assert!(evidence.keep_guard_for_test("test.guard", &body));
+        }
+        assert!(!evidence.keep_guard_for_test("test.guard", &body));
     }
 }

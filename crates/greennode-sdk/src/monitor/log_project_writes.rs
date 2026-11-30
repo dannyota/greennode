@@ -163,7 +163,7 @@ impl Client {
             let receipt = if order_id.is_empty() {
                 None
             } else {
-                let receipt = reply.acknowledged_id(&order_id)
+                let receipt = reply.acknowledged_id(&order_id).map_err(maybe_sent)?
                     .ok_or_else(|| maybe_sent(ORDER.invalid(reply.status, &evidence)))?;
                 receipt.recheck(&evidence).map_err(|error| maybe_sent(*error))?;
                 Some(receipt)

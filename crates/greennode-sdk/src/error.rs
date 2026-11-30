@@ -454,6 +454,38 @@ impl Error {
             cause: CauseChain::from(self),
         }
     }
+    pub(crate) fn with_private_detail<T: Any + Send + Sync + fmt::Debug>(self, detail: T) -> Self {
+        let mut error = self.with_outer_detail(detail);
+        if let Some(detail) = &mut error.detail {
+            detail.mark_private();
+        }
+        error
+    }
+
+    pub(crate) fn remove_private_details(&mut self) {
+        let mut error = Some(self);
+        while let Some(node) = error {
+            if node.detail.as_ref().is_some_and(Detail::is_private) {
+                node.detail = None;
+            }
+            error = node.cause.0.as_deref_mut();
+        }
+    }
+
+    pub(crate) fn update_details<T: Any>(&mut self, update: impl Fn(&mut T)) {
+        let mut error = Some(self);
+        while let Some(node) = error {
+            if let Some(detail) = node
+                .detail
+                .as_mut()
+                .and_then(|detail| detail.value_mut().downcast_mut())
+            {
+                update(detail);
+            }
+            error = node.cause.0.as_deref_mut();
+        }
+    }
+
     pub(crate) fn bare_body_limit() -> Self {
         Self::new(ErrorClass::Api)
             .with_detail("transport: response body exceeds limit".to_owned())

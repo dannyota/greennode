@@ -22,6 +22,7 @@ impl<T: Any + Send + Sync + Debug> Erased for T {
 pub(super) struct Detail {
     value: Box<dyn Erased>,
     withheld: bool,
+    private: bool,
 }
 
 impl Detail {
@@ -33,7 +34,16 @@ impl Detail {
         Self {
             value,
             withheld: false,
+            private: false,
         }
+    }
+
+    pub(super) fn mark_private(&mut self) {
+        self.private = true;
+    }
+
+    pub(super) fn is_private(&self) -> bool {
+        self.private
     }
 
     pub(super) fn value(&self) -> &Value {
@@ -45,7 +55,7 @@ impl Detail {
     }
 
     pub(super) fn public<T: Any>(&self) -> Option<&T> {
-        (!self.withheld)
+        (!self.withheld && !self.private)
             .then(|| self.value().downcast_ref())
             .flatten()
     }

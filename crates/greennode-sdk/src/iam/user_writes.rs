@@ -230,7 +230,7 @@ impl Wire for CreateAck {
         Ok(if id.is_empty() {
             Self::Empty
         } else {
-            Self::Object(Box::new(receipt.bind_id(id)?))
+            Self::Object(Box::new(receipt.bind_id(&id)?))
         })
     }
 }

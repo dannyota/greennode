@@ -143,8 +143,11 @@ impl Reply {
         self.response.clean_receipt()
     }
 
-    pub(super) fn acknowledged_id(&self, id: &str) -> Option<AcknowledgedId> {
-        self.clean_receipt()?.bind_id(id.to_owned()).ok()
+    pub(super) fn acknowledged_id(&self, id: &str) -> Result<Option<AcknowledgedId>, Error> {
+        self.clean_receipt()
+            .map(|receipt| receipt.bind_id(id))
+            .transpose()
+            .map_err(|error| *error)
     }
 }
 
@@ -372,4 +375,57 @@ pub(super) fn screen_details(error: Error, evidence: &Evidence) -> Error {
         }
     }
     error
+}
+
+#[cfg(test)]
+mod receipt_tests {
+    use super::*;
+    use crate::wire::{
+        product::{exit, operation::RefusedGuard},
+        test_server::{Response, Server},
+    };
+    use crate::{Config, ConfigOptions, EndpointOverrides, Secret};
+
+    #[tokio::test]
+    async fn receipt_regression_monitor_binding_reports_the_cap_refusal() {
+        let server = Server::start(vec![Response::Http {
+            status: "200 OK".into(),
+            headers: vec![("Content-Length".into(), "2".into())],
+            body: b"{}".to_vec(),
+        }]);
+        let config = Config::new(
+            ConfigOptions::default()
+                .with_region("hcm-3".into())
+                .with_static_token(Secret::new("toy-initial"))
+                .with_endpoint_overrides(EndpointOverrides {
+                    monitor: Some(server.origin.clone()),
+                    ..EndpointOverrides::default()
+                }),
+        )
+        .unwrap();
+        config
+            .session()
+            .set_test_product_root(server.root_der.clone());
+        let client = Client::new(&config);
+        let (ctx, _) = RequestContext::new();
+        exit::scope(async {
+            let mut evidence = Evidence::new();
+            for _ in 0..512 {
+                assert!(evidence.keep_guard_for_test("test.guard", b"{}"));
+            }
+            let op = Mutation {
+                retry: Retry::NonIdempotent,
+                ..Mutation::standard("monitor.TestReceipt", "fixture", &Method::POST)
+            };
+            let reply = client
+                .mutate::<()>(&ctx, &op, &[], None, &mut evidence)
+                .await
+                .unwrap();
+            let failure: Failure<()> = maybe_sent(reply.acknowledged_id("record-one").unwrap_err());
+            assert!(failure.error().detail::<RefusedGuard>().is_some());
+            assert_eq!(failure.write_dispatch(), WriteDispatch::MayHaveBeenSent);
+        })
+        .await;
+        assert_eq!(server.requests(), 1);
+    }
 }

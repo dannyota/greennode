@@ -222,7 +222,7 @@ impl Client {
             };
             let target = Target::Create;
             let acknowledgement = receipt
-                .bind_id(id.clone())
+                .bind_id(&id)
                 .map_err(|error| Failure::new(*error, None, WriteDispatch::MayHaveBeenSent))?;
             evidence
                 .keep_acknowledgement(&acknowledgement)

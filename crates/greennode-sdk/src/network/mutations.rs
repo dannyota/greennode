@@ -604,7 +604,7 @@ pub(super) fn bind_acknowledgement(
     let receipt = reply
         .clean_receipt()
         .ok_or_else(|| mutation.invalid(evidence))?;
-    let id = receipt.bind_id(id.to_owned()).map_err(|error| *error)?;
+    let id = receipt.bind_id(id).map_err(|error| *error)?;
     evidence.keep_acknowledgement(&id).map_err(|error| *error)?;
     Ok(id)
 }

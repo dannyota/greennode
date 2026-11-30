@@ -391,7 +391,7 @@ impl Wire for CreatedId {
             .transpose()?
             .unwrap_or_default();
         Ok(Self {
-            acknowledged: Some(receipt.bind_id(id)?),
+            acknowledged: Some(receipt.bind_id(&id)?),
         })
     }
 }

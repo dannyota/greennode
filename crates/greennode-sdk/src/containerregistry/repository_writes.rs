@@ -204,8 +204,9 @@ impl Client {
                     WriteDispatch::MayHaveBeenSent,
                 )
             };
-            let Some((RepositoryWrite(repo), acknowledged)) =
-                receipt.into_id(|row| (!row.0.id.is_empty()).then_some(row.0.id.as_str()))
+            let Some((RepositoryWrite(repo), acknowledged)) = receipt
+                .into_id(|row| (!row.0.id.is_empty()).then_some(row.0.id.as_str()))
+                .map_err(|error| Failure::new(*error, None, WriteDispatch::MayHaveBeenSent))?
             else {
                 return Err(bad_id("create response had no id"));
             };

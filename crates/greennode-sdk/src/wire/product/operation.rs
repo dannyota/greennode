@@ -166,12 +166,14 @@ pub(crate) async fn execute_with_evidence<T: Output>(
         ));
     }
     let output = T::decode_response(operation, &response).map_err(|error| {
-        if operation.success.contains(&status) {
+        let absence = response.clean_absence();
+        if absence.is_none() || operation.success.contains(&status) {
             evidence.discard_guards_after(checkpoint);
         }
-        let error = error.with_clean_absence(response.clean_absence());
+        let error = error.with_clean_absence(absence);
         crate::Failure::new(evidence.screen_error(error), None, dispatch)
     })?;
+    response.accept_read();
     Ok((status, output))
 }
 
@@ -485,7 +487,7 @@ async fn send_route<T>(
     {
         evidence.note_unproved_read();
     }
-    let response = match response {
+    let mut response = match response {
         Ok(response) => response,
         Err(failure) => {
             evidence.absorb(&failure.credentials);
@@ -508,24 +510,26 @@ async fn send_route<T>(
                 crate::WriteDispatch::MayHaveBeenSent,
             )
         })?;
+    response.receipt.pool = evidence.receipt_pool();
+    response.receipt.class = options.receipt_class;
+    response.receipt.discovery = options.project_discovery;
+    response.receipt.classified = !response.status.is_success();
     let guard = operation.reflection == Reflection::Guard
         || (catalogue_guard && operation.success.contains(&response.status));
-    if guard
-        && !(options.project_discovery && !operation.success.contains(&response.status))
-        && !response.clean_receipt().is_some_and(|receipt| {
-            let class = if catalogue_guard {
-                super::guard::ReceiptClass::Page
-            } else {
-                options.receipt_class
-            };
-            evidence.keep_read_receipt(receipt, class, options.project_discovery)
-        })
-    {
-        return Err(crate::Failure::new(
-            unsafe_guard_response(operation.id),
-            None,
-            dispatch,
-        ));
+    if guard && !(options.project_discovery && !operation.success.contains(&response.status)) {
+        let refused = |error| crate::Failure::new(error, None, dispatch);
+        let receipt = response
+            .clean_receipt()
+            .ok_or_else(|| refused(unsafe_guard_response(operation.id)))?;
+        if operation.success.contains(&response.status)
+            || super::absence::is_not_found_status(response.status)
+        {
+            response.pending_read = Some(
+                evidence
+                    .keep_read_receipt(receipt)
+                    .map_err(|error| refused(*error))?,
+            );
+        }
     }
     Ok(response)
 }

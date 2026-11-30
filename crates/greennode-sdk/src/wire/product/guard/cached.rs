@@ -53,7 +53,10 @@ impl CachedProof {
     pub(crate) fn recheck(&self, evidence: &Evidence) -> Result<(), Box<Error>> {
         self.recheck_with(
             evidence.credentials(),
-            &ScanBudget::for_decision(self.input_bytes()),
+            &ScanBudget::for_decision(
+                self.input_bytes()
+                    .saturating_add(evidence.credentials().receipt_work_bytes()),
+            ),
         )
     }
 

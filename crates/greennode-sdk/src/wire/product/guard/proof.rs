@@ -7,7 +7,21 @@ use crate::wire::product::{
     response::{BodyMatcher, Clean},
 };
 use bytes::Bytes;
-use std::sync::OnceLock;
+use std::sync::{Arc, Mutex, OnceLock, atomic::AtomicBool};
+use zeroize::Zeroizing;
+
+pub(in crate::wire::product) struct BoundId {
+    pub(in crate::wire::product) value: Zeroizing<String>,
+    pub(in crate::wire::product) revoked: AtomicBool,
+}
+
+impl BoundId {
+    pub(in crate::wire::product) fn bytes(value: &str) -> Option<usize> {
+        value
+            .len()
+            .checked_add(2 * std::mem::size_of::<Arc<Self>>())
+    }
+}
 
 pub(in crate::wire::product) struct Proof {
     pub(in crate::wire::product) id: &'static str,
@@ -19,6 +33,7 @@ pub(in crate::wire::product) struct Proof {
     pub(super) policy: ReceiptPolicy,
     price: OnceLock<DecisionPrice>,
     operands: OnceLock<Operands>,
+    acknowledged_ids: Mutex<Vec<Arc<BoundId>>>,
     #[cfg(test)]
     checks: std::sync::atomic::AtomicUsize,
 }
@@ -37,6 +52,7 @@ impl Proof {
             policy: ReceiptPolicy::Guard,
             price: OnceLock::new(),
             operands: OnceLock::new(),
+            acknowledged_ids: Mutex::default(),
             #[cfg(test)]
             checks: std::sync::atomic::AtomicUsize::new(0),
         }
@@ -51,9 +67,17 @@ impl Proof {
     }
 
     pub(in crate::wire::product) fn checked_retained_bytes(&self) -> Option<usize> {
-        self.body
+        let bytes = self
+            .body
             .len()
-            .checked_add(self.operands.get().map_or(0, Operands::bytes))
+            .checked_add(self.operands.get().map_or(0, Operands::bytes))?;
+        self.acknowledged_ids
+            .lock()
+            .ok()?
+            .iter()
+            .try_fold(bytes, |bytes, id| {
+                bytes.checked_add(BoundId::bytes(&id.value)?)
+            })
     }
 
     pub(in crate::wire::product) fn classified_mode(&mut self, mode: ClassifiedMode) {
@@ -68,12 +92,18 @@ impl Proof {
         self.policy.selection()
     }
 
-    pub(in crate::wire::product) fn belongs_to(&self, id: &str) -> bool {
+    pub(in crate::wire::product) fn can_add_operands(&self, id: &str) -> bool {
         self.id == id && self.operands.get().is_none()
     }
 
     pub(in crate::wire::product) fn keep_operands(&self, operands: Operands) -> Option<()> {
         self.operands.set(operands).ok()
+    }
+
+    pub(in crate::wire::product) fn acknowledged_ids(
+        &self,
+    ) -> Option<std::sync::MutexGuard<'_, Vec<Arc<BoundId>>>> {
+        self.acknowledged_ids.lock().ok()
     }
 
     pub(in crate::wire::product) fn attach_price(&self, price: DecisionPrice) -> bool {

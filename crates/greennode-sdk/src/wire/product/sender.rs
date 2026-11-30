@@ -129,6 +129,8 @@ pub(crate) struct Response {
     clean_peer: bool,
     receipt_screen: Screen,
     receipt_policy: super::guard::ReceiptPolicy,
+    pub(super) receipt: super::guard::ReceiptSlot,
+    pub(super) pending_read: Option<super::evidence::PendingRead>,
     project_output: bool,
     write_response: bool,
     transport_screen: std::sync::OnceLock<Screen>,

@@ -35,9 +35,9 @@ impl Wire for IssuedAccount {
     ) -> Result<Self, crate::iam::wire::AcknowledgementError> {
         let fields: BTreeMap<String, &RawValue> =
             serde_json::from_str::<Option<_>>(raw.get())?.unwrap_or_default();
-        let id = optional_field(&fields, "id")?.unwrap_or_default();
+        let id: String = optional_field(&fields, "id")?.unwrap_or_default();
         Ok(Self {
-            acknowledged: Some(receipt.bind_id(id)?),
+            acknowledged: Some(receipt.bind_id(&id)?),
             secret: read_issued_secret(&fields)?,
         })
     }

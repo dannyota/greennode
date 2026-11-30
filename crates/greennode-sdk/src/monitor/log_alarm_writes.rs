@@ -105,7 +105,7 @@ impl Client {
             let acknowledged = if alarm_id.is_empty() {
                 None
             } else {
-                let id = reply.acknowledged_id(&alarm_id).ok_or_else(|| maybe_sent(CREATE.invalid(reply.status, &evidence)))?;
+                let id = reply.acknowledged_id(&alarm_id).map_err(maybe_sent)?.ok_or_else(|| maybe_sent(CREATE.invalid(reply.status, &evidence)))?;
                 evidence.keep_acknowledgement(&id).map_err(|error| maybe_sent(*error))?;
                 Some(id)
             };
