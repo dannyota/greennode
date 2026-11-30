@@ -85,8 +85,14 @@ async fn malformed_account_identity_stops_before_put() {
             .await
             .unwrap_err();
         let api = failure.error().api_error().unwrap();
-        assert_eq!(api.operation(), "billingresources.GetAccount");
-        assert_eq!(api.code(), "InvalidResponse");
+        assert!(
+            api.operation() == "billingresources.GetAccount",
+            "unexpected operation for account lookup failure"
+        );
+        assert!(
+            api.code() == "InvalidResponse",
+            "unexpected account lookup API code"
+        );
         assert_eq!(failure.write_dispatch(), WriteDispatch::NotSent);
         assert_eq!(server.requests(), 4);
     }
@@ -270,7 +276,10 @@ async fn project_pricing_guard_refusal_is_a_quote_failure() {
         .get_project_auto_renew(&ctx, GetProjectAutoRenewInput::new("project-1"))
         .await
         .unwrap();
-    assert_eq!(output.state.unwrap().price_error_code, "QuoteFailed");
+    assert!(
+        output.state.unwrap().price_error_code == "QuoteFailed",
+        "unexpected price error code for a refused quote guard"
+    );
     assert_eq!(server.requests(), 5);
 }
 

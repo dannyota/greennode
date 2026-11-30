@@ -288,11 +288,12 @@ mod tests {
             )
             .unwrap()
         );
-        assert_eq!(
-            table,
-            include_bytes!(
-                "../../../tests/fixtures/storage/project-auto-renew-null-state.table.golden"
-            )
+        assert!(
+            table
+                == include_bytes!(
+                    "../../../tests/fixtures/storage/project-auto-renew-null-state.table.golden"
+                ),
+            "renewal table with null state differs from Go"
         );
     }
 }

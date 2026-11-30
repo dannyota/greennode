@@ -136,9 +136,9 @@ fn renewal_quote_failure_code_matches_go() {
     );
     assert_eq!(exit, ExitCode::SUCCESS);
     assert!(stderr.is_empty());
-    assert_eq!(
-        stdout,
-        include_bytes!("../fixtures/storage/project-auto-renew-quote-failed.json.golden")
+    assert!(
+        stdout == include_bytes!("../fixtures/storage/project-auto-renew-quote-failed.json.golden"),
+        "renewal quote failure stdout differs from Go"
     );
     assert_eq!(server.requests(), 5);
 }
@@ -402,6 +402,10 @@ fn renewal_timeout_reports_the_go_cause_and_recovery() {
 
 #[test]
 fn renewal_project_list_diagnostics_match_go() {
+    let duplicate_envelope = include_bytes!(
+        "../fixtures/storage/project-auto-renew-duplicate-envelope-key.stderr.golden"
+    )
+    .as_slice();
     for (body, expected) in [
         (
             r#"{"success":true,"data":[{"x":{"$serde_json::private::Number":"30"}}],"datas":[{"x":30}]}"#,
@@ -409,6 +413,14 @@ fn renewal_project_list_diagnostics_match_go() {
                 "../fixtures/storage/project-auto-renew-number-key-conflict.stderr.golden"
             )
             .as_slice(),
+        ),
+        (
+            r#"{"success":false,"success":true,"datas":[]}"#,
+            duplicate_envelope,
+        ),
+        (
+            r#"{"success":false,"success":true,"Success":true,"datas":[]}"#,
+            duplicate_envelope,
         ),
         (
             r#"{"success":true,"datas":[{"projectId":"old","projectId":"new-1"}]}"#,
@@ -425,9 +437,34 @@ fn renewal_project_list_diagnostics_match_go() {
         );
         assert_eq!(exit, ExitCode::from(1));
         assert!(stdout.is_empty());
-        assert_eq!(
-            String::from_utf8_lossy(&stderr),
-            String::from_utf8_lossy(expected)
+        assert!(
+            stderr == expected,
+            "renewal project-list stderr differs from Go"
+        );
+        assert_eq!(server.requests(), 2);
+    }
+}
+
+#[test]
+fn renewal_project_list_envelope_aliases_match_go() {
+    for body in [
+        r#"{"success":false,"Success":true,"datas":[]}"#,
+        r#"{"Success":false,"SUCCESS":true,"datas":[]}"#,
+        r#"{"success":true,"datas":[],"Datas":[]}"#,
+    ] {
+        let server = Server::start(vec![response(REGIONS), response(body)]);
+        let (exit, stdout, stderr) = run_renewal(
+            &["storage", "get-project-auto-renew", "--project-id", "new-1"],
+            &server,
+        );
+        assert_eq!(exit, ExitCode::from(1));
+        assert!(stdout.is_empty());
+        assert!(
+            stderr
+                == include_bytes!(
+                    "../fixtures/storage/project-auto-renew-envelope-field-alias.stderr.golden"
+                ),
+            "renewal envelope alias stderr differs from Go"
         );
         assert_eq!(server.requests(), 2);
     }
@@ -462,7 +499,10 @@ fn renewal_failed_reconciliation_reports_both_causes() {
     assert_eq!(exit, ExitCode::from(1));
     assert!(String::from_utf8_lossy(&stdout).contains("\"Changed\": false"));
     let expected =
-        include_str!("../fixtures/storage/project-auto-renew-reconcile-failed.stderr.golden");
-    assert_eq!(String::from_utf8_lossy(&stderr), expected);
+        include_bytes!("../fixtures/storage/project-auto-renew-reconcile-failed.stderr.golden");
+    assert!(
+        stderr == expected,
+        "renewal reconciliation stderr differs from Go"
+    );
     assert_eq!(server.requests(), count);
 }

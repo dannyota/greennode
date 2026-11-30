@@ -131,7 +131,10 @@ async fn sends_exact_setting_and_confirms_both_reads_without_repricing() {
     let state = disabled.state.unwrap();
     assert_eq!(state.enabled, Some(false));
     assert_eq!(state.next_charge, None);
-    assert_eq!(state.price_error_code, "NotRequested");
+    assert!(
+        state.price_error_code == "NotRequested",
+        "unexpected status for unrequested pricing"
+    );
     assert_eq!(server.requests(), 20);
     let heads = server.heads();
     let bodies = server.bodies();
@@ -188,7 +191,10 @@ async fn lost_or_rejected_write_never_reports_changed() {
             .unwrap_err();
         assert_eq!(failure.error().class(), class);
         if let Some(code) = code {
-            assert_eq!(failure.error().api_error().unwrap().code(), code);
+            assert!(
+                failure.error().api_error().unwrap().code() == code,
+                "unexpected renewal API code"
+            );
         }
         assert_eq!(failure.write_dispatch(), WriteDispatch::MayHaveBeenSent);
         let out = failure.partial().unwrap();
@@ -463,8 +469,14 @@ async fn failed_preview_succeeds_with_state_but_the_same_quote_blocks_enable() {
             .state
             .unwrap();
         assert_eq!(state.enabled, Some(false));
-        assert_eq!(state.price_error_code, code);
-        assert_eq!(state.price_status, "Unavailable");
+        assert!(
+            state.price_error_code == code,
+            "unexpected renewal price error code"
+        );
+        assert!(
+            state.price_status == "Unavailable",
+            "unexpected renewal price status"
+        );
         assert_eq!(state.monthly_price, None);
         assert_eq!(state.next_charge, None);
         assert!(state.currency.is_empty());

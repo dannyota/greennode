@@ -15,6 +15,16 @@ import (
 	"danny.vn/vngcloud/storage"
 )
 
+func checkAutoRenewGoldenPrivacy(t *testing.T, result storageRun) {
+	t.Helper()
+	for _, credential := range []string{"test-token", keyFixtureToken} {
+		if strings.Contains(result.stdout, credential) || strings.Contains(result.stderr, credential) ||
+			(result.err != nil && strings.Contains(result.err.Error(), credential)) {
+			t.Fatal("auto-renew fixture credential appeared in command output")
+		}
+	}
+}
+
 func TestStorageAutoRenewGoldens(t *testing.T) {
 	for _, tc := range []struct {
 		name, op string
@@ -55,9 +65,9 @@ func TestStorageAutoRenewGoldens(t *testing.T) {
 				args := []string{"--output", format, "--project-id", "new-1", "storage", tc.op}
 				result := runAutoRenew(t, routes, append(args, tc.flags...)...)
 				if result.err != nil || result.stderr != "" || prices != 1 || (puts == 1) != (tc.op == "put-project-auto-renew") {
-					t.Fatalf("auto-renew command failed, prices %d, writes %d: %v", prices, puts, result.err)
+					t.Fatalf("auto-renew command failed, exit %d, prices %d, writes %d", exitCode(result.err), prices, puts)
 				}
-				noLeak(t, result)
+				checkAutoRenewGoldenPrivacy(t, result)
 				name := filepath.Join(os.Getenv("STORAGE_GOLDEN_DIR"), tc.name+"."+format+".golden")
 				if err := os.WriteFile(name, []byte(result.stdout), 0600); err != nil {
 					t.Fatal(err)
@@ -71,9 +81,9 @@ func TestStorageAutoRenewGoldens(t *testing.T) {
 		routes["/internal/v1/billing/purchase_types"] = jsonHandler(http.StatusOK, `{"success":false,"code":"ReadFailed","errorMsg":"purchase types unavailable"}`)
 		result := runAutoRenew(t, routes, autoRenewArgs("get-project-auto-renew", "--query", "State.PriceErrorCode")...)
 		if result.err != nil || result.stderr != "" || s.prices != 0 {
-			t.Fatalf("auto-renew quote failure: %v", result.err)
+			t.Fatalf("unexpected auto-renew quote result, exit %d", exitCode(result.err))
 		}
-		noLeak(t, result)
+		checkAutoRenewGoldenPrivacy(t, result)
 		name := filepath.Join(os.Getenv("STORAGE_GOLDEN_DIR"), "project-auto-renew-quote-failed.json.golden")
 		if err := os.WriteFile(name, []byte(result.stdout), 0600); err != nil {
 			t.Fatal(err)
@@ -92,6 +102,8 @@ func TestStorageAutoRenewErrorGoldens(t *testing.T) {
 		{"project-absent", "get-project-auto-renew", nil, 4},
 		{"number-key-conflict", "get-project-auto-renew", nil, 1},
 		{"duplicate-list-key", "get-project-auto-renew", nil, 1},
+		{"duplicate-envelope-key", "get-project-auto-renew", nil, 1},
+		{"envelope-field-alias", "get-project-auto-renew", nil, 1},
 		{"reconcile-failed", "put-project-auto-renew", []string{"--enabled=true", "--max-price", "30000"}, 1},
 		{"lists-differ", "get-project-auto-renew", nil, 1},
 		{"lists-identical", "get-project-auto-renew", nil, 1},
@@ -111,6 +123,10 @@ func TestStorageAutoRenewErrorGoldens(t *testing.T) {
 				projects = `{"success":true,"data":[{"x":{"$serde_json::private::Number":"30"}}],"datas":[{"x":30}]}`
 			case "duplicate-list-key":
 				projects = `{"success":true,"datas":[{"projectId":"old","projectId":"new-1"}]}`
+			case "duplicate-envelope-key":
+				projects = `{"success":false,"success":true,"datas":[]}`
+			case "envelope-field-alias":
+				projects = `{"success":false,"Success":true,"datas":[]}`
 			case "lists-differ":
 				projects = `{"success":true,"data":[],"datas":[` + project + `]}`
 			case "lists-identical":
@@ -145,7 +161,7 @@ func TestStorageAutoRenewErrorGoldens(t *testing.T) {
 			var stderr bytes.Buffer
 			printError(&stderr, result.err)
 			result.stderr = stderr.String()
-			noLeak(t, result)
+			checkAutoRenewGoldenPrivacy(t, result)
 			path := filepath.Join(os.Getenv("STORAGE_GOLDEN_DIR"), "project-auto-renew-"+tc.name+".stderr.golden")
 			if err := os.WriteFile(path, []byte(result.stderr), 0600); err != nil {
 				t.Fatal(err)
@@ -187,6 +203,7 @@ func TestStorageAutoRenewTimeoutGoldens(t *testing.T) {
 	}
 	var stderr bytes.Buffer
 	printError(&stderr, err)
+	checkAutoRenewGoldenPrivacy(t, storageRun{stdout: stdout.String(), stderr: stderr.String(), err: err})
 	path := filepath.Join(os.Getenv("STORAGE_GOLDEN_DIR"), "project-auto-renew-timeout.stderr.golden")
 	if err := os.WriteFile(path, stderr.Bytes(), 0600); err != nil {
 		t.Fatal(err)

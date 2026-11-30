@@ -18,7 +18,9 @@ use crate::wire::product::{
     response::{ScanBudget, ScanWriter, active_budget, sanitize_error_text, with_budget},
     retry,
 };
-use crate::wire::strict_json::{Field, Shape, ShapeField, field_matches, validate_exact_shape};
+use crate::wire::strict_json::{
+    self, Field, Shape, ShapeField, field_matches, validate_exact_shape,
+};
 use crate::{ApiError, Error, ErrorClass, RequestContext};
 
 const CAP: usize = 8 << 20;
@@ -283,12 +285,26 @@ impl Read {
                 }
                 _ => malformed(),
             })?;
-        validate_exact_shape(
-            normalized.as_bytes(),
-            &Shape::Object(ENVELOPE),
-            normalized.len(),
-        )
-        .map_err(|_| invalid())?;
+        if matches!(self.list_guard, Some(ListGuard::Renewal(_))) {
+            strict_json::validate(normalized.as_bytes(), &[], normalized.len())
+                .map_err(|_| invalid())?;
+            if ENVELOPE.iter().any(|field| {
+                fields
+                    .keys()
+                    .filter(|key| field_matches(field.name, key))
+                    .nth(1)
+                    .is_some()
+            }) {
+                return Err(self.empty(evidence));
+            }
+        } else {
+            validate_exact_shape(
+                normalized.as_bytes(),
+                &Shape::Object(ENVELOPE),
+                normalized.len(),
+            )
+            .map_err(|_| invalid())?;
+        }
         if self.list_guard.is_some() && has_alias(&fields, ENVELOPE.iter().map(|field| field.name))
         {
             return Err(invalid());

@@ -170,12 +170,7 @@ fn assert_routes(server: &Server, steps: &[Step]) {
 
 fn assert_golden(result: (ExitCode, Vec<u8>, Vec<u8>), command: &str, format: &str) {
     let (status, stdout, stderr) = result;
-    assert_eq!(
-        status,
-        ExitCode::SUCCESS,
-        "{command} {format}: {}",
-        String::from_utf8_lossy(&stderr)
-    );
+    assert_eq!(status, ExitCode::SUCCESS, "{command} {format} failed");
     assert!(stderr.is_empty());
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join(format!("tests/fixtures/network/{command}.{format}.golden"));
