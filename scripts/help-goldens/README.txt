@@ -9,7 +9,7 @@ Set HOME to an empty temporary directory, keep the existing GOMODCACHE and
 GOCACHE, and set GOPROXY=off and GOTOOLCHAIN=local. From the archived module run
 `go test ./internal/cli -run '^TestHelpGoldens$' -count=1`.
 
-The generator reads summaries and effective flag descriptions from Cobra and
-service and operation notes from the rendered gen-docs pages. Root flag aliases
-use the root help metadata. help-exceptions.json records the Rust differences;
+The generator records Cobra summaries, effective flag descriptions, and long
+help separately from service and operation notes in rendered gen-docs pages.
+Root flag aliases use the root help metadata. help-exceptions.json records the Rust differences;
 updating the Go fixture does not update that file.

@@ -236,7 +236,7 @@ pub(super) const SERVICE: Service = Service {
             DeleteCertificateInput, delete_certificate, "delete-certificate", "DeleteCertificate",
             "Delete an unused certificate",
             "greennode loadbalancer delete-certificate --certificate-id <certificate-id> --yes",
-            &["Refuses, before any request, a certificate a listener still uses (error code ResourceInUse), read first with get-certificate. A deleted certificate needs its key again to re-import, and the key may no longer exist anywhere else, so this needs --yes."], [
+            &["Guard reads may run. Refuses before sending the mutation a certificate a listener still uses (error code ResourceInUse), read first with get-certificate. A deleted certificate needs its key again to re-import, and the key may no longer exist anywhere else, so this needs --yes."], [
                 CERTIFICATE_ID => required_id!(sdk::DeleteCertificateInput, certificate_id, CERTIFICATE_ID, "CertificateID"),
             ]
         ),
@@ -278,7 +278,7 @@ pub(super) const SERVICE: Service = Service {
             DeletePoolInput, delete_pool, "delete-pool", "DeletePool",
             "Delete an unused load balancer pool",
             "greennode loadbalancer delete-pool --load-balancer-id <load-balancer-id> --pool-id <pool-id> --yes",
-            &["Refuses, before any request, a pool a listener still names as its default pool (error code ResourceInUse), found by listing the load balancer's listeners; a policy that redirects to the pool is left to the server's own refusal, which this command maps the same way."], [
+            &["Guard reads may run. Refuses before sending the mutation a pool a listener still names as its default pool (error code ResourceInUse), found by listing the load balancer's listeners; a policy that redirects to the pool is left to the server's own refusal, which this command maps the same way."], [
                 LOAD_BALANCER_ID => required_id!(sdk::DeletePoolInput, load_balancer_id, LOAD_BALANCER_ID, "LoadBalancerID"),
                 POOL_ID => required_id!(sdk::DeletePoolInput, pool_id, POOL_ID, "PoolID"),
                 NO_WAIT => optional_bool!(no_wait, NO_WAIT, "NoWait"),

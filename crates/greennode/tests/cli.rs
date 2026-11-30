@@ -136,6 +136,44 @@ fn version_help_includes_full_path_and_globals() {
 }
 
 #[test]
+fn explicit_help_for_the_help_command_displays_its_own_usage() {
+    let expected = greennode(&["help", "help"]);
+    assert!(expected.status.success());
+    let output = greennode(&["help", "--help"]);
+    assert!(output.status.success());
+    assert!(output.stderr.is_empty());
+    assert_eq!(output.stdout, expected.stdout);
+    assert!(String::from_utf8_lossy(&output.stdout).contains("Usage: greennode help"));
+}
+
+#[cfg(unix)]
+#[test]
+fn gen_docs_refuses_symlinked_directories_and_pages_before_writing() {
+    use std::fs;
+    use std::os::unix::fs::symlink;
+
+    let home =
+        Home(std::env::temp_dir().join(format!("greennode-wiki-test-{}", std::process::id())));
+    let external = home.0.join("external");
+    let wiki = home.0.join("wiki");
+    fs::create_dir_all(&external).unwrap();
+    fs::create_dir(&wiki).unwrap();
+    let directory_link = home.0.join("directory-link");
+    symlink(&external, &directory_link).unwrap();
+    let target = external.join("missing");
+    symlink(&target, wiki.join("CLI-Volume.md")).unwrap();
+
+    for destination in [directory_link.join("pages"), wiki.clone()] {
+        let output = greennode(&[std::ffi::OsStr::new("gen-docs"), destination.as_os_str()]);
+        assert_eq!(output.status.code(), Some(2));
+        assert!(output.stdout.is_empty());
+    }
+    assert!(!target.exists());
+    assert!(!external.join("pages").exists());
+    assert_eq!(fs::read_dir(wiki).unwrap().count(), 1);
+}
+
+#[test]
 fn nat_create_help_includes_the_vpc_warning_and_recovery_steps() {
     let output = greennode(&["network", "create-nat-instance", "--help"]);
     assert!(output.status.success());

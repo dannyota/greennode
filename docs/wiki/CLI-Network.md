@@ -500,20 +500,20 @@ greennode network delete-nat-instance --region han-1 --zone-id <region-uuid> --v
 
 Kind: Write, destructive.
 
-Refuses, before any request, with error code DefaultResource for a project's
-default ACL, and ResourceInUse when any subnet is still associated; disassociate
-every subnet first. Confirmed live: a deleted ACL's own GET returns 500, not
-404, so this command, and a repeat delete, confirm through the ACL list instead
-of trusting that status alone; a plain 404 for an id that was never valid still
-returns NotFound directly. A DELETE sent while the ACL is still settling an
-earlier write gets the server's own busy 400 back, mapped to error code
-ResourceBusy rather than a plain API error; nothing changed, so the command can
-be run again. After a subnet associate or disassociate, a DELETE inside the
-ACL's own busy window (about 20-30 seconds after the change) gets a 500 back
-instead; nothing changed, so the command can be run again. If a 500 is returned,
-the command then checks the ACL list for up to 60 seconds and, if the ACL is
-still listed, exits with that 500 as a plain API error; wait and run the command
-again.
+Guard reads may run. Refuses before sending the mutation with error code
+DefaultResource for a project's default ACL, and ResourceInUse when any subnet
+is still associated; disassociate every subnet first. Confirmed live: a deleted
+ACL's own GET returns 500, not 404, so this command, and a repeat delete,
+confirm through the ACL list instead of trusting that status alone; a plain 404
+for an id that was never valid still returns NotFound directly. A DELETE sent
+while the ACL is still settling an earlier write gets the server's own busy 400
+back, mapped to error code ResourceBusy rather than a plain API error; nothing
+changed, so the command can be run again. After a subnet associate or
+disassociate, a DELETE inside the ACL's own busy window (about 20-30 seconds
+after the change) gets a 500 back instead; nothing changed, so the command can
+be run again. If a 500 is returned, the command then checks the ACL list for up
+to 60 seconds and, if the ACL is still listed, exits with that 500 as a plain
+API error; wait and run the command again.
 
 | Flag               | Type     | Required |
 | ------------------ | -------- | -------- |
@@ -527,13 +527,13 @@ greennode network delete-network-acl --network-acl-id <network-acl-id> --yes
 
 Kind: Write, destructive.
 
-Reads the table, its VPC, and every subnet of that VPC first. Refuses, before
-any request, with error code ResourceInUse when a subnet names this table, and
-with DefaultResource when this is the VPC's main route table and some subnet
-names no table at all, so it relies on this one; a main table no subnet relies
-on, including one with no subnets at all, deletes normally. Confirmed live: the
-DELETE settles on a 404 read about 5 seconds later. A repeat delete of an
-already-deleted table also returns NotFound.
+Reads the table, its VPC, and every subnet of that VPC first. Guard reads may
+run. Refuses before sending the mutation with error code ResourceInUse when a
+subnet names this table, and with DefaultResource when this is the VPC's main
+route table and some subnet names no table at all, so it relies on this one; a
+main table no subnet relies on, including one with no subnets at all, deletes
+normally. Confirmed live: the DELETE settles on a 404 read about 5 seconds
+later. A repeat delete of an already-deleted table also returns NotFound.
 
 | Flag               | Type     | Required |
 | ------------------ | -------- | -------- |
@@ -581,12 +581,12 @@ greennode network delete-security-group-rule --security-group-id <security-group
 
 Kind: Write, destructive.
 
-Refuses, before any request, with error code ResourceInUse when a network ACL in
-the subnet's own VPC still lists it; disassociate the subnet from that ACL
-first. Also refuses with error code InvalidInput if the subnet read names a VPC
-other than --vpc-id. After disassociating the subnet from a network ACL, wait
-about 30 seconds before deleting it, since this command cannot see the ACL's own
-busy window.
+Guard reads may run. Refuses before sending the mutation with error code
+ResourceInUse when a network ACL in the subnet's own VPC still lists it;
+disassociate the subnet from that ACL first. Also refuses with error code
+InvalidInput if the subnet read names a VPC other than --vpc-id. After
+disassociating the subnet from a network ACL, wait about 30 seconds before
+deleting it, since this command cannot see the ACL's own busy window.
 
 ACL associations require explicit, nonempty, valid, unique subnet IDs. Null or
 invalid association elements cannot authorize subnet deletion.
@@ -624,11 +624,11 @@ greennode network delete-virtual-ip-address --virtual-ip-address-id <virtual-ip-
 
 Kind: Write, destructive.
 
-Refuses, before any request, a VPC that still has a server, a volume, or a
-subnet; delete the subnets first. Even once every subnet is gone, the server
-keeps refusing the VPC's own delete with error code ResourceInUse for several
-minutes afterward; this command reads first every time, so a rerun once that
-window passes is safe.
+Guard reads may run. Refuses before sending the mutation a VPC that still has a
+server, a volume, or a subnet; delete the subnets first. Even once every subnet
+is gone, the server keeps refusing the VPC's own delete with error code
+ResourceInUse for several minutes afterward; this command reads first every
+time, so a rerun once that window passes is safe.
 
 | Flag        | Type     | Required |
 | ----------- | -------- | -------- |

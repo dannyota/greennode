@@ -189,10 +189,10 @@ greennode loadbalancer create-pool --load-balancer-id <load-balancer-id> --name 
 
 Kind: Write, destructive.
 
-Refuses, before any request, a certificate a listener still uses (error code
-ResourceInUse), read first with get-certificate. A deleted certificate needs its
-key again to re-import, and the key may no longer exist anywhere else, so this
-needs --yes.
+Guard reads may run. Refuses before sending the mutation a certificate a
+listener still uses (error code ResourceInUse), read first with get-certificate.
+A deleted certificate needs its key again to re-import, and the key may no
+longer exist anywhere else, so this needs --yes.
 
 | Flag               | Type     | Required |
 | ------------------ | -------- | -------- |
@@ -264,10 +264,10 @@ greennode loadbalancer delete-policy --load-balancer-id <load-balancer-id> --lis
 
 Kind: Write, destructive.
 
-Refuses, before any request, a pool a listener still names as its default pool
-(error code ResourceInUse), found by listing the load balancer's listeners; a
-policy that redirects to the pool is left to the server's own refusal, which
-this command maps the same way.
+Guard reads may run. Refuses before sending the mutation a pool a listener still
+names as its default pool (error code ResourceInUse), found by listing the load
+balancer's listeners; a policy that redirects to the pool is left to the
+server's own refusal, which this command maps the same way.
 
 | Flag                 | Type     | Required |
 | -------------------- | -------- | -------- |

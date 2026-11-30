@@ -242,56 +242,56 @@ pub(super) const SERVICE: Service = Service {
         user_writes::DISABLE_MFA,
         permission_change!(
             AddUserToGroupInput, add_user_to_group, "add-user-to-group", "AddUserToGroup",
-            "Add an IAM user to a group", "grants permissions", &["Refuses, before any request, with error code SelfChange when the user is the caller or the group is one the caller already belongs to, and PrivilegedChange when the user or the group otherwise holds a privileged policy; see the IAM design's guard rules. Neither guard has a flag or Input field that turns it off."], [
+            "Add an IAM user to a group", "grants permissions", &["Guard reads may run. Refuses before sending the mutation with error code SelfChange when the user is the caller or the group is one the caller already belongs to, and PrivilegedChange when the user or the group otherwise holds a privileged policy; see the IAM design's guard rules. Neither guard has a flag or Input field that turns it off."], [
                 GROUP_ID => required_string!(sdk::AddUserToGroupInput, group_id, GROUP_ID, "GroupID"),
                 USER_ID => required_string!(sdk::AddUserToGroupInput, user_id, USER_ID, "UserID"),
             ]
         ),
         permission_change!(
             AttachGroupPolicyInput, attach_group_policy, "attach-group-policy", "AttachGroupPolicy",
-            "Attach an IAM policy to a group", "grants permissions", &["Refuses, before any request, with error code SelfChange when the group is one the caller already belongs to, and PrivilegedChange when the policy grants an IAM write action or the group otherwise holds one; see the IAM design's guard rules. Neither guard has a flag or Input field that turns it off."], [
+            "Attach an IAM policy to a group", "grants permissions", &["Guard reads may run. Refuses before sending the mutation with error code SelfChange when the group is one the caller already belongs to, and PrivilegedChange when the policy grants an IAM write action or the group otherwise holds one; see the IAM design's guard rules. Neither guard has a flag or Input field that turns it off."], [
                 POLICY_ID => required_string!(sdk::AttachGroupPolicyInput, policy_id, POLICY_ID, "PolicyID"),
                 GROUP_ID => required_string!(sdk::AttachGroupPolicyInput, group_id, GROUP_ID, "GroupID"),
             ]
         ),
         permission_change!(
             AttachServiceAccountPolicyInput, attach_service_account_policy, "attach-service-account-policy", "AttachServiceAccountPolicy",
-            "Attach an IAM policy to a service account", "grants permissions", &["Refuses, before any request, with error code SelfChange when the caller's own type is a service account, and PrivilegedChange when the policy grants an IAM write action or the target service account already holds one; see the IAM design's guard rules. Neither guard has a flag or Input field that turns it off."], [
+            "Attach an IAM policy to a service account", "grants permissions", &["Guard reads may run. Refuses before sending the mutation with error code SelfChange when the caller's own type is a service account, and PrivilegedChange when the policy grants an IAM write action or the target service account already holds one; see the IAM design's guard rules. Neither guard has a flag or Input field that turns it off."], [
                 POLICY_ID => required_string!(sdk::AttachServiceAccountPolicyInput, policy_id, POLICY_ID, "PolicyID"),
                 SERVICE_ACCOUNT_ID => required_string!(sdk::AttachServiceAccountPolicyInput, service_account_id, SERVICE_ACCOUNT_ID, "ServiceAccountID"),
             ]
         ),
         permission_change!(
             AttachUserPolicyInput, attach_user_policy, "attach-user-policy", "AttachUserPolicy",
-            "Attach an IAM policy to a user", "grants permissions", &["Refuses, before any request, with error code SelfChange when the user is the caller, and PrivilegedChange when the policy grants an IAM write action or the user otherwise holds one, directly or through a group; see the IAM design's guard rules. Neither guard has a flag or Input field that turns it off."], [
+            "Attach an IAM policy to a user", "grants permissions", &["Guard reads may run. Refuses before sending the mutation with error code SelfChange when the user is the caller, and PrivilegedChange when the policy grants an IAM write action or the user otherwise holds one, directly or through a group; see the IAM design's guard rules. Neither guard has a flag or Input field that turns it off."], [
                 POLICY_ID => required_string!(sdk::AttachUserPolicyInput, policy_id, POLICY_ID, "PolicyID"),
                 USER_ID => required_string!(sdk::AttachUserPolicyInput, user_id, USER_ID, "UserID"),
             ]
         ),
         permission_change!(
             DetachGroupPolicyInput, detach_group_policy, "detach-group-policy", "DetachGroupPolicy",
-            "Detach an IAM policy from a group", "removes permissions", &["Refuses, before any request, with error code SelfChange when the group is one the caller already belongs to, and PrivilegedChange when the policy grants an IAM write action or the group otherwise holds one; see the IAM design's guard rules. Neither guard has a flag or Input field that turns it off."], [
+            "Detach an IAM policy from a group", "removes permissions", &["Guard reads may run. Refuses before sending the mutation with error code SelfChange when the group is one the caller already belongs to, and PrivilegedChange when the policy grants an IAM write action or the group otherwise holds one; see the IAM design's guard rules. Neither guard has a flag or Input field that turns it off."], [
                 POLICY_ID => required_string!(sdk::DetachGroupPolicyInput, policy_id, POLICY_ID, "PolicyID"),
                 GROUP_ID => required_string!(sdk::DetachGroupPolicyInput, group_id, GROUP_ID, "GroupID"),
             ]
         ),
         permission_change!(
             DetachServiceAccountPolicyInput, detach_service_account_policy, "detach-service-account-policy", "DetachServiceAccountPolicy",
-            "Detach an IAM policy from a service account", "removes permissions", &["Refuses, before any request, with error code SelfChange when the caller's own type is a service account, and PrivilegedChange when the policy grants an IAM write action or the target service account already holds one; see the IAM design's guard rules. Neither guard has a flag or Input field that turns it off."], [
+            "Detach an IAM policy from a service account", "removes permissions", &["Guard reads may run. Refuses before sending the mutation with error code SelfChange when the caller's own type is a service account, and PrivilegedChange when the policy grants an IAM write action or the target service account already holds one; see the IAM design's guard rules. Neither guard has a flag or Input field that turns it off."], [
                 POLICY_ID => required_string!(sdk::DetachServiceAccountPolicyInput, policy_id, POLICY_ID, "PolicyID"),
                 SERVICE_ACCOUNT_ID => required_string!(sdk::DetachServiceAccountPolicyInput, service_account_id, SERVICE_ACCOUNT_ID, "ServiceAccountID"),
             ]
         ),
         permission_change!(
             DetachUserPolicyInput, detach_user_policy, "detach-user-policy", "DetachUserPolicy",
-            "Detach an IAM policy from a user", "removes permissions", &["Refuses, before any request, with error code SelfChange when the user is the caller, and PrivilegedChange when the policy grants an IAM write action or the user otherwise holds one, directly or through a group; see the IAM design's guard rules. Neither guard has a flag or Input field that turns it off."], [
+            "Detach an IAM policy from a user", "removes permissions", &["Guard reads may run. Refuses before sending the mutation with error code SelfChange when the user is the caller, and PrivilegedChange when the policy grants an IAM write action or the user otherwise holds one, directly or through a group; see the IAM design's guard rules. Neither guard has a flag or Input field that turns it off."], [
                 POLICY_ID => required_string!(sdk::DetachUserPolicyInput, policy_id, POLICY_ID, "PolicyID"),
                 USER_ID => required_string!(sdk::DetachUserPolicyInput, user_id, USER_ID, "UserID"),
             ]
         ),
         permission_change!(
             RemoveUserFromGroupInput, remove_user_from_group, "remove-user-from-group", "RemoveUserFromGroup",
-            "Remove an IAM user from a group", "removes permissions", &["Refuses, before any request, with error code SelfChange when the user is the caller or the group is one the caller already belongs to, and PrivilegedChange when the user or the group otherwise holds a privileged policy; see the IAM design's guard rules. Neither guard has a flag or Input field that turns it off."], [
+            "Remove an IAM user from a group", "removes permissions", &["Guard reads may run. Refuses before sending the mutation with error code SelfChange when the user is the caller or the group is one the caller already belongs to, and PrivilegedChange when the user or the group otherwise holds a privileged policy; see the IAM design's guard rules. Neither guard has a flag or Input field that turns it off."], [
                 GROUP_ID => required_string!(sdk::RemoveUserFromGroupInput, group_id, GROUP_ID, "GroupID"),
                 USER_ID => required_string!(sdk::RemoveUserFromGroupInput, user_id, USER_ID, "UserID"),
             ]
@@ -301,7 +301,7 @@ pub(super) const SERVICE: Service = Service {
             DestructiveWrite; DeletePolicyInput, || sdk::DeletePolicyInput::new(""), delete_policy,
             "delete-policy", "DeletePolicy", "Delete an unattached customer IAM policy",
             Some("greennode iam delete-policy --policy-id <policy-id> --yes"),
-            &["Refuses, before any request, with error code ManagedPolicy when the policy is managed, and ResourceInUse when it is attached to a group, an IAM user, or a service account; see the IAM design's guard rules."], [
+            &["Guard reads may run. Refuses before sending the mutation with error code ManagedPolicy when the policy is managed, and ResourceInUse when it is attached to a group, an IAM user, or a service account; see the IAM design's guard rules."], [
                 POLICY_ID => required_string!(sdk::DeletePolicyInput, policy_id, POLICY_ID, "PolicyID"),
             ]
         ),
@@ -312,7 +312,7 @@ pub(super) const SERVICE: Service = Service {
             DestructiveWrite; DeleteServiceAccountInput, || sdk::DeleteServiceAccountInput::new(""), delete_service_account,
             "delete-service-account", "DeleteServiceAccount", "Delete an IAM service account",
             Some("greennode iam delete-service-account --service-account-id <service-account-id> --yes"),
-            &["Refuses, before any request, with error code SelfChange when the service account is the caller's own token, or the caller's own type is a service account (every service account target is refused then, not only the caller's own ID), and PrivilegedChange when the target holds a policy that grants an IAM write right; see the IAM design's guard rules. Neither guard has a flag or Input field that turns it off."], [
+            &["Guard reads may run. Refuses before sending the mutation with error code SelfChange when the service account is the caller's own token, or the caller's own type is a service account (every service account target is refused then, not only the caller's own ID), and PrivilegedChange when the target holds a policy that grants an IAM write right; see the IAM design's guard rules. Neither guard has a flag or Input field that turns it off."], [
                 SERVICE_ACCOUNT_ID => required_string!(sdk::DeleteServiceAccountInput, service_account_id, SERVICE_ACCOUNT_ID, "ServiceAccountID"),
             ]
         ),
@@ -330,7 +330,7 @@ pub(super) const SERVICE: Service = Service {
             DestructiveWrite; DeleteGroupInput, || sdk::DeleteGroupInput::new(""), delete_group,
             "delete-group", "DeleteGroup", "Delete an empty IAM group",
             Some("greennode iam delete-group --group-id <group-id> --yes"),
-            &["Refuses, before any request, with error code ResourceInUse when the group has a member or an attached policy, protected or not: removing it would silently take rights from whatever it is attached to. See the IAM design's guard rules."], [
+            &["Guard reads may run. Refuses before sending the mutation with error code ResourceInUse when the group has a member or an attached policy, protected or not: removing it would silently take rights from whatever it is attached to. See the IAM design's guard rules."], [
                 GROUP_ID => required_string!(sdk::DeleteGroupInput, group_id, GROUP_ID, "GroupID"),
             ]
         ),

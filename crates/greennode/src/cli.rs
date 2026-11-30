@@ -3,6 +3,7 @@ pub mod dispatch;
 pub mod errors;
 mod flag_help;
 mod gendocs;
+mod gendocs_files;
 pub mod input;
 pub mod op;
 pub(crate) mod password;

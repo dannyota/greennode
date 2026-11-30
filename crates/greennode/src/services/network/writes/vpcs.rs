@@ -69,7 +69,7 @@ fn delete_vpc<'a>(
 pub(in crate::services::network) const DELETE_VPC: Operation = op!(
    "delete-vpc", "network.DeleteVPC", delete_vpc, sdk::DeleteVpcInput, DestructiveWrite, "Delete VPC",
    "greennode network delete-vpc --vpc-id <vpc-id> --yes",
-   &["Refuses, before any request, a VPC that still has a server, a volume, or a subnet; delete the subnets first. Even once every subnet is gone, the server keeps refusing the VPC's own delete with error code ResourceInUse for several minutes afterward; this command reads first every time, so a rerun once that window passes is safe."],
+   &["Guard reads may run. Refuses before sending the mutation a VPC that still has a server, a volume, or a subnet; delete the subnets first. Even once every subnet is gone, the server keeps refusing the VPC's own delete with error code ResourceInUse for several minutes afterward; this command reads first every time, so a rerun once that window passes is safe."],
    None, &[], || sdk::DeleteVpcInput::new(""), delete_vpc, [
        VPC_ID => field!("VPCID", VPC_ID, vpc_id, Requirement::Nonzero(|input| !input.vpc_id.is_empty()), string_json, string_flag),
        NO_WAIT => field!("NoWait", NO_WAIT, no_wait, Requirement::Optional, bool_json, bool_flag),

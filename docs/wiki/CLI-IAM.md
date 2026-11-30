@@ -14,10 +14,11 @@ identity cannot be confirmed against a target's ID or ClientID.
 
 Kind: Write, destructive.
 
-Refuses, before any request, with error code SelfChange when the user is the
-caller or the group is one the caller already belongs to, and PrivilegedChange
-when the user or the group otherwise holds a privileged policy; see the IAM
-design's guard rules. Neither guard has a flag or Input field that turns it off.
+Guard reads may run. Refuses before sending the mutation with error code
+SelfChange when the user is the caller or the group is one the caller already
+belongs to, and PrivilegedChange when the user or the group otherwise holds a
+privileged policy; see the IAM design's guard rules. Neither guard has a flag or
+Input field that turns it off.
 
 | Flag         | Type     | Required |
 | ------------ | -------- | -------- |
@@ -32,10 +33,11 @@ greennode iam add-user-to-group --group-id <group-id> --user-id <user-id> --yes
 
 Kind: Write, destructive.
 
-Refuses, before any request, with error code SelfChange when the group is one
-the caller already belongs to, and PrivilegedChange when the policy grants an
-IAM write action or the group otherwise holds one; see the IAM design's guard
-rules. Neither guard has a flag or Input field that turns it off.
+Guard reads may run. Refuses before sending the mutation with error code
+SelfChange when the group is one the caller already belongs to, and
+PrivilegedChange when the policy grants an IAM write action or the group
+otherwise holds one; see the IAM design's guard rules. Neither guard has a flag
+or Input field that turns it off.
 
 | Flag          | Type     | Required |
 | ------------- | -------- | -------- |
@@ -50,10 +52,11 @@ greennode iam attach-group-policy --policy-id <policy-id> --group-id <group-id> 
 
 Kind: Write, destructive.
 
-Refuses, before any request, with error code SelfChange when the caller's own
-type is a service account, and PrivilegedChange when the policy grants an IAM
-write action or the target service account already holds one; see the IAM
-design's guard rules. Neither guard has a flag or Input field that turns it off.
+Guard reads may run. Refuses before sending the mutation with error code
+SelfChange when the caller's own type is a service account, and PrivilegedChange
+when the policy grants an IAM write action or the target service account already
+holds one; see the IAM design's guard rules. Neither guard has a flag or Input
+field that turns it off.
 
 | Flag                   | Type     | Required |
 | ---------------------- | -------- | -------- |
@@ -68,10 +71,11 @@ greennode iam attach-service-account-policy --policy-id <policy-id> --service-ac
 
 Kind: Write, destructive.
 
-Refuses, before any request, with error code SelfChange when the user is the
-caller, and PrivilegedChange when the policy grants an IAM write action or the
-user otherwise holds one, directly or through a group; see the IAM design's
-guard rules. Neither guard has a flag or Input field that turns it off.
+Guard reads may run. Refuses before sending the mutation with error code
+SelfChange when the user is the caller, and PrivilegedChange when the policy
+grants an IAM write action or the user otherwise holds one, directly or through
+a group; see the IAM design's guard rules. Neither guard has a flag or Input
+field that turns it off.
 
 | Flag          | Type     | Required |
 | ------------- | -------- | -------- |
@@ -105,10 +109,11 @@ greennode iam create-group --name <name>
 
 Kind: Write.
 
-Refuses, before any request, with error code PrivilegedChange when the
-statements grant an IAM write action; see the IAM design's guard rules. Never
-retried after a failure that may have already reached the server: list policies
-by --name before creating it again rather than repeating this command.
+Guard reads may run. Refuses before sending the mutation with error code
+PrivilegedChange when the statements grant an IAM write action; see the IAM
+design's guard rules. Never retried after a failure that may have already
+reached the server: list policies by --name before creating it again rather than
+repeating this command.
 
 Statements has no flag of its own; set it with --document-file \<path>, a JSON
 object in the console's own form, or --cli-input-json (Statements, its exact Go
@@ -119,8 +124,9 @@ file, and is decoded with unknown fields refused: an AWS-style document
 exits 2 before any request instead of reaching the server as an empty policy.
 Keys match without regard to case, so get-policy's own Go field names
 (Statements, Effect, Actions, Resources) decode the same way as the console's
-lower-case ones. Repeated array and object fields are refused before any
-request. Example, granting a read-only vServer action:
+lower-case ones. Repeated array and object fields are refused in nested structs
+in --cli-input-json and in policy documents supplied via --document-file.
+Example, granting a read-only vServer action:
 
 ```json
 {
@@ -219,9 +225,10 @@ greennode iam create-user --username <username> --secret-file <private-directory
 
 Kind: Write, destructive.
 
-Refuses, before any request, with error code ResourceInUse when the group has a
-member or an attached policy, protected or not: removing it would silently take
-rights from whatever it is attached to. See the IAM design's guard rules.
+Guard reads may run. Refuses before sending the mutation with error code
+ResourceInUse when the group has a member or an attached policy, protected or
+not: removing it would silently take rights from whatever it is attached to. See
+the IAM design's guard rules.
 
 | Flag         | Type     | Required |
 | ------------ | -------- | -------- |
@@ -235,9 +242,9 @@ greennode iam delete-group --group-id <group-id> --yes
 
 Kind: Write, destructive.
 
-Refuses, before any request, with error code ManagedPolicy when the policy is
-managed, and ResourceInUse when it is attached to a group, an IAM user, or a
-service account; see the IAM design's guard rules.
+Guard reads may run. Refuses before sending the mutation with error code
+ManagedPolicy when the policy is managed, and ResourceInUse when it is attached
+to a group, an IAM user, or a service account; see the IAM design's guard rules.
 
 | Flag          | Type     | Required |
 | ------------- | -------- | -------- |
@@ -251,12 +258,12 @@ greennode iam delete-policy --policy-id <policy-id> --yes
 
 Kind: Write, destructive.
 
-Refuses, before any request, with error code SelfChange when the service account
-is the caller's own token, or the caller's own type is a service account (every
-service account target is refused then, not only the caller's own ID), and
-PrivilegedChange when the target holds a policy that grants an IAM write right;
-see the IAM design's guard rules. Neither guard has a flag or Input field that
-turns it off.
+Guard reads may run. Refuses before sending the mutation with error code
+SelfChange when the service account is the caller's own token, or the caller's
+own type is a service account (every service account target is refused then, not
+only the caller's own ID), and PrivilegedChange when the target holds a policy
+that grants an IAM write right; see the IAM design's guard rules. Neither guard
+has a flag or Input field that turns it off.
 
 | Flag                   | Type     | Required |
 | ---------------------- | -------- | -------- |
@@ -290,10 +297,11 @@ greennode iam delete-user --user-id <user-id> --yes
 
 Kind: Write, destructive.
 
-Refuses, before any request, with error code SelfChange when the group is one
-the caller already belongs to, and PrivilegedChange when the policy grants an
-IAM write action or the group otherwise holds one; see the IAM design's guard
-rules. Neither guard has a flag or Input field that turns it off.
+Guard reads may run. Refuses before sending the mutation with error code
+SelfChange when the group is one the caller already belongs to, and
+PrivilegedChange when the policy grants an IAM write action or the group
+otherwise holds one; see the IAM design's guard rules. Neither guard has a flag
+or Input field that turns it off.
 
 | Flag          | Type     | Required |
 | ------------- | -------- | -------- |
@@ -308,10 +316,11 @@ greennode iam detach-group-policy --policy-id <policy-id> --group-id <group-id> 
 
 Kind: Write, destructive.
 
-Refuses, before any request, with error code SelfChange when the caller's own
-type is a service account, and PrivilegedChange when the policy grants an IAM
-write action or the target service account already holds one; see the IAM
-design's guard rules. Neither guard has a flag or Input field that turns it off.
+Guard reads may run. Refuses before sending the mutation with error code
+SelfChange when the caller's own type is a service account, and PrivilegedChange
+when the policy grants an IAM write action or the target service account already
+holds one; see the IAM design's guard rules. Neither guard has a flag or Input
+field that turns it off.
 
 | Flag                   | Type     | Required |
 | ---------------------- | -------- | -------- |
@@ -326,10 +335,11 @@ greennode iam detach-service-account-policy --policy-id <policy-id> --service-ac
 
 Kind: Write, destructive.
 
-Refuses, before any request, with error code SelfChange when the user is the
-caller, and PrivilegedChange when the policy grants an IAM write action or the
-user otherwise holds one, directly or through a group; see the IAM design's
-guard rules. Neither guard has a flag or Input field that turns it off.
+Guard reads may run. Refuses before sending the mutation with error code
+SelfChange when the user is the caller, and PrivilegedChange when the policy
+grants an IAM write action or the user otherwise holds one, directly or through
+a group; see the IAM design's guard rules. Neither guard has a flag or Input
+field that turns it off.
 
 | Flag          | Type     | Required |
 | ------------- | -------- | -------- |
@@ -642,10 +652,11 @@ greennode iam list-users
 
 Kind: Write, destructive.
 
-Refuses, before any request, with error code SelfChange when the user is the
-caller or the group is one the caller already belongs to, and PrivilegedChange
-when the user or the group otherwise holds a privileged policy; see the IAM
-design's guard rules. Neither guard has a flag or Input field that turns it off.
+Guard reads may run. Refuses before sending the mutation with error code
+SelfChange when the user is the caller or the group is one the caller already
+belongs to, and PrivilegedChange when the user or the group otherwise holds a
+privileged policy; see the IAM design's guard rules. Neither guard has a flag or
+Input field that turns it off.
 
 | Flag         | Type     | Required |
 | ------------ | -------- | -------- |
@@ -674,12 +685,12 @@ and cache entries may survive; reset does not promise immediate token revocation
 or automatic cache purging. A read_only profile needs a trusted editor or
 provisioner for rotation.
 
-Refuses, before any request, with error code SelfChange when the service account
-is the caller's own token, or the caller's own type is a service account (every
-service account target is refused then, not only the caller's own ID), and
-PrivilegedChange when the target holds a policy that grants an IAM write right;
-see the IAM design's guard rules. Neither guard has a flag or Input field that
-turns it off.
+Guard reads may run. Refuses before sending the mutation with error code
+SelfChange when the service account is the caller's own token, or the caller's
+own type is a service account (every service account target is refused then, not
+only the caller's own ID), and PrivilegedChange when the target holds a policy
+that grants an IAM write right; see the IAM design's guard rules. Neither guard
+has a flag or Input field that turns it off.
 
 | Flag                   | Type     | Required |
 | ---------------------- | -------- | -------- |
@@ -753,15 +764,16 @@ greennode iam update-group --group-id <group-id> --description <description>
 
 Kind: Write, destructive.
 
-Refuses, before any request, with error code ManagedPolicy when the policy is
-managed, and PrivilegedChange when its current or proposed statements grant an
-IAM write action, or it is attached to a protected principal or group; see the
-IAM design's guard rules. Sends a full PUT, filling any field left unset (Name,
-Description, Statements) from the policy's own current state first, so leaving
-out --document-file keeps the current statements rather than clearing them. The
-snapshot must explicitly identify the policy and carry its name and description.
-Sends once; an uncertain replacement returns NotSettled with the policy ID. Read
-and reconcile before another write.
+Guard reads may run. Refuses before sending the mutation with error code
+ManagedPolicy when the policy is managed, and PrivilegedChange when its current
+or proposed statements grant an IAM write action, or it is attached to a
+protected principal or group; see the IAM design's guard rules. Sends a full
+PUT, filling any field left unset (Name, Description, Statements) from the
+policy's own current state first, so leaving out --document-file keeps the
+current statements rather than clearing them. The snapshot must explicitly
+identify the policy and carry its name and description. Sends once; an uncertain
+replacement returns NotSettled with the policy ID. Read and reconcile before
+another write.
 
 Statements has no flag of its own; set it with --document-file \<path>, a JSON
 object in the console's own form, or --cli-input-json (Statements, its exact Go
@@ -772,8 +784,9 @@ file, and is decoded with unknown fields refused: an AWS-style document
 exits 2 before any request instead of reaching the server as an empty policy.
 Keys match without regard to case, so get-policy's own Go field names
 (Statements, Effect, Actions, Resources) decode the same way as the console's
-lower-case ones. Repeated array and object fields are refused before any
-request. Example, granting a read-only vServer action:
+lower-case ones. Repeated array and object fields are refused in nested structs
+in --cli-input-json and in policy documents supplied via --document-file.
+Example, granting a read-only vServer action:
 
 ```json
 {
@@ -803,14 +816,15 @@ greennode iam update-policy --policy-id <policy-id> --document-file policy.json 
 
 Kind: Write.
 
-Refuses, before any request, with error code SelfChange when the service account
-is the caller's own token, or the caller's own type is a service account (every
-service account target is refused then, not only the caller's own ID), and
-PrivilegedChange when the target holds a policy that grants an IAM write right;
-see the IAM design's guard rules. Neither guard has a flag or Input field that
-turns it off. Accepted updates whose response handling or confirmation fails
-return partial output with NotSettled. Check settlement before nested HTTP or
-context errors, and read the account before another write.
+Guard reads may run. Refuses before sending the mutation with error code
+SelfChange when the service account is the caller's own token, or the caller's
+own type is a service account (every service account target is refused then, not
+only the caller's own ID), and PrivilegedChange when the target holds a policy
+that grants an IAM write right; see the IAM design's guard rules. Neither guard
+has a flag or Input field that turns it off. Accepted updates whose response
+handling or confirmation fails return partial output with NotSettled. Check
+settlement before nested HTTP or context errors, and read the account before
+another write.
 
 | Flag                       | Type      | Required |
 | -------------------------- | --------- | -------- |

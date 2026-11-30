@@ -1,9 +1,9 @@
 use std::collections::HashSet;
 use std::fmt::Write as _;
-use std::fs;
 use std::io::{self, Read};
 use std::path::Path;
 
+use super::gendocs_files::Directory;
 use crate::cli::op::{Kind, Service};
 use crate::services::Registry;
 
@@ -187,7 +187,8 @@ fn service_page(service: &Service) -> String {
 }
 
 pub(crate) fn generate(dir: &Path, registry: &Registry) -> io::Result<()> {
-    fs::create_dir_all(dir)?;
+    let dir = Directory::create(dir)?;
+    let existing = dir.pages()?;
     let mut services: Vec<_> = registry.services().iter().collect();
     services.sort_by_key(|service| service.name);
     let mut page = format!(
@@ -198,7 +199,7 @@ pub(crate) fn generate(dir: &Path, registry: &Registry) -> io::Result<()> {
         let name = title(service.name);
         let file = format!("CLI-{name}.md");
         let _ = writeln!(page, "- [{name}]({file})");
-        fs::write(dir.join(&file), service_page(service))?;
+        dir.write(&file, &service_page(service))?;
         keep.insert(file);
     }
     page.push_str("\n## Global flags\n\n");
@@ -240,22 +241,15 @@ pub(crate) fn generate(dir: &Path, registry: &Registry) -> io::Result<()> {
         ]
         .map(|row| row.map(str::to_owned)),
     );
-    fs::write(dir.join("CLI.md"), page)?;
-    for entry in fs::read_dir(dir)? {
-        let entry = entry?;
-        let name = entry.file_name();
-        let Some(name) = name.to_str() else { continue };
-        if !name.starts_with("CLI-")
-            || !name.ends_with(".md")
-            || keep.contains(name)
-            || !entry.file_type()?.is_file()
-        {
+    dir.write("CLI.md", &page)?;
+    for name in existing {
+        let Some(page) = name.to_str() else { continue };
+        if !page.starts_with("CLI-") || !page.ends_with(".md") || keep.contains(page) {
             continue;
         }
         let mut prefix = vec![0; MARKER.len()];
-        let mut file = fs::File::open(entry.path())?;
-        if file.read_exact(&mut prefix).is_ok() && prefix == MARKER.as_bytes() {
-            fs::remove_file(entry.path())?;
+        if dir.read(&name)?.read_exact(&mut prefix).is_ok() && prefix == MARKER.as_bytes() {
+            dir.remove(&name)?;
         }
     }
     Ok(())
@@ -264,10 +258,13 @@ pub(crate) fn generate(dir: &Path, registry: &Registry) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fs;
 
     #[test]
     fn generation_is_repeatable_and_removes_only_marked_stale_pages() {
-        let dir = std::env::temp_dir().join(format!("greennode-docs-{}", std::process::id()));
+        let dir = fs::canonicalize(std::env::temp_dir())
+            .unwrap()
+            .join(format!("greennode-docs-{}", std::process::id()));
         fs::create_dir_all(&dir).unwrap();
         fs::write(dir.join("CLI-Stale.md"), format!("{MARKER}\nold")).unwrap();
         fs::write(dir.join("CLI-Manual.md"), "manual").unwrap();

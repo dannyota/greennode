@@ -13,9 +13,10 @@ import (
 )
 
 type commandHelp struct {
-	Summary string            `json:"summary"`
-	Flags   map[string]string `json:"flags"`
-	Notes   string            `json:"notes"`
+	Summary   string            `json:"summary"`
+	Flags     map[string]string `json:"flags"`
+	CLILong   string            `json:"cli_long"`
+	WikiNotes *string           `json:"wiki_notes,omitempty"`
 }
 
 func TestHelpGoldens(t *testing.T) {
@@ -72,11 +73,12 @@ func TestHelpGoldens(t *testing.T) {
 		if err := cmd.Help(); err != nil {
 			t.Fatal(err)
 		}
-		notes := strings.TrimSpace(strings.TrimPrefix(cmd.Long, cmd.Short))
+		var wikiNotes *string
 		if len(parts) > 0 && parts[0] != "configure" && parts[0] != "help" && parts[0] != "version" {
-			notes = generatedNotes(t, dir, parts)
+			notes := generatedNotes(t, dir, parts)
+			wikiNotes = &notes
 		}
-		help[path] = commandHelp{Summary: cmd.Short, Flags: flags, Notes: notes}
+		help[path] = commandHelp{Summary: cmd.Short, Flags: flags, CLILong: cmd.Long, WikiNotes: wikiNotes}
 	}
 
 	file, err := os.Create(os.Getenv("HELP_GOLDEN"))

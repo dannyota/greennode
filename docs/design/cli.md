@@ -360,20 +360,20 @@ flags, side effects or output. Adapt the baseline's root, version and hidden
 `gen-docs` tests; verify positional counts, globals before and after the leaf,
 implicit flags, empty input, parser types, defaults (quota `--max-days-left=7`)
 and exclusive options (`--zone-id` against `--volume-type-zone-id`).
-`make wiki-check` fails if regenerated pages differ (`make wiki` rewrites them);
-`tests/help_parity.rs` checks each shipped command's help against Go-rendered
-`tests/parity/help-v1.8.0.json`, allowing only `help-exceptions.json` with
-reasons. Test `configure` syntax, key positions and masking. Generate
-`crates/greennode/tests/parity/shipped-commands.json` with the built candidate's
-hidden `__command-inventory` command. It prints a JSON array of command lines as
-typed, each starting with `greennode`, sorted by UTF-8 bytes, with hidden
-commands excluded. The built-ins are exactly `greennode`, `greennode --help`,
-`greennode --version`, `greennode -h`, `greennode -v`, `greennode help`, and
-`greennode version`; each visible service adds `greennode <service>`, and each
-operation adds `greennode <service> <operation>`. The Rust
-`shipped_commands_match_registry` test compares a fresh export byte for byte and
-fails on a stale file. The [release gate](release.md) also checks the preceding
-published tag's inventory is a subset of the candidate.
+`make wiki-check`, run by `make check` and required CI, fails if regenerated
+pages differ and names only the files; it and `make wiki` refuse symlinks.
+`tests/help_parity.rs` checks each shipped command's CLI help and wiki notes
+separately against Go-rendered `tests/parity/help-v1.8.0.json`, allowing only
+`help-exceptions.json`. Test `configure` syntax, key positions and masking.
+Generate `crates/greennode/tests/parity/shipped-commands.json` with the hidden
+`__command-inventory` command: a JSON array of visible command lines as typed,
+sorted by UTF-8 bytes. The built-ins are exactly `greennode`,
+`greennode --help`, `greennode --version`, `greennode -h`, `greennode -v`,
+`greennode help` and `greennode version`; each visible service adds
+`greennode <service>` and each operation `greennode <service> <operation>`.
+`shipped_commands_match_registry` fails on a stale file, and the
+[release gate](release.md) checks that the previous tag's inventory is a subset
+of the candidate's.
 
 Use injected streams, sources, terminal and clock in frame tests. Use temp homes
 and loopback HTTP in service tests. Assert exact stdout, stderr and exit

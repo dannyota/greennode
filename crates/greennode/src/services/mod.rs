@@ -18,6 +18,8 @@ mod tagging;
 mod vks;
 mod volume;
 
+pub(crate) use pricing::ESTIMATE_HELP;
+
 use crate::cli::op::{Handler, SelectedOperation, Service};
 
 pub const GLOBAL_FLAGS: &[&str] = &[

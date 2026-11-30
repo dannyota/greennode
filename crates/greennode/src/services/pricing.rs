@@ -1,5 +1,7 @@
 mod estimate;
 
+pub(crate) use estimate::ESTIMATE_HELP;
+
 use crate::cli::Invocation;
 use crate::cli::dispatch::{self, ExecutionResult, FutureResult};
 use crate::cli::errors::{Rule, RuleExit, RuleName, RuleOperation};

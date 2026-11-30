@@ -154,6 +154,19 @@ fn read_error(error: InputError) -> InputError {
     })
 }
 
+pub(crate) const ESTIMATE_HELP: &str =
+    "Estimate specified monthly setup costs without buying resources.
+
+Supply a strict JSON setup with required Quantity on every row. Servers include
+their root and bundled data disk; Volumes count additional disks independently.
+Unverified IP kinds stay unknown. Known subtotal and nullable requested total
+exclude usage and unsupported products. Inspect Coverage and RequestedComplete;
+processing can succeed with unknown prices. Partial errors exit 1.
+
+Prices are VND, with VAT as returned, for independent units in this account.
+Quotes reserve no price or capacity and never represent a complete bill.
+See the pricing CLI reference for the full JSON schema and examples.";
+
 pub(super) const ESTIMATE: Operation = Operation {
     name: "estimate",
     sdk_operation: "pricing.Estimate",

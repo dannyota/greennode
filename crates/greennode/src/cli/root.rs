@@ -56,7 +56,7 @@ fn command() -> Command {
             Command::new("help")
                 .disable_help_flag(true)
                 .about("Help about any command")
-                .long_about("Help about any command\n\nHelp provides help for any command in the application.\nSimply type greennode help [path to command] for full details.")
+                .long_about("Help provides help for any command in the application.\nSimply type greennode help [path to command] for full details.")
                 .arg(Arg::new("path").num_args(0..).action(ArgAction::Append)),
         )
         .subcommand(
@@ -96,34 +96,42 @@ fn global_arg(name: &'static str) -> Arg {
     }
 }
 
-fn with_notes(command: Command, summary: &'static str, notes: &[&str]) -> Command {
-    let command = command.about(summary);
-    if notes.is_empty() {
-        command
-    } else {
-        command.long_about(format!("{summary}\n\n{}", notes.join("\n\n")))
+fn operation_help(service: &str, operation: &super::op::Operation) -> Option<String> {
+    if operation.notes.is_empty() {
+        return None;
     }
+    let mut notes = operation.notes.join("\n\n");
+    let title = match (service, operation.name) {
+        ("billing", "list-payments" | "list-transactions") => return Some(notes),
+        ("pricing", "estimate") => crate::services::ESTIMATE_HELP,
+        ("iam", "get-user") => {
+            notes = notes.replace(
+                "See [IAM](https://github.com/dannyota/vngcloud/blob/v1.8.0/docs/wiki/IAM.md#google-mfa).",
+                "See the IAM wiki page.",
+            );
+            operation.short_help
+        }
+        _ => operation.short_help,
+    };
+    Some(format!("{title}\n\n{notes}"))
 }
 
 pub fn command_with_registry(registry: &crate::services::Registry) -> Command {
     let mut root = command();
     for service in registry.services() {
-        let mut service_command = with_notes(
-            Command::new(service.name)
-                .args_override_self(true)
-                .disable_help_flag(true)
-                .disable_help_subcommand(true),
-            service.short_help,
-            service.notes,
-        );
+        let mut service_command = Command::new(service.name)
+            .args_override_self(true)
+            .disable_help_flag(true)
+            .disable_help_subcommand(true)
+            .about(service.short_help);
         for operation in service.operations {
-            let mut operation_command = with_notes(
-                Command::new(operation.name)
-                    .disable_help_flag(true)
-                    .args_override_self(true),
-                operation.short_help,
-                operation.notes,
-            );
+            let mut operation_command = Command::new(operation.name)
+                .disable_help_flag(true)
+                .args_override_self(true)
+                .about(operation.short_help);
+            if let Some(help) = operation_help(service.name, operation) {
+                operation_command = operation_command.long_about(help);
+            }
             if operation.handler.is_none_or(|handler| handler.allow_json) {
                 operation_command = operation_command.arg(
                     Arg::new("cli-input-json")
@@ -341,13 +349,13 @@ pub(super) fn run_local(
     stderr: &mut dyn Write,
     registry: &crate::services::Registry,
 ) -> Option<ExitCode> {
-    if let Some(help) = matches.subcommand_matches("help") {
-        let path: Vec<&str> = help
-            .get_many::<String>("path")
-            .into_iter()
-            .flatten()
-            .map(String::as_str)
-            .collect();
+    if matches.get_count("help-flag") > 0 {
+        let mut path = Vec::new();
+        let mut current = matches;
+        while let Some((name, submatches)) = current.subcommand() {
+            path.push(name);
+            current = submatches;
+        }
         return Some(match render_help_path(registry, &path) {
             Some(text) => {
                 let _ = write!(stdout, "{text}");
@@ -356,13 +364,13 @@ pub(super) fn run_local(
             None => invalid_command(stderr),
         });
     }
-    if matches.get_count("help-flag") > 0 {
-        let mut path = Vec::new();
-        let mut current = matches;
-        while let Some((name, submatches)) = current.subcommand() {
-            path.push(name);
-            current = submatches;
-        }
+    if let Some(help) = matches.subcommand_matches("help") {
+        let path: Vec<&str> = help
+            .get_many::<String>("path")
+            .into_iter()
+            .flatten()
+            .map(String::as_str)
+            .collect();
         return Some(match render_help_path(registry, &path) {
             Some(text) => {
                 let _ = write!(stdout, "{text}");
