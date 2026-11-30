@@ -42,3 +42,23 @@ async fn every_role_filtered_held_copy_detaches_from_the_producing_index() {
     })
     .await;
 }
+
+#[tokio::test]
+async fn held_evidence_keeps_an_incomplete_scope_after_leaving_it() {
+    let held = exit::scope(async {
+        let evidence = Evidence::new();
+        let too_large = selected(&[&"!".repeat(262_145)]);
+        assert!(
+            exit::current_index()
+                .unwrap()
+                .admit(&too_large, true)
+                .is_none()
+        );
+        assert!(!evidence.can_retain_partial());
+        evidence.held(HeldRoles::All)
+    })
+    .await;
+    assert!(held.text_reflects("plain display"));
+    assert!(held.id_reflects("plain-id"));
+    assert!(!held.can_retain_partial());
+}

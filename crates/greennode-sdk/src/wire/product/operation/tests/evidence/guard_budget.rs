@@ -1,4 +1,5 @@
 mod absence_targets;
+mod acknowledgement;
 mod redaction;
 mod regressions;
 mod rereview;

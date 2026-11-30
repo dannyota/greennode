@@ -1,3 +1,5 @@
+mod acknowledgement;
+pub(crate) use acknowledgement::DetachedAcknowledgement;
 mod cached;
 pub(crate) use cached::CachedProof;
 mod proof;
