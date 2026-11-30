@@ -486,7 +486,7 @@ impl<T> Guarded<T> {
         evidence: &Evidence,
         checkpoint: usize,
     ) -> Result<Self, Box<Error>> {
-        let proofs = evidence.guards_after(checkpoint).to_vec();
+        let proofs = evidence.guards_after(checkpoint);
         if proofs.is_empty() {
             return Err(Box::new(unsafe_guard_response("")));
         }
@@ -525,12 +525,9 @@ impl<T> Guarded<T> {
     }
 
     pub(crate) fn retained_in(&self, evidence: &Evidence) -> bool {
-        self.proofs.iter().all(|proof| {
-            evidence
-                .guards_after(0)
-                .iter()
-                .any(|candidate| proof.same_receipt(candidate))
-        })
+        self.proofs
+            .iter()
+            .all(|proof| evidence.retains_guard(proof))
     }
 
     pub(crate) fn input_bytes(&self) -> usize {
@@ -573,19 +570,20 @@ impl Guarded<(f64, f64)> {
 }
 
 macro_rules! guarded_poll {
-    ($evidence:expr, $body:block) => {{
-        let _guard_reads = $evidence.guard_reads();
-        let checkpoint = $evidence.guard_checkpoint();
+    ($evidence:expr, $body:block) => {
+        $crate::wire::product::guard::guarded_poll!($evidence, |poll| $body)
+    };
+    ($evidence:expr, |$poll:ident| $body:block) => {{
+        let mut $poll = $evidence.poll_receipts();
         loop {
-            $evidence.discard_guards_after(checkpoint);
+            $poll.advance();
             $body
         }
     }};
     ($evidence:expr, for $index:ident in $steps:expr, $body:block) => {{
-        let _guard_reads = $evidence.guard_reads();
-        let checkpoint = $evidence.guard_checkpoint();
+        let mut poll = $evidence.poll_receipts();
         for $index in $steps {
-            $evidence.discard_guards_after(checkpoint);
+            poll.advance();
             $body
         }
     }};
@@ -1034,7 +1032,7 @@ fn third() {}
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
         let writes = Regex::new(concat!(
             r"(?m)^([ \t]+)pub async fn (\$method|discard_after_delivery_failure|(?:",
-            "attach|create|delete|detach|disable|enable|import|purge|reboot|rename|reset|resize|start|stop|tag|untag|update|ensure_synthetic|pause_check|recover_synthetic|renew_synthetic|resume_check|send_channel|set_notification|set_synthetic",
+            "attach|create|delete|detach|disable|enable|import|purge|reboot|rename|reset|resize|start|stop|tag|untag|update|ensure_synthetic|pause_check|put|recover_synthetic|renew_synthetic|resume_check|send_channel|set_notification|set_synthetic",
             r")_\w+)\(",
         )).unwrap();
         let owners = [
@@ -1169,6 +1167,16 @@ fn third() {}
                 "monitor/quota/writes/synthetic.rs",
             ),
             (
+                "storage/auto_renew_write.rs",
+                ".set_renewal(",
+                "storage/auto_renew_write.rs",
+            ),
+            (
+                "storage/auto_renew_write.rs",
+                ".write_evidence(",
+                "storage/key_writes.rs",
+            ),
+            (
                 "storage/key_writes.rs",
                 ".write_evidence(",
                 "storage/key_writes.rs",
@@ -1265,6 +1273,7 @@ fn third() {}
             ("loadbalancer/member_writes.rs", 1),
             ("loadbalancer/paid.rs", 1),
             ("loadbalancer/paid/settlement.rs", 1),
+            ("storage/auto_renew_write.rs", 1),
             ("vks/write.rs", 1),
             ("volume/write.rs", 1),
         ] {
@@ -1277,6 +1286,45 @@ fn third() {}
             let source = std::fs::read_to_string(root.join("loadbalancer").join(path)).unwrap();
             assert_eq!(source.matches(".settle_child(").count(), 1, "{path}");
             assert!(!ordinary_loop.is_match(&source), "{path}");
+        }
+    }
+
+    #[test]
+    fn guarded_poll_retires_superseded_receipts_on_every_exit() {
+        use super::Evidence;
+
+        fn run(evidence: &mut Evidence, exit: &str) -> Result<(), ()> {
+            if exit == "for" {
+                guarded_poll!(evidence, for step in [0, 1], {
+                    assert!(evidence.keep_guard_for_test(if step == 0 { "old" } else { "new" }, b"{}"));
+                });
+            } else {
+                let mut step = 0;
+                guarded_poll!(evidence, {
+                    assert!(
+                        evidence.keep_guard_for_test(if step == 0 { "old" } else { "new" }, b"{}")
+                    );
+                    if step == 1 {
+                        match exit {
+                            "return" => return Ok(()),
+                            "error" => Err(())?,
+                            _ => break,
+                        }
+                    }
+                    step += 1;
+                });
+            }
+            Ok(())
+        }
+
+        for exit in ["for", "return", "error", "break"] {
+            let mut evidence = Evidence::new();
+            assert!(evidence.keep_guard_for_test("preflight", b"{}"));
+            assert_eq!(run(&mut evidence, exit).is_err(), exit == "error");
+            let remaining = evidence.guards_after(0);
+            assert_eq!(remaining.len(), 2, "{exit}");
+            assert!(remaining[0].belongs_to("preflight"));
+            assert!(remaining[1].belongs_to("new"));
         }
     }
 }

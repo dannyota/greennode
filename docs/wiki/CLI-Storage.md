@@ -340,6 +340,27 @@ through `--cli-input-json`. With no `Region`, `hcm-3` maps to `HCM04` and
 greennode storage get-bucket-versioning --bucket <bucket> --project-id <project-id>
 ```
 
+## get-project-auto-renew
+
+Kind: Read.
+
+`Region` is a vStorage region name, set through `--cli-input-json`. With no
+`Region`, `hcm-3` maps to `HCM04` and `han-1` maps to `HAN02`.
+
+Reads joined project and billing renewal state. `--period-months` previews 1, 3,
+6, or 12 months. The estimate uses today's monthly create quote and includes
+VAT. Pricing failure returns null prices and `PriceStatus` Unavailable.
+
+| Flag                                   | Type     | Required |
+| -------------------------------------- | -------- | -------- |
+| `--period-months`                      | `*int`   |          |
+| `--project-id`                         | `string` | yes      |
+| `Region` (via `--cli-input-json` only) | `string` |          |
+
+```sh
+greennode storage get-project-auto-renew --region hcm-3 --project-id project-1
+```
+
 ## list-buckets
 
 Kind: Read.
@@ -549,6 +570,41 @@ versions.
 
 ```sh
 greennode storage put-bucket-versioning --project-id <project-id> --bucket <bucket> --enabled=true
+```
+
+## put-project-auto-renew
+
+Kind: Write.
+
+`Region` is a vStorage region name, set through `--cli-input-json`. With no
+`Region`, `hcm-3` maps to `HCM04` and `han-1` maps to `HAN02`.
+
+Requires `--enabled=true` or `--enabled=false`, or a non-null JSON `Enabled`.
+Enabling authorizes repeated future charges until disabled. `--period-months`
+accepts 1, 3, 6, or 12. Omission selects one month when off or keeps the
+configured period when on.
+
+`--max-price` checks today's estimated renewal charge: monthly quote times
+months, VAT included. The cap is required for enable and period changes; an
+unchanged setting needs no new cap. The cap applies only to this request.
+Disable needs no price or quote; omit `--period-months` when disabling. Disable
+does not cancel a charge already in progress.
+
+Sends one PUT without `--yes` or a prompt. A read-only profile refuses before
+any request. On `NotSettled`, read the state and reconcile both inventories
+before changing it again. Another actor can change the setting after
+confirmation.
+
+| Flag                                   | Type      | Required |
+| -------------------------------------- | --------- | -------- |
+| `--enabled`                            | `*bool`   | yes      |
+| `--period-months`                      | `*int`    |          |
+| `--max-price`                          | `float64` |          |
+| `--project-id`                         | `string`  | yes      |
+| `Region` (via `--cli-input-json` only) | `string`  |          |
+
+```sh
+greennode storage put-project-auto-renew --region hcm-3 --project-id project-1 --enabled=true --period-months 1 --max-price 30000
 ```
 
 ## quote-create-project

@@ -1,0 +1,20 @@
+{
+  "State": {
+    "ProjectID": "new-1",
+    "Region": "HCM04",
+    "ProjectName": "backups",
+    "EndBillingTime": 1890000000123,
+    "EndTime": "2029-11-22T00:00:00.123Z",
+    "RenewType": "AUTO-RENEW",
+    "Enabled": true,
+    "PeriodMonths": 1,
+    "QuotePeriodMonths": 1,
+    "MonthlyPrice": 30000,
+    "QuotedRenewalCharge": 30000,
+    "NextCharge": 30000,
+    "Currency": "VND",
+    "PriceStatus": "Quoted",
+    "PriceErrorCode": ""
+  },
+  "Changed": true
+}

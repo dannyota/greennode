@@ -115,6 +115,7 @@ macro_rules! read {
     };
 }
 
+mod auto_renew;
 mod buckets;
 mod catalog;
 mod keys;
@@ -145,6 +146,8 @@ pub(super) const SERVICE: Service = Service {
         keys::PRINCIPAL,
         projects::CREATE,
         projects::DELETE,
+        auto_renew::GET,
+        auto_renew::PUT,
         catalog::LIST_TYPES,
         catalog::LIST_PRICES,
         catalog::QUOTE_PROJECT,

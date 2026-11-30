@@ -1,0 +1,1 @@
+{"error":{"code":"NotSettled","message":"storage.PutProjectAutoRenew: write outcome is unconfirmed; storage.PutProjectAutoRenew: server refused auto-renew setting; error count 0 (status 200)\nstorage.ListProjects: project inventory unavailable (status 200); Read GetProjectAutoRenew and reconcile both lists before a new deliberate setting."}}

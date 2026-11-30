@@ -18,7 +18,9 @@ use crate::wire::product::{
     response::{ScanBudget, ScanWriter, active_budget, sanitize_error_text, with_budget},
     retry,
 };
-use crate::wire::strict_json::{Field, Shape, ShapeField, field_matches, validate_exact_shape};
+use crate::wire::strict_json::{
+    self, Field, Shape, ShapeField, field_matches, validate_exact_shape,
+};
 use crate::{ApiError, Error, ErrorClass, RequestContext};
 
 const CAP: usize = 8 << 20;
@@ -29,7 +31,13 @@ pub(super) struct Read {
     pub(super) id: &'static str,
     pub(super) route: &'static str,
     pub(super) sensitive: bool,
-    pub(super) catalog_guard: Option<&'static str>,
+    pub(super) list_guard: Option<ListGuard>,
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum ListGuard {
+    Catalog(&'static str),
+    Renewal(&'static str),
 }
 
 #[derive(Clone, Copy, Eq, PartialEq)]
@@ -53,7 +61,7 @@ impl Read {
             id,
             route,
             sensitive: false,
-            catalog_guard: None,
+            list_guard: None,
         }
     }
 
@@ -201,7 +209,7 @@ impl Read {
             overflow_overrides_status: false,
             sensitive: self.sensitive,
             raw_body: false,
-            reflection: if self.catalog_guard.is_some() || no_redirect {
+            reflection: if self.list_guard.is_some() || no_redirect {
                 Reflection::Guard
             } else {
                 Reflection::Redact
@@ -298,18 +306,26 @@ impl Read {
         normalized: &str,
         evidence: &Evidence,
     ) -> Result<Envelope, Box<Error>> {
-        let raw =
-            serde_json::from_str::<&RawValue>(normalized).map_err(|_| self.empty(evidence))?;
-        let invalid = || {
-            let (op, message) = if self.sensitive {
-                (self.id, "invalid key response; body withheld")
-            } else {
-                (
-                    self.catalog_guard.unwrap_or(self.id),
-                    "invalid list response; body withheld",
-                )
-            };
-            error(op, "InvalidResponse", message, evidence)
+        let invalid = || match self.list_guard {
+            Some(ListGuard::Renewal(op)) => error(op, "", "project list is malformed", evidence),
+            Some(ListGuard::Catalog(op)) => error(
+                op,
+                "InvalidResponse",
+                "invalid list response; body withheld",
+                evidence,
+            ),
+            None if self.sensitive => error(
+                self.id,
+                "InvalidResponse",
+                "invalid key response; body withheld",
+                evidence,
+            ),
+            None => error(
+                self.id,
+                "InvalidResponse",
+                "invalid list response; body withheld",
+                evidence,
+            ),
         };
         let malformed = || {
             if self.sensitive {
@@ -318,26 +334,43 @@ impl Read {
                 self.empty(evidence)
             }
         };
+        let raw =
+            serde_json::from_str::<&RawValue>(normalized).map_err(|_| self.empty(evidence))?;
         if raw.get() == "null" {
             return Err(self.empty(evidence));
         }
-        let fields: Fields = serde_json::from_str(raw.get()).map_err(|_| {
-            self.catalog_guard.map_or_else(malformed, |op| {
-                error(op, "", "list has invalid pagination", evidence)
-            })
-        })?;
-        validate_exact_shape(
-            normalized.as_bytes(),
-            &Shape::Object(ENVELOPE),
-            normalized.len(),
-        )
-        .map_err(|_| invalid())?;
-        if self.catalog_guard.is_some()
-            && has_alias(&fields, ENVELOPE.iter().map(|field| field.name))
+        let fields: Fields =
+            serde_json::from_str(raw.get()).map_err(|_| match self.list_guard {
+                Some(ListGuard::Catalog(op)) => {
+                    error(op, "", "list has invalid pagination", evidence)
+                }
+                _ => malformed(),
+            })?;
+        if matches!(self.list_guard, Some(ListGuard::Renewal(_))) {
+            strict_json::validate(normalized.as_bytes(), &[], normalized.len())
+                .map_err(|_| invalid())?;
+            if ENVELOPE.iter().any(|field| {
+                fields
+                    .keys()
+                    .filter(|key| field_matches(field.name, key))
+                    .nth(1)
+                    .is_some()
+            }) {
+                return Err(self.empty(evidence));
+            }
+        } else {
+            validate_exact_shape(
+                normalized.as_bytes(),
+                &Shape::Object(ENVELOPE),
+                normalized.len(),
+            )
+            .map_err(|_| invalid())?;
+        }
+        if self.list_guard.is_some() && has_alias(&fields, ENVELOPE.iter().map(|field| field.name))
         {
             return Err(invalid());
         }
-        if let Some(op) = self.catalog_guard {
+        if let Some(ListGuard::Catalog(op)) = self.list_guard {
             check_pagination(&fields, op, evidence)?;
         }
         if self.sensitive
@@ -357,7 +390,7 @@ impl Read {
     }
 
     fn http_error(self, error: Error, evidence: &Evidence) -> Box<Error> {
-        if self.catalog_guard.is_some()
+        if self.list_guard.is_some()
             && error.http_status() == Some(StatusCode::OK)
             && error.detail::<MalformedGuard>().is_some()
         {

@@ -193,7 +193,7 @@ impl WireField for Value {
     }
 }
 
-fn dynamic(raw: &RawValue) -> Result<Value, serde_json::Error> {
+pub(crate) fn dynamic(raw: &RawValue) -> Result<Value, serde_json::Error> {
     let text = raw.get();
     match text.as_bytes().first() {
         Some(b'{') => {

@@ -6,7 +6,9 @@ use serde_json::{json, value::RawValue};
 use super::catalog::{Spec, resolve, validate_quote_input};
 use super::project_write_models::ProjectRecord;
 use super::wire::{Read, error, invalid_input};
-use super::write_wire::{Ack, Change, ProjectWriteRefused, Target, field_id, not_sent, unsettled};
+use super::write_wire::{
+    Ack, Change, ProjectPoll, ProjectWriteRefused, Target, field_id, not_sent, unsettled,
+};
 use super::{
     Client, CreateProjectInput, CreateProjectOutput, DeleteProjectInput, DeleteProjectOutput,
     PaymentRequired, ProjectNotEmpty,
@@ -27,7 +29,6 @@ const ORDER_RECOVERY: &str = "Order may exist; run storage list-projects in the 
 const PAY_RECOVERY: &str = "The server asked for a browser checkout; no project was created by this call as far as the project list shows. Check pending orders in the console, and do not retry until resolved.";
 const DELETE_RECOVERY: &str =
     "List projects in the same region and inspect billing before another delete attempt.";
-const POLL_INTERVAL: Duration = Duration::from_secs(2);
 
 #[expect(
     clippy::result_large_err,
@@ -340,44 +341,37 @@ impl Client {
                 ));
             }
             if !input.no_wait {
-                let clock = self.session.clock();
-                let bounded =
-                    ctx.child_with_deadline(clock.monotonic_now() + Duration::from_secs(60));
-                guarded_poll!(&mut evidence, {
-                    let rows = self
-                        .guard_projects(&bounded, DELETE, region, &mut evidence)
-                        .await
-                        .and_then(|rows| rows.into_checked(&evidence))
-                        .map_err(|error| {
-                            unsettled(
-                                DELETE,
-                                *error,
-                                Some(DeleteProjectOutput {}),
-                                DELETE_RECOVERY,
-                                &evidence,
-                            )
-                        })?;
-                    if !rows.iter().any(|row| row.project.id == input.project_id) {
-                        break;
-                    }
-                    if let Err(cause) = self
-                        .poll_again(
-                            &bounded,
-                            DELETE,
-                            "project still present after 60s",
-                            &evidence,
-                        )
-                        .await
-                    {
-                        return Err(unsettled(
-                            DELETE,
-                            *cause,
-                            Some(DeleteProjectOutput {}),
-                            DELETE_RECOVERY,
-                            &evidence,
-                        ));
-                    }
-                });
+                let poll = ProjectPoll::new(
+                    ctx,
+                    self.session.clock(),
+                    Duration::from_secs(60),
+                    DELETE,
+                    "project still present after 60s",
+                );
+                let result: Result<(), Box<Error>> = async {
+                    guarded_poll!(&mut evidence, {
+                        poll.result(&evidence, Ok(()))?;
+                        let step = self
+                            .guard_projects(&poll.context, DELETE, region, &mut evidence)
+                            .await
+                            .and_then(|rows| rows.into_checked(&evidence));
+                        let rows = poll.result(&evidence, step)?;
+                        if !rows.iter().any(|row| row.project.id == input.project_id) {
+                            return Ok(());
+                        }
+                        poll.pause(&evidence).await?;
+                    })
+                }
+                .await;
+                if let Err(error) = result {
+                    return Err(unsettled(
+                        DELETE,
+                        *error,
+                        Some(DeleteProjectOutput {}),
+                        DELETE_RECOVERY,
+                        &evidence,
+                    ));
+                }
             }
             Ok(DeleteProjectOutput {})
         })
@@ -391,7 +385,7 @@ impl Client {
         evidence: &mut Evidence,
     ) -> Result<Guarded<Vec<ProjectRecord>>, Box<Error>> {
         let read = Read {
-            catalog_guard: Some(op),
+            list_guard: Some(super::wire::ListGuard::Catalog(op)),
             ..Read::get(op, "internal/v1/projects")
         };
         let decode = |answer, evidence: &mut Evidence| project_rows(answer, op, region, evidence);
@@ -443,8 +437,6 @@ impl Client {
             .get("redirectUrl")
             .and_then(|raw| serde_json::from_str::<String>(raw.get()).ok())
             .is_some_and(|url| !url.trim().is_empty());
-        let clock = self.session.clock();
-        let bounded = ctx.child_with_deadline(clock.monotonic_now() + Duration::from_secs(120));
         if (!echo.id.is_empty() && evidence.id_reflects(&echo.id))
             || (accepted && before.iter().any(|row| row.project.id == echo.id))
         {
@@ -464,97 +456,103 @@ impl Client {
             ));
         }
         if !accepted && !checkout {
-            self.guard_projects(&bounded, CREATE, region, evidence)
-                .await?;
+            let poll = ProjectPoll::new(
+                ctx,
+                self.session.clock(),
+                Duration::from_secs(120),
+                CREATE,
+                "project confirmation timed out after 120s",
+            );
+            poll.result(evidence, Ok(()))?;
+            let step = self
+                .guard_projects(&poll.context, CREATE, region, evidence)
+                .await;
+            poll.result(evidence, step)?;
             return Err(unknown(evidence));
         }
+        let poll = ProjectPoll::new(
+            ctx,
+            self.session.clock(),
+            Duration::from_secs(120),
+            CREATE,
+            "project readiness timed out after 120s",
+        );
         guarded_poll!(evidence, {
-            let rows = self
-                .guard_projects(&bounded, CREATE, region, evidence)
-                .await?
-                .into_checked(evidence)?;
-            if let Some(id) = &answer.acknowledged {
-                id.recheck(evidence)?;
+            poll.result(evidence, Ok(()))?;
+            let step = async {
+                let rows = self
+                    .guard_projects(&poll.context, CREATE, region, evidence)
+                    .await?
+                    .into_checked(evidence)?;
+                if let Some(id) = &answer.acknowledged {
+                    id.recheck(evidence)?;
+                }
+                let mut found = rows.iter().filter(|row| row.project.name == input.name);
+                if let Some(row) = found.next() {
+                    let project = &row.project;
+                    if found.next().is_some()
+                        || before.iter().any(|row| row.project.id == project.id)
+                    {
+                        return Err(error(
+                            CREATE,
+                            "",
+                            "project confirmation is ambiguous",
+                            evidence,
+                        ));
+                    }
+                    if !row.matches(region, &input.name, spec)
+                        || (accepted && project.id != echo.id)
+                    {
+                        return Err(error(
+                            CREATE,
+                            "",
+                            "project identity, type, or quota did not match",
+                            evidence,
+                        ));
+                    }
+                    output.project = Some(project.clone());
+                    if project.enable_auto_renew == Some(true) {
+                        return Err(error(
+                            CREATE,
+                            "",
+                            "project has auto-renew enabled",
+                            evidence,
+                        ));
+                    }
+                    if (project.status == 1 || input.no_wait)
+                        && project.enable_auto_renew == Some(false)
+                    {
+                        return Ok(true);
+                    }
+                    if !accepted || input.no_wait {
+                        return Err(error(
+                            CREATE,
+                            "",
+                            "project readiness or disabled renewal is unconfirmed",
+                            evidence,
+                        ));
+                    }
+                } else if !accepted && checkout {
+                    return Err(Box::new(
+                        Error::new(ErrorClass::Api)
+                            .with_detail(PaymentRequired)
+                            .with_outer_detail(RecoveryAdvice::new(PAY_RECOVERY)),
+                    ));
+                } else if input.no_wait {
+                    return Ok(true);
+                }
+                Ok(false)
             }
-            let mut found = rows.iter().filter(|row| row.project.name == input.name);
-            if let Some(row) = found.next() {
-                let project = &row.project;
-                if found.next().is_some() || before.iter().any(|row| row.project.id == project.id) {
-                    return Err(error(
-                        CREATE,
-                        "",
-                        "project confirmation is ambiguous",
-                        evidence,
-                    ));
-                }
-                if !row.matches(region, &input.name, spec) || (accepted && project.id != echo.id) {
-                    return Err(error(
-                        CREATE,
-                        "",
-                        "project identity, type, or quota did not match",
-                        evidence,
-                    ));
-                }
-                output.project = Some(project.clone());
-                if project.enable_auto_renew == Some(true) {
-                    return Err(error(
-                        CREATE,
-                        "",
-                        "project has auto-renew enabled",
-                        evidence,
-                    ));
-                }
-                if (project.status == 1 || input.no_wait)
-                    && project.enable_auto_renew == Some(false)
-                {
-                    return Ok(());
-                }
-                if !accepted || input.no_wait {
-                    return Err(error(
-                        CREATE,
-                        "",
-                        "project readiness or disabled renewal is unconfirmed",
-                        evidence,
-                    ));
-                }
-            } else if !accepted && checkout {
-                return Err(Box::new(
-                    Error::new(ErrorClass::Api)
-                        .with_detail(PaymentRequired)
-                        .with_outer_detail(RecoveryAdvice::new(PAY_RECOVERY)),
-                ));
-            } else if input.no_wait {
+            .await;
+            if poll.result(evidence, step)? {
                 return Ok(());
             }
-            self.poll_again(
-                &bounded,
-                CREATE,
-                "project readiness timed out after 120s",
-                evidence,
-            )
-            .await?;
+            poll.pause(evidence).await?;
         })
-    }
-
-    pub(super) async fn poll_again(
-        &self,
-        ctx: &RequestContext,
-        op: &'static str,
-        timeout: &str,
-        evidence: &Evidence,
-    ) -> Result<(), Box<Error>> {
-        let clock = self.session.clock();
-        let pause = ctx.child_with_deadline(clock.monotonic_now() + POLL_INTERVAL);
-        let _ = pause.wait(clock).await;
-        match ctx.check(clock) {
-            Some(crate::ContextEnd::DeadlineExceeded) => Err(error(op, "", timeout, evidence)),
-            Some(end) => Err(Box::new(end.into())),
-            None => Ok(()),
-        }
     }
 }
 
-fn project_rows(
+pub(super) fn project_rows(
     answer: super::wire::Envelope,
     op: &'static str,
     region: &str,

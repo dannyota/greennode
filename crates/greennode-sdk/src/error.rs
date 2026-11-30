@@ -188,6 +188,40 @@ impl RecoveryAdvice {
         })
     }
 
+    pub(crate) fn with_details(
+        prefix: &str,
+        details: impl IntoIterator<Item = SafeText>,
+        advice: &str,
+        reflects: impl Fn(&str) -> bool,
+    ) -> Self {
+        let fallback = format!("{prefix}; {advice}");
+        let mut message = prefix.to_owned();
+        for detail in details {
+            let text = detail.as_str();
+            let separator = if message.len() == prefix.len() {
+                "; "
+            } else {
+                "\n"
+            };
+            let remaining =
+                SafeText::LIMIT.saturating_sub(message.len() + separator.len() + 2 + advice.len());
+            let text = &text[..text.floor_char_boundary(remaining)];
+            if !text.is_empty() {
+                message.push_str(separator);
+                message.push_str(text);
+            }
+        }
+        message.push_str("; ");
+        message.push_str(advice);
+        if message.len() <= SafeText::LIMIT && !reflects(&message) {
+            Self(SafeText(message))
+        } else if fallback.len() <= SafeText::LIMIT && !reflects(&fallback) {
+            Self(SafeText(fallback))
+        } else {
+            Self::new("")
+        }
+    }
+
     /// Returns the recovery guidance, which can include a sanitized service reason.
     pub fn message(&self) -> &str {
         self.0.as_str()

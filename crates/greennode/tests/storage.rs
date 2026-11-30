@@ -453,5 +453,7 @@ fn storage_price_sort_rejects_unsupported_key_before_network() {
 #[path = "storage/writes.rs"]
 mod writes;
 
+#[path = "storage/auto_renew.rs"]
+mod auto_renew;
 #[path = "storage/buckets.rs"]
 mod buckets;

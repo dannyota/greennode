@@ -214,7 +214,7 @@ impl Client {
             return Ok(row);
         }
         let request = Read {
-            catalog_guard: Some(op),
+            list_guard: Some(super::wire::ListGuard::Catalog(op)),
             ..REGIONS
         };
         let rows = request
@@ -301,7 +301,7 @@ pub(crate) fn decode_catalogue_regions(
 ) -> Result<ValidatedRegionRows, Box<Error>> {
     let op = REGIONS.id;
     let envelope = Read {
-        catalog_guard: Some(op),
+        list_guard: Some(super::wire::ListGuard::Catalog(op)),
         ..REGIONS
     }
     .decode(raw.get(), evidence)?;

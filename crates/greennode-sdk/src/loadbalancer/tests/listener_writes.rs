@@ -268,3 +268,31 @@ async fn listener_pool_and_certificate_ids_use_the_strict_charset() {
         assert_eq!(server.requests(), 0);
     }
 }
+
+#[tokio::test]
+async fn listener_write_rechecks_only_the_final_readiness_observation() {
+    for reflection_in_ready_reply in [false, true] {
+        let reflected =
+            PARENT.replace("{\"data\":", "{\"trace\":\"confirmation-bearer\",\"data\":");
+        let busy = reflected.replace("CREATED", "UPDATING");
+        let ready = if reflection_in_ready_reply {
+            &reflected
+        } else {
+            PARENT
+        };
+        let server = Server::start(vec![
+            response("200 OK", &busy),
+            response("200 OK", ready),
+            response("202 Accepted", r#"{"uuid":"listener-1"}"#),
+        ]);
+        let (ctx, _) = RequestContext::new();
+        let result = super::receipt_fixtures::rotating_client(&server, 2)
+            .create_listener(&ctx, create())
+            .await;
+        assert_eq!(result.is_ok(), !reflection_in_ready_reply);
+        assert_eq!(
+            server.requests(),
+            if reflection_in_ready_reply { 2 } else { 3 }
+        );
+    }
+}

@@ -1068,5 +1068,7 @@ async fn partial_prices_keep_a_valid_offer_when_a_sibling_offer_conflicts() {
 #[path = "storage/writes.rs"]
 mod writes;
 
+#[path = "storage/auto_renew.rs"]
+mod auto_renew;
 #[path = "storage/buckets.rs"]
 mod buckets;

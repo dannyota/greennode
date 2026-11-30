@@ -1,0 +1,1 @@
+{"error":{"code":"NotSettled","message":"storage.PutProjectAutoRenew: write outcome is unconfirmed; storage.PutProjectAutoRenew: auto-renew confirmation timed out after 30s (status 200); Read GetProjectAutoRenew and reconcile both lists before a new deliberate setting."}}

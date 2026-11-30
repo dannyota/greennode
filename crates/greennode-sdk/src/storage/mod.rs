@@ -1,5 +1,8 @@
 //! vStorage product API management operations.
 
+mod auto_renew;
+mod auto_renew_models;
+mod auto_renew_write;
 mod buckets;
 mod catalog;
 mod catalog_models;
@@ -15,6 +18,7 @@ mod reads;
 mod wire;
 mod write_wire;
 
+pub use auto_renew_models::*;
 pub use buckets::*;
 pub use catalog_models::*;
 pub use key_delivery::AttachAfterCreateFailed;

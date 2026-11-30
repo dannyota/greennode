@@ -18,7 +18,8 @@ use crate::wire::product::{
 };
 use crate::wire::strict_json::{Shape, ShapeField, validate_canonical_shape};
 use crate::{
-    ApiError, Error, ErrorClass, Failure, RecoveryAdvice, RequestContext, Secret, WriteDispatch,
+    ApiError, Clock, Error, ErrorClass, Failure, RecoveryAdvice, RequestContext, Secret,
+    WriteDispatch,
 };
 
 const CAP: usize = 8 << 20;
@@ -522,6 +523,15 @@ pub(super) fn sent<T>(error: Error) -> Failure<T> {
     Failure::new(error, None, WriteDispatch::MayHaveBeenSent)
 }
 
+pub(super) fn join_causes(first: Error, second: Error) -> Error {
+    let first = first.with_service_display();
+    let second = second.with_service_display();
+    let display = format!("{first}\n{second}");
+    first
+        .with_cause(second)
+        .with_joined_service_display(display)
+}
+
 pub(super) fn unsettled<T>(
     op: &'static str,
     cause: Error,
@@ -529,15 +539,82 @@ pub(super) fn unsettled<T>(
     advice: &str,
     evidence: &Evidence,
 ) -> Failure<T> {
-    let message = format!("{op}: write outcome is unconfirmed; {advice}");
-    let message = sanitize_error_text(&message, evidence.credentials());
+    let cause = evidence.screen_public_error(cause.with_service_display());
+    let detail = cause.to_string();
+    let details = detail
+        .split('\n')
+        .map(|line| sanitize_error_text(line, evidence.credentials()));
+    let message = RecoveryAdvice::with_details(
+        &format!("{op}: write outcome is unconfirmed"),
+        details,
+        advice,
+        |text| evidence.text_reflects(text),
+    );
     Failure::new(
         Error::new(ErrorClass::NotSettled)
             .with_cause(cause)
-            .with_outer_detail(RecoveryAdvice::new(message.as_str())),
+            .with_outer_detail(message),
         output,
         WriteDispatch::MayHaveBeenSent,
     )
+}
+
+pub(super) struct ProjectPoll<'a> {
+    caller: &'a RequestContext,
+    clock: &'a dyn Clock,
+    pub(super) context: RequestContext,
+    op: &'static str,
+    timeout: &'static str,
+}
+
+impl<'a> ProjectPoll<'a> {
+    pub(super) fn new(
+        caller: &'a RequestContext,
+        clock: &'a dyn Clock,
+        bound: std::time::Duration,
+        op: &'static str,
+        timeout: &'static str,
+    ) -> Self {
+        Self {
+            caller,
+            clock,
+            context: caller.child_with_deadline(clock.monotonic_now() + bound),
+            op,
+            timeout,
+        }
+    }
+
+    pub(super) fn result<T>(
+        &self,
+        evidence: &Evidence,
+        step: Result<T, Box<Error>>,
+    ) -> Result<T, Box<Error>> {
+        if let Some(end) = self.caller.check(self.clock) {
+            return Err(step.err().unwrap_or_else(|| Box::new(end.into())));
+        }
+        if let Some(end) = self.context.check(self.clock) {
+            let timeout = super::wire::error(self.op, "", self.timeout, evidence);
+            if step
+                .as_ref()
+                .is_err_and(|error| error.has_identity(ErrorClass::DeadlineExceeded))
+            {
+                return Err(Box::new(join_causes(*timeout, end.into())));
+            }
+            return Err(timeout);
+        }
+        step
+    }
+
+    pub(super) async fn pause(&self, evidence: &Evidence) -> Result<(), Box<Error>> {
+        const INTERVAL: std::time::Duration = std::time::Duration::from_secs(2);
+        self.result(evidence, Ok(()))?;
+        let _ = self
+            .context
+            .child_with_deadline(self.clock.monotonic_now() + INTERVAL)
+            .wait(self.clock)
+            .await;
+        self.result(evidence, Ok(()))
+    }
 }
 
 #[cfg(test)]
