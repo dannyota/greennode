@@ -250,7 +250,7 @@ async fn receipt_regression_remap_keeps_the_outer_absence_witness() {
         let mut op = declaration();
         op.id = "test.outer";
         let response = raw_receipt(&server, &mut evidence, &op).await.unwrap();
-        let wrapped = inner.with_clean_absence(response.clean_absence());
+        let wrapped = response.with_absence(inner);
         let remapped = crate::Error::new(ErrorClass::Api).retaining_response_proof(&wrapped);
         assert!(absence::confirms_absence(
             &remapped,

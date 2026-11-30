@@ -417,13 +417,7 @@ impl Client {
                             }
                             Err(error)
                                 if evidence
-                                    .use_absence(
-                                        &error,
-                                        "volume.GetVolume",
-                                        "GET",
-                                        "v2/{}/volumes/{}",
-                                        &[&volume_id],
-                                    )
+                                    .use_absence(&error, VOLUME_ABSENCE, &[&volume_id])
                                     .map_err(|error| {
                                         Failure::new(*error, None, WriteDispatch::MayHaveBeenSent)
                                     })? => {}
@@ -665,3 +659,10 @@ pub(super) fn check_price(
         Error::new(class).with_cause(api("", None, code, &message, evidence)),
     ))
 }
+
+const VOLUME_ABSENCE: crate::wire::product::absence::AbsenceRoute =
+    crate::wire::product::absence::AbsenceRoute::in_project(
+        "volume.GetVolume",
+        "GET",
+        "v2/{}/volumes/{}",
+    );

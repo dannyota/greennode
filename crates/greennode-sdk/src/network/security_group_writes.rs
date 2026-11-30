@@ -313,9 +313,11 @@ impl Client {
                     if evidence
                         .use_absence(
                             &error,
-                            "network.GetSecurityGroup",
-                            "GET",
-                            "v2/{}/secgroups/{}",
+                            crate::wire::product::absence::AbsenceRoute::in_project(
+                                "network.GetSecurityGroup",
+                                "GET",
+                                "v2/{}/secgroups/{}",
+                            ),
                             &[id],
                         )
                         .map_err(|error| *error)? => {}

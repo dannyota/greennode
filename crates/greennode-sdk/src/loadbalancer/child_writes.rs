@@ -234,9 +234,7 @@ impl<'a> ChildWriter<'a> {
                             .evidence
                             .use_absence(
                                 &error,
-                                target.read.id,
-                                "GET",
-                                target.read.route,
+                                target.read.absence(),
                                 &super::child_deletes::path_values(target.ids),
                             )
                             .map_err(|error| self.unconfirmed(target, *error))? =>
@@ -423,9 +421,7 @@ impl<'a> ChildWriter<'a> {
         reply
             .classify(op.id, op.success, (true, false, op.retry), false)
             .map_err(|error| {
-                let mut error = self
-                    .evidence
-                    .screen_error(error.with_clean_absence(reply.clean_absence()));
+                let mut error = self.evidence.screen_error(reply.with_absence(*error));
                 if refusal {
                     error = error.with_outer_detail(CompleteRefusal);
                 }

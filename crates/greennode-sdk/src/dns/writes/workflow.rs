@@ -394,9 +394,13 @@ impl<'a> Workflow<'a> {
                     match read {
                         Ok(()) => Ok(None),
                         Err(error)
-                            if flow
-                                .evidence
-                                .use_absence(&error, flow.id, "GET", route, ids)? =>
+                            if flow.evidence.use_absence(
+                                &error,
+                                crate::wire::product::absence::AbsenceRoute::global(
+                                    flow.id, "GET", route,
+                                ),
+                                ids,
+                            )? =>
                         {
                             Ok(Some(()))
                         }

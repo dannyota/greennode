@@ -475,6 +475,16 @@ impl<T> Guarded<T> {
         retain_proofs(&self.proofs, evidence, false)
     }
 
+    pub(super) fn answers(&self, target: super::absence::AbsenceRoute, ids: &[&str]) -> bool {
+        self.sources.is_empty()
+            && !self.proofs.is_empty()
+            && self.proofs.iter().all(|proof| {
+                proof
+                    .request()
+                    .is_some_and(|request| request.decides(target, ids))
+            })
+    }
+
     pub(crate) fn retain_carried(&self, evidence: &mut Evidence) -> Result<(), Box<Error>> {
         if !self.sources.is_empty() {
             return Err(guard_refusal(""));

@@ -39,6 +39,18 @@ pub(crate) struct Discovery {
     before_publish: Option<Box<dyn Fn() + Send + Sync>>,
 }
 
+pub(crate) fn leads_with_session_project(discovery: Option<&Discovery>, path: &[&str]) -> bool {
+    path.first().is_some_and(|first| {
+        discovery.is_some_and(|discovery| {
+            discovery.selected.try_lock().is_ok_and(|selected| {
+                selected
+                    .as_ref()
+                    .is_some_and(|project| project.id == *first)
+            })
+        })
+    })
+}
+
 impl Discovery {
     pub(crate) fn proof_retained(&self, evidence: &Evidence) -> bool {
         self.proof

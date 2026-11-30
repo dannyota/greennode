@@ -36,7 +36,7 @@ impl CreateS3KeyOutput {
                     &mut evidence,
                 )
                 .await;
-            self.evidence = evidence;
+            self.evidence = evidence.for_redaction();
             let failure = match result {
                 Ok(())
                     if self.acknowledged.recheck(&self.evidence).is_ok()
@@ -123,19 +123,28 @@ impl CreateS3KeyOutput {
                 Ok(()) => true,
                 Err(failure) => {
                     failure.write_dispatch() == WriteDispatch::MayHaveBeenSent
-                        && (failure.error().detail::<KeyAlreadyGone>().is_some()
+                        && (failure
+                            .error()
+                            .detail::<KeyAlreadyGone>()
+                            .is_some_and(|gone| {
+                                evidence
+                                    .use_answer(
+                                        &gone.0,
+                                        DELETE_KEY.absence(),
+                                        &[&self.key.user_key_id],
+                                    )
+                                    .unwrap_or(false)
+                            })
                             || evidence
                                 .use_absence(
                                     failure.error(),
-                                    DELETE_KEY.op,
-                                    "DELETE",
-                                    DELETE_KEY.route,
+                                    DELETE_KEY.absence(),
                                     &[&self.key.user_key_id],
                                 )
                                 .unwrap_or(false))
                 }
             };
-            self.evidence = evidence;
+            self.evidence = evidence.for_redaction();
             discarded
         })
         .await

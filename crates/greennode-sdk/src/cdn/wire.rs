@@ -363,7 +363,6 @@ impl Client {
             if reply.status.is_success() {
                 return Err(sent_failure(call.unexpected(status)));
             }
-            let absence = reply.clean_absence();
             let fixed_key_message = key_message(status);
             let error = reply
                 .classify(
@@ -385,7 +384,7 @@ impl Client {
             } else {
                 error
             };
-            return Err(sent_failure(error.with_clean_absence(absence)));
+            return Err(sent_failure(reply.with_absence(error)));
         }
         let clean = reply.clean_receipt().is_some();
         let names = if guard {

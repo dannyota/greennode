@@ -118,9 +118,11 @@ impl Client {
                     if evidence
                         .use_absence(
                             failure.error(),
-                            "GetDatabaseInstance",
-                            "GET",
-                            "vdb-relational/v1/database-instances/id/{}",
+                            crate::wire::product::absence::AbsenceRoute::global(
+                                "GetDatabaseInstance",
+                                "GET",
+                                "vdb-relational/v1/database-instances/id/{}",
+                            ),
                             &[id],
                         )
                         .map_err(refusal)? =>

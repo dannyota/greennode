@@ -137,7 +137,7 @@ pub(super) fn reject<O>(
                 evidence.screen_error(*error)
             };
             Failure::new(
-                error.with_clean_absence(reply.clean_absence()),
+                reply.with_absence(error),
                 None,
                 WriteDispatch::MayHaveBeenSent,
             )

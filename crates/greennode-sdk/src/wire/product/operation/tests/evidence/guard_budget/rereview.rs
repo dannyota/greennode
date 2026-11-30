@@ -112,7 +112,11 @@ async fn receipt_rereview_diagnostic_not_found_does_not_keep_a_slot() {
     .unwrap_err();
     assert!(
         evidence
-            .use_absence(failure.error(), op.id, "GET", op.template, &["first"])
+            .use_absence(
+                failure.error(),
+                crate::wire::product::absence::AbsenceRoute::global(op.id, "GET", op.template),
+                &["first"],
+            )
             .unwrap()
     );
     drop(failure);
@@ -185,7 +189,7 @@ async fn receipt_rereview_classified_source_survives_a_matching_legacy_wrapper()
             .classify_with_source(op.id, op.success, (true, false, op.retry), &[], &evidence)
             .unwrap_err();
         assert!(error.classified_source().is_some());
-        let wrapped = error.with_clean_absence(reply.clean_absence());
+        let wrapped = reply.with_absence(*error);
         assert!(wrapped.classified_source().is_some());
     })
     .await;

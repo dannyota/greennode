@@ -18,6 +18,12 @@ const CREATE_INVENTORY: Read = Read::new(
 );
 pub(super) const GET_SERVER: Read =
     Read::new("compute.GetServer", "v2/{}/servers/{}", ReadStyle::Server);
+pub(super) const GET_SERVER_ABSENCE: crate::wire::product::absence::AbsenceRoute =
+    crate::wire::product::absence::AbsenceRoute::in_project(
+        GET_SERVER.id,
+        "GET",
+        GET_SERVER.template,
+    );
 const CONSOLE: Read = Read::new(
     "compute.GetServerConsoleLog",
     "v2/{}/servers/{}/console-log",

@@ -10,6 +10,12 @@ use super::{Client, Read, Volume, output, page_query, path_id};
 
 const VOLUMES: Read = Read::vserver("volume.ListVolumes", "v2/{}/volumes", PAGE_SHAPE);
 pub(super) const VOLUME: Read = Read::vserver("volume.GetVolume", "v2/{}/volumes/{}", DETAIL_SHAPE);
+pub(super) const VOLUME_ABSENCE: crate::wire::product::absence::AbsenceRoute =
+    crate::wire::product::absence::AbsenceRoute::in_project(
+        "volume.GetVolume",
+        "GET",
+        VOLUME.route,
+    );
 const UNDERLYING: Read = Read::vserver(
     "volume.GetUnderlyingVolume",
     "v2/{}/volumes/{}/mapping",

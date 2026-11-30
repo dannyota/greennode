@@ -17,7 +17,7 @@ impl Response {
         reflection: response::Screen,
         credentials: super::SentCredentials,
         op: &super::Operation<'_>,
-        requested: &url::Url,
+        (requested, session_project): (&url::Url, bool),
         answered: &url::Url,
         inputs: super::RouteInputs<'_>,
     ) -> Self {
@@ -84,7 +84,7 @@ impl Response {
                 absence::RequestIdentity::new(
                     descriptor,
                     &op.method,
-                    (requested, inputs.path),
+                    (requested, inputs.path, session_project),
                     answered,
                     mode,
                 )
@@ -273,13 +273,15 @@ impl Response {
         )
     }
 
-    pub(in crate::wire::product) fn not_found_source(&self) -> Option<absence::ClassifiedSource> {
+    pub(in crate::wire::product) fn not_found_source(
+        &self,
+    ) -> Option<Result<absence::ClassifiedSource, Box<crate::Error>>> {
         let pool = self.receipt.pool.clone().or_else(|| {
             self.approval
                 .as_ref()
                 .and_then(|(index, _)| index.receipt_pool())
         });
-        self.capture_classified(None, &[], pool)?.ok()
+        self.capture_classified(None, &[], pool)
     }
 
     fn capture_classified(
@@ -437,7 +439,7 @@ impl Response {
             )
         })
         .map(drop)
-        .map_err(|error| Box::new(error.with_clean_absence(self.clean_absence())))
+        .map_err(|error| Box::new(self.with_absence(*error)))
     }
 
     fn transport_screen(&self) -> response::Screen {

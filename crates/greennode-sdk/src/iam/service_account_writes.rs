@@ -346,7 +346,7 @@ impl Client {
                 service_account: account,
                 cleanup_id,
                 client_secret: secret,
-                evidence,
+                evidence: evidence.for_redaction(),
             })
         })
     }
@@ -518,7 +518,7 @@ impl Client {
             }
             Ok(ResetServiceAccountSecretOutput {
                 client_secret,
-                evidence,
+                evidence: evidence.for_redaction(),
             })
         })
     }

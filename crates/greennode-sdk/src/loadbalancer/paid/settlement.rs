@@ -62,7 +62,7 @@ impl Client {
                 }
                 Err(error) => {
                     let absent = if matches!(target, Target::Create) {
-                        evidence.use_absence(&error, GET.id, "GET", GET.route, &[id])
+                        evidence.use_absence(&error, GET.absence(), &[id])
                     } else {
                         Ok(false)
                     };

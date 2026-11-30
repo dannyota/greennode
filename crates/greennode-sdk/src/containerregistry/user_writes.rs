@@ -282,7 +282,7 @@ impl Client {
                     Some(CreateUserOutput {
                         user: User::default(),
                         secret_key,
-                        evidence,
+                        evidence: evidence.for_redaction(),
                     }),
                     dispatch,
                 ))

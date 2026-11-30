@@ -340,9 +340,11 @@ impl Client {
                     Ok(_) => write.pause(&wait).await,
                     Err(error) => match write.evidence.use_absence(
                         &error,
-                        "globalloadbalancer.WriteDetail",
-                        "GET",
-                        RESOURCE,
+                        crate::wire::product::absence::AbsenceRoute::global(
+                            "globalloadbalancer.WriteDetail",
+                            "GET",
+                            RESOURCE,
+                        ),
                         &[id],
                     ) {
                         Ok(true) => {
@@ -456,7 +458,7 @@ impl Write<'_> {
             }
             _ => {
                 let error = rejected_response(&operation, &reply, None, Some("response withheld"));
-                Err(Box::new(error.with_clean_absence(reply.clean_absence())))
+                Err(Box::new(reply.with_absence(error)))
             }
         }
     }

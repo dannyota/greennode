@@ -241,7 +241,7 @@ impl Client {
                 false,
             )
             .map_err(|error| {
-                let error = error.with_clean_absence(reply.clean_absence());
+                let error = reply.with_absence(*error);
                 let error = if matches!(policy, ReplyPolicy::SshPublic) && !withhold {
                     super::ssh_keys::key_already_gone(&reply, ids, error)
                 } else {
@@ -302,9 +302,7 @@ impl Client {
                     if matches!(mode, Settlement::Deleted | Settlement::Created(_))
                         && evidence.use_absence(
                             error.error(),
-                            super::inventory::GET_SERVER.id,
-                            "GET",
-                            super::inventory::GET_SERVER.template,
+                            super::inventory::GET_SERVER_ABSENCE,
                             &[id],
                         )? =>
                 {

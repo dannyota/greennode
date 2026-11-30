@@ -156,9 +156,11 @@ impl Client {
                     Err(error) => {
                         match evidence.use_absence(
                             &error,
-                            "loadbalancer.GetLoadBalancer",
-                            "GET",
-                            LB_ROUTE,
+                            crate::wire::product::absence::AbsenceRoute::in_project(
+                                "loadbalancer.GetLoadBalancer",
+                                "GET",
+                                LB_ROUTE,
+                            ),
                             &[id],
                         ) {
                             Ok(true) => return Ok(DeleteLoadBalancerOutput {}),
@@ -565,7 +567,6 @@ impl Client {
         if success.contains(&status) {
             return Ok(reply);
         }
-        let absence = reply.clean_absence();
         let in_use = id == DELETE_CERT
             && reply.clean_receipt().is_some_and(|receipt| {
                 response::error_message_matches(
@@ -577,7 +578,7 @@ impl Client {
         reply
             .classify(id, success, (true, false, op.retry), false)
             .map_err(|error| {
-                let mut error = screen(error.with_clean_absence(absence));
+                let mut error = screen(reply.with_absence(*error));
                 if in_use {
                     error = decide(evidence, |decision| resource_in_use(decision, error))
                         .unwrap_or_else(|error| *error);

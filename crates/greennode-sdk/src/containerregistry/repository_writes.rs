@@ -352,9 +352,11 @@ impl Client {
                     if !evidence
                         .use_absence(
                             error.error(),
-                            "containerregistry.GetRepository",
-                            "GET",
-                            "v1/repository/{}",
+                            crate::wire::product::absence::AbsenceRoute::global(
+                                "containerregistry.GetRepository",
+                                "GET",
+                                "v1/repository/{}",
+                            ),
                             &[id],
                         )
                         .map_err(refused)?

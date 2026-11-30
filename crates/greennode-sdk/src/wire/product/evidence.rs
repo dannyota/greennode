@@ -353,6 +353,10 @@ impl Evidence {
         self.unproved_read
     }
 
+    pub(crate) fn for_redaction(&self) -> Self {
+        Self::from_credentials(&self.credentials)
+    }
+
     pub(crate) fn from_credentials(credentials: &SentCredentials) -> Self {
         Self {
             credentials: credentials.clone(),

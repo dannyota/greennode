@@ -120,7 +120,7 @@ impl Client {
                 key,
                 secret_key: secret,
                 acknowledged,
-                evidence,
+                evidence: evidence.for_redaction(),
                 client: self.clone(),
                 region_id: region.region_id,
             };

@@ -71,7 +71,10 @@ impl Client {
                 convert(failure)
             })?;
             if reply.status != StatusCode::OK {
-                return Err(status_error(reply.status, reply.clean_absence()));
+                let absence = reply
+                    .clean_absence()
+                    .map_err(|refusal| read_failure(*refusal))?;
+                return Err(status_error(reply.status, absence));
             }
             let content_type = reply
                 .headers

@@ -303,6 +303,8 @@ pub(super) async fn run(
     let shared = runtime
         .configured_credentials
         .map_or_else(Default::default, SentCredentials::shared_index);
+    let session_project =
+        crate::discovery::leads_with_session_project(runtime.discovery, route_inputs.path);
     let exchange = Box::pin(async move {
         let dispatch = if matches!(op.class, redirect::Classification::Write) {
             crate::WriteDispatch::NotSent
@@ -330,7 +332,7 @@ pub(super) async fn run(
                 reflection,
                 credentials,
                 op,
-                &request.url,
+                (&request.url, session_project),
                 &answered,
                 route_inputs,
             )),

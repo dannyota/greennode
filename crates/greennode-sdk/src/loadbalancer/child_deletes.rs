@@ -435,13 +435,7 @@ impl Client {
             match status {
                 Err(error)
                     if evidence
-                        .use_absence(
-                            &error,
-                            child.read.id,
-                            "GET",
-                            child.read.route,
-                            &path_values(child.ids),
-                        )
+                        .use_absence(&error, child.read.absence(), &path_values(child.ids))
                         .map_err(|error| child.unconfirmed(evidence, *error))? =>
                 {
                     let absence = Guarded::from_checkpoint((), evidence, checkpoint)
@@ -623,7 +617,7 @@ impl Client {
                 evidence.credentials().is_empty(),
             )
             .map_err(|error| {
-                let mut error = screen(error.with_clean_absence(reply.clean_absence()));
+                let mut error = screen(reply.with_absence(*error));
                 if let Some(in_use) = in_use {
                     error = child.in_use_refusal(error.with_outer_detail(in_use), evidence);
                 }

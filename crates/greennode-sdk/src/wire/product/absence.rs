@@ -44,8 +44,62 @@ pub(super) struct RequestIdentity {
     descriptor: Arc<RequestDescriptor>,
     target: Arc<Zeroizing<String>>,
     path: Arc<[Zeroizing<String>]>,
+    session_project: bool,
     direct: bool,
     classified_mode: ClassifiedMode,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct AbsenceRoute {
+    operation: &'static str,
+    method: &'static str,
+    route: &'static str,
+    session_project: bool,
+}
+
+impl AbsenceRoute {
+    pub(crate) const fn in_project(
+        operation: &'static str,
+        method: &'static str,
+        route: &'static str,
+    ) -> Self {
+        Self {
+            operation,
+            method,
+            route,
+            session_project: true,
+        }
+    }
+
+    pub(crate) const fn global(
+        operation: &'static str,
+        method: &'static str,
+        route: &'static str,
+    ) -> Self {
+        Self {
+            operation,
+            method,
+            route,
+            session_project: false,
+        }
+    }
+
+    fn resource_ids(self) -> Option<usize> {
+        self.route
+            .matches("{}")
+            .count()
+            .checked_sub(usize::from(self.session_project))
+    }
+
+    fn complete(self, ids: &[&str]) -> bool {
+        let complete = self.resource_ids() == Some(ids.len());
+        debug_assert!(
+            complete,
+            "absence target {} needs all its resource IDs",
+            self.route
+        );
+        complete
+    }
 }
 
 impl RequestIdentity {
@@ -80,22 +134,27 @@ impl RequestIdentity {
             && self.target.as_str() == target.as_str()
     }
 
-    pub(super) fn decides(&self, operation: &str, method: &str, route: &str, ids: &[&str]) -> bool {
+    pub(super) fn decides(&self, target: AbsenceRoute, ids: &[&str]) -> bool {
+        let skip = usize::from(target.session_project);
         self.direct
-            && self.descriptor.matches(operation, method, route)
-            && self.path.len() >= ids.len()
+            && self
+                .descriptor
+                .matches(target.operation, target.method, target.route)
+            && (!target.session_project || self.session_project)
+            && target.resource_ids() == Some(ids.len())
+            && self.path.len() == ids.len() + skip
             && self
                 .path
                 .iter()
-                .rev()
-                .zip(ids.iter().rev())
-                .all(|(sent, expected)| sent.as_str() == *expected)
+                .skip(skip)
+                .map(|sent| sent.as_str())
+                .eq(ids.iter().copied())
     }
 
     pub(super) fn new(
         (operation, route): (&'static str, &'static str),
         method: &Method,
-        (requested, path): (&Url, &[&str]),
+        (requested, path, session_project): (&Url, &[&str], bool),
         answered: &Url,
         classified_mode: ClassifiedMode,
     ) -> Self {
@@ -110,6 +169,7 @@ impl RequestIdentity {
                 .iter()
                 .map(|segment| Zeroizing::new((*segment).to_owned()))
                 .collect(),
+            session_project,
             direct: requested.as_str() == answered.as_str(),
             classified_mode,
         }
@@ -149,8 +209,8 @@ pub(crate) struct ClassifiedSource {
 }
 
 impl ClassifiedSource {
-    fn decides(&self, operation: &str, method: &str, route: &str, ids: &[&str]) -> bool {
-        is_not_found_status(self.status) && self.request.decides(operation, method, route, ids)
+    fn decides(&self, target: AbsenceRoute, ids: &[&str]) -> bool {
+        is_not_found_status(self.status) && self.request.decides(target, ids)
     }
 
     pub(super) fn new(request: RequestIdentity, status: StatusCode, proof: Guarded<()>) -> Self {
@@ -202,16 +262,28 @@ impl Response {
         self.request.as_ref()?.direct()
     }
 
-    pub(crate) fn clean_absence(&self) -> Option<CleanAbsence> {
+    pub(crate) fn clean_absence(&self) -> Result<Option<CleanAbsence>, Box<Error>> {
         if !is_not_found_status(self.status) {
-            return None;
+            return Ok(None);
         }
-        let witness = self.clean_request()?.0;
+        let Some(witness) = self.clean_request().map(|request| request.0) else {
+            return Ok(None);
+        };
         let proof = match &self.pending_absence {
             Some(pending) => Some(AbsenceReceipt::Legacy(pending.clone())),
-            None => self.not_found_source().map(AbsenceReceipt::Classified),
+            None => self
+                .not_found_source()
+                .transpose()?
+                .map(AbsenceReceipt::Classified),
         };
-        Some(CleanAbsence { witness, proof })
+        Ok(Some(CleanAbsence { witness, proof }))
+    }
+
+    pub(crate) fn with_absence(&self, error: Error) -> Error {
+        match self.clean_absence() {
+            Ok(absence) => error.with_clean_absence(absence),
+            Err(refusal) => refusal.with_cause(error),
+        }
     }
 }
 
@@ -287,12 +359,12 @@ impl Error {
 }
 
 impl AbsenceReceipt {
-    fn decides(&self, operation: &str, method: &str, route: &str, ids: &[&str]) -> bool {
+    fn decides(&self, target: AbsenceRoute, ids: &[&str]) -> bool {
         match self {
-            Self::Classified(source) => source.decides(operation, method, route, ids),
+            Self::Classified(source) => source.decides(target, ids),
             Self::Legacy(pending) => pending
                 .request()
-                .is_some_and(|request| request.decides(operation, method, route, ids)),
+                .is_some_and(|request| request.decides(target, ids)),
         }
     }
 }
@@ -301,20 +373,25 @@ impl super::evidence::Evidence {
     pub(crate) fn use_absence(
         &mut self,
         error: &Error,
-        operation: &str,
-        method: &str,
-        route: &str,
+        target: AbsenceRoute,
         ids: &[&str],
     ) -> Result<bool, Box<Error>> {
+        if !target.complete(ids) {
+            return Ok(false);
+        }
         let Some(proof) = error
             .chain()
             .filter_map(Error::own_detail::<CleanAbsence>)
-            .filter(|absence| absence.witness.matches(operation, method, route))
+            .filter(|absence| {
+                absence
+                    .witness
+                    .matches(target.operation, target.method, target.route)
+            })
             .find_map(|absence| {
                 absence
                     .proof
                     .as_ref()
-                    .filter(|proof| proof.decides(operation, method, route, ids))
+                    .filter(|proof| proof.decides(target, ids))
             })
         else {
             return Ok(false);
@@ -323,6 +400,19 @@ impl super::evidence::Evidence {
             AbsenceReceipt::Classified(source) => source.proof.retain_classified(self)?,
             AbsenceReceipt::Legacy(pending) => Guarded::<()>::retain_receipt(pending, self)?,
         }
+        Ok(true)
+    }
+
+    pub(crate) fn use_answer(
+        &mut self,
+        answer: &Guarded<()>,
+        target: AbsenceRoute,
+        ids: &[&str],
+    ) -> Result<bool, Box<Error>> {
+        if !target.complete(ids) || !answer.answers(target, ids) {
+            return Ok(false);
+        }
+        answer.retain_carried(self)?;
         Ok(true)
     }
 }

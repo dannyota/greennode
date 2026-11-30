@@ -131,9 +131,11 @@ impl Client {
                     Err(error)
                         if evidence.use_absence(
                             &error,
-                            "vks.GetCluster",
-                            "GET",
-                            "v1/clusters/{}",
+                            crate::wire::product::absence::AbsenceRoute::global(
+                                "vks.GetCluster",
+                                "GET",
+                                "v1/clusters/{}",
+                            ),
                             &[&input.cluster_id],
                         )? =>
                     {

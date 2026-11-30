@@ -369,7 +369,9 @@ impl Client {
             Ok(reply) => reply,
             Err(failure) => return Err(read.failure(failure.into_parts().0, evidence)),
         };
-        let absence = reply.clean_absence();
+        let absence = reply
+            .clean_absence()
+            .map_err(|refusal| evidence.screen_error(*refusal))?;
         if !operation.success.contains(&reply.status) {
             if matches!(read.family, Family::Plain { .. }) {
                 return Err(reply

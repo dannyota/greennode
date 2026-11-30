@@ -1,3 +1,4 @@
+use crate::wire::product::absence::AbsenceRoute;
 use std::net::IpAddr;
 use std::time::Duration;
 
@@ -118,13 +119,12 @@ impl<'a> Write<'a> {
     pub(super) fn use_absence(
         &mut self,
         error: &Error,
-        operation: &str,
-        route: &str,
+        target: AbsenceRoute,
         ids: &[&str],
     ) -> Result<bool, Error> {
         self.reads
             .evidence_mut()
-            .use_absence(error, operation, "GET", route, ids)
+            .use_absence(error, target, ids)
             .map_err(|error| *error)
     }
 
@@ -686,3 +686,12 @@ pub(super) fn ipv4_prefix<T>(op: &'static str, value: &str) -> Result<(), Failur
 }
 
 crate::error::debug_record!(NetworkWriteError; DefaultResource, Busy, UnexpectedStatus);
+
+pub(super) const SUBNET_ABSENCE: AbsenceRoute =
+    AbsenceRoute::in_project("network.GetSubnet", "GET", "v2/{}/networks/{}/subnets/{}");
+pub(super) const ACL_ABSENCE: AbsenceRoute =
+    AbsenceRoute::in_project("network.GetNetworkACL", "GET", "v2/{}/network-acl/{}");
+pub(super) const VPC_ABSENCE: AbsenceRoute =
+    AbsenceRoute::in_project("network.GetVPC", "GET", "v2/{}/networks/{}");
+pub(super) const ROUTE_TABLE_ABSENCE: AbsenceRoute =
+    AbsenceRoute::in_project("network.GetRouteTable", "GET", "v2/{}/route-table/{}");

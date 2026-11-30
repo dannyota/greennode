@@ -349,7 +349,7 @@ impl Client {
                     password: generated
                         .then_some(password)
                         .filter(crate::wire::product::exit::private_safe),
-                    evidence,
+                    evidence: evidence.for_redaction(),
                 }),
                 Err(failure) => Err(create_failed(
                     Some(failure.into_parts().0),
@@ -418,7 +418,7 @@ impl Client {
                     password: generated
                         .then_some(password)
                         .filter(crate::wire::product::exit::private_safe),
-                    evidence,
+                    evidence: evidence.for_redaction(),
                 }),
                 Err(failure) if definite_refusal(&failure) => Err(failure),
                 Err(failure) => {

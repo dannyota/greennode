@@ -33,6 +33,13 @@ const IMPORT: Mutation = Mutation {
     success: &[StatusCode::CREATED],
     overflow_overrides_status: false,
 };
+const DELETE_ABSENCE: crate::wire::product::absence::AbsenceRoute =
+    crate::wire::product::absence::AbsenceRoute::in_project(
+        "compute.DeleteSSHKey",
+        "DELETE",
+        "v2/{}/sshKeys/{}",
+    );
+
 const DELETE: Mutation = Mutation {
     id: "compute.DeleteSSHKey",
     template: "v2/{}/sshKeys/{}",
@@ -113,9 +120,15 @@ impl CreateSshKeyOutput {
                 || result.is_err_and(|failure| {
                     let error = failure.error();
                     failure.write_dispatch() == WriteDispatch::MayHaveBeenSent
-                        && (already_gone(error)
+                        && (error
+                            .internal_detail::<KeyAlreadyGone>()
+                            .is_some_and(|gone| {
+                                evidence
+                                    .use_answer(&gone.0, DELETE_ABSENCE, &[id])
+                                    .unwrap_or(false)
+                            })
                             || evidence
-                                .use_absence(error, DELETE.id, "DELETE", DELETE.template, &[id])
+                                .use_absence(error, DELETE_ABSENCE, &[id])
                                 .unwrap_or(false))
                 })
         })
@@ -234,7 +247,7 @@ impl Client {
                 issuer: self.clone(),
                 ssh_key,
                 private_key,
-                evidence,
+                evidence: evidence.for_redaction(),
             })
         })
     }
@@ -367,14 +380,12 @@ fn valid_key_output(key: &mut SshKey, evidence: &Evidence) -> bool {
         && !evidence.text_reflects("SSHKey")
 }
 
-struct KeyAlreadyGone(crate::wire::product::absence::CleanRequest);
+struct KeyAlreadyGone(crate::wire::product::guard::Guarded<()>);
 
 crate::error::debug_record!(KeyAlreadyGone unit);
 
 fn already_gone(error: &Error) -> bool {
-    error
-        .internal_detail::<KeyAlreadyGone>()
-        .is_some_and(|proof| proof.0.matches(DELETE.id, "DELETE", DELETE.template))
+    error.internal_detail::<KeyAlreadyGone>().is_some()
 }
 
 pub(super) fn key_already_gone(
@@ -393,7 +404,10 @@ pub(super) fn key_already_gone(
             |message| provider_key_absent(message, id),
         )
     {
-        error = error.with_outer_detail(KeyAlreadyGone(request));
+        error = match body.guard(()) {
+            Ok(proof) => error.with_outer_detail(KeyAlreadyGone(proof)),
+            Err(refusal) => refusal.with_cause(error),
+        };
     }
     error
 }

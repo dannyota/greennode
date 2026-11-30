@@ -284,13 +284,7 @@ impl Settlement<'_> {
         match read {
             Err(error)
                 if matches!(self, Self::Created(_) | Self::Deleted)
-                    && evidence.use_absence(
-                        &error,
-                        "volume.GetVolume",
-                        "GET",
-                        super::inventory::VOLUME.route,
-                        &[id],
-                    )? =>
+                    && evidence.use_absence(&error, super::inventory::VOLUME_ABSENCE, &[id])? =>
             {
                 match self {
                     Self::Created(_) => Ok(false),

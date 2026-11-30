@@ -10,7 +10,9 @@ use crate::wire::product::{
     evidence::Evidence,
     guard::{AcknowledgedId, Guarded},
     lossy,
-    operation::{Operation, Reflection, RouteAuth, execute_raw, unsafe_guard_response},
+    operation::{
+        Operation, Reflection, RefusedGuard, RouteAuth, execute_raw, unsafe_guard_response,
+    },
     options::{Options, PathIds},
     redirect::{Classification, Retry},
     response::{active_budget, sanitize_error_text},
@@ -30,8 +32,9 @@ const DELETE_PROJECT: &str = "storage.DeleteProject";
 #[derive(Debug)]
 pub(super) struct ProjectWriteRefused;
 
-#[derive(Debug)]
-pub(super) struct KeyAlreadyGone;
+pub(super) struct KeyAlreadyGone(pub(super) Guarded<()>);
+
+crate::error::debug_record!(KeyAlreadyGone unit);
 
 #[derive(Clone, Copy)]
 pub(super) struct Change {
@@ -97,6 +100,14 @@ const ACK: Shape<'static> = Shape::Object(&[
     reason = "Write failures retain the error and dispatch state"
 )]
 impl Change {
+    pub(super) fn absence(&self) -> crate::wire::product::absence::AbsenceRoute {
+        crate::wire::product::absence::AbsenceRoute::global(
+            self.op,
+            self.method.as_str(),
+            self.route,
+        )
+    }
+
     fn operation(self) -> Operation {
         Operation {
             id: self.op,
@@ -200,10 +211,14 @@ impl Change {
                 .err()
                 .map_or_else(|| Error::new(ErrorClass::Api), |error| *error);
             let failure = if self.op == DELETE_KEY.op
-                && reply.clean_receipt().is_some()
+                && failure.detail::<RefusedGuard>().is_none()
                 && failure.api_error().is_some_and(|api| api.code() == "114")
             {
-                failure.with_outer_detail(KeyAlreadyGone)
+                match reply.clean_receipt().map(|receipt| receipt.guard(())) {
+                    Some(Ok(proof)) => failure.with_outer_detail(KeyAlreadyGone(proof)),
+                    Some(Err(refusal)) => refusal.with_cause(failure),
+                    None => failure,
+                }
             } else {
                 failure
             };
@@ -264,14 +279,17 @@ impl Change {
             })
         });
         let decoded = decoded.and_then(|mut ack| {
-            if ack.success == Some(true)
-                && let Some(receipt) = reply.clean_receipt()
-            {
+            let Some(receipt) = reply.clean_receipt() else {
+                return Ok(ack);
+            };
+            if ack.success == Some(true) {
                 if let Some(id) = ack.id(self.op) {
                     ack.acknowledged = Some(receipt.bind_id(&id)?);
                 } else if self.op == CREATE_PROJECT {
                     ack.proof = Some(receipt.guard(())?);
                 }
+            } else if self.op == DELETE_KEY.op && ack.code().as_deref() == Some("114") {
+                ack.proof = Some(receipt.guard(())?);
             }
             Ok(ack)
         });
@@ -394,10 +412,11 @@ impl Ack {
                 .unwrap_or_default()
         });
         let error = api(op, self.status, &code, message, evidence);
-        let error = if op == DELETE_KEY.op && self.status == Some(200) && code == "114" {
-            error.with_outer_detail(KeyAlreadyGone)
-        } else {
-            error
+        let error = match &self.proof {
+            Some(proof) if op == DELETE_KEY.op && self.status == Some(200) && code == "114" => {
+                error.with_outer_detail(KeyAlreadyGone(proof.clone()))
+            }
+            _ => error,
         };
         Err(sent(error))
     }
@@ -544,5 +563,7 @@ impl<'a> ProjectPoll<'a> {
     }
 }
 
+#[cfg(test)]
+mod absence_tests;
 #[cfg(test)]
 mod retry_tests;

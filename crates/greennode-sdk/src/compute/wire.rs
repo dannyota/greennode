@@ -391,7 +391,7 @@ impl Client {
                 false,
             )
             .map_err(|error| {
-                let error = error.with_clean_absence(response.clean_absence());
+                let error = response.with_absence(*error);
                 failure(evidence.screen_error(error))
             })?;
         response

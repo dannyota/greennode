@@ -230,9 +230,11 @@ impl Client {
                     if evidence
                         .use_absence(
                             &error,
-                            "network.GetVirtualIPAddress",
-                            "GET",
-                            "v2/{}/virtualIpAddress/{}",
+                            crate::wire::product::absence::AbsenceRoute::in_project(
+                                "network.GetVirtualIPAddress",
+                                "GET",
+                                "v2/{}/virtualIpAddress/{}",
+                            ),
                             &[id],
                         )
                         .map_err(|error| *error)? => {}

@@ -250,7 +250,7 @@ fn receipt_rechecks_finalized_operands_and_forgets_membership_across_scopes() {
     let request = absence::RequestIdentity::new(
         ("test.guard", "items/{}"),
         &Method::GET,
-        (&target, &["first"]),
+        (&target, &["first"], false),
         &target,
         absence::ClassifiedMode::Json,
     )
@@ -339,6 +339,17 @@ async fn raw_receipt_with_options(
     op: &Operation,
     options: &Options<'_>,
 ) -> Result<sender::Response, Failure<()>> {
+    raw_receipt_at(server, evidence, op, options, &["first"]).await
+}
+
+#[allow(clippy::result_large_err)]
+async fn raw_receipt_at(
+    server: &Server,
+    evidence: &mut Evidence,
+    op: &Operation,
+    options: &Options<'_>,
+    path: &[&str],
+) -> Result<sender::Response, Failure<()>> {
     let clients = sender::Clients {
         pooled: PooledClient::new(HeadLimit::Api, Trust::test(server.root_der.clone())).unwrap(),
         one_send: OneSendClient::new(HeadLimit::Api, Trust::test(server.root_der.clone())).unwrap(),
@@ -360,7 +371,7 @@ async fn raw_receipt_with_options(
         &base,
         op,
         options,
-        &["first"],
+        path,
         &[("page", "2")],
         RouteAuth::Bearer(&EvidenceSource::Token("toy-initial")),
         bytes::Bytes::new(),
@@ -477,7 +488,7 @@ fn request_identity() -> absence::RequestIdentity {
     absence::RequestIdentity::new(
         ("test.guard", "items/{}"),
         &Method::GET,
-        (&target, &["first"]),
+        (&target, &["first"], false),
         &target,
         absence::ClassifiedMode::Json,
     )

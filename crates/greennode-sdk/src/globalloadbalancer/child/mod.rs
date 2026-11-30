@@ -167,10 +167,12 @@ impl Child<'_> {
             return Err(self.invalid(DecodeError::InvalidShape));
         }
         if reply.status != StatusCode::OK {
-            let error = Box::new(
-                rejected_response(&op, &reply, None, Some(PROVIDER_TEXT))
-                    .with_clean_absence(reply.clean_absence()),
-            );
+            let error = Box::new(reply.with_absence(rejected_response(
+                &op,
+                &reply,
+                None,
+                Some(PROVIDER_TEXT),
+            )));
             if crate::confirms_absence(&error, op.id, "GET", op.template)
                 || (reply.reflection.clean().is_some() && internal_error(&reply))
             {
