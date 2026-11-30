@@ -668,11 +668,12 @@ async fn put_hashing_stops_on_first_ready_read_after_cancellation() {
 #[tokio::test]
 async fn withheld_upload_result_keeps_typed_completion_and_no_partial() {
     let canary = "9a79683964b93334";
+    let marker_canary = "ObjectOutputWithheld";
     let server = Server::start(vec![response("200 OK", "")]);
     let client = ObjectClient {
         sender: Sender::loopback(
             &server,
-            Secret::new("toy-withheld-access"),
+            Secret::new(marker_canary),
             Secret::new(canary),
             Duration::from_secs(30),
             Arc::new(SystemClock),
@@ -685,10 +686,11 @@ async fn withheld_upload_result_keeps_typed_completion_and_no_partial() {
         .put_object(&ctx, put(&mut body, 14))
         .await
         .unwrap_err();
-    assert!(error.error().detail::<ObjectOutputWithheld>().is_some());
+    assert!(error.error().output_withheld_after_completion());
     assert!(error.error().detail::<ObjectUnconfirmed>().is_none());
     assert!(error.partial().is_none());
     assert_eq!(error.write_dispatch(), WriteDispatch::MayHaveBeenSent);
-    assert!(!format!("{} {error:?} {error:#?}", error.error()).contains(canary));
+    let debug = format!("{} {error:?} {error:#?}", error.error());
+    assert!(!debug.contains(canary) && !debug.contains(marker_canary));
     assert_eq!(server.requests(), 1);
 }

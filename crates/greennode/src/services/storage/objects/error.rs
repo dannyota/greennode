@@ -1,7 +1,4 @@
-use greennode_sdk::{
-    ContextEnd, Error, ErrorClass, Failure,
-    storage::{ObjectOutputWithheld, ObjectUnconfirmed},
-};
+use greennode_sdk::{ContextEnd, Error, ErrorClass, Failure, storage::ObjectUnconfirmed};
 
 use crate::cli::{dispatch::LocalError, object_files::FileFailure};
 
@@ -101,7 +98,7 @@ impl CommandError {
             };
         }
         if let Self::Sdk(error) = self {
-            if error.detail::<ObjectOutputWithheld>().is_some() {
+            if error.output_withheld_after_completion() {
                 return "OutputWithheld";
             }
             match error.detail::<ObjectUnconfirmed>() {

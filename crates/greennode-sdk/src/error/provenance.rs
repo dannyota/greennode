@@ -65,6 +65,20 @@ impl ApiError {
 }
 
 impl Error {
+    pub(crate) fn completed_output_withheld(class: ErrorClass) -> Self {
+        Self {
+            output_withheld_after_completion: true,
+            ..Self::new(class)
+        }
+    }
+
+    /// Reports that the operation succeeded at the SDK boundary and its result was withheld.
+    /// For S3 GET this means the response headers were accepted and the body was closed.
+    pub fn output_withheld_after_completion(&self) -> bool {
+        self.chain()
+            .any(|error| error.output_withheld_after_completion)
+    }
+
     pub(crate) fn copy_classified(&self) -> Self {
         let mut head = self.copy_classified_layer();
         let mut tail = &mut head;
@@ -83,6 +97,7 @@ impl Error {
         Self {
             class: self.class,
             identity: self.identity,
+            output_withheld_after_completion: self.output_withheld_after_completion,
             fallback_message_reflected: self.fallback_message_reflected,
             display_reflected: self.display_reflected,
             debug_reflected: self.debug_reflected,
@@ -123,5 +138,22 @@ impl Error {
             layer = error.cause.0.as_deref_mut();
         }
         self
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn completion_state_survives_screening_and_classified_copies() {
+        let error = Error::completed_output_withheld(ErrorClass::Api)
+            .with_outer_detail("private diagnostic".to_owned())
+            .screen_public(&|_| true)
+            .copy_classified()
+            .without_metadata();
+        assert!(error.output_withheld_after_completion());
+        assert!(!Error::new(ErrorClass::Api).output_withheld_after_completion());
+        assert!(format!("{error:?}").is_empty());
     }
 }

@@ -253,7 +253,7 @@ async fn run(
             dispatch::local(invocation.stderr, error)
         }
         Err(CommandError::Sdk(error)) => {
-            if error.detail::<ObjectOutputWithheld>().is_some() {
+            if error.output_withheld_after_completion() {
                 return dispatch::local(invocation.stderr, withheld_error(action));
             }
             let mut classified = errors::classify(&error, selected.error_rules);

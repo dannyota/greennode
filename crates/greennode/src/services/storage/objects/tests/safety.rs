@@ -246,16 +246,27 @@ fn object_echo_redacts_signing_values_before_publication() {
 
 #[test]
 fn digest_reflection_keeps_completed_transfer_diagnostic() {
+    let marker_canary = "ObjectOutputWithheld";
     let canary = "9a79683964b93334";
     for (action, payload, completed) in [
         (Action::Put, "", "upload completed"),
         (Action::Get, PAYLOAD, "download completed"),
     ] {
         let fixture = Fixture::new();
-        fs::write(fixture.0.join("credentials"), format!("[default]\naws_access_key_id = toy-object-cli-access\naws_secret_access_key = {canary}\n")).unwrap();
+        fs::write(
+            fixture.0.join("credentials"),
+            format!(
+                "[default]\naws_access_key_id = {marker_canary}\naws_secret_access_key = {canary}\n"
+            ),
+        )
+        .unwrap();
         let server = Server::start(vec![response("200 OK", payload, &[])]);
         let (status, stdout, stderr) = invoke(&fixture, action, &server, &[], true);
-        assert!(!stdout.contains(canary) && !stderr.contains(canary));
+        assert!(
+            [canary, marker_canary]
+                .iter()
+                .all(|value| !stdout.contains(value) && !stderr.contains(value))
+        );
         assert_eq!(status, 1);
         assert!(stdout.is_empty());
         assert!(stderr.contains(completed) && stderr.contains("do not retry"));
@@ -299,7 +310,15 @@ fn duration_uses_go_fraction_rounding_and_names_its_flag() {
 
 #[test]
 fn withheld_metadata_distinguishes_successful_operations_from_an_unpublished_get() {
+    let marker_canary = "ObjectOutputWithheld";
     for (action, payload, status, canary, completion) in [
+        (
+            Action::Copy,
+            COPY_XML,
+            "200 OK",
+            "VersionID",
+            "copy completed",
+        ),
         (
             Action::List,
             PAGE,
@@ -313,13 +332,6 @@ fn withheld_metadata_distinguishes_successful_operations_from_an_unpublished_get
             "200 OK",
             "VersionID",
             "head-object completed",
-        ),
-        (
-            Action::Copy,
-            COPY_XML,
-            "200 OK",
-            "VersionID",
-            "copy completed",
         ),
         (
             Action::Delete,
@@ -337,10 +349,20 @@ fn withheld_metadata_distinguishes_successful_operations_from_an_unpublished_get
         ),
     ] {
         let fixture = Fixture::new();
-        fs::write(fixture.0.join("credentials"), format!("[default]\naws_access_key_id = toy-object-cli-access\naws_secret_access_key = {canary}\n")).unwrap();
+        fs::write(
+            fixture.0.join("credentials"),
+            format!(
+                "[default]\naws_access_key_id = {marker_canary}\naws_secret_access_key = {canary}\n"
+            ),
+        )
+        .unwrap();
         let server = Server::start(vec![response(status, payload, &[])]);
         let (exit, stdout, stderr) = invoke(&fixture, action, &server, &[], true);
-        assert!(!stdout.contains(canary) && !stderr.contains(canary));
+        assert!(
+            [canary, marker_canary]
+                .iter()
+                .all(|value| !stdout.contains(value) && !stderr.contains(value))
+        );
         assert_eq!(exit, 1);
         assert!(stdout.is_empty());
         assert!(stderr.contains("OutputWithheld") && stderr.contains(completion));
