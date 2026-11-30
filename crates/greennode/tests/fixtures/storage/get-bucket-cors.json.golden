@@ -1,0 +1,23 @@
+{
+  "Rules": [
+    {
+      "AllowedOrigins": [
+        "https://app.example.com"
+      ],
+      "AllowedMethods": [
+        "GET",
+        "PUT"
+      ],
+      "AllowedHeaders": [
+        "etag",
+        "x-amz-meta-test"
+      ],
+      "MaxAgeSeconds": 600,
+      "ExposeAllowedHeaders": true,
+      "ExposedHeaders": [
+        "etag",
+        "x-amz-meta-test"
+      ]
+    }
+  ]
+}

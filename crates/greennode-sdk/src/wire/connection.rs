@@ -281,23 +281,7 @@ pub(crate) fn client(
     limit: HeadLimit,
     trust: Trust,
 ) -> Result<Client, rustls::Error> {
-    let mut tls =
-        ClientConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider()))
-            .with_safe_default_protocol_versions()?
-            .with_root_certificates(trust.0)
-            .with_no_client_auth();
-    tls.enable_early_data = false;
-    let mut http = HttpConnector::new();
-    http.enforce_http(false);
-    let connector = HttpsConnectorBuilder::new()
-        .with_tls_config(tls)
-        .https_only()
-        .enable_http1()
-        .wrap_connector(DialConnector(
-            http,
-            #[cfg(any(test, feature = "test-support"))]
-            trust.1,
-        ));
+    let connector = verified_connector(trust, None)?;
     let mut builder = HyperClient::builder(TokioExecutor::new());
     builder
         .retry_canceled_requests(false)
@@ -309,6 +293,30 @@ pub(crate) fn client(
         .pool_idle_timeout(Duration::from_secs(30))
         .pool_max_idle_per_host(if pooled { 2 } else { 0 });
     Ok(builder.build(connector))
+}
+
+pub(super) fn verified_connector(
+    trust: Trust,
+    tcp_timeout: Option<Duration>,
+) -> Result<HttpsConnector<DialConnector>, rustls::Error> {
+    let mut tls =
+        ClientConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider()))
+            .with_safe_default_protocol_versions()?
+            .with_root_certificates(trust.0)
+            .with_no_client_auth();
+    tls.enable_early_data = false;
+    let mut http = HttpConnector::new();
+    http.enforce_http(false);
+    http.set_connect_timeout(tcp_timeout);
+    Ok(HttpsConnectorBuilder::new()
+        .with_tls_config(tls)
+        .https_only()
+        .enable_http1()
+        .wrap_connector(DialConnector(
+            http,
+            #[cfg(any(test, feature = "test-support"))]
+            trust.1,
+        )))
 }
 
 #[cfg(test)]
