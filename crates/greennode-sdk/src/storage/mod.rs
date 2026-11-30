@@ -25,7 +25,7 @@ pub use key_delivery::AttachAfterCreateFailed;
 pub use key_write_models::*;
 pub use key_writes::issued_s3_key_secret;
 pub use models::{Project, Region, S3Key};
-pub use object::{ObjectClient, ObjectConfig, ObjectCredentials};
+pub use object::*;
 pub use prices::*;
 pub use project_write_models::{
     CreateProjectOutput, DeleteProjectInput, DeleteProjectOutput, PaymentRequired, ProjectNotEmpty,

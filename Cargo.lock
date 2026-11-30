@@ -469,6 +469,7 @@ dependencies = [
  "same-file",
  "serde",
  "serde_json",
+ "sha2",
  "tokio",
  "winapi-util",
  "windows-sys 0.61.2",

@@ -1,4 +1,7 @@
 mod sign;
+mod upload;
+
+pub(crate) use sign::path_and_query;
 
 use std::{
     future::Future,
@@ -75,7 +78,7 @@ impl Service<Uri> for Connector {
     }
 }
 
-type RequestBody = UnsyncBoxBody<Bytes, std::io::Error>;
+pub(crate) type RequestBody = UnsyncBoxBody<Bytes, std::io::Error>;
 
 pub(crate) enum Payload {
     Empty,
@@ -185,7 +188,7 @@ impl Sender {
         })
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub(crate) fn loopback(
         server: &crate::wire::test_server::Server,
         access: Secret,
@@ -205,7 +208,10 @@ impl Sender {
             secret,
             timeout,
             clock,
-            Trust::test(server.root_der.clone()),
+            super::connection::FixtureTrust::trust(std::iter::once(
+                &super::connection::FixtureTrust::new(server),
+            ))
+            .map_err(|_| Error::new(ErrorClass::InvalidConfig))?,
         )
     }
 
@@ -219,6 +225,18 @@ impl Sender {
             .checked_add(self.timeout)
             .ok_or_else(|| Error::new(ErrorClass::InvalidConfig))?;
         Ok(parent.child_with_deadline(deadline))
+    }
+
+    pub(crate) fn region(&self) -> &'static str {
+        self.region
+    }
+
+    pub(crate) async fn within<T>(
+        &self,
+        context: &RequestContext,
+        future: impl Future<Output = T>,
+    ) -> Result<T, ContextEnd> {
+        bounded(context, self.clock.as_ref(), future).await
     }
 
     pub(crate) async fn send(
@@ -290,6 +308,31 @@ impl Sender {
         let signature = signing
             .apply(&method, &uri, &mut headers, &hash)
             .map_err(|_| invalid())?;
+        let mut observed = SentCredentials::default();
+        observed.record(&self.access_key);
+        observed.record(&self.secret_key);
+        observed.record_wire(&signature);
+        super::product::exit::observe_sent(&observed);
+        let screening = ReplyScreening::new(self, signature.clone());
+        let request_failed = |end: Option<ContextEnd>, cause: Option<&str>| {
+            let reflects = |value: &str| screening.reflects(value);
+            let mut api = ApiError::without_fallback(
+                operation,
+                None,
+                SafeText::screened("RequestFailed", reflects),
+                SafeText::screened("object request failed", reflects),
+                false,
+            );
+            if let Some(cause) = cause {
+                api = api.with_request_cause(SafeText::screened(cause, reflects));
+            }
+            let mut error = Error::from_api(api).with_service_display();
+            if let Some(end) = end {
+                error = Error::from(end).with_cause(error).with_service_display();
+            }
+            error.screen_public(&reflects)
+        };
+        let head_request = method == Method::HEAD;
         let mut request = http::Request::new(body);
         *request.method_mut() = method;
         *request.uri_mut() = uri;
@@ -300,45 +343,66 @@ impl Sender {
         let connection = capture_connection(&mut request);
         let response = bounded(&head, self.clock.as_ref(), self.http.request(request))
             .await
-            .map_err(|end| failure(end.into(), connection.connection_metadata().is_some()))?
+            .map_err(|end| {
+                failure(
+                    request_failed(Some(end), None),
+                    connection.connection_metadata().is_some(),
+                )
+            })?
             .map_err(|cause| {
                 let send::Error::Transport(kind, cause) = send::transport_failure(&cause) else {
                     unreachable!();
                 };
                 let failed_dial = kind == retry::SendFailure::FailedDial;
-                let screening = ReplyScreening::new(self, signature.clone());
-                let reflects = |value: &str| screening.reflects(value);
-                let api = ApiError::without_fallback(
-                    operation,
-                    None,
-                    SafeText::screened("RequestFailed", reflects),
-                    SafeText::screened("object request failed", reflects),
-                    false,
-                )
-                .with_request_cause(SafeText::screened(cause.message(), reflects));
-                let error = Error::from_api(api)
-                    .with_service_display()
-                    .screen_public(&reflects);
+                let error = request_failed(None, Some(cause.message()));
                 failure(
                     error,
                     !failed_dial && connection.connection_metadata().is_some(),
                 )
             })?;
         let (parts, body) = response.into_parts();
-        if parts.status == StatusCode::SWITCHING_PROTOCOLS {
-            return Err(failure(Error::new(ErrorClass::Api), true));
+        if parts.status == StatusCode::SWITCHING_PROTOCOLS
+            || !valid_transfer_encoding(&parts.headers)
+            || (head_request && !valid_head_length(&parts.headers))
+        {
+            return Err(failure(request_failed(None, None), true));
         }
         Ok(Reply {
             status: parts.status,
             headers: parts.headers,
             body: Some(body),
-            screening: ReplyScreening::new(self, signature.clone()),
+            screening,
             #[cfg(test)]
             signature,
             context,
             clock: self.clock.clone(),
         })
     }
+}
+
+#[expect(
+    clippy::disallowed_methods,
+    reason = "HTTP transfer codings are ASCII case insensitive"
+)]
+fn valid_transfer_encoding(headers: &HeaderMap) -> bool {
+    let mut values = headers.get_all(header::TRANSFER_ENCODING).iter();
+    values.next().is_none_or(|value| {
+        values.next().is_none()
+            && value
+                .as_bytes()
+                .iter()
+                .map(u8::to_ascii_lowercase)
+                .eq(*b"chunked")
+    })
+}
+
+fn valid_head_length(headers: &HeaderMap) -> bool {
+    let mut values = headers.get_all(header::CONTENT_LENGTH).iter();
+    values.next().is_none_or(|first| {
+        first.to_str().is_ok_and(|value| {
+            value.bytes().all(|byte| byte.is_ascii_digit()) && value.parse::<i64>().is_ok()
+        }) && values.all(|value| value == first)
+    })
 }
 
 struct ReplyScreening {
@@ -397,6 +461,29 @@ impl Reply {
 
     pub(crate) fn headers(&self) -> &HeaderMap {
         &self.headers
+    }
+
+    pub(crate) fn check(&self) -> Option<ContextEnd> {
+        self.context.check(self.clock.as_ref())
+    }
+
+    pub(crate) fn close(&mut self) {
+        self.body = None;
+    }
+
+    pub(crate) async fn chunk(&mut self) -> Result<Option<Bytes>, ReadFailure> {
+        let body = self.body.as_mut().ok_or(ReadFailure::Closed)?;
+        while let Some(frame) = bounded(&self.context, self.clock.as_ref(), body.frame())
+            .await
+            .map_err(ReadFailure::Context)?
+        {
+            if let Ok(chunk) = frame.map_err(|_| ReadFailure::Network)?.into_data()
+                && !chunk.is_empty()
+            {
+                return Ok(Some(chunk));
+            }
+        }
+        Ok(None)
     }
 
     pub(crate) async fn read(&mut self, max: usize) -> Result<Vec<u8>, ReadFailure> {

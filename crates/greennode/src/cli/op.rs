@@ -38,6 +38,7 @@ pub struct Handler {
     pub(crate) allow_json: bool,
     pub(crate) descriptor: &'static dyn super::input::DescriptorValidation,
     pub(crate) parse_preflight: Option<ParsePreflight>,
+    pub(crate) stdout_failure: Option<&'static [u8]>,
 }
 
 impl Handler {
@@ -50,8 +51,14 @@ impl Handler {
             allow_json: input.allow_json,
             descriptor: input,
             parse_preflight: None,
+            stdout_failure: None,
         }
     }
+    pub(crate) const fn with_stdout_failure(mut self, stdout_failure: &'static [u8]) -> Self {
+        self.stdout_failure = Some(stdout_failure);
+        self
+    }
+
     pub(crate) const fn with_parse_preflight(mut self, preflight: ParsePreflight) -> Self {
         self.parse_preflight = Some(preflight);
         self

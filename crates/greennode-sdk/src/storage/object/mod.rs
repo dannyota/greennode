@@ -2,7 +2,16 @@ use std::{sync::Arc, time::Duration};
 
 use crate::{Clock, Error, ErrorClass, RecoveryAdvice, Secret, SystemClock, wire::s3::Sender};
 
+mod body;
 mod error;
+mod list;
+mod models;
+mod reads;
+mod writes;
+
+pub use body::ObjectBody;
+pub use error::{ObjectExists, ObjectUnconfirmed};
+pub use models::*;
 mod metadata;
 mod xml;
 
@@ -35,13 +44,6 @@ crate::error::debug_record!(ObjectConfig unit);
 /// A client for native S3 requests to one vStorage region.
 #[derive(Clone)]
 pub struct ObjectClient {
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "Native object operations will use the signed sender"
-        )
-    )]
     sender: Sender,
 }
 
@@ -52,6 +54,26 @@ crate::error::debug_record!(ObjectClient unit);
     reason = "Errors retain typed SDK diagnostics"
 )]
 impl ObjectClient {
+    #[cfg(feature = "test-support")]
+    pub(crate) fn loopback(
+        config: ObjectConfig,
+        server: &crate::testing::Server,
+    ) -> Result<Self, Error> {
+        let mut client = Self::new(config.clone())?;
+        client.sender = Sender::loopback(
+            server,
+            config.credentials.access_key_id,
+            config.credentials.secret_access_key,
+            if config.timeout.is_zero() {
+                Duration::from_secs(300)
+            } else {
+                config.timeout
+            },
+            config.clock.unwrap_or_else(|| Arc::new(SystemClock)),
+        )?;
+        Ok(client)
+    }
+
     /// Validates the supplied configuration and builds a regional S3 client without sending a request.
     pub fn new(config: ObjectConfig) -> Result<Self, Error> {
         let ObjectConfig {
@@ -154,3 +176,6 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+mod operation_tests;

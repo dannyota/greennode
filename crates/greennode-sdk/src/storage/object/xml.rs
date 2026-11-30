@@ -3,10 +3,7 @@ mod document;
 use document::{Document, Mode};
 use quick_xml::{escape, events::Event};
 
-#[allow(
-    dead_code,
-    reason = "Object list and copy will consume validated XML events"
-)]
+#[cfg(test)]
 pub(super) fn visit_document(
     raw: &[u8],
     limit: usize,
@@ -73,6 +70,10 @@ pub(super) fn error_code(raw: &[u8]) -> Option<&'static str> {
             _ => return None,
         }
     }
+    known_code(&code)
+}
+
+pub(super) fn known_code(code: &str) -> Option<&'static str> {
     [
         "AccessDenied",
         "InvalidAccessKeyId",
@@ -192,5 +193,119 @@ mod documents {
             );
             assert_eq!(check(&body, body.len()).is_ok(), depth == 16);
         }
+    }
+}
+
+pub(super) struct Fields<'a> {
+    document: Document<'a>,
+    namespace: String,
+}
+
+pub(super) struct Element {
+    pub(super) name: String,
+    pub(super) same_namespace: bool,
+}
+
+impl<'a> Fields<'a> {
+    pub(super) fn open(
+        raw: &'a [u8],
+        limit: usize,
+        roots: &'a [&'a str],
+    ) -> Result<(Self, String), ()> {
+        let mut document = Document::new(raw, limit, Mode::Document(roots)).ok_or(())?;
+        loop {
+            match document.next()? {
+                Event::Start(root) => {
+                    let namespace = document.namespace(root.name())?.into_owned();
+                    return Ok((
+                        Self {
+                            document,
+                            namespace,
+                        },
+                        root.local_name().as_ref().to_owned(),
+                    ));
+                }
+                Event::Eof => return Err(()),
+                _ => {}
+            }
+        }
+    }
+
+    pub(super) fn next(&mut self) -> Result<Option<Element>, ()> {
+        loop {
+            match self.document.next()? {
+                Event::Start(tag) => {
+                    return Ok(Some(Element {
+                        name: tag.local_name().as_ref().to_owned(),
+                        same_namespace: self.document.namespace(tag.name())? == self.namespace,
+                    }));
+                }
+                Event::End(_) => return Ok(None),
+                Event::Comment(_) => {}
+                event => {
+                    if !text(&event)?
+                        .chars()
+                        .all(|ch| matches!(ch, ' ' | '\t' | '\r' | '\n'))
+                    {
+                        return Err(());
+                    }
+                }
+            }
+        }
+    }
+
+    pub(super) fn finish(&mut self) -> Result<(), ()> {
+        while !matches!(self.document.next()?, Event::Eof) {}
+        Ok(())
+    }
+
+    pub(super) fn skip(&mut self) -> Result<(), ()> {
+        let mut depth = 1;
+        while depth != 0 {
+            match self.document.next()? {
+                Event::Start(_) => depth += 1,
+                Event::End(_) => depth -= 1,
+                Event::Eof => return Err(()),
+                _ => {}
+            }
+        }
+        Ok(())
+    }
+
+    pub(super) fn scalar(&mut self, bound: usize) -> Result<String, ()> {
+        let mut scalar = String::new();
+        loop {
+            match self.document.next()? {
+                Event::End(_) => return Ok(scalar),
+                Event::Start(_) => return Err(()),
+                Event::Comment(_) => {}
+                event if scalar.len() <= bound => {
+                    let value = text(&event)?;
+                    let remaining = bound - scalar.len();
+                    if value.len() <= remaining {
+                        scalar.push_str(&value);
+                    } else {
+                        scalar.clear();
+                        scalar.extend(std::iter::repeat_n('\0', bound + 1));
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+}
+
+fn text<'a>(event: &'a Event<'_>) -> Result<std::borrow::Cow<'a, str>, ()> {
+    match event {
+        Event::Text(value) => Ok(value.xml10_content()),
+        Event::CData(value) => Ok(value.xml10_content()),
+        Event::GeneralRef(value) => {
+            let encoded = format!("&{};", value.xml10_content());
+            Ok(escape::unescape(&encoded)
+                .map_err(|_| ())?
+                .into_owned()
+                .into())
+        }
+        _ => Err(()),
     }
 }

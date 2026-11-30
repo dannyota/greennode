@@ -58,7 +58,7 @@ pub enum RenderFailure {
     Output,
 }
 
-pub(super) enum OutputError {
+pub(crate) enum OutputError {
     Query,
     Render(render::Error),
 }
@@ -69,7 +69,7 @@ impl From<render::Error> for OutputError {
     }
 }
 
-pub(super) fn render_output(
+pub(crate) fn render_output(
     writer: &mut dyn Write,
     stderr: &mut dyn Write,
     projected: &render::Projected,

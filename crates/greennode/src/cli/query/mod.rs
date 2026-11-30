@@ -17,9 +17,9 @@ pub(super) fn evaluate(
 }
 pub(super) use lexer::SyntaxError;
 
-pub(super) struct CompiledQuery(parser::Node);
+pub(crate) struct CompiledQuery(parser::Node);
 
-pub(super) fn compile(expression: &str) -> Result<CompiledQuery, SyntaxError> {
+pub(crate) fn compile(expression: &str) -> Result<CompiledQuery, SyntaxError> {
     parser::parse(expression).map(CompiledQuery)
 }
 

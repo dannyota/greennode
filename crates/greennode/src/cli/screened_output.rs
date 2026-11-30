@@ -5,7 +5,7 @@ use std::{
 };
 
 const OUTPUT_CAP: usize = 64 << 20;
-const WRITE_SUCCEEDED: &[u8] =
+pub(super) const WRITE_SUCCEEDED: &[u8] =
     b"{\"error\":{\"code\":\"RequestFailed\",\"message\":\"write succeeded; do not retry\"}}\n";
 const WITHHELD: &[u8] =
     b"{\"error\":{\"code\":\"OutputWithheld\",\"message\":\"Command output withheld. Check the operation outcome before retrying.\"}}\n";
@@ -106,7 +106,7 @@ pub(super) fn publish(
     output: Stream<'_>,
     mut diagnostics: Stream<'_>,
     status: u8,
-    write: bool,
+    confirmed_output_failure: Option<&[u8]>,
 ) -> u8 {
     if !output.budget.work.close_admission() {
         return 1;
@@ -126,10 +126,13 @@ pub(super) fn publish(
         return 1;
     }
     let output = stdout.write_all(&output.bytes);
-    if output.is_err() && write && status == 0 {
+    if output.is_err()
+        && status == 0
+        && let Some(message) = confirmed_output_failure
+    {
         let original = diagnostics.bytes.len();
-        if diagnostics.budget.work.add_chunk(WRITE_SUCCEEDED.len()) {
-            diagnostics.bytes.extend_from_slice(WRITE_SUCCEEDED);
+        if diagnostics.budget.work.add_chunk(message.len()) {
+            diagnostics.bytes.extend_from_slice(message);
             if diagnostics.budget.work.reflects(&[&diagnostics.bytes]) {
                 diagnostics.bytes.truncate(original);
             }
@@ -158,7 +161,7 @@ mod tests {
         assert!(diagnostics.write_all(b"too much").is_err());
         let (mut stdout, mut stderr) = (Vec::new(), Vec::new());
         assert_eq!(
-            publish(&mut stdout, &mut stderr, output, diagnostics, 0, false),
+            publish(&mut stdout, &mut stderr, output, diagnostics, 0, None),
             1
         );
         assert!(stdout.is_empty());
@@ -186,7 +189,14 @@ mod tests {
         let diagnostics = Stream::new(&budget);
         let mut stderr = Vec::new();
         assert_eq!(
-            publish(&mut Broken, &mut stderr, output, diagnostics, 0, true),
+            publish(
+                &mut Broken,
+                &mut stderr,
+                output,
+                diagnostics,
+                0,
+                Some(WRITE_SUCCEEDED)
+            ),
             1
         );
         assert_eq!(stderr, WRITE_SUCCEEDED);
@@ -229,7 +239,7 @@ mod tests {
                 seen: 0,
             };
             assert_eq!(
-                publish(&mut stdout, &mut stderr, output, diagnostics, 7, false),
+                publish(&mut stdout, &mut stderr, output, diagnostics, 7, None),
                 7
             );
             assert_eq!(stdout.seen, available - 1);
@@ -248,7 +258,14 @@ mod tests {
             .unwrap();
         let (mut stdout, mut stderr) = (Vec::new(), Vec::new());
         let code = greennode_sdk::testing::received_refusal_fixture(async {
-            publish(&mut stdout, &mut stderr, output, diagnostics, 0, true)
+            publish(
+                &mut stdout,
+                &mut stderr,
+                output,
+                diagnostics,
+                0,
+                Some(WRITE_SUCCEEDED),
+            )
         })
         .await;
         assert_eq!(code, 1);
@@ -340,7 +357,7 @@ mod tests {
                     .await;
                 let (mut stdout, mut stderr) = (Vec::new(), Vec::new());
                 assert_eq!(
-                    publish(&mut stdout, &mut stderr, output, diagnostics, 0, false),
+                    publish(&mut stdout, &mut stderr, output, diagnostics, 0, None),
                     0
                 );
                 assert!(stderr.is_empty());

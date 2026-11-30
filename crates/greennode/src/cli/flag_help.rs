@@ -59,6 +59,14 @@ pub(super) fn operation(service: &str, operation: &str, field: &Field) -> String
         ("storage", "create-s3-key", "service-account-id") => {
             "IAM service account ID to restrict the key to; the key is attached before its secret is written"
         }
+        (
+            "storage",
+            "copy-object" | "delete-object" | "get-object" | "head-object" | "list-objects"
+            | "put-object",
+            _,
+        ) => {
+            return storage_object(operation, field);
+        }
         _ => return input(field),
     };
     special.to_owned()
@@ -73,4 +81,32 @@ fn input(field: &Field) -> String {
         help.push_str("; Repeat for each value; use --cli-input-json for an empty list");
     }
     help
+}
+
+fn storage_object(operation: &str, field: &Field) -> String {
+    let description = match field.name {
+        "bucket" => "bucket name (required)",
+        "key" => "exact UTF-8 object key, at most 1024 bytes (required)",
+        "s3-region" => "S3 region: HCM04 or HAN02 (required)",
+        "s3-credentials-file" => "private AWS-format S3 credentials file (required)",
+        "source-bucket" => "source bucket in the same project and region (required)",
+        "source-key" => "exact UTF-8 source key, at most 1024 bytes (required)",
+        "transfer-timeout" if matches!(operation, "get-object" | "put-object") => {
+            "whole transfer deadline, 1s through 1h"
+        }
+        "transfer-timeout" => "whole operation deadline, 1s through 1h",
+        "replace" if operation == "copy-object" => {
+            "permit replacing any current destination; requires --yes"
+        }
+        "replace" => "replace the object or local destination; requires --yes",
+        "body" => "completed regular source file, at most 5000000000 bytes (required)",
+        "destination" => "local file in a trusted existing directory (required)",
+        "max-download-bytes" => "positive download bound, at most 9223372036854775806",
+        "prefix" => "exact UTF-8 key prefix, at most 1024 bytes",
+        "delimiter" => "grouping delimiter: empty or /",
+        "continuation-token" => "opaque next-page token, at most 8 KiB without controls",
+        "max-keys" => "combined object and common-prefix page bound, 1 through 1000",
+        _ => return input(field),
+    };
+    description.to_owned()
 }

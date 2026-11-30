@@ -118,6 +118,7 @@ mod auto_renew;
 mod buckets;
 mod catalog;
 mod keys;
+mod objects;
 mod projects;
 
 pub(super) const SERVICE: Service = Service {
@@ -126,6 +127,12 @@ pub(super) const SERVICE: Service = Service {
     notes: &[],
     error_rules: projects::RULES,
     operations: &[
+        objects::LIST,
+        objects::HEAD,
+        objects::GET,
+        objects::PUT,
+        objects::COPY,
+        objects::DELETE,
         buckets::LIST,
         buckets::GET,
         buckets::CREATE,

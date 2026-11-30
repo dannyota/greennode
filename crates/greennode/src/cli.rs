@@ -5,9 +5,10 @@ mod flag_help;
 mod gendocs;
 mod gendocs_files;
 pub mod input;
+pub(crate) mod object_files;
 pub mod op;
 pub(crate) mod password;
-mod query;
+pub(crate) mod query;
 pub mod render;
 mod root;
 mod screened_output;
@@ -141,7 +142,9 @@ async fn run_registered(
             output,
             diagnostics,
             exit,
-            write,
+            handler
+                .stdout_failure
+                .or(write.then_some(screened_output::WRITE_SUCCEEDED)),
         ))
     })
     .await

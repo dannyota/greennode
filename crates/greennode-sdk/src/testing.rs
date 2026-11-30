@@ -29,6 +29,18 @@ pub use crate::wire::product::response::index::measurement::{
 };
 pub use crate::wire::test_server::{Response, Server};
 
+#[cfg(feature = "test-support")]
+#[expect(
+    clippy::result_large_err,
+    reason = "Matches the production constructor"
+)]
+pub fn object_client(
+    config: crate::storage::ObjectConfig,
+    server: &Server,
+) -> Result<crate::storage::ObjectClient, Error> {
+    crate::storage::ObjectClient::loopback(config, server)
+}
+
 macro_rules! products {
     ($( $variant:ident => $field:ident ),+ $(,)?) => {
         #[derive(Clone, Copy, PartialEq, Eq)]

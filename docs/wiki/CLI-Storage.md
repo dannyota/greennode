@@ -39,6 +39,41 @@ account" means the first try took effect.
 greennode storage attach-s3-key --user-key-id <user-key-id> --service-account-id <service-account-id> --project-id <project-id> --yes
 ```
 
+## copy-object
+
+Kind: Write, destructive.
+
+Copy one current object with native server-side CopyObject, retaining the
+source. Require explicit --source-bucket, --source-key, --bucket, --key,
+--s3-region, --s3-credentials-file and --replace --yes. Both buckets must belong
+to the same project and region. Read-only blocks copy. Concurrent writers can
+change the selected source or destination; diagnostic version IDs do not
+authorize cleanup. Provider metadata defaults apply without a lossless clone or
+encryption guarantee. Recorded HCM04 encrypted sources return 501; a copy can
+remain unencrypted despite destination bucket encryption. HAN02 encryption is
+unverified. A complete bounded result is required: HTTP 200 Error is not
+success. Inspect the destination before repeating an unconfirmed copy.
+GreenNode's exact size limit is unverified; AWS's 5 GB reference is not a
+measured GreenNode limit. No multipart, fallback, version-history clone,
+create-only copy, or move is provided. Output and queries expose accepted
+metadata only. Linux and macOS credential files are supported; no IAM login or
+ambient credentials are used.
+
+| Flag                    | Type       | Required |
+| ----------------------- | ---------- | -------- |
+| `--bucket`              | `string`   | yes      |
+| `--key`                 | `string`   | yes      |
+| `--replace`             | `bool`     | yes      |
+| `--s3-credentials-file` | `string`   | yes      |
+| `--s3-region`           | `string`   | yes      |
+| `--source-bucket`       | `string`   | yes      |
+| `--source-key`          | `string`   | yes      |
+| `--transfer-timeout`    | `duration` |          |
+
+```sh
+greennode storage copy-object --s3-region HCM04 --s3-credentials-file ./storage.credentials --source-bucket app-files --source-key archives/bundle.bin --bucket app-backups --key archives/bundle.bin --replace --yes
+```
+
 ## create-bucket
 
 Kind: Write.
@@ -243,6 +278,47 @@ second.
 
 ```sh
 greennode storage delete-bucket-policy --bucket <bucket> --project-id <project-id>
+```
+
+## delete-object
+
+Kind: Write, destructive.
+
+Require --yes and explicit --s3-region HCM04 or HAN02, --s3-credentials-file
+with a private [default] AWS-format access-key pair, --bucket and --key. Delete
+the current name unconditionally with one bodyless DELETE and no prior read,
+retry or confirmation request. Read-only from --read-only, GREENNODE_READ_ONLY
+or profile read_only blocks deletion before credentials. Ignore management
+region, project, auth and ambient S3 credentials; explicit --region and
+--project-id are refused. Linux and macOS only. No --cli-input-json, body,
+destination, --replace, version selector, precondition, MFA or retention bypass.
+--transfer-timeout defaults to 5m and accepts 1s through 1h. --output and
+--query select metadata only: Bucket, Key, DeleteMarker and VersionID. Echoed
+identifiers are redacted; absent or filtered DeleteMarker is JSON null and
+VersionID is empty. HTTP 204 confirms acceptance, not prior existence, permanent
+erasure, reclaimed quota or an empty bucket. No protection against concurrent
+writers: deletion can remove a new current object. Enabled versioning can add a
+delete marker and retain older versions; suspended versioning can remove the
+null version and add a marker while retaining numbered versions. Repetition can
+delete newly written data or add another marker. ObjectDeleteUnconfirmed exits 1
+with fixed recovery: inspect the current key and version history before deciding
+whether to delete again. A post-success query or stdout failure says delete
+completed and do not retry, exits 1 and sends no second request. Requires
+s3:DeleteObject, without requiring a read or console grant in the client;
+recorded broader grants do not prove a minimal permission combination. HCM04
+uses recorded deletion behavior; HAN02 relies on published S3 compatibility, not
+fresh live verification. Native create-only copy and move remain unavailable.
+
+| Flag                    | Type       | Required |
+| ----------------------- | ---------- | -------- |
+| `--bucket`              | `string`   | yes      |
+| `--key`                 | `string`   | yes      |
+| `--s3-credentials-file` | `string`   | yes      |
+| `--s3-region`           | `string`   | yes      |
+| `--transfer-timeout`    | `duration` |          |
+
+```sh
+greennode storage delete-object --s3-region HCM04 --s3-credentials-file ./storage.credentials --bucket app-files --key archives/bundle.bin --yes
 ```
 
 ## delete-project
@@ -485,6 +561,43 @@ suspended bucket reads `Suspended`.
 greennode storage get-bucket-versioning --bucket <bucket> --project-id <project-id>
 ```
 
+## get-object
+
+Kind: Read, local replacement requires --yes.
+
+Require explicit --s3-region HCM04 or HAN02 and --s3-credentials-file with a
+private [default] AWS-format access-key pair. Ignore management region, project,
+auth and ambient S3 credentials. Explicit --region and --project-id are refused.
+Linux and macOS only. No --cli-input-json, stdin, stdout bytes, '-' or file://
+paths. --output and --query select metadata only: Bucket, Key, ContentLength,
+SHA256 and ETag; downloads add Destination. The whole transfer deadline defaults
+to 5m; --transfer-timeout accepts 1s through 1h. --replace requires --yes; --yes
+alone preserves the default protection. No automatic retry follows a failed
+transfer or completed-transfer output failure. Download to required
+--destination in a trusted existing directory. Default publication never
+clobbers an occupied path. --replace --yes atomically replaces a regular local
+file only. Read-only permits download. --max-download-bytes defaults to
+5000000000, accepts positive values through 9223372036854775806, and never
+permits unlimited downloads. Publish only after clean EOF, sync and close.
+Published cleanup errors preserve the completed file and name local cleanup.
+ETag is opaque; SHA256 describes received bytes, not an independent remote
+checksum.
+
+| Flag                    | Type       | Required |
+| ----------------------- | ---------- | -------- |
+| `--bucket`              | `string`   | yes      |
+| `--destination`         | `string`   | yes      |
+| `--key`                 | `string`   | yes      |
+| `--max-download-bytes`  | `int64`    |          |
+| `--replace`             | `bool`     |          |
+| `--s3-credentials-file` | `string`   | yes      |
+| `--s3-region`           | `string`   | yes      |
+| `--transfer-timeout`    | `duration` |          |
+
+```sh
+greennode storage get-object --s3-region HCM04 --s3-credentials-file ./storage.credentials --bucket app-files --key archives/bundle.bin --destination ./downloaded.bin
+```
+
 ## get-project-auto-renew
 
 Kind: Read.
@@ -512,6 +625,42 @@ prices. Tables show unavailable prices and none scheduled when renewal is off.
 greennode storage get-project-auto-renew --region hcm-3 --project-id project-1
 ```
 
+## head-object
+
+Kind: Read.
+
+Require explicit --s3-region HCM04 or HAN02 and --s3-credentials-file with a
+private [default] AWS-format access-key pair. Ignore management region, project,
+auth and ambient S3 credentials. Explicit --region and --project-id are refused.
+Linux and macOS only. Read-only permits both reads. No --cli-input-json, object
+body, local destination, version selector, subprocess, or automatic retry.
+--output and --query select accepted metadata only, never object content.
+--transfer-timeout defaults to 5m and accepts 1s through 1h. A post-success
+query or stdout failure says the operation completed and exits 1 without another
+request. Both regions rely on published S3 compatibility; HCM04 has additional
+recorded listing evidence. Detailed optional fields and HAN02 V2 pagination
+remain standards-based assumptions. Require --bucket and --key. Send HEAD only,
+with no GET fallback. Output contains Bucket, Key, ContentLength, ETag,
+ContentType, LastModified, Metadata, VersionID and ServerSideEncryption.
+ContentLength -1 means absent; zero means empty. Optional unsafe, unsupported or
+oversize metadata is omitted; absent LastModified is null and Metadata is a
+non-nil map with lowercase names and no x-amz-meta- prefix. VersionID and
+encryption fields are observations, not locks or attestations; version selection
+is unavailable. Requires s3:GetObject. Preserve returned 403 as failure and 404
+as not found; never infer absence from 403.
+
+| Flag                    | Type       | Required |
+| ----------------------- | ---------- | -------- |
+| `--bucket`              | `string`   | yes      |
+| `--key`                 | `string`   | yes      |
+| `--s3-credentials-file` | `string`   | yes      |
+| `--s3-region`           | `string`   | yes      |
+| `--transfer-timeout`    | `duration` |          |
+
+```sh
+greennode storage head-object --s3-region HCM04 --s3-credentials-file ./storage.credentials --bucket app-files --key archives/bundle.bin
+```
+
 ## list-buckets
 
 Kind: Read.
@@ -532,6 +681,49 @@ more fails instead of printing a partial list.
 
 ```sh
 greennode storage list-buckets --project-id <project-id>
+```
+
+## list-objects
+
+Kind: Read.
+
+Require explicit --s3-region HCM04 or HAN02 and --s3-credentials-file with a
+private [default] AWS-format access-key pair. Ignore management region, project,
+auth and ambient S3 credentials. Explicit --region and --project-id are refused.
+Linux and macOS only. Read-only permits both reads. No --cli-input-json, object
+body, local destination, version selector, subprocess, or automatic retry.
+--output and --query select accepted metadata only, never object content.
+--transfer-timeout defaults to 5m and accepts 1s through 1h. A post-success
+query or stdout failure says the operation completed and exits 1 without another
+request. Both regions rely on published S3 compatibility; HCM04 has additional
+recorded listing evidence. Detailed optional fields and HAN02 V2 pagination
+remain standards-based assumptions. Return one ListObjectsV2 page (JSON keeps
+the envelope; table/text shows item rows, with explicit queries for page
+fields): Items, CommonPrefixes, MaxKeys, IsTruncated, NextContinuationToken.
+Require --bucket; --prefix matches exact UTF-8 bytes up to 1024 bytes,
+--delimiter is empty or '/', and --continuation-token is opaque UTF-8 up to 8
+KiB without control bytes. --max-keys defaults to 1000 and accepts 1 through
+1000; it bounds Items plus CommonPrefixes, not a total. Object rows contain Key,
+Size, ETag, LastModified and StorageClass. Common prefixes are groups, not
+objects. Optional metadata can be omitted; absent LastModified is null. Use
+IsTruncated and the returned token with unchanged bucket, prefix and delimiter
+for the next explicit invocation; even a short page can continue. No --all,
+automatic pagination, total count, or cross-page snapshot: concurrent changes
+can cause omissions or repeats. Requires s3:ListBucket on the bucket.
+
+| Flag                    | Type       | Required |
+| ----------------------- | ---------- | -------- |
+| `--bucket`              | `string`   | yes      |
+| `--continuation-token`  | `string`   |          |
+| `--delimiter`           | `string`   |          |
+| `--max-keys`            | `int`      |          |
+| `--prefix`              | `string`   |          |
+| `--s3-credentials-file` | `string`   | yes      |
+| `--s3-region`           | `string`   | yes      |
+| `--transfer-timeout`    | `duration` |          |
+
+```sh
+greennode storage list-objects --s3-region HCM04 --s3-credentials-file ./storage.credentials --bucket app-files --prefix archives/ --delimiter / --max-keys 100
 ```
 
 ## list-project-types
@@ -771,6 +963,40 @@ get-bucket-versioning.
 
 ```sh
 greennode storage put-bucket-versioning --project-id <project-id> --bucket <bucket> --enabled=true
+```
+
+## put-object
+
+Kind: Write, replacement requires --yes.
+
+Require explicit --s3-region HCM04 or HAN02 and --s3-credentials-file with a
+private [default] AWS-format access-key pair. Ignore management region, project,
+auth and ambient S3 credentials. Explicit --region and --project-id are refused.
+Linux and macOS only. No --cli-input-json, stdin, stdout bytes, '-' or file://
+paths. --output and --query select metadata only: Bucket, Key, ContentLength,
+SHA256 and ETag; downloads add Destination. The whole transfer deadline defaults
+to 5m; --transfer-timeout accepts 1s through 1h. --replace requires --yes; --yes
+alone preserves the default protection. No automatic retry follows a failed
+transfer or completed-transfer output failure. Upload one completed regular file
+through required --body, with a 5000000000-byte cap and private snapshot disk
+use. Default PUT creates only and refuses an existing key. HAN02 create-only PUT
+is unavailable; HAN02 permits explicit --replace --yes. Read-only refuses upload
+before credentials or body access. An unconfirmed write requires download and
+byte-length/SHA256 comparison before retrying. ETag is opaque; SHA256 describes
+local bytes, not verified remote content.
+
+| Flag                    | Type       | Required |
+| ----------------------- | ---------- | -------- |
+| `--body`                | `string`   | yes      |
+| `--bucket`              | `string`   | yes      |
+| `--key`                 | `string`   | yes      |
+| `--replace`             | `bool`     |          |
+| `--s3-credentials-file` | `string`   | yes      |
+| `--s3-region`           | `string`   | yes      |
+| `--transfer-timeout`    | `duration` |          |
+
+```sh
+greennode storage put-object --s3-region HCM04 --s3-credentials-file ./storage.credentials --bucket app-files --key archives/bundle.bin --body ./bundle.bin
 ```
 
 ## put-project-auto-renew

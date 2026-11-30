@@ -102,7 +102,12 @@ fn operation_help(service: &str, operation: &super::op::Operation) -> Option<Str
     }
     let mut notes = operation.notes.join("\n\n");
     let title = match (service, operation.name) {
-        ("billing", "list-payments" | "list-transactions") => return Some(notes),
+        ("billing", "list-payments" | "list-transactions")
+        | (
+            "storage",
+            "copy-object" | "delete-object" | "get-object" | "head-object" | "list-objects"
+            | "put-object",
+        ) => return Some(notes),
         ("pricing", "estimate") => crate::services::ESTIMATE_HELP,
         ("iam", "get-user") => {
             notes = notes.replace(
@@ -143,6 +148,13 @@ pub fn command_with_registry(registry: &crate::services::Registry) -> Command {
             for flag in operation.flags.iter().chain(operation.extra_flags) {
                 let help = super::flag_help::operation(service.name, operation.name, flag);
                 operation_command = operation_command.arg(super::op::argument(flag).help(help));
+            }
+            if service.name == "storage"
+                && operation.name == "copy-object"
+                && let Some(example) = operation.example
+            {
+                operation_command =
+                    operation_command.after_long_help(format!("Examples:\n  {example}"));
             }
             service_command = service_command.subcommand(operation_command);
         }

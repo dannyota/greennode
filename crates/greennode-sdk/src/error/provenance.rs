@@ -101,6 +101,10 @@ impl Error {
         })
     }
 
+    pub(crate) fn without_retryable_api(self) -> Self {
+        self.update_api(|api| api.retryable = false)
+    }
+
     pub(crate) fn with_api_operation(self, operation: &'static str) -> Self {
         self.update_api(|api| {
             if !api.operation.is_empty() {

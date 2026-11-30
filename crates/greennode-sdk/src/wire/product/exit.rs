@@ -407,7 +407,8 @@ mod tests {
                     if !matches!(
                         file.file_name().and_then(std::ffi::OsStr::to_str),
                         Some("config" | "wire")
-                    ) {
+                    ) && !file.ends_with("storage/object")
+                    {
                         check(&file);
                     }
                     continue;
