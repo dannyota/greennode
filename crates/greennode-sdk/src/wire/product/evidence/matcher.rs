@@ -589,9 +589,11 @@ impl SentCredentials {
                     members.clone()
                 }
                 _ => budget.spend(|work| {
+                    if !self.imported.is_empty() {
+                        *work = work.checked_sub(MAX_ROOTS)?;
+                    }
                     let mut members = Membership::default();
                     for (id, roles) in self.imported.iter() {
-                        *work = work.checked_sub(1)?;
                         if !index.has_screening_roles(id, roles.0) {
                             return None;
                         }

@@ -1,3 +1,6 @@
+mod proof;
+pub(super) use proof::Proof;
+
 use super::{
     evidence::Evidence,
     operation::unsafe_guard_response,
@@ -5,7 +8,6 @@ use super::{
 };
 use crate::wire::strict_json::Shape;
 use crate::{Error, ErrorClass};
-use bytes::Bytes;
 use http::StatusCode;
 
 pub(crate) use super::exit::{ReceiptClass, SourceSet};
@@ -82,136 +84,6 @@ impl DecisionPrice {
     }
 }
 
-#[derive(Clone)]
-pub(super) struct Proof {
-    id: &'static str,
-    body: Bytes,
-    not_found_stream: bool,
-    discovery_stream: bool,
-    classified_mode: Option<super::absence::ClassifiedMode>,
-    request: Option<super::absence::CleanRequest>,
-    policy: ReceiptPolicy,
-    price: Option<DecisionPrice>,
-    operands: Option<std::sync::Arc<super::output::Operands>>,
-    #[cfg(test)]
-    checks: std::sync::Arc<std::sync::atomic::AtomicUsize>,
-}
-
-impl Proof {
-    pub(super) fn new(id: &'static str, body: &[u8], clean: Clean) -> Self {
-        Self {
-            id,
-            body: Bytes::from_owner(zeroize::Zeroizing::new(body.to_vec())),
-            not_found_stream: clean.not_found_stream,
-            discovery_stream: false,
-            classified_mode: None,
-            request: None,
-            policy: ReceiptPolicy::Guard,
-            price: None,
-            operands: None,
-            #[cfg(test)]
-            checks: std::sync::Arc::default(),
-        }
-    }
-
-    pub(super) fn catalogue(&self) -> bool {
-        matches!(self.policy, ReceiptPolicy::Catalogue)
-    }
-
-    pub(super) fn discovery_stream(&mut self) {
-        self.discovery_stream = true;
-    }
-
-    pub(super) fn same_receipt(&self, other: &Self) -> bool {
-        self.body.as_ptr() == other.body.as_ptr()
-            && self.body.len() == other.body.len()
-            && match (&self.operands, &other.operands) {
-                (Some(left), Some(right)) => std::sync::Arc::ptr_eq(left, right),
-                (None, None) => true,
-                _ => false,
-            }
-    }
-
-    pub(super) fn retained_bytes(&self) -> usize {
-        self.checked_retained_bytes().unwrap_or(usize::MAX)
-    }
-
-    pub(super) fn checked_retained_bytes(&self) -> Option<usize> {
-        self.body.len().checked_add(
-            self.operands
-                .as_deref()
-                .map_or(0, super::output::Operands::bytes),
-        )
-    }
-
-    pub(super) fn classified_mode(&mut self, mode: super::absence::ClassifiedMode) {
-        self.classified_mode = Some(mode);
-    }
-
-    pub(super) fn refusal(&self) -> Box<Error> {
-        guard_refusal(self.id)
-    }
-
-    pub(super) fn selection_policy(&self) -> (usize, u8) {
-        self.policy.selection()
-    }
-
-    pub(super) fn belongs_to(&self, id: &str) -> bool {
-        self.id == id && self.operands.is_none()
-    }
-
-    pub(super) fn keep_operands(&mut self, operands: super::output::Operands) {
-        self.operands = Some(std::sync::Arc::new(operands));
-    }
-
-    pub(super) fn attach_price(&mut self, price: DecisionPrice) -> bool {
-        if self.price.is_some() {
-            return false;
-        }
-        self.price = Some(price);
-        true
-    }
-
-    pub(super) fn input_bytes(&self) -> usize {
-        self.body.len()
-            + self
-                .operands
-                .as_deref()
-                .map_or(0, super::output::Operands::input_bytes)
-    }
-
-    #[cfg(test)]
-    pub(super) fn checks(&self) -> usize {
-        self.checks.load(std::sync::atomic::Ordering::SeqCst)
-    }
-
-    pub(super) fn check(&self, matcher: &BodyMatcher<'_>) -> Option<Box<Error>> {
-        #[cfg(test)]
-        self.checks
-            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-        let screen = if let Some(mode) = self.classified_mode {
-            mode.screen(matcher, &self.body)
-        } else if self.not_found_stream {
-            Evidence::screen_not_found_with(matcher, &self.body)
-        } else if self.catalogue() || self.discovery_stream {
-            Evidence::screen_discovery_with(matcher, &self.body, true)
-        } else {
-            Evidence::screen_peer_with(matcher, &self.body, true)
-        };
-        (!screen.is_clean()
-            || self
-                .request
-                .as_ref()
-                .is_some_and(|request| !request.is_direct())
-            || self.price.is_some_and(|price| price.reflects(matcher))
-            || self
-                .operands
-                .as_deref()
-                .is_some_and(|fields| !fields.screen(matcher).is_clean()))
-        .then(|| self.refusal())
-    }
-}
-
 pub(super) fn guard_refusal(id: &'static str) -> Box<Error> {
     Box::new(Error::new(ErrorClass::InvalidInput).with_cause(unsafe_guard_response(id)))
 }
@@ -232,6 +104,11 @@ pub(super) fn check_proofs_with(
     credentials: &super::evidence::SentCredentials,
     budget: &ScanBudget,
 ) -> Option<Box<Error>> {
+    if proofs.is_empty() {
+        return None;
+    }
+    #[cfg(test)]
+    receipt_test_counts::LEGACY_SETUP.with(|count| count.set(count.get() + 1));
     let transport = credentials.transport_only();
     let guard = credentials.guard_credentials();
     let all = BodyMatcher::shared(credentials, budget);
@@ -291,7 +168,7 @@ pub(crate) enum ReceiptPolicy {
 pub(crate) struct CleanReceipt<'a> {
     body: &'a [u8],
     clean: Clean,
-    request: super::absence::CleanRequest,
+    request: super::absence::RequestIdentity,
     policy: ReceiptPolicy,
 }
 
@@ -299,7 +176,7 @@ impl<'a> CleanReceipt<'a> {
     pub(super) fn new(
         body: &'a [u8],
         clean: Clean,
-        request: super::absence::CleanRequest,
+        request: super::absence::RequestIdentity,
         policy: ReceiptPolicy,
     ) -> Self {
         Self {
@@ -340,14 +217,35 @@ impl CleanReceipt<'_> {
         class: ReceiptClass,
         evidence: &Evidence,
     ) -> Result<Guarded<T>, Box<Error>> {
-        let refused = || guard_refusal(self.request.operation());
-        let limit = super::exit::RECEIPT_BYTES
-            .checked_sub(self.body.len())
-            .ok_or_else(refused)?;
-        let operands = super::output::FieldScan::record(&value, limit).ok_or_else(refused)?;
-        let mut proof = self.into_proof();
-        proof.keep_operands(operands);
-        Guarded::from_source(value, proof, class, evidence)
+        self.capture(value, class, evidence, |value, proof, charge| {
+            proof.keep_operands(charge.capture_operands(value)?);
+            Some(())
+        })
+    }
+
+    pub(super) fn capture<T>(
+        self,
+        value: T,
+        class: ReceiptClass,
+        evidence: &Evidence,
+        finish: impl FnOnce(&T, &mut Proof, &mut super::exit::ReceiptCharge) -> Option<()>,
+    ) -> Result<Guarded<T>, Box<Error>> {
+        let sources = SourceSet::capture(
+            evidence,
+            class,
+            self.body.len(),
+            self.request.operation(),
+            |charge| {
+                let mut proof = self.into_proof();
+                finish(&value, &mut proof, charge)?;
+                Some(proof)
+            },
+        )?;
+        Ok(Guarded {
+            value,
+            proofs: Vec::new(),
+            sources,
+        })
     }
 }
 
@@ -455,8 +353,13 @@ impl<T> Acknowledgement<T> {
         select: impl FnOnce(&T) -> Option<&str>,
     ) -> Option<(T, AcknowledgedId)> {
         let Guarded {
-            value, mut proofs, ..
+            value,
+            mut proofs,
+            sources,
         } = self.received?;
+        if !sources.is_empty() {
+            return None;
+        }
         let id = select(&value)?.to_owned();
         Some((value, AcknowledgedId::new(id, proofs.pop()?)))
     }
@@ -475,6 +378,9 @@ impl<T> Guarded<T> {
         &self,
         select: impl FnOnce(&T) -> Option<&str>,
     ) -> Option<AcknowledgedId> {
+        if !self.sources.is_empty() {
+            return None;
+        }
         let [proof] = self.proofs.as_slice() else {
             return None;
         };
@@ -600,21 +506,6 @@ impl<T> Guarded<T> {
     pub(crate) fn input_bytes(&self) -> usize {
         self.proofs.iter().map(Proof::input_bytes).sum::<usize>()
             + self.sources.input_bytes().unwrap_or(0)
-    }
-
-    pub(super) fn from_source(
-        value: T,
-        proof: Proof,
-        class: ReceiptClass,
-        evidence: &Evidence,
-    ) -> Result<Self, Box<Error>> {
-        let receipt = super::exit::Receipt::new(proof, class);
-        let sources = SourceSet::from_receipt(receipt, evidence.credentials())?;
-        Ok(Self {
-            value,
-            proofs: Vec::new(),
-            sources,
-        })
     }
 
     #[cfg_attr(
@@ -1367,5 +1258,14 @@ fn third() {}
             assert_eq!(source.matches(".settle_child(").count(), 1, "{path}");
             assert!(!ordinary_loop.is_match(&source), "{path}");
         }
+    }
+}
+
+#[cfg(test)]
+pub(super) mod receipt_test_counts {
+    use std::cell::Cell;
+    thread_local! {
+        pub(in crate::wire::product) static COPY: Cell<usize> = const { Cell::new(0) };
+        pub(in crate::wire::product) static LEGACY_SETUP: Cell<usize> = const { Cell::new(0) };
     }
 }

@@ -46,7 +46,7 @@ async fn an_attempt_credits_each_guard_once_with_cached_checks_enabled() {
 
 use crate::wire::product::{
     absence, exit,
-    guard::{Guarded, Proof, ReceiptClass, SourceSet},
+    guard::{CleanReceipt, Guarded, ReceiptClass, ReceiptPolicy, SourceSet},
     response::{ScanBudget, Screen},
 };
 
@@ -55,12 +55,13 @@ fn receipt(
     class: ReceiptClass,
     body: &[u8],
 ) -> Result<Guarded<()>, Box<crate::Error>> {
-    Guarded::from_source(
-        (),
-        Proof::new("test.guard", body, Screen::Clean.clean().unwrap()),
-        class,
-        evidence,
+    CleanReceipt::new(
+        body,
+        Screen::Clean.clean().unwrap(),
+        request_identity().direct_identity().unwrap(),
+        ReceiptPolicy::Guard,
     )
+    .capture((), class, evidence, |_, _, _| Some(()))
 }
 
 fn selected(values: &[&str]) -> sender::SentCredentials {
@@ -224,8 +225,6 @@ fn receipt_bodies_share_one_byte_limit_and_cache_reattaches_to_a_fresh_scope() {
 
 #[test]
 fn receipt_rechecks_finalized_operands_and_forgets_membership_across_scopes() {
-    use crate::wire::product::guard::{CleanReceipt, ReceiptPolicy};
-
     let mut source = Evidence::new();
     source.add_secret(&Secret::new("prior-canary"));
     assert!(
@@ -243,7 +242,7 @@ fn receipt_rechecks_finalized_operands_and_forgets_membership_across_scopes() {
         &target,
         absence::ClassifiedMode::Json,
     )
-    .direct()
+    .direct_identity()
     .unwrap();
     let guarded = CleanReceipt::new(
         b"{}",
@@ -440,4 +439,169 @@ async fn classified_error_proof_is_exact_and_recheckable() {
         .await;
         assert_eq!(server.requests(), expected_requests);
     }
+}
+
+fn request_identity() -> absence::RequestIdentity {
+    let target = url::Url::parse("https://example.test/items/first?filter=second").unwrap();
+    absence::RequestIdentity::new(
+        ("test.guard", "items/{}"),
+        &Method::GET,
+        &target,
+        &target,
+        absence::ClassifiedMode::Json,
+    )
+}
+
+#[test]
+fn acknowledgement_conversion_refuses_declared_parents() {
+    let evidence = Evidence::new();
+    let legacy = CleanReceipt::new(
+        b"{}",
+        Screen::Clean.clean().unwrap(),
+        request_identity().direct_identity().unwrap(),
+        ReceiptPolicy::Guard,
+    )
+    .guard("record-one".to_owned());
+    assert!(legacy.acknowledged_id(|value| Some(value)).is_some());
+    let declared = receipt(&evidence, ReceiptClass::Ordinary, b"{}").unwrap();
+    assert!(
+        legacy
+            .with_proofs_of(&declared)
+            .acknowledged_id(|value| Some(value))
+            .is_none()
+    );
+}
+
+#[tokio::test]
+async fn receipt_caps_refuse_before_body_copy_or_operand_capture() {
+    use crate::wire::product::{
+        guard::receipt_test_counts::COPY,
+        output::{FieldScan, PublicOutput},
+    };
+    use std::cell::Cell;
+
+    #[derive(Debug)]
+    struct Recorded<'a>(&'a Cell<bool>);
+    impl PublicOutput for Recorded<'_> {
+        fn public_reflects(&self, _: &FieldScan<'_>, _: bool) -> bool {
+            self.0.set(true);
+            false
+        }
+    }
+
+    exit::scope(async {
+        let mut evidence = Evidence::new();
+        let mut receipts: Vec<_> = (0..512)
+            .map(|_| receipt(&evidence, ReceiptClass::Ordinary, b"{}").unwrap())
+            .collect();
+        let recorded = Cell::new(false);
+        let capture = || {
+            CleanReceipt::new(
+                b"{}",
+                Screen::Clean.clean().unwrap(),
+                request_identity().direct_identity().unwrap(),
+                ReceiptPolicy::Guard,
+            )
+        };
+        let before = COPY.with(Cell::get);
+        assert!(
+            capture()
+                .guard_source(Recorded(&recorded), ReceiptClass::Ordinary, &evidence)
+                .is_err()
+        );
+        let server = Server::start(vec![response("404 Not Found", b"missing")]);
+        let error = classified_error(&server, &mut evidence, &[], false).await;
+        assert!(error.detail::<RefusedGuard>().is_some());
+        assert_eq!(server.requests(), 1);
+        assert!(
+            !recorded.get(),
+            "operand capture ran after the pool had filled"
+        );
+        assert_eq!(
+            COPY.with(Cell::get),
+            before,
+            "a refused receipt copied the body"
+        );
+        drop(receipts.pop());
+        assert!(
+            capture()
+                .capture((), ReceiptClass::Ordinary, &evidence, |_, _, _| None)
+                .is_err()
+        );
+        let accepted =
+            capture().guard_source(Recorded(&recorded), ReceiptClass::Ordinary, &evidence);
+        assert!(accepted.is_ok());
+        assert!(recorded.get());
+        assert!(receipt(&evidence, ReceiptClass::Ordinary, b"{}").is_err());
+    })
+    .await;
+}
+
+#[test]
+fn legacy_and_declared_receipts_share_byte_reservations() {
+    let mut evidence = Evidence::new();
+    let body = vec![b' '; 8 << 20];
+    let mut declared: Vec<_> = (0..4)
+        .map(|_| receipt(&evidence, ReceiptClass::Page, &body).unwrap())
+        .collect();
+    for _ in 0..4 {
+        assert!(evidence.keep_guard_for_test("test.guard", &body));
+    }
+    assert!(!evidence.keep_guard_for_test("test.guard", b"{}"));
+    assert!(receipt(&evidence, ReceiptClass::Page, b"{}").is_err());
+    let alias = Guarded::latest((), &evidence).unwrap();
+    evidence.discard_guards_after(0);
+    drop(declared.pop());
+    for _ in 0..4 {
+        declared.push(receipt(&evidence, ReceiptClass::Page, &body).unwrap());
+    }
+    assert!(receipt(&evidence, ReceiptClass::Page, b"{}").is_err());
+    drop(alias);
+    assert!(receipt(&evidence, ReceiptClass::Page, &body).is_ok());
+}
+
+#[test]
+fn legacy_error_witness_drops_the_expanded_target() {
+    let identity = request_identity();
+    let target = identity.target_owner();
+    let witness = identity.direct().unwrap();
+    drop(identity);
+    let evidence = Evidence::new();
+    let error = evidence
+        .screen_public_error(crate::Error::new(ErrorClass::NotFound).with_outer_detail(witness));
+    assert!(
+        error
+            .internal_detail::<absence::CleanRequest>()
+            .unwrap()
+            .matches("test.guard", "GET", "items/{}")
+    );
+    assert!(
+        target.upgrade().is_none(),
+        "a public witness kept the expanded target alive"
+    );
+}
+
+#[test]
+fn sparse_membership_and_declared_rechecks_meter_setup() {
+    use crate::wire::product::{
+        evidence::SigninManifest, guard::receipt_test_counts::LEGACY_SETUP,
+        response::index::MAX_ROOTS,
+    };
+
+    let values = selected(&["sparse-canary"]);
+    let manifest = SigninManifest::new(&values).unwrap();
+    let mut imported = sender::SentCredentials::default();
+    imported.import_manifest(&manifest).unwrap();
+    let index = imported.shared_index();
+    let budget = ScanBudget::new(0);
+    assert!(budget.charge(budget.remaining() - MAX_ROOTS));
+    assert!(
+        imported.receipt_membership(&index, &budget).is_none(),
+        "sparse membership bypassed its traversal charge"
+    );
+    let evidence = Evidence::from_credentials(&imported);
+    let guard = receipt(&evidence, ReceiptClass::Ordinary, b"{}").unwrap();
+    let before = LEGACY_SETUP.with(std::cell::Cell::get);
+    assert!(recheck(&guard, &imported));
+    assert_eq!(LEGACY_SETUP.with(std::cell::Cell::get), before);
 }

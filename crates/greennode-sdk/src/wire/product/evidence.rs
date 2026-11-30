@@ -254,8 +254,6 @@ pub(crate) fn redact_identifier(value: &mut String, credentials: &SentCredential
 
 pub(super) const REDACTED: &str = "<redacted>";
 
-use super::exit::RECEIPT_BYTES as GUARD_BYTES;
-
 type CachedCheckFn =
     dyn Fn(&SentCredentials, &ScanBudget) -> Option<Box<crate::Error>> + Send + Sync;
 
@@ -285,7 +283,6 @@ pub(crate) struct Evidence {
     cached: Vec<CachedCheck>,
     guards: Vec<super::guard::Proof>,
     acknowledged: Option<super::guard::AcknowledgedId>,
-    guard_bytes: usize,
     guard_scope: Option<Arc<std::sync::atomic::AtomicUsize>>,
     write_flow: bool,
     unproved_read: bool,
@@ -414,15 +411,16 @@ impl Evidence {
         }
     }
 
-    pub(super) fn keep_proof(&mut self, proof: super::guard::Proof) -> bool {
-        let Some(total) = self.guard_bytes.checked_add(proof.retained_bytes()) else {
-            return false;
-        };
-        let max_receipts = if proof.catalogue() { 2000 } else { 512 };
-        if total > GUARD_BYTES || self.guards.len() >= max_receipts {
+    pub(super) fn keep_proof(&mut self, mut proof: super::guard::Proof) -> bool {
+        let limit = if proof.catalogue() { 2000 } else { 512 };
+        if self.guards.len() >= limit
+            || self
+                .receipt_pool()
+                .and_then(|pool| proof.reserve_legacy(&pool))
+                .is_none()
+        {
             return false;
         }
-        self.guard_bytes = total;
         self.guards.push(proof);
         true
     }
@@ -441,9 +439,7 @@ impl Evidence {
     }
 
     pub(crate) fn discard_guards_after(&mut self, checkpoint: usize) {
-        for proof in self.guards.drain(checkpoint..) {
-            self.guard_bytes -= proof.retained_bytes();
-        }
+        self.guards.truncate(checkpoint);
     }
 
     pub(super) fn guards_after(&self, checkpoint: usize) -> &[super::guard::Proof] {
@@ -460,15 +456,17 @@ impl Evidence {
         value: &impl super::output::PublicOutput,
     ) -> Result<(), Box<crate::Error>> {
         let invalid = || Box::new(super::operation::unsafe_guard_response(operation));
+        let mut charge = self
+            .receipt_pool()
+            .and_then(|pool| pool.reserve(None, 0))
+            .ok_or_else(invalid)?;
         let proof = self
             .guards
             .last_mut()
             .filter(|proof| proof.belongs_to(operation))
             .ok_or_else(invalid)?;
-        let fields = super::output::FieldScan::record(value, GUARD_BYTES - self.guard_bytes)
-            .ok_or_else(invalid)?;
-        self.guard_bytes += fields.bytes();
-        proof.keep_operands(fields);
+        let fields = charge.capture_operands(value).ok_or_else(invalid)?;
+        proof.keep_legacy_operands(fields, charge);
         Ok(())
     }
 

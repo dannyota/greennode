@@ -93,7 +93,7 @@ impl Response {
         if !self.approval_current() || !self.work.charge(0) {
             return None;
         }
-        let request = self.request.as_ref()?.direct()?;
+        let request = self.request.as_ref()?.direct_identity()?;
         Some(guard::CleanReceipt::new(
             &self.body,
             self.receipt_screen.clean()?,
@@ -237,25 +237,35 @@ impl Response {
         {
             return None;
         }
+        self.clean_request()?;
         let request = self
-            .clean_request()
+            .request
+            .as_ref()?
+            .direct_identity()
             .filter(|request| request.operation() == operation)?;
         let policy = if matches!(self.receipt_policy, guard::ReceiptPolicy::Guard) {
             guard::ReceiptPolicy::Guard
         } else {
             guard::ReceiptPolicy::All
         };
-        let mut proof = guard::CleanReceipt::new(
+        let body = guard::CleanReceipt::new(
             &self.body,
             self.reflection.clean()?,
             request.clone(),
             policy,
-        )
-        .into_proof();
-        proof.classified_mode(request.classified_mode());
+        );
+        let mode = request.classified_mode();
         Some(
-            guard::Guarded::from_source((), proof, guard::ReceiptClass::Ordinary, evidence)
-                .map(|proof| absence::ClassifiedSource::new(request, self.status, proof)),
+            body.capture(
+                (),
+                guard::ReceiptClass::Ordinary,
+                evidence,
+                |_, proof, _| {
+                    proof.classified_mode(mode);
+                    Some(())
+                },
+            )
+            .map(|proof| absence::ClassifiedSource::new(request, self.status, proof)),
         )
     }
 

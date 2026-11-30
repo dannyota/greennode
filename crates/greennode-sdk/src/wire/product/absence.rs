@@ -49,12 +49,35 @@ pub(super) struct RequestIdentity {
 }
 
 impl RequestIdentity {
+    #[cfg(test)]
+    pub(super) fn target_owner(&self) -> std::sync::Weak<Zeroizing<String>> {
+        Arc::downgrade(&self.target)
+    }
+
     pub(super) fn operation(&self) -> &'static str {
         self.descriptor.operation
     }
 
     pub(super) fn direct(&self) -> Option<CleanRequest> {
-        self.direct.then(|| CleanRequest(self.clone()))
+        self.direct.then(|| CleanRequest(self.descriptor.clone()))
+    }
+
+    pub(super) fn direct_identity(&self) -> Option<Self> {
+        self.direct.then(|| self.clone())
+    }
+
+    pub(super) fn is_direct(&self) -> bool {
+        self.direct
+    }
+
+    pub(super) fn classified_mode(&self) -> ClassifiedMode {
+        self.classified_mode
+    }
+
+    fn matches_target(&self, operation: &str, method: &str, route: &str, target: &Url) -> bool {
+        self.direct
+            && self.descriptor.matches(operation, method, route)
+            && self.target.as_str() == target.as_str()
     }
 
     pub(super) fn new(
@@ -78,42 +101,13 @@ impl RequestIdentity {
 }
 
 #[derive(Clone)]
-pub(crate) struct CleanRequest(RequestIdentity);
+pub(crate) struct CleanRequest(RequestDescriptor);
 
 crate::error::debug_record!(CleanRequest unit);
 
 impl CleanRequest {
-    pub(super) fn operation(&self) -> &'static str {
-        self.0.operation()
-    }
-
-    pub(super) fn is_direct(&self) -> bool {
-        self.0.direct
-    }
-
     pub(crate) fn matches(&self, operation: &str, method: &str, route: &str) -> bool {
-        self.is_direct() && self.0.descriptor.matches(operation, method, route)
-    }
-
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "classified consumers migrate under docs/design/sdk-sources.md"
-        )
-    )]
-    pub(crate) fn matches_target(
-        &self,
-        operation: &str,
-        method: &str,
-        route: &str,
-        target: &Url,
-    ) -> bool {
-        self.matches(operation, method, route) && self.0.target.as_str() == target.as_str()
-    }
-
-    pub(super) fn classified_mode(&self) -> ClassifiedMode {
-        self.0.classified_mode
+        self.0.matches(operation, method, route)
     }
 }
 
@@ -127,13 +121,13 @@ crate::error::debug_record!(CleanAbsence unit);
 
 #[derive(Clone)]
 pub(crate) struct ClassifiedSource {
-    request: CleanRequest,
+    request: RequestIdentity,
     status: StatusCode,
     proof: Guarded<()>,
 }
 
 impl ClassifiedSource {
-    pub(super) fn new(request: CleanRequest, status: StatusCode, proof: Guarded<()>) -> Self {
+    pub(super) fn new(request: RequestIdentity, status: StatusCode, proof: Guarded<()>) -> Self {
         Self {
             request,
             status,
@@ -187,7 +181,7 @@ impl Response {
             return None;
         }
         Some(CleanAbsence {
-            witness: self.clean_request()?.0.descriptor,
+            witness: self.clean_request()?.0,
             source: None,
         })
     }
@@ -233,7 +227,7 @@ impl Error {
     pub(super) fn with_classified_source(self, source: ClassifiedSource) -> Self {
         if is_not_found_status(source.status) {
             self.with_clean_absence(Some(CleanAbsence {
-                witness: source.request.0.descriptor.clone(),
+                witness: source.request.descriptor.clone(),
                 source: Some(source),
             }))
         } else {
