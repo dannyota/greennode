@@ -3,7 +3,25 @@ use std::collections::{BTreeMap, BTreeSet};
 use proc_macro2::{Delimiter, Group, Ident, Punct, Spacing, Span, TokenStream, TokenTree};
 use syn::parse::{Parse, ParseStream, Parser};
 
-#[derive(Clone)]
+const MARKER: &str = "__evidence_scan_fragment_";
+
+const KINDS: &[&str] = &[
+    "ident",
+    "lifetime",
+    "tt",
+    "literal",
+    "ty",
+    "path",
+    "expr",
+    "meta",
+    "vis",
+    "block",
+    "item",
+    "stmt",
+    "pat",
+    "pat_param",
+];
+
 enum Matcher {
     Token(TokenTree),
     Group(Delimiter, Vec<Matcher>),
@@ -11,7 +29,6 @@ enum Matcher {
     Repeat(Vec<Matcher>, Option<TokenTree>, char),
 }
 
-#[derive(Clone)]
 enum Template {
     Token(TokenTree),
     Group(Delimiter, Vec<Template>),
@@ -22,16 +39,19 @@ enum Template {
 
 #[derive(Clone)]
 enum Fragment {
-    Leaf(Vec<TokenTree>),
+    Leaf(String, Vec<TokenTree>),
     Seq(Vec<Fragment>),
 }
 
 type Bindings = BTreeMap<String, Fragment>;
 
+type Matched = Result<Option<Bindings>, String>;
+
+type Continuation<'a> = dyn FnMut(usize, Bindings) -> Matched + 'a;
+
 pub(super) struct Rule {
     matcher: Vec<Matcher>,
     template: Vec<Template>,
-    raw: TokenStream,
 }
 
 fn trees(stream: TokenStream) -> Vec<TokenTree> {
@@ -42,71 +62,80 @@ fn punct(token: Option<&TokenTree>, expected: char) -> bool {
     matches!(token, Some(TokenTree::Punct(punct)) if punct.as_char() == expected)
 }
 
-pub(super) fn rules(body: TokenStream) -> Option<Vec<Rule>> {
+pub(super) fn rules(body: TokenStream) -> Result<Vec<Rule>, String> {
     let tokens = trees(body);
     let mut rules = Vec::new();
     let mut index = 0;
     while index < tokens.len() {
-        let TokenTree::Group(matcher) = &tokens[index] else {
-            return None;
+        let Some(TokenTree::Group(matcher)) = tokens.get(index) else {
+            return Err("a rule does not start with a delimited matcher".to_owned());
         };
         if !punct(tokens.get(index + 1), '=') || !punct(tokens.get(index + 2), '>') {
-            return None;
+            return Err("a rule has no `=>`".to_owned());
         }
         let Some(TokenTree::Group(template)) = tokens.get(index + 3) else {
-            return None;
+            return Err("a rule has no delimited transcriber".to_owned());
         };
         rules.push(Rule {
             matcher: matchers(&trees(matcher.stream()))?,
             template: templates(&trees(template.stream()))?,
-            raw: template.stream(),
         });
         index += 4;
         if punct(tokens.get(index), ';') {
             index += 1;
         }
     }
-    Some(rules)
+    Ok(rules)
 }
 
-fn repetition(tokens: &[TokenTree], at: usize) -> Option<(Option<TokenTree>, char, usize)> {
-    let operator = |token: &TokenTree| match token {
-        TokenTree::Punct(punct) if matches!(punct.as_char(), '*' | '+' | '?') => {
+fn repetition(tokens: &[TokenTree], at: usize) -> Result<(Option<TokenTree>, char, usize), String> {
+    let operator = |token: Option<&TokenTree>| match token {
+        Some(TokenTree::Punct(punct)) if matches!(punct.as_char(), '*' | '+' | '?') => {
             Some(punct.as_char())
         }
         _ => None,
     };
-    let first = tokens.get(at)?;
-    if let Some(operator) = operator(first) {
-        return Some((None, operator, 1));
+    if let Some(found) = operator(tokens.get(at)) {
+        return Ok((None, found, 1));
     }
-    let operator = operator(tokens.get(at + 1)?)?;
-    Some((Some(first.clone()), operator, 2))
+    match (tokens.get(at), operator(tokens.get(at + 1))) {
+        (Some(TokenTree::Punct(separator)), Some(found)) if separator.as_char() != '$' => {
+            Ok((Some(tokens[at].clone()), found, 2))
+        }
+        (Some(TokenTree::Ident(_) | TokenTree::Literal(_)), Some(found)) => {
+            Ok((Some(tokens[at].clone()), found, 2))
+        }
+        _ => Err("a repetition separator or operator is not supported".to_owned()),
+    }
 }
 
-fn matchers(tokens: &[TokenTree]) -> Option<Vec<Matcher>> {
+fn matchers(tokens: &[TokenTree]) -> Result<Vec<Matcher>, String> {
     let mut out = Vec::new();
     let mut index = 0;
     while let Some(token) = tokens.get(index) {
         match token {
-            TokenTree::Punct(dollar) if dollar.as_char() == '$' => match tokens.get(index + 1)? {
-                TokenTree::Ident(name) => {
+            TokenTree::Punct(dollar) if dollar.as_char() == '$' => match tokens.get(index + 1) {
+                Some(TokenTree::Ident(name)) if name != "crate" => {
                     let Some(TokenTree::Ident(kind)) = tokens.get(index + 3) else {
-                        return None;
+                        return Err(format!("matcher variable ${name} has no fragment kind"));
                     };
                     if !punct(tokens.get(index + 2), ':') {
-                        return None;
+                        return Err(format!("matcher variable ${name} has no fragment kind"));
                     }
-                    out.push(Matcher::Fragment(name.to_string(), kind.to_string()));
+                    let kind = kind.to_string();
+                    if !KINDS.contains(&kind.as_str()) {
+                        return Err(format!("fragment kind `{kind}` is not supported"));
+                    }
+                    out.push(Matcher::Fragment(name.to_string(), kind));
                     index += 4;
                 }
-                TokenTree::Group(group) if group.delimiter() == Delimiter::Parenthesis => {
+                Some(TokenTree::Group(group)) if group.delimiter() == Delimiter::Parenthesis => {
                     let body = matchers(&trees(group.stream()))?;
                     let (separator, operator, used) = repetition(tokens, index + 2)?;
                     out.push(Matcher::Repeat(body, separator, operator));
                     index += 2 + used;
                 }
-                _ => return None,
+                _ => return Err("a matcher `$` construct is not supported".to_owned()),
             },
             TokenTree::Group(group) => {
                 out.push(Matcher::Group(
@@ -121,30 +150,30 @@ fn matchers(tokens: &[TokenTree]) -> Option<Vec<Matcher>> {
             }
         }
     }
-    Some(out)
+    Ok(out)
 }
 
-fn templates(tokens: &[TokenTree]) -> Option<Vec<Template>> {
+fn templates(tokens: &[TokenTree]) -> Result<Vec<Template>, String> {
     let mut out = Vec::new();
     let mut index = 0;
     while let Some(token) = tokens.get(index) {
         match token {
-            TokenTree::Punct(dollar) if dollar.as_char() == '$' => match tokens.get(index + 1)? {
-                TokenTree::Ident(name) if name == "crate" => {
+            TokenTree::Punct(dollar) if dollar.as_char() == '$' => match tokens.get(index + 1) {
+                Some(TokenTree::Ident(name)) if name == "crate" => {
                     out.push(Template::Crate);
                     index += 2;
                 }
-                TokenTree::Ident(name) => {
+                Some(TokenTree::Ident(name)) => {
                     out.push(Template::Variable(name.to_string()));
                     index += 2;
                 }
-                TokenTree::Group(group) if group.delimiter() == Delimiter::Parenthesis => {
+                Some(TokenTree::Group(group)) if group.delimiter() == Delimiter::Parenthesis => {
                     let body = templates(&trees(group.stream()))?;
                     let (separator, operator, used) = repetition(tokens, index + 2)?;
                     out.push(Template::Repeat(body, separator, operator));
                     index += 2 + used;
                 }
-                _ => return None,
+                _ => return Err("a transcriber `$` construct is not supported".to_owned()),
             },
             TokenTree::Group(group) => {
                 out.push(Template::Group(
@@ -159,7 +188,59 @@ fn templates(tokens: &[TokenTree]) -> Option<Vec<Template>> {
             }
         }
     }
-    Some(out)
+    Ok(out)
+}
+
+fn marker(token: &TokenTree) -> Option<String> {
+    let TokenTree::Group(group) = token else {
+        return None;
+    };
+    if group.delimiter() != Delimiter::None {
+        return None;
+    }
+    match group.stream().into_iter().next() {
+        Some(TokenTree::Ident(ident)) => ident.to_string().strip_prefix(MARKER).map(str::to_owned),
+        _ => None,
+    }
+}
+
+fn marked(tokens: &[TokenTree]) -> bool {
+    tokens.iter().any(|token| {
+        marker(token).is_some()
+            || matches!(token, TokenTree::Group(group) if marked(&trees(group.stream())))
+    })
+}
+
+pub(super) fn strip(stream: TokenStream) -> TokenStream {
+    stream
+        .into_iter()
+        .map(|token| match token {
+            TokenTree::Group(group) => {
+                let inner = if marker(&TokenTree::Group(group.clone())).is_some() {
+                    group.stream().into_iter().skip(1).collect()
+                } else {
+                    group.stream()
+                };
+                TokenTree::Group(Group::new(group.delimiter(), strip(inner)))
+            }
+            other => other,
+        })
+        .collect()
+}
+
+pub(super) fn top_level_invocations(stream: &TokenStream) -> Vec<TokenStream> {
+    let tokens = trees(stream.clone());
+    tokens
+        .windows(3)
+        .filter_map(|window| match window {
+            [
+                TokenTree::Ident(_),
+                TokenTree::Punct(bang),
+                TokenTree::Group(group),
+            ] if bang.as_char() == '!' => Some(group.stream()),
+            _ => None,
+        })
+        .collect()
 }
 
 fn same(left: &TokenTree, right: &TokenTree) -> bool {
@@ -176,50 +257,67 @@ fn same(left: &TokenTree, right: &TokenTree) -> bool {
 fn consumed_with<T>(
     input: &[TokenTree],
     parse: fn(ParseStream<'_>) -> syn::Result<T>,
-) -> Option<usize> {
-    let stream: TokenStream = input.iter().cloned().collect();
-    let rest = (|stream: ParseStream<'_>| {
+) -> Result<Option<usize>, String> {
+    let stream = strip(input.iter().cloned().collect());
+    let Ok(rest) = (|stream: ParseStream<'_>| {
         parse(stream)?;
         stream.parse::<TokenStream>()
     })
-    .parse2(stream)
-    .ok()?;
-    input.len().checked_sub(rest.into_iter().count())
+    .parse2(stream) else {
+        return Ok(None);
+    };
+    let Some(length) = input.len().checked_sub(rest.into_iter().count()) else {
+        return Ok(None);
+    };
+    if length == 0 {
+        return Ok(None);
+    }
+    if marked(&input[..length]) {
+        return Err("a forwarded fragment inside a parsed fragment is not supported".to_owned());
+    }
+    Ok(Some(length))
 }
 
-fn consumed<T: Parse>(input: &[TokenTree]) -> Option<usize> {
+fn consumed<T: Parse>(input: &[TokenTree]) -> Result<Option<usize>, String> {
     consumed_with(input, T::parse)
 }
 
-fn fragment(kind: &str, input: &[TokenTree]) -> Option<usize> {
+fn fragment(kind: &str, input: &[TokenTree]) -> Result<Option<usize>, String> {
+    if let Some(forwarded) = input.first().and_then(marker) {
+        return Ok((kind == "tt" || kind == forwarded).then_some(1));
+    }
     match kind {
-        "ident" => matches!(input.first()?, TokenTree::Ident(ident) if ident != "_").then_some(1),
-        "lifetime" => (punct(input.first(), '\'')
+        "ident" => {
+            Ok(matches!(input.first(), Some(TokenTree::Ident(ident)) if ident != "_").then_some(1))
+        }
+        "lifetime" => Ok((punct(input.first(), '\'')
             && matches!(input.get(1), Some(TokenTree::Ident(_))))
-        .then_some(2),
-        "tt" => input.first().map(|_| 1),
-        "literal" => match input.first()? {
-            TokenTree::Literal(_) => Some(1),
-            TokenTree::Ident(ident) if ident == "true" || ident == "false" => Some(1),
-            TokenTree::Punct(minus) if minus.as_char() == '-' => {
+        .then_some(2)),
+        "tt" => Ok(input.first().map(|_| 1)),
+        "literal" => Ok(match input.first() {
+            Some(TokenTree::Literal(_)) => Some(1),
+            Some(TokenTree::Ident(ident)) if ident == "true" || ident == "false" => Some(1),
+            Some(TokenTree::Punct(minus)) if minus.as_char() == '-' => {
                 matches!(input.get(1), Some(TokenTree::Literal(_))).then_some(2)
             }
             _ => None,
-        },
+        }),
         "ty" => consumed::<syn::Type>(input),
         "path" => consumed::<syn::Path>(input),
         "expr" => consumed::<syn::Expr>(input),
         "meta" => consumed::<syn::Meta>(input),
-        "vis" => consumed::<syn::Visibility>(input),
+        "vis" => match consumed::<syn::Visibility>(input)? {
+            Some(length) => Ok(Some(length)),
+            None => Ok(Some(0)),
+        },
         "block" => consumed::<syn::Block>(input),
         "item" => consumed::<syn::Item>(input),
         "stmt" => consumed::<syn::Stmt>(input),
-        "pat" | "pat_param" => consumed_with(input, syn::Pat::parse_single),
-        _ => None,
+        "pat" => consumed_with(input, syn::Pat::parse_multi_with_leading_vert),
+        "pat_param" => consumed_with(input, syn::Pat::parse_single),
+        other => Err(format!("fragment kind `{other}` is not supported")),
     }
 }
-
-type Continuation<'a> = dyn FnMut(usize, Bindings) -> Option<Bindings> + 'a;
 
 fn match_seq(
     matchers: &[Matcher],
@@ -227,37 +325,41 @@ fn match_seq(
     position: usize,
     bindings: Bindings,
     next: &mut Continuation<'_>,
-) -> Option<Bindings> {
+) -> Matched {
     let Some((first, rest)) = matchers.split_first() else {
         return next(position, bindings);
     };
     match first {
-        Matcher::Token(token) => {
-            if input.get(position).is_some_and(|found| same(found, token)) {
+        Matcher::Token(token) => match input.get(position) {
+            Some(found) if same(found, token) => {
                 match_seq(rest, input, position + 1, bindings, next)
-            } else {
-                None
             }
-        }
+            _ => Ok(None),
+        },
         Matcher::Group(delimiter, inner) => {
             let Some(TokenTree::Group(group)) = input.get(position) else {
-                return None;
+                return Ok(None);
             };
             if group.delimiter() != *delimiter {
-                return None;
+                return Ok(None);
             }
             let contents = trees(group.stream());
-            let bindings = match_seq(inner, &contents, 0, bindings, &mut |end, bindings| {
-                (end == contents.len()).then_some(bindings)
-            })?;
+            let Some(bindings) = match_seq(inner, &contents, 0, bindings, &mut |end, bindings| {
+                Ok((end == contents.len()).then_some(bindings))
+            })?
+            else {
+                return Ok(None);
+            };
             match_seq(rest, input, position + 1, bindings, next)
         }
         Matcher::Fragment(name, kind) => {
-            let length = fragment(kind, input.get(position..)?)?;
+            let Some(length) = fragment(kind, input.get(position..).unwrap_or_default())? else {
+                return Ok(None);
+            };
             let mut bindings = bindings;
             bindings.insert(
                 name.clone(),
-                Fragment::Leaf(input.get(position..position + length)?.to_vec()),
+                Fragment::Leaf(kind.clone(), input[position..position + length].to_vec()),
             );
             match_seq(rest, input, position + length, bindings, next)
         }
@@ -279,7 +381,7 @@ fn repeat(
     bindings: Bindings,
     mut iterations: Vec<Bindings>,
     next: &mut Continuation<'_>,
-) -> Option<Bindings> {
+) -> Matched {
     if operator != '?' || iterations.is_empty() {
         let start = match (iterations.is_empty(), separator) {
             (false, Some(separator)) => input
@@ -292,11 +394,11 @@ fn repeat(
             let mut finished = None;
             let inner = match_seq(body, input, start, Bindings::new(), &mut |end, inner| {
                 if end == position {
-                    return None;
+                    return Ok(None);
                 }
                 finished = Some(end);
-                Some(inner)
-            });
+                Ok(Some(inner))
+            })?;
             if let (Some(inner), Some(end)) = (inner, finished) {
                 iterations.push(inner);
                 return repeat(
@@ -311,7 +413,7 @@ fn repeat(
         }
     }
     if operator == '+' && iterations.is_empty() {
-        return None;
+        return Ok(None);
     }
     let mut bindings = bindings;
     let mut names = BTreeSet::new();
@@ -348,7 +450,7 @@ fn lookup<'a>(fragment: &'a Fragment, indices: &[usize]) -> Option<&'a Fragment>
     for index in indices {
         match current {
             Fragment::Seq(items) => current = items.get(*index)?,
-            Fragment::Leaf(_) => return Some(current),
+            Fragment::Leaf(..) => return Some(current),
         }
     }
     Some(current)
@@ -358,7 +460,7 @@ fn count(templates: &[Template], bindings: &Bindings, indices: &[usize]) -> Opti
     templates.iter().find_map(|template| match template {
         Template::Variable(name) => match lookup(bindings.get(name)?, indices)? {
             Fragment::Seq(items) => Some(items.len()),
-            Fragment::Leaf(_) => None,
+            Fragment::Leaf(..) => None,
         },
         Template::Group(_, inner) | Template::Repeat(inner, _, _) => {
             count(inner, bindings, indices)
@@ -367,12 +469,29 @@ fn count(templates: &[Template], bindings: &Bindings, indices: &[usize]) -> Opti
     })
 }
 
+fn emit(kind: &str, tokens: &[TokenTree], out: &mut Vec<TokenTree>) {
+    let forwarded = matches!(tokens, [single] if marker(single).is_some());
+    if forwarded || matches!(kind, "ident" | "lifetime" | "tt") {
+        out.extend(tokens.iter().cloned());
+        return;
+    }
+    let mut inner = vec![TokenTree::Ident(Ident::new(
+        &format!("{MARKER}{kind}"),
+        Span::call_site(),
+    ))];
+    inner.extend(tokens.iter().cloned());
+    out.push(TokenTree::Group(Group::new(
+        Delimiter::None,
+        inner.into_iter().collect(),
+    )));
+}
+
 fn transcribe(
     templates: &[Template],
     bindings: &Bindings,
     indices: &[usize],
     out: &mut Vec<TokenTree>,
-) -> Option<()> {
+) -> Result<(), String> {
     for template in templates {
         match template {
             Template::Token(token) => out.push(token.clone()),
@@ -386,9 +505,9 @@ fn transcribe(
                 )));
             }
             Template::Variable(name) => match bindings.get(name) {
-                Some(fragment) => match lookup(fragment, indices)? {
-                    Fragment::Leaf(tokens) => out.extend(tokens.iter().cloned()),
-                    Fragment::Seq(_) => return None,
+                Some(fragment) => match lookup(fragment, indices) {
+                    Some(Fragment::Leaf(kind, tokens)) => emit(kind, tokens, out),
+                    _ => return Err(format!("variable ${name} is used at the wrong depth")),
                 },
                 None => {
                     out.push(TokenTree::Punct(Punct::new('$', Spacing::Alone)));
@@ -396,7 +515,8 @@ fn transcribe(
                 }
             },
             Template::Repeat(inner, separator, _) => {
-                let total = count(inner, bindings, indices)?;
+                let total = count(inner, bindings, indices)
+                    .ok_or_else(|| "a transcriber repetition has no variable".to_owned())?;
                 for index in 0..total {
                     if index > 0
                         && let Some(separator) = separator
@@ -410,21 +530,24 @@ fn transcribe(
             }
         }
     }
-    Some(())
+    Ok(())
 }
 
-pub(super) fn expand(rules: &[Rule], input: TokenStream) -> Option<TokenStream> {
+pub(super) fn expand(rules: &[Rule], input: TokenStream) -> Result<TokenStream, String> {
     let input = trees(input);
-    rules.iter().find_map(|rule| {
-        let bindings = match_seq(
+    for rule in rules {
+        let matched = match_seq(
             &rule.matcher,
             &input,
             0,
             Bindings::new(),
-            &mut |end, bindings| (end == input.len()).then_some(bindings),
+            &mut |end, bindings| Ok((end == input.len()).then_some(bindings)),
         )?;
-        let mut out = Vec::new();
-        transcribe(&rule.template, &bindings, &[], &mut out)?;
-        Some(out.into_iter().collect())
-    })
+        if let Some(bindings) = matched {
+            let mut out = Vec::new();
+            transcribe(&rule.template, &bindings, &[], &mut out)?;
+            return Ok(out.into_iter().collect());
+        }
+    }
+    Err("no macro rule matches".to_owned())
 }

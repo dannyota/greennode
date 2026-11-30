@@ -16,8 +16,12 @@ pub(super) fn invalid_response(operation: &Operation, status: StatusCode) -> cra
 #[derive(Debug)]
 pub(crate) struct BodyReadFailure;
 
+impl crate::error::DetailValue for BodyReadFailure {}
+
 #[derive(Debug)]
 struct ActiveRequestInterruption;
+
+impl crate::error::DetailValue for ActiveRequestInterruption {}
 
 pub(crate) fn is_active_transport_failure(error: &crate::Error) -> bool {
     error.detail::<ActiveRequestInterruption>().is_some()
@@ -27,8 +31,12 @@ pub(crate) fn is_active_transport_failure(error: &crate::Error) -> bool {
 #[derive(Debug)]
 pub(crate) struct DecodeFailure;
 
+impl crate::error::DetailValue for DecodeFailure {}
+
 #[derive(Debug)]
 struct RawOverflowStatus(StatusCode);
+
+impl crate::error::DetailValue for RawOverflowStatus {}
 
 pub(crate) fn raw_overflow_status(error: &crate::Error) -> Option<StatusCode> {
     error.detail::<RawOverflowStatus>().map(|status| status.0)
@@ -36,6 +44,7 @@ pub(crate) fn raw_overflow_status(error: &crate::Error) -> Option<StatusCode> {
 
 pub(super) fn classify_failure(operation: &Operation, failure: sender::Failure) -> crate::Error {
     use crate::{ContextEnd, Error, ErrorClass};
+
     use sender::Error as SenderError;
 
     let status = failure.status;

@@ -588,3 +588,5 @@ impl Output for CreateReply {
 
 #[derive(Debug)]
 pub(super) struct RejectedFields(pub(super) Vec<&'static str>);
+
+impl crate::error::DetailValue for RejectedFields {}

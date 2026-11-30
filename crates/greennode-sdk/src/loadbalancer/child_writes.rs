@@ -32,6 +32,8 @@ pub(super) use super::write::BusyRefusal;
 #[derive(Debug)]
 pub(super) struct CompleteRefusal;
 
+impl crate::error::DetailValue for CompleteRefusal {}
+
 pub(super) type WriteResult<T> = Result<T, Failure<T>>;
 
 type Validate = fn(&Read, &str, &Evidence) -> Result<(), Box<Error>>;

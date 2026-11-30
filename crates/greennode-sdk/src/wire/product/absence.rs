@@ -474,6 +474,8 @@ pub fn confirms_absence(error: &Error, operation: &str, method: &str, route: &st
 #[derive(Debug)]
 struct UnscreenedNotFoundStatus;
 
+impl crate::error::DetailValue for UnscreenedNotFoundStatus {}
+
 pub(super) fn keep_unscreened_status(error: Error, status: Option<StatusCode>) -> Error {
     if status == Some(StatusCode::NOT_FOUND) {
         error.with_outer_detail(UnscreenedNotFoundStatus)

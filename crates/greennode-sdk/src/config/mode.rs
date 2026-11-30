@@ -26,6 +26,8 @@ pub(super) enum ConfigSlot {
     Credentials,
 }
 
+impl crate::error::DetailValue for ConfigSlot {}
+
 #[derive(Eq, PartialEq)]
 /// Selected paths and their origins.
 pub struct Paths {

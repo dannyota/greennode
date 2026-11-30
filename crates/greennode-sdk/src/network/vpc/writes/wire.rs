@@ -605,6 +605,8 @@ pub(super) fn api(op: &'static str, status: Option<u16>, code: &str, message: &s
 #[derive(Debug)]
 struct InterruptedResponse;
 
+impl crate::error::DetailValue for InterruptedResponse {}
+
 pub(super) fn can_confirm(error: &Error) -> bool {
     error.detail::<InterruptedResponse>().is_none() && !error.is_body_too_large()
 }

@@ -441,6 +441,8 @@ pub(super) enum ObservedResponse {
     Other,
 }
 
+impl crate::error::DetailValue for ObservedResponse {}
+
 impl ObservedResponse {
     pub(super) fn from_status(status: http::StatusCode) -> Self {
         if status.is_client_error() {

@@ -47,8 +47,12 @@ pub(crate) use super::guard::GuardOperation;
 #[derive(Debug)]
 pub(crate) struct RefusedGuard;
 
+impl crate::error::DetailValue for RefusedGuard {}
+
 #[derive(Debug)]
 pub(crate) struct MalformedGuard;
+
+impl crate::error::DetailValue for MalformedGuard {}
 
 pub(crate) fn unsafe_guard_response(id: &'static str) -> crate::Error {
     crate::Error::from_api(crate::ApiError::without_fallback(

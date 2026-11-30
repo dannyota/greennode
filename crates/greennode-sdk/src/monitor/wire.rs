@@ -28,6 +28,8 @@ pub(super) enum Family {
 #[derive(Debug)]
 pub(super) struct ResponseReadFailure;
 
+impl crate::error::DetailValue for ResponseReadFailure {}
+
 pub(crate) fn response_read_failure(error: Error, safe: Error) -> Error {
     let safe = safe.with_outer_detail(ResponseReadFailure);
     let class = error.class();

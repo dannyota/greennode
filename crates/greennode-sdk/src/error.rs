@@ -7,6 +7,7 @@ use cause::CauseChain;
 #[path = "error/detail.rs"]
 mod detail;
 use detail::Detail;
+pub(crate) use detail::DetailValue;
 pub(crate) use detail::debug_record;
 pub(crate) use detail::{debug_reflects, write_debug};
 #[path = "error/parts.rs"]
@@ -25,6 +26,8 @@ pub use recovery::{RecoveryAction, RecoveryAdvice};
 pub(crate) trait ReceiptDetail: Any + Send + Sync {}
 
 struct PrivateReceipt<T>(T);
+
+impl<T: ReceiptDetail> DetailValue for PrivateReceipt<T> {}
 
 impl<T> fmt::Debug for PrivateReceipt<T> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -185,6 +188,8 @@ pub struct HttpStatus(http::StatusCode);
 #[derive(Debug)]
 struct ObservedHttpStatus(http::StatusCode);
 
+impl crate::error::DetailValue for ObservedHttpStatus {}
+
 impl HttpStatus {
     /// Returns the numeric HTTP response status.
     pub fn as_u16(self) -> u16 {
@@ -220,6 +225,8 @@ crate::error::debug_record!(SanitizedAuthentication unit);
 
 #[derive(Debug)]
 struct BodyTooLarge;
+
+impl crate::error::DetailValue for BodyTooLarge {}
 
 impl Error {
     /// Creates an authentication failure for a custom credential provider.
@@ -412,7 +419,7 @@ impl Error {
         self.detail.as_ref()?.value().downcast_ref()
     }
 
-    pub(crate) fn with_outer_detail<T: Any + Send + Sync + fmt::Debug>(self, detail: T) -> Self {
+    pub(crate) fn with_outer_detail<T: DetailValue>(self, detail: T) -> Self {
         Self {
             class: self.class,
             identity: false,
@@ -426,7 +433,7 @@ impl Error {
             cause: CauseChain::from(self),
         }
     }
-    pub(crate) fn with_private_detail<T: Any + Send + Sync + fmt::Debug>(self, detail: T) -> Self {
+    pub(crate) fn with_private_detail<T: DetailValue>(self, detail: T) -> Self {
         let mut error = self.with_outer_detail(detail);
         if let Some(detail) = &mut error.detail {
             detail.mark_private();
@@ -474,7 +481,7 @@ impl Error {
     pub(crate) fn with_body_too_large(self) -> Self {
         self.with_outer_detail(BodyTooLarge)
     }
-    pub(crate) fn with_detail<T: Any + Send + Sync + fmt::Debug>(mut self, detail: T) -> Self {
+    pub(crate) fn with_detail<T: DetailValue>(mut self, detail: T) -> Self {
         self.detail = Some(Detail::new(detail));
         self
     }

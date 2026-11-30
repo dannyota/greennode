@@ -35,6 +35,8 @@ struct RecoveryGuidance {
     messages: [Option<&'static str>; 2],
 }
 
+impl crate::error::DetailValue for RecoveryGuidance {}
+
 impl RecoveryGuidance {
     fn screen(&mut self, reflects: &impl Fn(&str) -> bool) {
         for message in &mut self.messages {

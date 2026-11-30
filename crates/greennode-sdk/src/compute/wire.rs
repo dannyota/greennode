@@ -135,6 +135,8 @@ pub(super) fn api(
 #[derive(Debug)]
 pub(super) struct EnvelopeDecode;
 
+impl crate::error::DetailValue for EnvelopeDecode {}
+
 #[derive(Default)]
 pub(super) struct Envelope {
     fields: BTreeMap<String, Box<RawValue>>,

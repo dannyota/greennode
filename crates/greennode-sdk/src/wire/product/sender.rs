@@ -137,7 +137,7 @@ pub(crate) struct Response {
     transport_screen: std::sync::OnceLock<Screen>,
     pub(super) request: Option<super::absence::RequestIdentity>,
 }
-crate::error::debug_record!(Response unit);
+crate::error::debug_record!(Response unit without_detail);
 
 #[derive(Debug)]
 pub(crate) enum Error {

@@ -514,6 +514,8 @@ pub(super) fn error_description(error: &Error) -> String {
 #[derive(Debug)]
 struct ActiveWaitExpired;
 
+impl crate::error::DetailValue for ActiveWaitExpired {}
+
 #[expect(clippy::result_large_err, reason = "SDK errors are returned by value")]
 pub(super) fn check_active_wait(
     wait: &RequestContext,

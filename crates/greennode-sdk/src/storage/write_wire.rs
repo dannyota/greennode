@@ -32,6 +32,8 @@ const DELETE_PROJECT: &str = "storage.DeleteProject";
 #[derive(Debug)]
 pub(super) struct ProjectWriteRefused;
 
+impl crate::error::DetailValue for ProjectWriteRefused {}
+
 pub(super) struct KeyAlreadyGone(pub(super) Guarded<()>);
 
 impl crate::error::ReceiptDetail for KeyAlreadyGone {}
