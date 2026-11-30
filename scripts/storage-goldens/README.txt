@@ -6,7 +6,7 @@ Set STORAGE_GOLDEN_DIR to the
 absolute output directory, HOME to a temporary home, GOPROXY=off and
 GOTOOLCHAIN=local, then run:
 
-    go test ./internal/cli -run '^TestStorage(Management|ReadError|GeneratedError|Catalog|Write|AutoRenew|AutoRenewError)Goldens$' -count=1
+    go test ./internal/cli -run '^TestStorage(Management|ReadError|GeneratedError|Catalog|Write|AutoRenew|AutoRenewError|AutoRenewTimeout)Goldens$' -count=1
 
 The test runs the Go CLI against loopback fixtures. Copy the generated
 stdout and stderr goldens into crates/greennode/tests/fixtures/storage/.

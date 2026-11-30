@@ -1,3 +1,4 @@
+use serde_json::{Number, Value, value::RawValue};
 use time::OffsetDateTime;
 
 use super::catalog::{QUOTE, monthly, resolve, validate_quote_input};
@@ -95,6 +96,10 @@ impl Client {
                 evidence,
                 |answer, evidence| {
                     answer.require_success(PROJECTS, evidence)?;
+                    let fields = answer.fields();
+                    if let (Some(data), Some(datas)) = (fields.get("data"), fields.get("datas")) {
+                        compare_project_lists(op, data, datas, evidence)?;
+                    }
                     project_rows(answer, op, &region_id, evidence)
                 },
             )
@@ -253,6 +258,34 @@ impl Client {
             .into_checked(evidence)?
             .monthly_price)
     }
+}
+
+fn compare_project_lists(
+    op: &'static str,
+    data: &RawValue,
+    datas: &RawValue,
+    evidence: &Evidence,
+) -> Result<(), Box<Error>> {
+    let parse = |raw: &RawValue| {
+        let mut value = serde_json::from_str(raw.get()).ok()?;
+        normalize_json_numbers(&mut value)?;
+        Some(value)
+    };
+    match (parse(data), parse(datas)) {
+        (Some(left), Some(right)) if left == right => Ok(()),
+        (Some(_), Some(_)) => Err(error(op, "", "project list fields conflict", evidence)),
+        _ => Err(error(op, "", "project list is malformed", evidence)),
+    }
+}
+
+fn normalize_json_numbers(value: &mut Value) -> Option<()> {
+    match value {
+        Value::Number(number) => *number = Number::from_f64(number.as_f64()?)?,
+        Value::Array(items) => items.iter_mut().try_for_each(normalize_json_numbers)?,
+        Value::Object(fields) => fields.values_mut().try_for_each(normalize_json_numbers)?,
+        _ => {}
+    }
+    Some(())
 }
 
 fn join_renewal(

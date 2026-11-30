@@ -35,13 +35,18 @@ macro_rules! expected {
 }
 
 fn run_renewal(args: &[&str], server: &Server) -> (ExitCode, Vec<u8>, Vec<u8>) {
+    run_renewal_with_clock(args, server, greennode_sdk::testing::retry_clock())
+}
+
+fn run_renewal_with_clock(
+    args: &[&str],
+    server: &Server,
+    clock: std::sync::Arc<dyn greennode_sdk::Clock>,
+) -> (ExitCode, Vec<u8>, Vec<u8>) {
     let options = ConfigOptions::default().with_static_token(Secret::new("toy-storage-token"));
     let options = with_product_loopback(Product::Storage, options, server);
     let options = with_product_loopback(Product::Billing, options, server);
-    run_configured(
-        args,
-        greennode_sdk::testing::with_clock(options, greennode_sdk::testing::retry_clock()),
-    )
+    run_configured(args, greennode_sdk::testing::with_clock(options, clock))
 }
 
 fn price_replies(quote: &str) -> Vec<Response> {
@@ -250,4 +255,107 @@ fn renewal_disable_accepts_json_false_and_an_explicit_flag_override() {
         }
         assert_eq!(server.requests(), 7);
     }
+}
+
+#[test]
+fn renewal_help_explains_how_the_price_cap_is_calculated() {
+    let server = Server::start(Vec::new());
+    let (exit, stdout, stderr) =
+        run_renewal(&["storage", "put-project-auto-renew", "--help"], &server);
+    assert_eq!(exit, ExitCode::SUCCESS);
+    assert!(stderr.is_empty());
+    let text = String::from_utf8_lossy(&stdout);
+    assert!(text.replace('`', "").split_whitespace().collect::<Vec<_>>().join(" ").contains(
+        "--max-price checks today's estimated renewal charge: monthly quote times months, VAT included."
+    ));
+    assert_eq!(server.requests(), 0);
+}
+
+#[test]
+fn renewal_distinguishes_conflicting_and_identical_project_lists() {
+    let regions = REGIONS.replace("region-id-2", "region-hcm");
+    let (_, list) = PROJECT.split_once(r#""datas":"#).unwrap();
+    let list = list.strip_suffix('}').unwrap();
+    let identical = list.replace(r#""totalQuota":30"#, r#""totalQuota":30.0"#);
+    for (data, expected) in [
+        (
+            "[]",
+            include_bytes!("../fixtures/storage/project-auto-renew-lists-differ.stderr.golden")
+                .as_slice(),
+        ),
+        (
+            &*identical,
+            include_bytes!("../fixtures/storage/project-auto-renew-lists-identical.stderr.golden")
+                .as_slice(),
+        ),
+    ] {
+        let projects = format!(r#"{{"success":true,"data":{data},"datas":{list}}}"#);
+        let server = Server::start(vec![response(&regions), response(&projects)]);
+        let (exit, stdout, stderr) = run_renewal(
+            &["storage", "get-project-auto-renew", "--project-id", "new-1"],
+            &server,
+        );
+        assert_eq!(exit, ExitCode::from(1));
+        assert!(stdout.is_empty());
+        assert!(
+            stderr == expected,
+            "the project list diagnostic differs from Go"
+        );
+        assert_eq!(server.requests(), 2);
+    }
+}
+
+#[test]
+fn renewal_timeout_reports_the_go_cause_and_recovery() {
+    use greennode_sdk::testing::ResponseBodyClock;
+    use std::{sync::Arc, time::Duration};
+
+    let regions = REGIONS.replace("region-id-2", "region-hcm");
+    let project = PROJECT.replace(
+        r#""enableAutoRenew":false,"autoRenewPeriod":0"#,
+        r#""enableAutoRenew":true,"autoRenewPeriod":1"#,
+    );
+    let resource = RESOURCE.replace(
+        r#""renewType":"MANUAL","renewPeriod":null"#,
+        r#""renewType":"AUTO-RENEW","renewPeriod":1"#,
+    );
+    let server = Server::start(
+        [
+            &*regions, &project, &resource, ACCOUNT, ACCEPTED, &project, &resource,
+        ]
+        .into_iter()
+        .map(response)
+        .collect(),
+    );
+    let clock = Arc::new(ResponseBodyClock::new());
+    let (exit, stdout, stderr) = std::thread::scope(|scope| {
+        let task = scope.spawn(|| {
+            run_renewal_with_clock(
+                &[
+                    "storage",
+                    "put-project-auto-renew",
+                    "--project-id",
+                    "new-1",
+                    "--enabled=false",
+                ],
+                &server,
+                clock.clone(),
+            )
+        });
+        tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap()
+            .block_on(async {
+                clock.wait_for_sleep(Duration::from_secs(2)).await;
+                clock.advance(Duration::from_secs(30));
+            });
+        task.join().unwrap()
+    });
+    assert_eq!(exit, ExitCode::from(1));
+    assert!(String::from_utf8_lossy(&stdout).contains("\"Changed\": false"));
+    assert!(
+        stderr == include_bytes!("../fixtures/storage/project-auto-renew-timeout.stderr.golden"),
+        "the confirmation timeout diagnostic differs from Go"
+    );
+    assert_eq!(server.requests(), 7);
 }

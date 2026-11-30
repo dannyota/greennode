@@ -160,7 +160,7 @@ pub(super) const PUT: Operation = renewal_operation!(
     &[
         RENEW_REGION_NOTE,
         "Requires `--enabled=true` or `--enabled=false`, or a non-null JSON `Enabled`. Enabling authorizes repeated future charges until disabled. `--period-months` accepts 1, 3, 6, or 12. Omission selects one month when off or keeps the configured period when on.",
-        "`--max-price` bounds today's VAT-inclusive quote for an enable or period change. The cap applies only to this request. A no-op needs no new cap. Disable requires no quote or cap. Omit the period when disabling.",
+        "`--max-price` checks today's estimated renewal charge: monthly quote times months, VAT included. The cap is required for enable and period changes; an unchanged setting needs no new cap. The cap applies only to this request. Disable requires no quote or cap. Omit the period when disabling.",
         "Sends one PUT without `--yes` or a prompt. A read-only profile refuses before any request. On `NotSettled`, read the state and reconcile both inventories before changing it again. Another actor can change the setting after confirmation."
     ],
     "greennode storage put-project-auto-renew --region hcm-3 --project-id project-1 --enabled=true --period-months 1 --max-price 30000",

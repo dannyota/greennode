@@ -245,24 +245,12 @@ pub(crate) async fn put(
             WriteDispatch::MayHaveBeenSent,
         )
     };
-    reply
+    let rejection_count = reply
         .decode_projection(|body| {
-            let count = lossy::with_normalized(body, |text| {
+            lossy::with_normalized(body, |text| {
                 let data = decode_data(&op, text, evidence)?;
                 decode::renewal(data).map_err(|()| invalid(&op, evidence))
-            })?;
-            let Some(count) = count else {
-                return Ok(());
-            };
-            let message = format!("server refused auto-renew setting; error count {count}");
-            Err(Box::new(api(
-                &op,
-                Some(StatusCode::OK),
-                "AutoRenewRejected",
-                &message,
-                false,
-                evidence,
-            )))
+            })
         })
         .map_err(|error| rejected(evidence.screen_error(*error)))?;
     if operation_id == "storage.PutProjectAutoRenew" {
@@ -273,6 +261,18 @@ pub(crate) async fn put(
             .guard(())
             .retain(evidence)
             .map_err(|error| rejected(evidence.screen_error(*error)))?;
+    }
+    if let Some(count) = rejection_count {
+        let message = format!("server refused auto-renew setting; error count {count}");
+        let error = api(
+            &op,
+            Some(StatusCode::OK),
+            "AutoRenewRejected",
+            &message,
+            false,
+            evidence,
+        );
+        return Err(rejected(evidence.screen_error(error)));
     }
     Ok(())
 }

@@ -362,6 +362,7 @@ impl Client {
                     }
                     if let Err(cause) = self
                         .poll_again(
+                            ctx,
                             &bounded,
                             DELETE,
                             "project still present after 60s",
@@ -527,6 +528,7 @@ impl Client {
                 return Ok(());
             }
             self.poll_again(
+                ctx,
                 &bounded,
                 CREATE,
                 "project readiness timed out after 120s",
@@ -538,19 +540,22 @@ impl Client {
 
     pub(super) async fn poll_again(
         &self,
-        ctx: &RequestContext,
+        caller: &RequestContext,
+        settlement: &RequestContext,
         op: &'static str,
         timeout: &str,
         evidence: &Evidence,
     ) -> Result<(), Box<Error>> {
         let clock = self.session.clock();
-        let pause = ctx.child_with_deadline(clock.monotonic_now() + POLL_INTERVAL);
+        let pause = settlement.child_with_deadline(clock.monotonic_now() + POLL_INTERVAL);
         let _ = pause.wait(clock).await;
-        match ctx.check(clock) {
-            Some(crate::ContextEnd::DeadlineExceeded) => Err(error(op, "", timeout, evidence)),
-            Some(end) => Err(Box::new(end.into())),
-            None => Ok(()),
+        if let Some(end) = caller.check(clock) {
+            return Err(Box::new(end.into()));
         }
+        if settlement.check(clock).is_some() {
+            return Err(error(op, "", timeout, evidence));
+        }
+        Ok(())
     }
 }
 

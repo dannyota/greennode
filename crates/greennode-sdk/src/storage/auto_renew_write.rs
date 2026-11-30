@@ -279,7 +279,7 @@ impl Client {
                             && error.detail::<RenewalDisagreement>().is_some() => {}
                     Err(error) => return Err(error),
                 }
-                self.poll_again(&confirm, PUT, CONFIRM_TIMEOUT, evidence)
+                self.poll_again(ctx, &confirm, PUT, CONFIRM_TIMEOUT, evidence)
                     .await?;
             })
         }

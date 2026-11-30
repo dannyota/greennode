@@ -576,16 +576,18 @@ macro_rules! guarded_poll {
     ($evidence:expr, $body:block) => {{
         let _guard_reads = $evidence.guard_reads();
         let checkpoint = $evidence.guard_checkpoint();
+        let mut latest_end = checkpoint;
         loop {
-            $evidence.discard_guards_after(checkpoint);
+            $evidence.advance_poll_receipts(checkpoint, &mut latest_end);
             $body
         }
     }};
     ($evidence:expr, for $index:ident in $steps:expr, $body:block) => {{
         let _guard_reads = $evidence.guard_reads();
         let checkpoint = $evidence.guard_checkpoint();
+        let mut latest_end = checkpoint;
         for $index in $steps {
-            $evidence.discard_guards_after(checkpoint);
+            $evidence.advance_poll_receipts(checkpoint, &mut latest_end);
             $body
         }
     }};

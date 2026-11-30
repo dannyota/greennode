@@ -144,3 +144,110 @@ async fn billing_override_keeps_account_diagnostics_and_token_private() {
     assert_eq!(storage.requests(), 2);
     assert_eq!(billing.requests(), 3);
 }
+
+fn refreshing_client(server: &Server) -> Client {
+    let options = ConfigOptions::default()
+        .with_region("hcm-3".into())
+        .with_credentials_provider(Arc::new(StorageRefresh(AtomicBool::new(false))));
+    let options = with_product_loopback(Product::Storage, options, server);
+    let options = with_product_loopback(Product::Billing, options, server);
+    Client::new(&Config::new(with_clock(options, retry_clock())).unwrap())
+}
+
+#[tokio::test]
+async fn refreshed_bearer_in_rejection_keeps_the_outcome_unsettled() {
+    let rejected = REJECTED.replace("{\"code\":", "{\"trace\":\"abc\",\"code\":");
+    let server = Server::start(
+        [response(REGIONS)]
+            .into_iter()
+            .chain(observation(Some(1)))
+            .chain([
+                response(ACCOUNT),
+                response(&rejected),
+                status_response("401 Unauthorized", "{}"),
+            ])
+            .chain(observation(Some(1)))
+            .collect(),
+    );
+    let (ctx, _) = RequestContext::new();
+    let failure = refreshing_client(&server)
+        .put_project_auto_renew(&ctx, put(false, None, 0.0))
+        .await
+        .unwrap_err();
+    assert!(failure.error().has_identity(ErrorClass::NotSettled));
+    assert_eq!(failure.write_dispatch(), WriteDispatch::MayHaveBeenSent);
+    assert_eq!(server.requests(), 6);
+}
+
+#[tokio::test]
+async fn refresh_rechecks_continuation_receipts_until_an_observation_supersedes_them() {
+    for (disagrees, superseded) in [(false, false), (true, false), (false, true)] {
+        let [_, resource] = observation(if disagrees { None } else { Some(1) });
+        let active = PROJECT.replace(
+            r#""enableAutoRenew":false,"autoRenewPeriod":0"#,
+            r#""enableAutoRenew":true,"autoRenewPeriod":1,"trace":"abc""#,
+        );
+        let mut replies = [response(REGIONS)]
+            .into_iter()
+            .chain(observation(Some(1)))
+            .chain([
+                response(ACCOUNT),
+                response(ACCEPTED),
+                projects(&active),
+                resource,
+            ])
+            .collect::<Vec<_>>();
+        if superseded {
+            replies.extend(observation(Some(1)));
+        }
+        replies.push(status_response("401 Unauthorized", "{}"));
+        let attempted = replies.len();
+        replies.extend(observation(None));
+        let server = Server::start(replies);
+        let (ctx, _) = RequestContext::new();
+        let result = refreshing_client(&server)
+            .put_project_auto_renew(&ctx, put(false, None, 0.0))
+            .await;
+        if superseded {
+            assert!(result.unwrap().changed);
+            assert_eq!(server.requests(), attempted + 2);
+        } else {
+            let failure = result.expect_err("reconciliation relied on a revoked prior inventory");
+            assert!(failure.error().has_identity(ErrorClass::NotSettled));
+            assert_eq!(failure.write_dispatch(), WriteDispatch::MayHaveBeenSent);
+            assert_eq!(server.requests(), attempted);
+        }
+    }
+}
+
+#[tokio::test]
+async fn caller_deadline_during_confirmation_pause_keeps_its_identity() {
+    use greennode_sdk::{Clock, testing::ResponseBodyClock};
+    use std::time::Duration;
+
+    let server = Server::start(
+        [response(REGIONS)]
+            .into_iter()
+            .chain(observation(Some(1)))
+            .chain([response(ACCOUNT), response(ACCEPTED)])
+            .chain(observation(Some(1)))
+            .collect(),
+    );
+    let clock = Arc::new(ResponseBodyClock::new());
+    let client = renewal_client_with_clock(&server, clock.clone());
+    let (ctx, _) = RequestContext::new();
+    let deadline = Duration::from_millis(2500);
+    let ctx = ctx.child_with_deadline(clock.monotonic_now() + deadline);
+    let (result, ()) = tokio::join!(
+        client.put_project_auto_renew(&ctx, put(false, None, 0.0)),
+        async {
+            clock.wait_for_sleep(Duration::from_secs(2)).await;
+            clock.advance(deadline);
+        }
+    );
+    let failure = result.unwrap_err();
+    assert!(failure.error().has_identity(ErrorClass::NotSettled));
+    assert!(failure.error().has_identity(ErrorClass::DeadlineExceeded));
+    assert_eq!(failure.write_dispatch(), WriteDispatch::MayHaveBeenSent);
+    assert_eq!(server.requests(), 7);
+}

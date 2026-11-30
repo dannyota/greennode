@@ -2,6 +2,7 @@ mod manifest;
 mod matcher;
 mod outbound;
 mod peer;
+mod poll;
 mod projection;
 mod roles;
 
@@ -434,16 +435,6 @@ impl Evidence {
             body,
             Screen::Clean.clean().unwrap(),
         ))
-    }
-
-    pub(crate) fn guard_checkpoint(&self) -> usize {
-        self.guards.len()
-    }
-
-    pub(crate) fn discard_guards_after(&mut self, checkpoint: usize) {
-        for proof in self.guards.drain(checkpoint..) {
-            self.guard_bytes -= proof.retained_bytes();
-        }
     }
 
     pub(super) fn guards_after(&self, checkpoint: usize) -> &[super::guard::Proof] {

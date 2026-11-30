@@ -140,7 +140,10 @@ async fn sends_exact_setting_and_confirms_both_reads_without_repricing() {
         (17, br#"[{"product":"vstorage","artifactType":"object-storage","artifactId":"project-1","channel":0,"autoRenewInfo":{"isEnable":false,"period":43200}}]"#.as_slice()),
     ] {
         assert!(heads[index].starts_with(b"PUT /gateway/api/v1/resources/autoRenew "));
-        assert!(String::from_utf8_lossy(&heads[index]).contains("\r\nportal-user-id: 12580\r\n"));
+        assert!(
+            String::from_utf8_lossy(&heads[index]).contains("\r\nportal-user-id: 12580\r\n"),
+            "renewal PUT used the wrong billing account header"
+        );
         assert!(!String::from_utf8_lossy(&heads[index]).contains("\r\nregion"));
         assert!(bodies[index] == body, "unexpected renewal setting");
     }

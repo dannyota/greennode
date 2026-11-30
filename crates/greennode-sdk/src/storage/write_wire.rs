@@ -456,7 +456,14 @@ pub(super) fn unsettled<T>(
     advice: &str,
     evidence: &Evidence,
 ) -> Failure<T> {
-    let message = format!("{op}: write outcome is unconfirmed; {advice}");
+    let cause = evidence.screen_public_error(cause.with_service_display());
+    let detail = sanitize_error_text(&cause.to_string(), evidence.credentials());
+    let mut message = format!("{op}: write outcome is unconfirmed; ");
+    if !detail.as_str().is_empty() {
+        message.push_str(detail.as_str());
+        message.push_str("; ");
+    }
+    message.push_str(advice);
     let message = sanitize_error_text(&message, evidence.credentials());
     Failure::new(
         Error::new(ErrorClass::NotSettled)
