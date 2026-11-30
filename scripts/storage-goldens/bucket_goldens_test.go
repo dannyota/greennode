@@ -99,6 +99,68 @@ func TestStorageBucketGoldens(t *testing.T) {
 		}, "--project-id", "proj-s1", "storage", "create-bucket", "--bucket", "bucket-a", "--encryption")
 		writeBucketErrorGolden(t, "create-bucket-encryption-forbidden", result, 1)
 	})
+	t.Run("create-encryption-mismatch", func(t *testing.T) {
+		result := runStorage(t, map[string]func(http.ResponseWriter, *http.Request){
+			storageBucketPath:                 fixture("create_bucket"),
+			storageBucketPath + "/encryption": put("get_bucket_encryption_false", "put_bucket_encryption"),
+		}, "--project-id", "proj-s1", "storage", "create-bucket", "--bucket", "bucket-a", "--encryption")
+		writeBucketErrorGolden(t, "create-bucket-encryption-mismatch", result, 1)
+	})
+	t.Run("encryption-confirmation-failure", func(t *testing.T) {
+		result := runStorage(t, map[string]func(http.ResponseWriter, *http.Request){
+			storageBucketPath + "/encryption": func(w http.ResponseWriter, r *http.Request) {
+				if r.Method == http.MethodPut {
+					fixture("put_bucket_encryption")(w, r)
+				} else {
+					jsonHandler(http.StatusInternalServerError, `{"message":"confirmation unavailable"}`)(w, r)
+				}
+			},
+		}, "--project-id", "proj-s1", "storage", "put-bucket-encryption", "--bucket", "bucket-a", "--enabled=true")
+		writeBucketErrorGolden(t, "put-bucket-encryption-confirmation-failure", result, 1)
+	})
+	t.Run("delete-guard-failure", func(t *testing.T) {
+		result := runStorage(t, map[string]func(http.ResponseWriter, *http.Request){
+			details: jsonHandler(http.StatusForbidden, `{"message":"bucket read forbidden"}`),
+		}, "--project-id", "proj-s1", "storage", "delete-bucket", "--bucket", "bucket-a", "--yes")
+		writeBucketErrorGolden(t, "delete-bucket-guard-failure", result, 1)
+	})
+	t.Run("create-empty-response", func(t *testing.T) {
+		result := runStorage(t, map[string]func(http.ResponseWriter, *http.Request){
+			storageBucketPath: jsonHandler(http.StatusOK, `{}`),
+		}, "--project-id", "proj-s1", "storage", "create-bucket", "--bucket", "bucket-a")
+		writeBucketErrorGolden(t, "create-bucket-empty-response", result, 1)
+	})
+	t.Run("create-server-error", func(t *testing.T) {
+		result := runStorage(t, map[string]func(http.ResponseWriter, *http.Request){
+			storageBucketPath: jsonHandler(http.StatusBadGateway, `{"message":"create unavailable"}`),
+		}, "--project-id", "proj-s1", "storage", "create-bucket", "--bucket", "bucket-a")
+		writeBucketErrorGolden(t, "create-bucket-server-error", result, 1)
+	})
+	t.Run("create-readback-failure", func(t *testing.T) {
+		result := runStorage(t, map[string]func(http.ResponseWriter, *http.Request){
+			storageBucketPath: fixture("create_bucket"),
+			details:           jsonHandler(http.StatusForbidden, `{"message":"bucket read forbidden"}`),
+		}, "--project-id", "proj-s1", "storage", "create-bucket", "--bucket", "bucket-a")
+		writeBucketErrorGolden(t, "create-bucket-readback-failure", result, 1)
+	})
+	t.Run("delete-server-error", func(t *testing.T) {
+		result := runStorage(t, map[string]func(http.ResponseWriter, *http.Request){
+			storageBucketPath: jsonHandler(http.StatusBadGateway, `{"message":"delete unavailable"}`),
+			details:           jsonHandler(http.StatusOK, `{"code":200,"success":true,"data":{"name":"bucket-a","count":0,"size":0}}`),
+		}, "--project-id", "proj-s1", "storage", "delete-bucket", "--bucket", "bucket-a", "--yes")
+		writeBucketErrorGolden(t, "delete-bucket-server-error", result, 1)
+	})
+	t.Run("create-cross-host-redirect", func(t *testing.T) {
+		result := runStorage(t, map[string]func(http.ResponseWriter, *http.Request){
+			storageBucketPath: func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("Location", "https://localhost/redirected")
+				w.WriteHeader(http.StatusTemporaryRedirect)
+			},
+		}, "--project-id", "proj-s1", "storage", "create-bucket", "--bucket", "bucket-a")
+		if result.err == nil || !strings.Contains(classify(result.err).Message, "the bucket may exist, check with GetBucket") || classify(result.err).Status != 0 {
+			t.Fatalf("unexpected redirect classification: %v", result.err)
+		}
+	})
 	t.Run("policy-member-spelling", func(t *testing.T) {
 		result := runStorage(t, map[string]func(http.ResponseWriter, *http.Request){},
 			"--project-id", "proj-s1", "storage", "put-bucket-policy", "--bucket", "bucket-a", "--policy", `{"statement":[]}`)

@@ -13,6 +13,7 @@ const NO_WAIT: Field = field("no-wait", "bool", false);
 const ENABLED: Field = field("enabled", "*bool", true);
 const POLICY: Field = field("policy", "string", true);
 const RULES: Field = field("Rules", "[]storage.CORSRule", true);
+const ENCRYPTION_UPLOADS: &str = "Encryption applies to uploads only; objects stored before enabling stay unencrypted, and objects written while enabled stay encrypted after disabling.";
 
 macro_rules! project_field {
     () => {
@@ -323,7 +324,9 @@ operation!(
     &[REGION],
     &[
         REGION_NOTE,
-        "With `--encryption`, waits for default encryption to be confirmed before returning. Upload only after confirmation."
+        "`--encryption` enables server-managed default encryption before success, also on an existing bucket. Omission or `--encryption=false` does not disable encryption.",
+        ENCRYPTION_UPLOADS,
+        "Create and enable are not atomic; delay uploads until success. `BucketEncryptionIncomplete` (exit 1) means the bucket exists but setup failed. Run get-bucket-encryption, then put-bucket-encryption --enabled=true if needed after fixing the cause. Do not upload backups until a read confirms true."
     ],
     &[]
 );
@@ -450,7 +453,10 @@ operation!(
     &[REGION, field("BucketName", "string", true)],
     &[
         REGION_NOTE,
-        "Set `--enabled=true` or `--enabled=false`. The command reads the target state once after the PUT."
+        "Set `--enabled=true` or `--enabled=false`. Omitted or null JSON `Enabled` exits 2 before any request.",
+        ENCRYPTION_UPLOADS,
+        "In `HCM04`, S3 copy of an encrypted object fails with 501 `NotImplemented`, so copy, move, and rename do not work for encrypted data there; `HAN02` is unverified.",
+        "Confirms the state with one read. On `NotSettled` (exit 1), run get-bucket-encryption before writing again. Needs no `--yes` or prompt. A read-only profile refuses the write before any request."
     ],
     &["enabled"],
     Some(

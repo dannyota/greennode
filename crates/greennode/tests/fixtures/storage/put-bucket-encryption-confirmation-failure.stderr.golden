@@ -1,0 +1,1 @@
+{"error":{"code":"NotSettled","message":"vngcloud: write outcome not confirmed: storage.PutBucketEncryption: bucket \"bucket-a\": check with GetBucketEncryption: storage.GetBucketEncryption: confirmation unavailable (status 500)"}}

@@ -3,7 +3,7 @@ mod sign;
 use std::{
     future::Future,
     pin::Pin,
-    sync::Arc,
+    sync::{Arc, OnceLock},
     task::{Context, Poll},
     time::Duration,
 };
@@ -21,16 +21,27 @@ use tower_service::Service;
 
 use super::{
     connection::{DialConnector, Trust, verified_connector},
-    product::response::BodyMatcher,
+    product::{
+        evidence::SentCredentials,
+        response::{BodyMatcher, ScanBudget},
+        retry,
+    },
+    send,
 };
-use crate::{Clock, ContextEnd, Error, ErrorClass, RequestContext, Secret, WriteDispatch};
+use crate::{
+    ApiError, Clock, ContextEnd, Error, ErrorClass, RequestContext, Secret, WriteDispatch,
+    error::SafeText,
+};
 
 const TCP_TIMEOUT: Duration = Duration::from_secs(30);
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(40);
 const HEAD_TIMEOUT: Duration = Duration::from_secs(30);
 
 #[derive(Clone)]
-struct Connector(HttpsConnector<DialConnector>);
+struct Connector {
+    https: HttpsConnector<DialConnector>,
+    clock: Arc<dyn Clock>,
+}
 
 impl Service<Uri> for Connector {
     type Response = <HttpsConnector<DialConnector> as Service<Uri>>::Response;
@@ -38,12 +49,29 @@ impl Service<Uri> for Connector {
     type Future = Pin<Box<dyn Future<Output = Result<Self::Response, Self::Error>> + Send>>;
 
     fn poll_ready(&mut self, cx: &mut Context<'_>) -> Poll<Result<(), Self::Error>> {
-        self.0.poll_ready(cx)
+        self.https.poll_ready(cx)
     }
 
     fn call(&mut self, uri: Uri) -> Self::Future {
-        let connecting = self.0.call(uri);
-        Box::pin(async move { tokio::time::timeout(CONNECT_TIMEOUT, connecting).await? })
+        let connecting = self.https.call(uri);
+        let clock = self.clock.clone();
+        let deadline = clock.monotonic_now().checked_add(CONNECT_TIMEOUT);
+        Box::pin(async move {
+            let Some(deadline) = deadline else {
+                return connecting.await;
+            };
+            let mut timeout = clock.sleep_until(deadline);
+            let mut connecting = std::pin::pin!(connecting);
+            std::future::poll_fn(|cx| {
+                if timeout.as_mut().poll(cx).is_ready() {
+                    return Poll::Ready(Err(
+                        std::io::Error::from(std::io::ErrorKind::TimedOut).into()
+                    ));
+                }
+                connecting.as_mut().poll(cx)
+            })
+            .await
+        })
     }
 }
 
@@ -55,6 +83,7 @@ pub(crate) enum Payload {
 }
 
 pub(crate) struct Request<'a> {
+    pub(crate) operation: &'static str,
     pub(crate) method: Method,
     pub(crate) path: &'a str,
     pub(crate) query: &'a [(&'a str, &'a str)],
@@ -77,7 +106,9 @@ pub(crate) struct Reply {
     status: StatusCode,
     headers: HeaderMap,
     body: Option<Incoming>,
+    #[cfg(test)]
     pub(crate) signature: Secret,
+    screening: ReplyScreening,
     context: RequestContext,
     clock: Arc<dyn Clock>,
 }
@@ -101,41 +132,6 @@ crate::error::debug_record!(SendFailure { error, dispatch });
     reason = "Errors retain typed SDK diagnostics"
 )]
 impl Sender {
-    pub(crate) fn reflects(&self, text: &str, signature: Option<&Secret>) -> bool {
-        self.reflects_text(text, signature, |matcher, text| {
-            matcher.error_text_reflects(text)
-        })
-    }
-
-    pub(crate) fn metadata_reflects(&self, text: &str, signature: &Secret) -> bool {
-        self.reflects_text(text, Some(signature), |matcher, text| {
-            matcher.metadata_reflects(text)
-        })
-    }
-
-    fn reflects_text(
-        &self,
-        text: &str,
-        signature: Option<&Secret>,
-        matches: impl Fn(&BodyMatcher<'_>, &str) -> bool,
-    ) -> bool {
-        use super::product::{evidence::SentCredentials, response::ScanBudget};
-        let mut credentials = SentCredentials::isolated();
-        credentials.record(&self.access_key);
-        credentials.record(&self.secret_key);
-        if let Some(signature) = signature {
-            credentials.record_wire(signature);
-        }
-        [Some(&self.access_key), Some(&self.secret_key), signature]
-            .into_iter()
-            .flatten()
-            .any(|secret| text.contains(secret.expose_secret()))
-            || matches(
-                &BodyMatcher::shared(&credentials, &ScanBudget::new(text.len())),
-                text,
-            )
-    }
-
     pub(crate) fn new(
         region: &'static str,
         access_key: Secret,
@@ -174,7 +170,10 @@ impl Sender {
             .retry_canceled_requests(false)
             .http1_max_buf_size(32 * 1024)
             .pool_max_idle_per_host(0)
-            .build(Connector(connector));
+            .build(Connector {
+                https: connector,
+                clock: clock.clone(),
+            });
         Ok(Self {
             http,
             authority,
@@ -229,6 +228,7 @@ impl Sender {
     ) -> Result<Reply, SendFailure> {
         use sha2::{Digest, Sha256};
         let Request {
+            operation,
             method,
             path,
             query,
@@ -301,10 +301,27 @@ impl Sender {
         let response = bounded(&head, self.clock.as_ref(), self.http.request(request))
             .await
             .map_err(|end| failure(end.into(), connection.connection_metadata().is_some()))?
-            .map_err(|_| {
+            .map_err(|cause| {
+                let send::Error::Transport(kind, cause) = send::transport_failure(&cause) else {
+                    unreachable!();
+                };
+                let retryable = kind == retry::SendFailure::FailedDial;
+                let screening = ReplyScreening::new(self, signature.clone());
+                let reflects = |value: &str| screening.reflects(value);
+                let api = ApiError::new(
+                    operation,
+                    None,
+                    SafeText::new("", &[]),
+                    SafeText::new("", &[]),
+                    retryable,
+                )
+                .with_request_cause(SafeText::screened(cause.message(), reflects));
+                let error = Error::from_api(api)
+                    .with_service_display()
+                    .screen_public(&reflects);
                 failure(
-                    Error::new(ErrorClass::Api),
-                    connection.connection_metadata().is_some(),
+                    error,
+                    !retryable && connection.connection_metadata().is_some(),
                 )
             })?;
         let (parts, body) = response.into_parts();
@@ -315,6 +332,8 @@ impl Sender {
             status: parts.status,
             headers: parts.headers,
             body: Some(body),
+            screening: ReplyScreening::new(self, signature.clone()),
+            #[cfg(test)]
             signature,
             context,
             clock: self.clock.clone(),
@@ -322,7 +341,56 @@ impl Sender {
     }
 }
 
+struct ReplyScreening {
+    keys: [Secret; 3],
+    prepared: OnceLock<(SentCredentials, ScanBudget)>,
+}
+
+impl ReplyScreening {
+    fn new(sender: &Sender, signature: Secret) -> Self {
+        Self {
+            keys: [
+                sender.access_key.clone(),
+                sender.secret_key.clone(),
+                signature,
+            ],
+            prepared: OnceLock::new(),
+        }
+    }
+
+    fn reflects(&self, text: &str) -> bool {
+        self.check(text, |matcher| matcher.error_text_reflects(text))
+    }
+
+    fn check(&self, text: &str, matches: impl FnOnce(&BodyMatcher<'_>) -> bool) -> bool {
+        if self
+            .keys
+            .iter()
+            .any(|key| text.contains(key.expose_secret()))
+        {
+            return true;
+        }
+        let (credentials, budget) = self.prepared.get_or_init(|| {
+            let mut credentials = SentCredentials::isolated();
+            credentials.record(&self.keys[0]);
+            credentials.record(&self.keys[1]);
+            credentials.record_wire(&self.keys[2]);
+            (credentials, ScanBudget::new(0))
+        });
+        !budget.credit(text.len()) || matches(&BodyMatcher::shared(credentials, budget))
+    }
+}
+
 impl Reply {
+    pub(crate) fn reflects(&self, text: &str) -> bool {
+        self.screening.reflects(text)
+    }
+
+    pub(crate) fn metadata_reflects(&self, text: &str) -> bool {
+        self.screening
+            .check(text, |matcher| matcher.metadata_reflects(text))
+    }
+
     pub(crate) fn observed_status(&self) -> StatusCode {
         self.status
     }

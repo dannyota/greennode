@@ -21,6 +21,7 @@ fn sender(server: &Server, clock: TestClock, timeout: Duration) -> Sender {
 
 fn request<'a>(path: &'a str, query: &'a [(&'a str, &'a str)]) -> Request<'a> {
     Request {
+        operation: "storage.GetObject",
         method: Method::GET,
         path,
         query,
@@ -141,6 +142,31 @@ async fn bodyless_deadline_includes_header_wait_and_respects_caller() {
 }
 
 #[tokio::test]
+async fn signed_reply_reuses_one_matcher_for_metadata_and_errors() {
+    let server = Server::start(vec![Script::Raw(
+        b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n".to_vec(),
+    )]);
+    let sender = sender(
+        &server,
+        TestClock::new(datetime!(2025-01-02 12:00 UTC)),
+        Duration::from_secs(300),
+    );
+    let (ctx, _) = RequestContext::new();
+    let reply = sender
+        .send(&ctx, request("/bucket/key", &[]))
+        .await
+        .unwrap();
+    assert!(reply.screening.prepared.get().is_none());
+    assert!(!reply.metadata_reflects("ordinary"));
+    let prepared = reply.screening.prepared.get().unwrap();
+    assert!(!reply.reflects("ordinary"));
+    assert!(std::ptr::eq(
+        prepared,
+        reply.screening.prepared.get().unwrap()
+    ));
+}
+
+#[tokio::test]
 async fn body_is_bounded_at_and_across_chunk_boundaries() {
     let exact = Script::Raw(b"HTTP/1.1 200 OK\r\nContent-Length: 4\r\n\r\n1234".to_vec());
     let chunked = Script::Raw(
@@ -194,39 +220,269 @@ async fn streamed_request_waits_for_its_operation_deadline_and_reports_dispatch(
     assert_eq!(server.requests(), 1);
 }
 
-#[tokio::test(start_paused = true)]
-async fn connector_cancels_a_stalled_tls_handshake_at_forty_seconds() {
+#[test]
+fn sigv4_matches_published_put_vector() {
+    let access = Secret::new("AKIAIOSFODNN7EXAMPLE");
+    let secret = Secret::new("wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY");
+    let signing = sign::Signing {
+        region: "us-east-1",
+        access_key: &access,
+        secret_key: &secret,
+        now: datetime!(2013-05-24 00:00 UTC),
+    };
+    let uri = Uri::builder()
+        .scheme("https")
+        .authority("examplebucket.s3.amazonaws.com")
+        .path_and_query(sign::path_and_query("/test$file.text", &[]))
+        .build()
+        .unwrap();
+    let mut headers = HeaderMap::new();
+    headers.insert(
+        header::DATE,
+        HeaderValue::from_static("Fri, 24 May 2013 00:00:00 GMT"),
+    );
+    headers.insert(
+        "x-amz-storage-class",
+        HeaderValue::from_static("REDUCED_REDUNDANCY"),
+    );
+    let signature = signing
+        .apply(
+            &Method::PUT,
+            &uri,
+            &mut headers,
+            &Sha256::digest(b"Welcome to Amazon S3.").into(),
+        )
+        .unwrap();
+    assert!(
+        signature.expose_secret()
+            == "98ad721746da40c64f1a55b78f14c238d841ea1380cd77a1b5971af0ece108bd"
+    );
+}
+
+#[test]
+fn sigv4_uses_utc_day_across_the_local_day_boundary() {
+    let (access, secret) = pair();
+    let uri = "https://example.test/bucket".parse().unwrap();
+    let hash = Sha256::digest([]).into();
+    let mut headers = HeaderMap::new();
+    let signature = |now, headers: &mut _| {
+        sign::Signing {
+            region: "HCM04",
+            access_key: &access,
+            secret_key: &secret,
+            now,
+        }
+        .apply(&Method::GET, &uri, headers, &hash)
+        .unwrap()
+    };
+    let actual = signature(datetime!(2025-01-02 00:30 +01:00), &mut headers);
+    let expected = signature(datetime!(2025-01-01 23:30 UTC), &mut HeaderMap::new());
+    assert!(actual.expose_secret() == expected.expose_secret());
+    assert!(headers["x-amz-date"] == "20250101T233000Z");
+    assert!(
+        headers[header::AUTHORIZATION]
+            .to_str()
+            .unwrap()
+            .contains("/20250101/HCM04/s3/aws4_request")
+    );
+}
+
+#[test]
+fn sigv4_joins_duplicate_header_values_in_order_after_normalizing_each_value() {
+    let (access, secret) = pair();
+    let signing = sign::Signing {
+        region: "HCM04",
+        access_key: &access,
+        secret_key: &secret,
+        now: datetime!(2025-01-01 23:30 UTC),
+    };
+    let uri = "https://example.test/bucket".parse().unwrap();
+    let hash = Sha256::digest([]).into();
+    let signature = |mut headers| {
+        signing
+            .apply(&Method::GET, &uri, &mut headers, &hash)
+            .unwrap()
+    };
+    let name = "x-amz-meta-label";
+    let mut headers = HeaderMap::new();
+    headers.append(name, HeaderValue::from_static("  first\t value "));
+    headers.append(name, HeaderValue::from_static(" second  value "));
+    let actual = signature(headers);
+    let mut headers = HeaderMap::new();
+    headers.insert(name, HeaderValue::from_static("first value,second value"));
+    let expected = signature(headers.clone());
+    headers.insert(name, HeaderValue::from_static("second value,first value"));
+    let reversed = signature(headers);
+    assert!(actual.expose_secret() == expected.expose_secret());
+    assert!(actual.expose_secret() != reversed.expose_secret());
+}
+
+#[tokio::test]
+async fn untrusted_s3_tls_refuses_before_sending_http() {
+    let server = Server::start(Vec::new());
+    let (access, secret) = pair();
+    let sender = Sender::build(
+        "HCM04",
+        server.address.to_string().parse().unwrap(),
+        access,
+        secret,
+        Duration::from_secs(300),
+        Arc::new(TestClock::new(datetime!(2025-01-01 23:30 UTC))),
+        Trust::webpki(),
+    )
+    .unwrap();
+    let (ctx, _) = RequestContext::new();
+    let result = sender
+        .send(
+            &ctx,
+            Request {
+                method: Method::PUT,
+                ..request("/bucket/key", &[])
+            },
+        )
+        .await;
+    assert_eq!(server.connections(), 1);
+    assert_eq!(server.requests(), 0);
+    let Some(failure) = result.err() else {
+        panic!("untrusted TLS accepted");
+    };
+    assert_eq!(failure.dispatch, WriteDispatch::NotSent);
+    assert!(
+        failure
+            .error
+            .api_error()
+            .is_some_and(|api| !api.retryable())
+    );
+    assert!(
+        failure
+            .error
+            .to_string()
+            .contains("TLS certificate verification failed: unknown authority")
+    );
+}
+
+#[tokio::test]
+async fn s3_failed_dial_is_retryable_without_a_resend() {
+    let server = Server::start_stopping_after(
+        vec![Script::Raw(
+            b"HTTP/1.1 204 No Content\r\nContent-Length: 0\r\n\r\n".to_vec(),
+        )],
+        1,
+    );
+    let sender = sender(
+        &server,
+        TestClock::new(datetime!(2025-01-01 23:30 UTC)),
+        Duration::from_secs(300),
+    );
+    let (ctx, _) = RequestContext::new();
+    assert!(sender.send(&ctx, request("/bucket", &[])).await.is_ok());
+    let result = sender
+        .send(
+            &ctx,
+            Request {
+                method: Method::PUT,
+                ..request("/bucket/key", &[])
+            },
+        )
+        .await;
+    let Some(failure) = result.err() else {
+        panic!("dial to stopped listener succeeded");
+    };
+    assert_eq!(failure.dispatch, WriteDispatch::NotSent);
+    assert!(
+        failure
+            .error
+            .api_error()
+            .is_some_and(crate::ApiError::retryable)
+    );
+    assert!(
+        failure
+            .error
+            .to_string()
+            .contains("dial: connect: connection refused")
+    );
+    assert_eq!(server.connections(), 1);
+}
+
+#[tokio::test]
+async fn s3_rejects_oversized_response_head() {
+    let server = Server::start(vec![Script::RawClose(
+        format!(
+            "HTTP/1.1 200 OK\r\nContent-Length: 0\r\nX-Test: {}\r\n\r\n",
+            "x".repeat(48 * 1024)
+        )
+        .into_bytes(),
+    )]);
+    let sender = sender(
+        &server,
+        TestClock::new(datetime!(2025-01-01 23:30 UTC)),
+        Duration::from_secs(300),
+    );
+    let (ctx, _) = RequestContext::new();
+    let result = sender
+        .send(
+            &ctx,
+            Request {
+                method: Method::PUT,
+                ..request("/bucket/key", &[])
+            },
+        )
+        .await;
+    assert!(result.is_err_and(|failure| failure.dispatch == WriteDispatch::MayHaveBeenSent));
+    assert_eq!(server.requests(), 1);
+}
+
+#[tokio::test]
+async fn s3_connect_deadline_uses_the_injected_clock() {
     use tokio::io::AsyncReadExt;
 
-    let (release, hold) = std::sync::mpsc::channel::<()>();
-    let clock_guard = tokio::task::spawn_blocking(move || {
-        let _ = hold.recv();
-    });
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let authority = listener.local_addr().unwrap().to_string();
-    let uri = format!("https://{authority}/").parse().unwrap();
-    let mut connector = Connector(verified_connector(Trust::webpki(), Some(TCP_TIMEOUT)).unwrap());
-    let connect = connector.call(uri);
-    let mut connect = std::pin::pin!(connect);
-    let receiving = async {
+    let clock = TestClock::new(datetime!(2025-01-01 23:30 UTC));
+    let (access, secret) = pair();
+    let sender = Sender::build(
+        "HCM04",
+        listener.local_addr().unwrap().to_string().parse().unwrap(),
+        access,
+        secret,
+        Duration::from_secs(300),
+        Arc::new(clock.clone()),
+        Trust::webpki(),
+    )
+    .unwrap();
+    let (ctx, _) = RequestContext::new();
+    let bytes = Bytes::from_static(b"payload");
+    let sha256 = Sha256::digest(&bytes).into();
+    let send = sender.send(
+        &ctx,
+        Request {
+            method: Method::PUT,
+            payload: Payload::Streamed {
+                body: Full::new(bytes)
+                    .map_err(|never| match never {})
+                    .boxed_unsync(),
+                sha256,
+            },
+            ..request("/bucket/key", &[])
+        },
+    );
+    let mut send = std::pin::pin!(send);
+    let receive = async {
         let (mut stream, _) = listener.accept().await.unwrap();
-        let mut byte = [0];
-        stream.read_exact(&mut byte).await.unwrap();
+        stream.read_u8().await.unwrap();
         stream
     };
-    let mut receiving = std::pin::pin!(receiving);
     let _stream = tokio::select! {
-        _ = &mut connect => panic!("TLS handshake ended before the server answered"),
-        stream = &mut receiving => stream,
+        _ = &mut send => panic!("request ended before TLS handshake"),
+        stream = receive => stream,
     };
-    tokio::time::advance(Duration::from_secs(39)).await;
-    assert!(std::future::poll_fn(|cx| Poll::Ready(connect.as_mut().poll(cx).is_pending())).await);
-    tokio::time::advance(Duration::from_millis(1001)).await;
-    assert!(
-        connect
-            .await
-            .is_err_and(|error| error.is::<tokio::time::error::Elapsed>())
-    );
-    drop(release);
-    clock_guard.await.unwrap();
+    clock.advance(Duration::from_secs(39));
+    assert!(std::future::poll_fn(|cx| Poll::Ready(send.as_mut().poll(cx).is_pending())).await);
+    clock.advance(Duration::from_secs(1));
+    let result = tokio::time::timeout(Duration::from_secs(2), &mut send)
+        .await
+        .expect("connector did not follow the injected clock");
+    assert!(result.is_err_and(|failure| {
+        failure.dispatch == WriteDispatch::NotSent
+            && failure.error.to_string().contains("timed out")
+    }));
 }

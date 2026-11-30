@@ -24,7 +24,8 @@ const DELETE: Change = Change {
     success: &[StatusCode::OK, StatusCode::NO_CONTENT],
     sensitive: false,
 };
-const DELETE_RECOVERY: &str = "read the bucket before any further action; do not send DELETE again";
+const DELETE_RECOVERY: &str = "The delete may have happened; read the bucket before any further action, do not send DELETE again.";
+const CREATE_RECOVERY: &str = "the bucket may exist, check with GetBucket";
 
 #[derive(Serialize)]
 struct CreateBody {
@@ -79,45 +80,13 @@ impl Client {
                     &mut evidence,
                 )
                 .await
-                .map_err(create_error)?;
+                .map_err(|failure| create_error(failure, &evidence))?;
             ack.accepted(CREATE.op, &evidence, None)
-                .map_err(create_error)?;
-            if input.encryption
-                && let Err(failure) = self
-                    .set_bucket_encryption(ctx, &target, true, &mut evidence)
+                .map_err(|failure| create_error(failure, &evidence))?;
+            if input.encryption {
+                self.set_bucket_encryption(ctx, &target, true, &mut evidence)
                     .await
-            {
-                let (cause, _, _) = failure.into_parts();
-                let state = if super::settings::encryption_unknown(&cause)
-                    || cause.has_identity(ErrorClass::Cancelled)
-                    || cause.has_identity(ErrorClass::DeadlineExceeded)
-                {
-                    "the bucket exists but encryption is unconfirmed"
-                } else {
-                    "the bucket exists without encryption enabled by this call"
-                };
-                let guidance = format!(
-                    "{state}; run get-bucket-encryption, then put-bucket-encryption --enabled=true if needed after fixing the cause; do not upload backups until a read confirms true"
-                );
-                let bucket = crate::go_text::go_quote(target.bucket);
-                let cause = cause.with_service_display();
-                let message = format!(
-                    "storage: bucket encryption setup incomplete: bucket {bucket}: {guidance}: {cause}"
-                );
-                let without_bucket =
-                    format!("storage: bucket encryption setup incomplete: {guidance}: {cause}");
-                let error = Error::new(ErrorClass::Api)
-                    .with_outer_detail(BucketEncryptionIncomplete)
-                    .with_cause(cause);
-                return Err(sent(
-                    match RecoveryAdvice::screened(
-                        &[&message, &without_bucket, &guidance],
-                        |text| evidence.text_reflects(text),
-                    ) {
-                        Some(advice) => error.with_outer_detail(advice),
-                        None => error,
-                    },
-                ));
+                    .map_err(|failure| incomplete_bucket_encryption(failure, &target, &evidence))?;
             }
             let bucket = self
                 .read_bucket(ctx, &target, true, &mut evidence)
@@ -127,11 +96,12 @@ impl Client {
                 })
                 .map_err(|cause| {
                     let note = if input.encryption {
-                        "encryption was confirmed but reading the bucket failed"
+                        let bucket = crate::go_text::go_quote(target.bucket);
+                        format!("storage.CreateBucket: bucket {bucket}: encryption was confirmed but reading the bucket failed")
                     } else {
-                        "the bucket was created, but reading it back failed"
+                        "storage.CreateBucket: the bucket was created, but reading it back failed".into()
                     };
-                    sent((*cause).with_outer_detail(RecoveryAdvice::new(note)))
+                    sent(bucket_read_error(*cause, &note, &evidence))
                 })?;
             Ok(CreateBucketOutput { bucket })
         })
@@ -218,7 +188,15 @@ impl Client {
                 _ => return Ok(()),
             };
             Err(Box::new(Error::new(ErrorClass::Api).with_outer_detail(BucketNotEmpty).with_outer_detail(RecoveryAdvice::new(&reason))))
-        }).await?;
+        }).await.map_err(|cause| {
+            if cause.detail::<BucketNotEmpty>().is_some()
+                || cause.api_error().is_some_and(|api| api.is_for_operation(DELETE.op))
+            {
+                cause
+            } else {
+                Box::new(bucket_read_error(*cause, "storage.DeleteBucket: reading the bucket before the delete", evidence))
+            }
+        })?;
         Guarded::latest_direct((), evidence, GET.id)?.into_checked(evidence)
     }
 
@@ -230,10 +208,12 @@ impl Client {
     ) -> Result<(), Failure<DeleteBucketOutput>> {
         let clock = self.session.clock();
         let bounded = ctx.child_with_deadline(clock.monotonic_now() + Duration::from_secs(30));
-        let failure = |cause: Error| {
-            sent(cause.with_outer_detail(RecoveryAdvice::new(
-                "the delete was accepted, but reading the bucket afterward failed",
-            )))
+        let failure = |cause: Error, evidence: &Evidence| {
+            sent(bucket_read_error(
+                cause,
+                "storage.DeleteBucket: the delete was accepted, but reading the bucket afterward failed",
+                evidence,
+            ))
         };
         let check_wait = |evidence: &Evidence| {
             if let Some(end) = ctx.check(clock) {
@@ -283,35 +263,123 @@ impl Client {
                 {
                     false
                 }
-                Err(error) => return Err(failure(*error)),
+                Err(error) => return Err(failure(*error, evidence)),
             };
-            let latest =
-                Guarded::from_checkpoint((), evidence, prior).map_err(|cause| failure(*cause))?;
-            latest.recheck(evidence).map_err(|cause| failure(*cause))?;
+            let latest = Guarded::from_checkpoint((), evidence, prior)
+                .map_err(|cause| failure(*cause, evidence))?;
+            latest
+                .recheck(evidence)
+                .map_err(|cause| failure(*cause, evidence))?;
             if gone {
                 return Ok(());
             }
             evidence.discard_guards_after(checkpoint);
-            latest.retain(evidence).map_err(|cause| failure(*cause))?;
+            latest
+                .retain(evidence)
+                .map_err(|cause| failure(*cause, evidence))?;
             let pause = bounded.child_with_deadline(clock.monotonic_now() + Duration::from_secs(1));
             let _ = pause.wait(clock).await;
         }
     }
 }
 
-fn create_error(failure: Failure<()>) -> Failure<CreateBucketOutput> {
-    let (error, _, dispatch) = failure.into_parts();
-    let error = if dispatch == WriteDispatch::MayHaveBeenSent
-        && error.api_error().is_none_or(|api| {
-            !api.retryable()
-                && (api.code() == "EmptyResponse"
-                    || api.observed_status().is_none_or(|status| status >= 500))
-        }) {
-        error.with_outer_detail(RecoveryAdvice::new(
-            "the bucket may exist, check with GetBucket",
-        ))
+fn incomplete_bucket_encryption(
+    failure: Failure<()>,
+    target: &BucketTarget<'_>,
+    evidence: &Evidence,
+) -> Failure<CreateBucketOutput> {
+    let (cause, _, dispatch) = failure.into_parts();
+    let state = if dispatch == WriteDispatch::MayHaveBeenSent
+        && (super::settings::encryption_unknown(&cause)
+            || cause.has_identity(ErrorClass::Cancelled)
+            || cause.has_identity(ErrorClass::DeadlineExceeded))
+    {
+        "the bucket exists but encryption is unconfirmed"
     } else {
+        "the bucket exists without encryption enabled by this call"
+    };
+    let guidance = format!(
+        "{state}; run get-bucket-encryption, then put-bucket-encryption --enabled=true if needed after fixing the cause; do not upload backups until a read confirms true"
+    );
+    let bucket = crate::go_text::go_quote(target.bucket);
+    let cause = cause.with_service_display();
+    let message = format!(
+        "storage: bucket encryption setup incomplete: bucket {bucket}: {guidance}: {cause}"
+    );
+    let without_bucket =
+        format!("storage: bucket encryption setup incomplete: {guidance}: {cause}");
+    let error = Error::new(ErrorClass::Api)
+        .with_outer_detail(BucketEncryptionIncomplete)
+        .with_cause(cause);
+    sent(bucket_recovery_diagnostic(
+        error,
+        &guidance,
+        &[&message, &without_bucket, &guidance],
+        evidence,
+    ))
+}
+
+fn bucket_diagnostic(error: Error, messages: &[&str], evidence: &Evidence) -> Error {
+    match messages
+        .iter()
+        .find(|message| !evidence.text_reflects(message))
+    {
+        Some(message) => error.with_joined_service_display((*message).to_owned()),
+        None => error,
+    }
+}
+
+pub(super) fn bucket_recovery_diagnostic(
+    error: Error,
+    guidance: &str,
+    messages: &[&str],
+    evidence: &Evidence,
+) -> Error {
+    let error = match RecoveryAdvice::screened(&[guidance], |text| evidence.text_reflects(text)) {
+        Some(advice) => error.with_outer_detail(advice),
+        None => error,
+    };
+    bucket_diagnostic(error, messages, evidence)
+}
+
+fn bucket_read_error(cause: Error, note: &str, evidence: &Evidence) -> Error {
+    let cause = cause.with_service_display();
+    let message = format!("{note}: {cause}");
+    bucket_recovery_diagnostic(cause, note, &[&message, note], evidence)
+}
+
+fn create_error(failure: Failure<()>, evidence: &Evidence) -> Failure<CreateBucketOutput> {
+    let (error, _, dispatch) = failure.into_parts();
+    let error = if dispatch != WriteDispatch::MayHaveBeenSent {
         error
+    } else if let Some(api) = error.api_error() {
+        if !api.retryable() && api.observed_status().is_none_or(|status| status >= 500) {
+            let message = api.message();
+            let message = if message.is_empty() {
+                "request failed"
+            } else {
+                message
+            };
+            let combined = format!("{message}; {CREATE_RECOVERY}");
+            let code = crate::error::SafeText::new(api.code(), &[]);
+            let screened =
+                crate::error::SafeText::screened(&combined, |text| evidence.text_reflects(text));
+            let error = if screened.as_str() == combined {
+                error.with_api_diagnostic(code, screened)
+            } else {
+                error
+            };
+            bucket_recovery_diagnostic(
+                error,
+                CREATE_RECOVERY,
+                &[&combined, CREATE_RECOVERY],
+                evidence,
+            )
+        } else {
+            error
+        }
+    } else {
+        bucket_recovery_diagnostic(error, CREATE_RECOVERY, &[CREATE_RECOVERY], evidence)
     };
     Failure::new(error, None, dispatch)
 }
@@ -329,7 +397,94 @@ fn delete_error(failure: Failure<()>, evidence: &Evidence) -> Failure<DeleteBuck
                         .is_ok_and(|code| matches!(code, 112 | 114 | 400..=499)))
         })
     {
-        return unsettled(DELETE.op, error, None, DELETE_RECOVERY, evidence);
+        let cause = error.with_service_display();
+        let note = "storage.DeleteBucket: write outcome is unconfirmed";
+        let message = format!("{note}; {cause}; {DELETE_RECOVERY}");
+        let fallback = format!("{note}; {DELETE_RECOVERY}");
+        return sent(bucket_recovery_diagnostic(
+            Error::new(ErrorClass::NotSettled).with_cause(cause),
+            DELETE_RECOVERY,
+            &[&message, &fallback],
+            evidence,
+        ));
     }
     Failure::new(error, None, dispatch)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::testing::{Product, Response, Server, with_clock, with_product_loopback};
+    use crate::{Clock, Config, ConfigOptions, EndpointOverrides, Secret, TestClock};
+    use std::sync::Arc;
+
+    #[tokio::test]
+    async fn interruption_after_create_before_encryption_reports_unsent_put() {
+        for deadline in [false, true] {
+            let ack = br#"{"success":true}"#;
+            let server = Server::start(vec![Response::Http {
+                status: "200 OK".into(),
+                headers: vec![("Content-Length".into(), ack.len().to_string())],
+                body: ack.to_vec(),
+            }]);
+            let clock = Arc::new(TestClock::new(time::OffsetDateTime::UNIX_EPOCH));
+            let options = ConfigOptions::default()
+                .with_region("hcm-3".into())
+                .with_static_token(Secret::new("toy-storage-token"))
+                .with_endpoint_overrides(EndpointOverrides {
+                    storage: Some(server.origin.clone()),
+                    ..Default::default()
+                });
+            let client = Client::new(
+                &Config::new(with_clock(
+                    with_product_loopback(Product::Storage, options, &server),
+                    clock.clone(),
+                ))
+                .unwrap(),
+            );
+            let (ctx, cancel) = RequestContext::new();
+            let duration = Duration::from_secs(5);
+            let ctx = ctx.child_with_deadline(clock.monotonic_now() + duration);
+            let target = BucketTarget {
+                region: "region-id-2",
+                project: "proj-s1",
+                bucket: "bucket-a",
+            };
+            let mut evidence = client.write_evidence();
+            CREATE
+                .send_bucket(
+                    &client,
+                    &ctx,
+                    target.wire(&target.path()),
+                    Some(&CreateBody { status: "Disabled" }),
+                    &mut evidence,
+                )
+                .await
+                .unwrap()
+                .accepted(CREATE.op, &evidence, None)
+                .unwrap();
+            let class = if deadline {
+                clock.advance(duration);
+                ErrorClass::DeadlineExceeded
+            } else {
+                cancel.cancel();
+                ErrorClass::Cancelled
+            };
+            let failure = client
+                .set_bucket_encryption(&ctx, &target, true, &mut evidence)
+                .await
+                .unwrap_err();
+            let diagnostic = incomplete_bucket_encryption(failure, &target, &evidence);
+            assert!(diagnostic.error().has_identity(class));
+            assert_eq!(server.requests(), 1);
+            assert!(
+                diagnostic
+                    .error()
+                    .joined_diagnostic()
+                    .unwrap()
+                    .contains("the bucket exists without encryption enabled by this call"),
+                "{class:?}"
+            );
+        }
+    }
 }

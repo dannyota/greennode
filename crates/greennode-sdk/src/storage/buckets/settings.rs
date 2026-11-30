@@ -1,7 +1,8 @@
 use http::{Method, StatusCode};
 use serde::Serialize;
 
-use super::super::write_wire::{Change, not_sent, sent, unsettled};
+use super::super::write_wire::{Change, not_sent, sent};
+use super::writes::bucket_recovery_diagnostic;
 use super::*;
 use crate::ErrorClass;
 use crate::wire::product::redirect::Retry;
@@ -71,7 +72,9 @@ const PUT_ENCRYPTION: Change = change(
     Retry::Once,
 );
 
-const ENCRYPTION_RECOVERY: &str = "check with GetBucketEncryption before retrying";
+const ENCRYPTION_RECOVERY: &str = "check with GetBucketEncryption";
+const ENCRYPTION_UNCONFIRMED: &str =
+    "vngcloud: write outcome not confirmed: storage.PutBucketEncryption";
 
 crate::model::wire::model! {
     @ true;
@@ -467,9 +470,12 @@ impl Client {
             let error = if encryption_unknown(&error)
                 && dispatch == crate::WriteDispatch::MayHaveBeenSent
             {
-                error.with_outer_detail(crate::RecoveryAdvice::new(
-                    "the change may have happened; check with GetBucketEncryption",
-                ))
+                let error = error.with_service_display();
+                let bucket = crate::go_text::go_quote(target.bucket);
+                let note = "the change may have happened; check with GetBucketEncryption";
+                let message =
+                    format!("storage.PutBucketEncryption: bucket {bucket}: {note}: {error}");
+                bucket_recovery_diagnostic(error, note, &[&message, note], evidence)
             } else {
                 error
             };
@@ -483,22 +489,33 @@ impl Client {
                 Guarded::latest_direct(state, evidence, GET_ENCRYPTION.id)?.into_checked(evidence)
             })
             .map_err(|cause| {
-                unsettled(
-                    PUT_ENCRYPTION.op,
-                    *cause,
-                    None,
+                let cause = cause.with_service_display();
+                let bucket = crate::go_text::go_quote(target.bucket);
+                let message = format!(
+                    "{ENCRYPTION_UNCONFIRMED}: bucket {bucket}: {ENCRYPTION_RECOVERY}: {cause}"
+                );
+                let fallback = format!("{ENCRYPTION_UNCONFIRMED}: {ENCRYPTION_RECOVERY}: {cause}");
+                sent(bucket_recovery_diagnostic(
+                    Error::new(ErrorClass::NotSettled).with_cause(cause),
                     ENCRYPTION_RECOVERY,
+                    &[&message, &fallback, ENCRYPTION_RECOVERY],
                     evidence,
-                )
+                ))
             })?;
         if state.enabled != enabled {
-            return Err(unsettled(
-                PUT_ENCRYPTION.op,
+            let bucket = crate::go_text::go_quote(target.bucket);
+            let message = format!(
+                "{ENCRYPTION_UNCONFIRMED}: bucket {bucket} did not match the requested state; {ENCRYPTION_RECOVERY}"
+            );
+            let fallback = format!(
+                "{ENCRYPTION_UNCONFIRMED}: bucket did not match the requested state; {ENCRYPTION_RECOVERY}"
+            );
+            return Err(sent(bucket_recovery_diagnostic(
                 Error::new(ErrorClass::NotSettled).with_outer_detail(EncryptionMismatch),
-                None,
                 ENCRYPTION_RECOVERY,
+                &[&message, &fallback, ENCRYPTION_RECOVERY],
                 evidence,
-            ));
+            )));
         }
         Ok(())
     }

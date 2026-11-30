@@ -35,6 +35,13 @@ crate::error::debug_record!(ObjectConfig unit);
 /// A client for native S3 requests to one vStorage region.
 #[derive(Clone)]
 pub struct ObjectClient {
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "Native object operations will use the signed sender"
+        )
+    )]
     sender: Sender,
 }
 

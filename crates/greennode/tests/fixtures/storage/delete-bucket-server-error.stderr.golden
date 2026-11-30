@@ -1,0 +1,1 @@
+{"error":{"code":"NotSettled","message":"storage.DeleteBucket: write outcome is unconfirmed; storage.DeleteBucket: delete unavailable (status 502); The delete may have happened; read the bucket before any further action, do not send DELETE again."}}

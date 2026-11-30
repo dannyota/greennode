@@ -16,7 +16,7 @@ impl ObjectClient {
     pub(super) fn metadata_value(&self, reply: &Reply, value: &str, bound: usize) -> bool {
         value.len() <= bound
             && !value.bytes().any(|byte| byte.is_ascii_control())
-            && !self.sender.metadata_reflects(value, &reply.signature)
+            && !reply.metadata_reflects(value)
     }
 
     pub(super) fn scalar_header<'a>(
@@ -101,6 +101,7 @@ mod tests {
             .send(
                 &ctx,
                 Request {
+                    operation: "storage.HeadObject",
                     method: http::Method::HEAD,
                     path: "/bucket/key",
                     query: &[],
@@ -114,5 +115,38 @@ mod tests {
         let metadata = client.user_metadata(&reply);
         assert!(metadata.len() == 1 && metadata.get("c").is_some_and(|value| value == "café"));
         assert!(!client.metadata_value(&reply, reply.signature.expose_secret(), 64));
+    }
+
+    #[tokio::test]
+    async fn user_metadata_names_screen_short_uppercase_credentials() {
+        let server = Server::start(vec![Response::Raw(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nX-Amz-Meta-Ab: withheld\r\nX-Amz-Meta-public: retained\r\n\r\n".to_vec())]);
+        let client = ObjectClient {
+            sender: crate::wire::s3::Sender::loopback(
+                &server,
+                Secret::new("Ab"),
+                Secret::new("toy-metadata-secret"),
+                Duration::from_secs(300),
+                std::sync::Arc::new(TestClock::new(time::OffsetDateTime::UNIX_EPOCH)),
+            )
+            .unwrap(),
+        };
+        let (ctx, _) = RequestContext::new();
+        let reply = client
+            .sender
+            .send(
+                &ctx,
+                Request {
+                    operation: "storage.HeadObject",
+                    method: http::Method::HEAD,
+                    path: "/bucket/key",
+                    query: &[],
+                    headers: http::HeaderMap::new(),
+                    payload: crate::wire::s3::Payload::Empty,
+                },
+            )
+            .await
+            .unwrap();
+        let metadata = client.user_metadata(&reply);
+        assert!(metadata.len() == 1 && metadata.contains_key("public"));
     }
 }

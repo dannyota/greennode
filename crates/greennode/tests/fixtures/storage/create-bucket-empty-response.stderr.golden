@@ -1,0 +1,1 @@
+{"error":{"code":"EmptyResponse","message":"response body was empty or not a JSON envelope; the change may have happened","status":200,"operation":"storage.CreateBucket"}}

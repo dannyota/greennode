@@ -182,7 +182,6 @@ impl Change {
         let mut operation = self.operation();
         if bucket {
             operation.allow_recovery = !matches!(self.retry, Retry::Once);
-            operation.report_redirect = true;
         }
         let headers = [("region", target.region), ("region_id", target.region)];
         let options = Options {
