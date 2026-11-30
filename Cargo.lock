@@ -491,6 +491,7 @@ dependencies = [
  "hyper",
  "hyper-rustls",
  "hyper-util",
+ "proc-macro2",
  "rcgen",
  "regex-lite",
  "rustix",

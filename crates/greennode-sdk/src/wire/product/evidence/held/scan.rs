@@ -3,12 +3,22 @@ use std::path::{Path, PathBuf};
 
 use syn::visit::Visit;
 
+mod expand;
+
 const TARGETS: &[&str] = &[
     "crate::wire::product::evidence::Evidence",
     "crate::wire::product::evidence::SentCredentials",
 ];
 
 type Permitted = (&'static str, &'static str, &'static str);
+
+const NON_DECLARING: &[(&str, &str)] = &[
+    ("thread_local", "declares thread-local statics, not types"),
+    (
+        "tokio::task_local",
+        "declares task-local statics, not types",
+    ),
+];
 
 const PERMITTED: &[Permitted] = &[
     (
@@ -30,7 +40,7 @@ const PERMITTED: &[Permitted] = &[
 
 #[derive(Default)]
 struct Module {
-    imports: BTreeMap<String, Vec<String>>,
+    imports: BTreeMap<String, Vec<Vec<String>>>,
     globs: Vec<Vec<String>>,
 }
 
@@ -45,9 +55,14 @@ struct Crate {
     modules: BTreeMap<String, Module>,
     definitions: BTreeMap<String, Definition>,
     resolved: std::cell::RefCell<Resolved>,
+    macros: BTreeMap<String, Vec<(String, Rules)>>,
+    pending: Vec<(String, Vec<String>, proc_macro2::TokenStream)>,
+    unexpanded: Vec<String>,
 }
 
 type Resolved = BTreeMap<(String, Vec<String>), Option<String>>;
+
+type Rules = std::rc::Rc<Vec<expand::Rule>>;
 
 struct Paths(Vec<Vec<String>>);
 
@@ -95,6 +110,7 @@ fn fields(fields: &syn::Fields, prefix: &str) -> Vec<(String, Vec<Vec<String>>)>
     fields
         .iter()
         .enumerate()
+        .filter(|(_, field)| !test_only(&field.attrs))
         .map(|(index, field)| {
             let name = field
                 .ident
@@ -117,9 +133,13 @@ fn uses(tree: &syn::UseTree, prefix: &mut Vec<String>, module: &mut Module) {
             if ident != "self" {
                 let mut target = prefix.clone();
                 target.push(ident.clone());
-                module.imports.insert(ident, target);
+                module.imports.entry(ident).or_default().push(target);
             } else if let Some(last) = prefix.last() {
-                module.imports.insert(last.clone(), prefix.clone());
+                module
+                    .imports
+                    .entry(last.clone())
+                    .or_default()
+                    .push(prefix.clone());
             }
         }
         syn::UseTree::Rename(rename) => {
@@ -127,7 +147,11 @@ fn uses(tree: &syn::UseTree, prefix: &mut Vec<String>, module: &mut Module) {
             if rename.ident != "self" {
                 target.push(rename.ident.to_string());
             }
-            module.imports.insert(rename.rename.to_string(), target);
+            module
+                .imports
+                .entry(rename.rename.to_string())
+                .or_default()
+                .push(target);
         }
         syn::UseTree::Glob(_) => module.globs.push(prefix.clone()),
         syn::UseTree::Group(group) => {
@@ -144,6 +168,7 @@ impl Crate {
         let source = std::fs::read_to_string(root.join("lib.rs")).unwrap();
         let file = syn::parse_file(&source).unwrap();
         krate.items("", (root, root), &file.items);
+        krate.expand_macros();
         krate
     }
 
@@ -153,7 +178,105 @@ impl Crate {
             let file = syn::parse_file(source).unwrap();
             krate.items(module, (Path::new(""), Path::new("")), &file.items);
         }
+        krate.expand_macros();
         krate
+    }
+
+    fn rules_for(&self, module: &str, path: &[String]) -> Option<Rules> {
+        let candidates = self.macros.get(path.last()?)?;
+        if let [(_, rules)] = candidates.as_slice() {
+            return Some(rules.clone());
+        }
+        let scopes: Vec<String> = match path {
+            [name] => {
+                let imported: Vec<String> = self
+                    .modules
+                    .get(module)
+                    .and_then(|current| current.imports.get(name))
+                    .into_iter()
+                    .flatten()
+                    .filter(|target| target.len() > 1)
+                    .filter_map(|target| self.base(module, &target[..target.len() - 1], 0))
+                    .map(|scope| scope.join("::"))
+                    .collect();
+                if imported.is_empty() {
+                    vec![module.to_owned()]
+                } else {
+                    imported
+                }
+            }
+            _ => vec![self.base(module, &path[..path.len() - 1], 0)?.join("::")],
+        };
+        scopes.iter().find_map(|scope| {
+            candidates
+                .iter()
+                .filter(|(defined, _)| {
+                    defined == scope
+                        || defined.is_empty()
+                        || scope.starts_with(&format!("{defined}::"))
+                        || defined.starts_with(&format!("{scope}::"))
+                })
+                .max_by_key(|(defined, _)| defined.len())
+                .map(|(_, rules)| rules.clone())
+        })
+    }
+
+    fn declares(&self, name: &str, visiting: &mut BTreeSet<String>) -> bool {
+        if !visiting.insert(name.to_owned()) {
+            return false;
+        }
+        self.macros
+            .get(name)
+            .into_iter()
+            .flatten()
+            .any(|(_, rules)| {
+                let (declares, invoked) = expand::invoked(rules);
+                declares
+                    || invoked.iter().any(|other| {
+                        self.macros.contains_key(other) && self.declares(other, visiting)
+                    })
+            })
+    }
+
+    fn expand_macros(&mut self) {
+        for _ in 0..16 {
+            let pending = std::mem::take(&mut self.pending);
+            if pending.is_empty() {
+                return;
+            }
+            for (module, path, tokens) in pending {
+                let joined = path.join("::");
+                if NON_DECLARING.iter().any(|(name, _)| *name == joined) {
+                    continue;
+                }
+                let Some(rules) = self.rules_for(&module, &path) else {
+                    self.unexpanded.push(format!(
+                        "{module}: {joined}! is not a resolvable crate macro"
+                    ));
+                    continue;
+                };
+                if !path
+                    .last()
+                    .is_some_and(|name| self.declares(name, &mut BTreeSet::new()))
+                {
+                    continue;
+                }
+                match expand::expand(&rules, tokens)
+                    .and_then(|tokens| syn::parse2::<syn::File>(tokens).ok())
+                {
+                    Some(file) => {
+                        self.items(&module, (Path::new(""), Path::new("")), &file.items);
+                    }
+                    None => self
+                        .unexpanded
+                        .push(format!("{module}: {joined}! could not be expanded")),
+                }
+            }
+        }
+        for (module, path, _) in std::mem::take(&mut self.pending) {
+            self.unexpanded
+                .push(format!("{module}: {}! nests too deeply", path.join("::")));
+        }
     }
 
     fn file(
@@ -220,6 +343,7 @@ impl Crate {
                             fields: item
                                 .variants
                                 .iter()
+                                .filter(|variant| !test_only(&variant.attrs))
                                 .flat_map(|variant| {
                                     fields(&variant.fields, &format!("{}.", variant.ident))
                                 })
@@ -236,6 +360,30 @@ impl Crate {
                             fields: vec![("=".to_owned(), type_paths(&item.ty))],
                         },
                     );
+                }
+                syn::Item::Macro(item) if !test_only(&item.attrs) => {
+                    match (&item.ident, item.mac.path.is_ident("macro_rules")) {
+                        (Some(name), true) => match expand::rules(item.mac.tokens.clone()) {
+                            Some(rules) => self
+                                .macros
+                                .entry(name.to_string())
+                                .or_default()
+                                .push((module.to_owned(), std::rc::Rc::new(rules))),
+                            None => self
+                                .unexpanded
+                                .push(format!("{module}: macro_rules! {name} could not be parsed")),
+                        },
+                        _ => self.pending.push((
+                            module.to_owned(),
+                            item.mac
+                                .path
+                                .segments
+                                .iter()
+                                .map(|segment| segment.ident.to_string())
+                                .collect(),
+                            item.mac.tokens.clone(),
+                        )),
+                    }
                 }
                 syn::Item::Mod(item) if !test_only(&item.attrs) => {
                     let name = item.ident.to_string();
@@ -264,8 +412,10 @@ impl Crate {
             }
             name => {
                 let current = self.modules.get(module)?;
-                if let Some(target) = current.imports.get(name) {
-                    let mut resolved = self.base(module, target, depth + 1)?;
+                if let Some(targets) = current.imports.get(name) {
+                    let mut resolved = targets
+                        .iter()
+                        .find_map(|target| self.base(module, target, depth + 1))?;
                     resolved.extend(rest.iter().cloned());
                     return Some(resolved);
                 }
@@ -392,6 +542,7 @@ const EVIDENCE: (&str, &str) = (
 #[test]
 fn public_types_hold_only_detached_redaction_evidence() {
     let krate = Crate::load(&root());
+    assert!(krate.unexpanded.is_empty(), "{:#?}", krate.unexpanded);
     let found = krate.violations(PERMITTED);
     assert!(found.is_empty(), "{found:#?}");
     for (owner, field, reason) in PERMITTED {
@@ -479,4 +630,57 @@ fn a_test_only_holder_is_not_production() {
         ),
     ]);
     assert!(krate.violations(&[]).is_empty());
+}
+
+#[test]
+fn macro_declared_types_are_in_the_inventory() {
+    let krate = Crate::load(&root());
+    assert!(
+        krate
+            .definitions
+            .keys()
+            .any(|path| path.ends_with("::GetCallerIdentityOutput"))
+    );
+}
+
+#[test]
+fn a_macro_declared_holder_is_found() {
+    let krate = Crate::from_sources(&[
+        EVIDENCE,
+        (
+            "probe",
+            "use crate::wire::product::evidence::Evidence;\nmacro_rules! declare {\n    ($name:ident { $($field:ident: $ty:ty),* $(,)? }) => {\n        pub struct $name { $($field: $ty,)* }\n    };\n}\ndeclare!(Probe { held: Evidence, count: u8 });\n",
+        ),
+    ]);
+    assert_eq!(
+        krate.violations(&[]),
+        ["crate::probe::Probe :: crate::probe::Probe.held"]
+    );
+}
+
+#[test]
+fn test_only_fields_and_variants_are_not_production() {
+    let krate = Crate::from_sources(&[
+        EVIDENCE,
+        (
+            "output",
+            "use crate::wire::product::evidence::Evidence;\npub struct Output {\n    #[cfg(test)]\n    probe: Evidence,\n    count: u8,\n}\npub enum Kind {\n    #[cfg(test)]\n    Probe(Evidence),\n    Plain,\n}\n",
+        ),
+    ]);
+    assert!(krate.violations(&[]).is_empty());
+}
+
+#[test]
+fn an_unknown_item_macro_fails_closed() {
+    let krate = Crate::from_sources(&[
+        EVIDENCE,
+        (
+            "probe",
+            "unknown_declaring! { pub struct Hidden; }\nthread_local! { static SLOT: u8 = 0; }\n",
+        ),
+    ]);
+    assert_eq!(
+        krate.unexpanded,
+        ["probe: unknown_declaring! is not a resolvable crate macro"]
+    );
 }
