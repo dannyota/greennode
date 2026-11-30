@@ -1,4 +1,4 @@
-use std::sync::Arc;
+use std::sync::{Arc, atomic::Ordering};
 
 use super::{AcknowledgedId, BoundId};
 use crate::Error;
@@ -12,10 +12,13 @@ pub(crate) struct DetachedAcknowledgement {
 
 impl DetachedAcknowledgement {
     pub(crate) fn attach(&self, evidence: &Evidence) -> Result<AcknowledgedId, Box<Error>> {
-        let proof = evidence
+        let Some(proof) = evidence
             .receipt_pool()
             .and_then(|pool| self.proof.attach(&pool))
-            .ok_or_else(|| self.proof.proof().refusal())?;
+        else {
+            self.id.revoked.store(true, Ordering::Relaxed);
+            return Err(self.proof.proof().refusal());
+        };
         Ok(AcknowledgedId {
             id: self.id.clone(),
             proof,
@@ -23,7 +26,13 @@ impl DetachedAcknowledgement {
     }
 
     pub(crate) fn recheck<'a>(&'a self, evidence: &Evidence) -> Result<&'a str, Box<Error>> {
-        self.attach(evidence)?.recheck(evidence)?;
+        if let Err(error) = self
+            .attach(evidence)
+            .and_then(|acknowledged| acknowledged.recheck(evidence).map(drop))
+        {
+            self.id.revoked.store(true, Ordering::Relaxed);
+            return Err(error);
+        }
         Ok(self.id.value.as_str())
     }
 }

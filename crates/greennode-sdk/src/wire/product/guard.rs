@@ -264,7 +264,12 @@ impl AcknowledgedId {
         let proof = evidence
             .receipt_pool()
             .and_then(|pool| self.proof.attach(&pool))
-            .ok_or_else(|| self.proof.refusal())?;
+            .ok_or_else(|| {
+                self.id
+                    .revoked
+                    .store(true, std::sync::atomic::Ordering::Relaxed);
+                self.proof.refusal()
+            })?;
         Ok(Self {
             id: self.id.clone(),
             proof,

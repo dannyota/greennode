@@ -36,3 +36,15 @@ fn a_detached_acknowledgement_keeps_its_revocation() {
     assert!(kept.recheck(&reflecting).is_err());
     assert!(copy.recheck(&Evidence::new()).is_err());
 }
+
+#[test]
+fn a_recheck_without_a_receipt_slot_revokes_every_copy() {
+    let mut evidence = Evidence::new();
+    let kept = acknowledgement(&evidence).detach().unwrap();
+    let copy = kept.clone();
+    while evidence.keep_guard_for_test("test.guard", b"{}") {}
+    assert!(kept.recheck(&evidence).is_err());
+    evidence.discard_guards_after(0);
+    assert!(receipt(&evidence, ReceiptClass::Ordinary, b"{}").is_ok());
+    assert!(copy.recheck(&evidence).is_err());
+}
