@@ -11,7 +11,7 @@ import (
 
 func TestStorageProjectIDGoldens(t *testing.T) {
 	t.Chdir(withCleanEnv(t))
-	args := []string{"--read-only", "storage", "create-s3-key", "--secret-file", "file://missing-parent/key-material"}
+	args := []string{"--read-only", "storage", "create-s3-key", "--secret-file", "missing-parent/key-material"}
 	var stdout, stderr bytes.Buffer
 	if exit := Main(context.Background(), args, nil, &stdout, &stderr); exit != 2 || stdout.Len() != 0 || stderr.Len() == 0 {
 		t.Fatalf("expected usage error on stderr, got exit %d", exit)

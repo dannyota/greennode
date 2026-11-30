@@ -137,7 +137,7 @@ fn inherited_project_binding_matches_storage_baseline() {
         sdk_operation: "AttachS3Key",
         short_help: "Attach an S3 key",
         example: Some("storage attach-s3-key"),
-        presence_required_fields: &["ProjectID"],
+        presence_required_fields: &[],
         inherited_bindings: &[PROJECT],
         kind: Kind::DestructiveWrite,
         flags: &[USER, ACCOUNT],

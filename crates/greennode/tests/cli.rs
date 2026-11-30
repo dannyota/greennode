@@ -8,21 +8,33 @@ impl Drop for Home {
     }
 }
 
+impl Home {
+    fn new() -> Self {
+        static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let home = std::env::temp_dir().join(format!(
+            "greennode-cli-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        ));
+        std::fs::create_dir_all(&home).expect("create temporary home");
+        Self(home)
+    }
+
+    fn command(&self) -> Command {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_greennode"));
+        command
+            .current_dir(&self.0)
+            .env_clear()
+            .env("HOME", &self.0)
+            .env("USERPROFILE", &self.0);
+        command
+    }
+}
+
 fn greennode<S: AsRef<std::ffi::OsStr>>(args: &[S]) -> Output {
-    static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-    let home = std::env::temp_dir().join(format!(
-        "greennode-cli-{}-{}",
-        std::process::id(),
-        NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
-    ));
-    std::fs::create_dir_all(&home).expect("create temporary home");
-    let home = Home(home);
-    Command::new(env!("CARGO_BIN_EXE_greennode"))
+    Home::new()
+        .command()
         .args(args)
-        .current_dir(&home.0)
-        .env_clear()
-        .env("HOME", &home.0)
-        .env("USERPROFILE", &home.0)
         .output()
         .expect("the greennode binary runs")
 }
@@ -225,13 +237,16 @@ const GLB_PROJECT_REQUIRED: &[u8] =
     include_bytes!("fixtures/globalloadbalancer/project-id-required.stderr.golden");
 
 fn assert_project_required(args: &[&str], expected: &[u8]) {
-    let output = greennode(args);
-    assert_eq!(output.status.code(), Some(2), "{args:?}");
-    assert!(output.stdout.is_empty(), "{args:?}");
+    assert_project_required_output(greennode(args), expected, &format!("{args:?}"));
+}
+
+fn assert_project_required_output(output: Output, expected: &[u8], case: &str) {
+    assert_eq!(output.status.code(), Some(2), "{case}");
+    assert!(output.stdout.is_empty(), "{case}");
     assert_eq!(
         String::from_utf8_lossy(&output.stderr),
         std::str::from_utf8(expected).unwrap(),
-        "{args:?}"
+        "{case}"
     );
 }
 
@@ -266,7 +281,7 @@ fn storage_s3_key_creation_requires_global_project_id_before_destination_check()
             "storage",
             "create-s3-key",
             "--secret-file",
-            "file://missing-parent/key-material",
+            "missing-parent/key-material",
         ],
         STORAGE_PROJECT_REQUIRED,
     );
@@ -288,6 +303,58 @@ fn global_load_balancer_child_creation_requires_global_project_id_before_consent
             &["--read-only", "--yes", "globalloadbalancer", command],
             GLB_PROJECT_REQUIRED,
         );
+    }
+}
+
+#[test]
+fn configured_project_ids_do_not_satisfy_the_global_project_binding() {
+    let home = Home::new();
+    for variable in ["GREENNODE_PROJECT_ID", "VNGCLOUD_PROJECT_ID"] {
+        let output = home
+            .command()
+            .args(["storage", "list-s3-keys"])
+            .env(variable, "configured-project")
+            .output()
+            .unwrap();
+        assert_project_required_output(output, STORAGE_PROJECT_REQUIRED, variable);
+    }
+
+    let directory = home.0.join(".greennode");
+    std::fs::create_dir(&directory).unwrap();
+    std::fs::write(
+        directory.join("config"),
+        "[profile project-check]\nregion = hcm-3\nproject_id = configured-project\n",
+    )
+    .unwrap();
+    let output = home
+        .command()
+        .args(["--profile", "project-check", "storage", "list-s3-keys"])
+        .output()
+        .unwrap();
+    assert_project_required_output(output, STORAGE_PROJECT_REQUIRED, "profile project_id");
+}
+
+#[test]
+fn project_binding_precedes_query_and_output_validation() {
+    for (flag, invalid) in [("--query", "["), ("--output", "invalid")] {
+        assert_project_required(
+            &[flag, invalid, "storage", "list-s3-keys"],
+            STORAGE_PROJECT_REQUIRED,
+        );
+    }
+}
+
+#[test]
+fn project_binding_precedes_environment_read_only() {
+    let home = Home::new();
+    for variable in ["GREENNODE_READ_ONLY", "VNGCLOUD_READ_ONLY"] {
+        let output = home
+            .command()
+            .args(["--yes", "storage", "delete-project"])
+            .env(variable, "true")
+            .output()
+            .unwrap();
+        assert_project_required_output(output, STORAGE_PROJECT_REQUIRED, variable);
     }
 }
 
