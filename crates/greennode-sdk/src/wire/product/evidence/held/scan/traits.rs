@@ -1,7 +1,5 @@
 use std::collections::BTreeSet;
 
-use syn::visit::Visit;
-
 use super::resolve::Target;
 use super::shape::{Shape, Walk};
 use super::{Crate, TypeDef};
@@ -65,61 +63,6 @@ pub(super) fn impl_params(generics: &syn::Generics) -> Vec<(String, Vec<Vec<Stri
         }
     }
     params
-}
-
-pub(super) struct BodyScan<'ast> {
-    pub(super) items: Vec<&'ast syn::Item>,
-    pub(super) paths: Vec<Vec<String>>,
-    pub(super) names: BTreeSet<String>,
-    pub(super) active: &'ast dyn Fn(&[syn::Attribute]) -> bool,
-}
-
-impl<'ast> Visit<'ast> for BodyScan<'ast> {
-    fn visit_item(&mut self, item: &'ast syn::Item) {
-        if (self.active)(super::item_attrs(item)) {
-            self.items.push(item);
-        }
-    }
-
-    fn visit_local(&mut self, local: &'ast syn::Local) {
-        if (self.active)(&local.attrs) {
-            syn::visit::visit_local(self, local);
-        }
-    }
-
-    fn visit_expr_block(&mut self, block: &'ast syn::ExprBlock) {
-        if (self.active)(&block.attrs) {
-            syn::visit::visit_expr_block(self, block);
-        }
-    }
-
-    fn visit_expr_struct(&mut self, expr: &'ast syn::ExprStruct) {
-        if (self.active)(&expr.attrs) {
-            self.paths.push(path_names(&expr.path));
-            syn::visit::visit_expr_struct(self, expr);
-        }
-    }
-
-    fn visit_expr_path(&mut self, expr: &'ast syn::ExprPath) {
-        if expr.qself.is_none() && (self.active)(&expr.attrs) {
-            self.paths.push(path_names(&expr.path));
-        }
-    }
-
-    fn visit_macro(&mut self, mac: &'ast syn::Macro) {
-        fn idents(stream: proc_macro2::TokenStream, out: &mut BTreeSet<String>) {
-            for token in stream {
-                match token {
-                    proc_macro2::TokenTree::Ident(ident) => {
-                        out.insert(ident.to_string());
-                    }
-                    proc_macro2::TokenTree::Group(group) => idents(group.stream(), out),
-                    _ => {}
-                }
-            }
-        }
-        idents(mac.tokens.clone(), &mut self.names);
-    }
 }
 
 impl Crate {
@@ -272,41 +215,6 @@ impl Crate {
                 "{trail} :: {owner}.{field} has an implementor whose type parameter has no crate trait bound"
             ));
         }
-    }
-
-    pub(super) fn closure_constructions(&self, closure_backed: &[(&str, &str)]) -> Vec<String> {
-        let mut found = Vec::new();
-        let short: BTreeSet<&str> = closure_backed
-            .iter()
-            .filter_map(|(path, _)| path.rsplit("::").next())
-            .collect();
-        for (module, paths, names) in &self.bodies {
-            let mut candidates: Vec<Vec<String>> = Vec::new();
-            for path in paths {
-                if path.first().is_some_and(|first| first == "Self") {
-                    continue;
-                }
-                if path.iter().any(|segment| short.contains(segment.as_str())) {
-                    candidates.push(path.clone());
-                    if path.len() > 1 {
-                        candidates.push(path[..path.len() - 1].to_vec());
-                    }
-                }
-            }
-            for name in names {
-                if short.contains(name.as_str()) {
-                    candidates.push(vec![name.clone()]);
-                }
-            }
-            for candidate in candidates {
-                if let Ok(Target::Type(path)) = self.resolve_type(module, &candidate)
-                    && closure_backed.iter().any(|(backed, _)| *backed == path)
-                {
-                    found.push(format!("{module}: production code constructs {path}"));
-                }
-            }
-        }
-        found
     }
 
     pub(super) fn implements(&self, trait_path: &str, target: &str) -> bool {

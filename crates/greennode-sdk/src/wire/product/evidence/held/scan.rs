@@ -1,6 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
+mod body;
 mod cfg;
 mod expand;
 mod load;
@@ -271,13 +272,14 @@ struct Crate {
     types: BTreeMap<String, TypeDef>,
     values: Vec<(String, TypeDef)>,
     rules: Vec<Rules>,
+    macro_sources: Vec<(String, proc_macro2::TokenStream)>,
     exports: BTreeMap<(String, String), usize>,
     pending: Vec<Pending>,
     overrides: Option<std::collections::VecDeque<proc_macro2::TokenStream>>,
     uncertain: Vec<String>,
     traits: BTreeSet<String>,
     impls: Vec<traits::ImplDef>,
-    bodies: Vec<(String, Vec<Vec<String>>, BTreeSet<String>)>,
+    bodies: Vec<body::BodyRecord>,
     locals: BTreeMap<String, usize>,
 }
 

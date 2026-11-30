@@ -377,3 +377,59 @@ fn an_implementor_bound_that_does_not_resolve_fails() {
         "{found:?}"
     );
 }
+
+#[test]
+fn implementors_inside_initializers_are_found() {
+    let output = "pub trait Clock {}\npub struct Output { clock: Box<dyn Clock> }\n";
+    let held = "struct Held { held: Evidence }\n    impl Clock for Held {}";
+    for initializer in [
+        format!("const _: () = {{\n    {held}\n}};\n"),
+        format!("static READY: () = {{\n    {held}\n}};\n"),
+        format!(
+            "pub struct Host;\nimpl Host {{\n    const READY: () = {{\n        {held}\n    }};\n}}\n"
+        ),
+        format!("pub trait Hosted {{\n    const READY: () = {{\n        {held}\n    }};\n}}\n"),
+    ] {
+        let source = evidence_import(&format!("{output}{initializer}"));
+        assert_eq!(failures(&[("probe", &source)]).len(), 1, "{initializer}");
+    }
+}
+
+#[test]
+fn an_initializer_item_that_cannot_be_analysed_fails() {
+    let found = failures(&[("probe", "const _: () = {\n    extern \"C\" {}\n};\n")]);
+    assert!(
+        found
+            .iter()
+            .any(|entry| entry.contains("cannot be analysed")),
+        "{found:?}"
+    );
+}
+
+#[test]
+fn renamed_and_indirect_constructions_of_a_closure_backed_type_are_found() {
+    let backed = [("crate::probe::Wrap", "closure-backed")];
+    let wrap = "pub struct Wrap<F>(F);\nimpl<F> Wrap<F> {\n    pub fn new(function: F) -> Self {\n        Self(function)\n    }\n}\n";
+    for user in [
+        "use crate::probe::Wrap as Factory;\npub fn build() {\n    let _ = Factory::new(|| ());\n}\n",
+        "pub fn build() {\n    let _ = crate::exports::Other::new(|| ());\n}\n",
+        "use crate::exports::Other as Factory;\npub fn build() {\n    let _ = <Factory<_>>::new(|| ());\n}\n",
+        "pub fn build() {\n    use crate::probe::Wrap as Factory;\n    let _ = Factory(|| ());\n}\n",
+        "use crate::probe::Wrap as Factory;\npub fn build() {\n    let _ = vec![Factory::new(|| ())];\n}\n",
+        "pub fn build() {\n    let _ = crate::make!(|| ());\n}\n",
+        "pub struct Local;\nimpl From<Local> for crate::probe::Wrap<fn()> {\n    fn from(_: Local) -> Self {\n        Self(|| ())\n    }\n}\n",
+        "pub const BUILT: () = {\n    let _ = crate::probe::Wrap::new(0);\n};\n",
+    ] {
+        let krate = Crate::from_sources(&[
+            ("probe", wrap),
+            ("exports", "pub use crate::probe::Wrap as Other;\n"),
+            (
+                "macros",
+                "#[macro_export]\nmacro_rules! make {\n    ($function:expr) => {\n        $crate::probe::Wrap::new($function)\n    };\n}\n",
+            ),
+            ("user", user),
+        ]);
+        assert!(krate.uncertain.is_empty(), "{:?}", krate.uncertain);
+        assert_eq!(krate.closure_constructions(&backed).len(), 1, "{user}");
+    }
+}

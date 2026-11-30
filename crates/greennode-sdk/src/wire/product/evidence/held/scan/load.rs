@@ -1,6 +1,9 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
+use syn::visit;
+
+use super::body::{Body, Owner};
 use super::cfg::active;
 use super::{
     Config, Crate, Module, Scope, TypeDef, child, configs, full, item_attrs, macros, shape, split,
@@ -14,6 +17,7 @@ impl Crate {
             types: BTreeMap::new(),
             values: Vec::new(),
             rules: Vec::new(),
+            macro_sources: Vec::new(),
             exports: BTreeMap::new(),
             pending: Vec::new(),
             overrides: None,
@@ -154,18 +158,21 @@ impl Crate {
                     }
                 }
                 syn::Item::Struct(item) => {
+                    self.no_nested_items(module, |finder| visit::visit_item_struct(finder, item));
                     let mut definition = self.definition(module, &item.vis, &item.generics);
                     let fields = self.fields(module, &item.fields, "");
                     definition.fields.extend(fields);
                     self.define(full(module, &item.ident.to_string()), definition);
                 }
                 syn::Item::Union(item) => {
+                    self.no_nested_items(module, |finder| visit::visit_item_union(finder, item));
                     let mut definition = self.definition(module, &item.vis, &item.generics);
                     let fields = self.fields(module, &item.fields.named, "");
                     definition.fields.extend(fields);
                     self.define(full(module, &item.ident.to_string()), definition);
                 }
                 syn::Item::Enum(item) => {
+                    self.no_nested_items(module, |finder| visit::visit_item_enum(finder, item));
                     let mut definition = self.definition(module, &item.vis, &item.generics);
                     for variant in &item.variants {
                         match active(&variant.attrs, self.config) {
@@ -184,6 +191,7 @@ impl Crate {
                     self.define(full(module, &item.ident.to_string()), definition);
                 }
                 syn::Item::Type(item) => {
+                    self.no_nested_items(module, |finder| visit::visit_item_type(finder, item));
                     let mut definition = self.definition(module, &item.vis, &item.generics);
                     definition
                         .fields
@@ -191,10 +199,18 @@ impl Crate {
                     self.define(full(module, &item.ident.to_string()), definition);
                 }
                 syn::Item::Const(item) => {
-                    self.value(module, &item.ident, &item.vis, &item.ty);
+                    self.no_nested_items(module, |finder| visit::visit_type(finder, &item.ty));
+                    let name = item.ident.to_string();
+                    if name != "_" {
+                        self.value(module, &item.ident, &item.vis, &item.ty);
+                    }
+                    self.body(module, &name, (Body::Expr(&item.expr), None), scope.clone());
                 }
                 syn::Item::Static(item) => {
+                    self.no_nested_items(module, |finder| visit::visit_type(finder, &item.ty));
                     self.value(module, &item.ident, &item.vis, &item.ty);
+                    let name = item.ident.to_string();
+                    self.body(module, &name, (Body::Expr(&item.expr), None), scope.clone());
                 }
                 syn::Item::Macro(item) => scope = self.item_macro(module, item, scope),
                 syn::Item::Mod(item) => {
@@ -220,9 +236,25 @@ impl Crate {
                     }
                 }
                 syn::Item::Fn(item) => {
-                    self.body(module, &item.sig.ident, &item.block, scope.clone());
+                    self.no_nested_items(module, |finder| {
+                        visit::visit_signature(finder, &item.sig)
+                    });
+                    let name = item.sig.ident.to_string();
+                    self.body(
+                        module,
+                        &name,
+                        (Body::Block(&item.block), None),
+                        scope.clone(),
+                    );
                 }
                 syn::Item::Impl(item) => {
+                    self.no_nested_items(module, |finder| {
+                        visit::visit_generics(finder, &item.generics);
+                        visit::visit_type(finder, &item.self_ty);
+                        if let Some((path, _)) = &item.trait_ {
+                            visit::visit_path(finder, path);
+                        }
+                    });
                     if let Some((path, _)) = &item.trait_ {
                         self.impls.push(super::traits::ImplDef {
                             module: module.to_owned(),
@@ -231,23 +263,29 @@ impl Crate {
                             params: super::traits::impl_params(&item.generics),
                         });
                     }
+                    let owner = Owner {
+                        path: match item.self_ty.as_ref() {
+                            syn::Type::Path(path) if path.qself.is_none() => {
+                                Some(super::traits::path_names(&path.path))
+                            }
+                            _ => None,
+                        },
+                        inherent: item.trait_.is_none(),
+                    };
                     for impl_item in &item.items {
-                        if let syn::ImplItem::Fn(function) = impl_item
-                            && active(&function.attrs, self.config).unwrap_or(true)
-                        {
-                            self.body(module, &function.sig.ident, &function.block, scope.clone());
-                        }
+                        self.impl_item(module, impl_item, &owner, scope.clone());
                     }
                 }
                 syn::Item::Trait(item) => {
+                    self.no_nested_items(module, |finder| {
+                        visit::visit_generics(finder, &item.generics);
+                        for bound in &item.supertraits {
+                            visit::visit_type_param_bound(finder, bound);
+                        }
+                    });
                     self.traits.insert(full(module, &item.ident.to_string()));
                     for trait_item in &item.items {
-                        if let syn::TraitItem::Fn(function) = trait_item
-                            && let Some(block) = &function.default
-                            && active(&function.attrs, self.config).unwrap_or(true)
-                        {
-                            self.body(module, &function.sig.ident, block, scope.clone());
-                        }
+                        self.trait_item(module, trait_item, scope.clone());
                     }
                 }
                 _ => self
@@ -256,40 +294,6 @@ impl Crate {
             }
         }
         scope
-    }
-
-    fn body(&mut self, module: &str, name: &syn::Ident, block: &syn::Block, scope: Scope) {
-        use syn::visit::Visit;
-        let config = self.config;
-        let check = move |attrs: &[syn::Attribute]| active(attrs, config).unwrap_or(true);
-        let mut scan = super::traits::BodyScan {
-            items: Vec::new(),
-            paths: Vec::new(),
-            names: std::collections::BTreeSet::new(),
-            active: &check,
-        };
-        scan.visit_block(block);
-        let context = if scan.items.is_empty() {
-            module.to_owned()
-        } else {
-            let base = child(module, &name.to_string());
-            let count = self.locals.entry(base.clone()).or_insert(0);
-            *count += 1;
-            let local = if *count == 1 {
-                base
-            } else {
-                format!("{base}#{count}")
-            };
-            self.modules
-                .entry(local.clone())
-                .or_default()
-                .globs
-                .push(vec!["super".to_owned()]);
-            let items = scan.items.clone();
-            self.items(&local, (Path::new(""), Path::new("")), items, scope);
-            local
-        };
-        self.bodies.push((context, scan.paths, scan.names));
     }
 
     pub(super) fn definition(

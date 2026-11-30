@@ -29,6 +29,8 @@ impl Crate {
             return match expand::rules(item.mac.tokens.clone()) {
                 Ok(rules) => {
                     self.rules.push(std::rc::Rc::new(rules));
+                    self.macro_sources
+                        .push((name.to_string(), item.mac.tokens.clone()));
                     let id = self.rules.len() - 1;
                     if item
                         .attrs
