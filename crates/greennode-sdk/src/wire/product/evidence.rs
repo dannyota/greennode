@@ -1,3 +1,5 @@
+mod held;
+pub(crate) use held::{HeldEvidence, HeldRoles, Redactor};
 mod manifest;
 mod matcher;
 mod outbound;
@@ -351,13 +353,6 @@ impl Evidence {
 
     pub(super) fn has_unproved_read(&self) -> bool {
         self.unproved_read
-    }
-
-    pub(crate) fn for_redaction(&self) -> Self {
-        Self {
-            credentials: self.credentials.detached(),
-            ..Self::default()
-        }
     }
 
     pub(crate) fn from_credentials(credentials: &SentCredentials) -> Self {

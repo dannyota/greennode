@@ -73,8 +73,7 @@ async fn a_discarded_key_keeps_no_response_receipts() {
             .await
             .unwrap();
         assert!(issued.discard_after_delivery_failure().await, "{status}");
-        assert_eq!(issued.evidence.guard_checkpoint(), 0, "{status}");
-        assert!(issued.evidence.cached_checks().is_empty(), "{status}");
+        assert!(!issued.evidence.holds_receipts(), "{status}");
         assert_eq!(server.requests(), 3);
     }
 }
@@ -102,4 +101,18 @@ async fn a_missing_key_receipt_never_reaches_a_public_error() {
     let public = evidence.screen_public_error(error);
     assert!(public.receipt_detail::<KeyAlreadyGone>().is_none());
     assert_eq!(server.requests(), 1);
+}
+
+#[tokio::test]
+async fn an_incomplete_key_evidence_redacts_every_display_value_after_creation() {
+    let server = Server::start(vec![reply("200 OK", REGIONS), reply("200 OK", CREATED_KEY)]);
+    let (ctx, _) = RequestContext::new();
+    let mut issued = client(&server)
+        .create_s3_key(&ctx, crate::storage::CreateS3KeyInput::new("project-1"))
+        .await
+        .unwrap();
+    assert_eq!(issued.redact_reflections("plain display"), "plain display");
+    issued.evidence.mark_incomplete();
+    assert_eq!(issued.redact_reflections("plain display"), "<redacted>");
+    assert_eq!(server.requests(), 2);
 }

@@ -201,7 +201,7 @@ enum AbsenceReceipt {
 
 impl crate::error::ReceiptDetail for CleanAbsence {}
 
-struct AbsenceWitness(Arc<RequestDescriptor>);
+pub(super) struct AbsenceWitness(Arc<RequestDescriptor>);
 
 crate::error::debug_record!(AbsenceWitness unit);
 

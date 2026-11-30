@@ -222,7 +222,10 @@ fn receipt_control_empty_bodies_have_distinct_identities() {
 
 #[tokio::test]
 async fn receipt_regression_classification_attaches_one_absence_witness() {
-    let server = Server::start(vec![response("404 Not Found", b"missing")]);
+    let server = Server::start(vec![
+        response("404 Not Found", b"missing"),
+        response("404 Not Found", b"missing"),
+    ]);
     exit::scope(async {
         let mut evidence = Evidence::new();
         let inner = classified_error(&server, &mut evidence, &[], false).await;
@@ -233,6 +236,34 @@ async fn receipt_regression_classification_attaches_one_absence_witness() {
                 .filter(|error| error
                     .own_receipt_detail::<absence::CleanAbsence>()
                     .is_some())
+                .count(),
+            1
+        );
+        assert_eq!(
+            inner
+                .chain()
+                .filter(|error| error.own_detail::<absence::AbsenceWitness>().is_some())
+                .count(),
+            1
+        );
+        let mut op = declaration();
+        op.reflection = Reflection::Guard;
+        let reply = raw_receipt(&server, &mut evidence, &op).await.unwrap();
+        let legacy = *reply
+            .classify(op.id, op.success, (true, false, op.retry), false)
+            .unwrap_err();
+        let source = reply
+            .classify_with_source(op.id, op.success, (true, false, op.retry), &[], &evidence)
+            .unwrap_err()
+            .classified_source()
+            .cloned()
+            .unwrap();
+        let upgraded = legacy.with_classified_source(source);
+        assert!(upgraded.classified_source().is_some());
+        assert_eq!(
+            upgraded
+                .chain()
+                .filter(|error| error.own_detail::<absence::AbsenceWitness>().is_some())
                 .count(),
             1
         );

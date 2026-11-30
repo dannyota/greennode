@@ -4,7 +4,7 @@ use super::CreateS3KeyOutput;
 use super::key_writes::{ATTACH_KEY, DELETE_KEY};
 use super::reads::key_reflects;
 use super::write_wire::{KeyAlreadyGone, api, sent};
-use crate::wire::product::evidence::Evidence;
+use crate::wire::product::evidence::{Evidence, HeldRoles, Redactor};
 use crate::{Error, ErrorClass, Failure, RecoveryAdvice, RequestContext, WriteDispatch};
 
 /// A key was created but could not be attached for private delivery.
@@ -36,16 +36,15 @@ impl CreateS3KeyOutput {
                     &mut evidence,
                 )
                 .await;
-            self.evidence = evidence.for_redaction();
             let failure = match result {
                 Ok(())
-                    if self.acknowledged.recheck(&self.evidence).is_ok()
-                        && !key_reflects(&self.key, &self.evidence)
-                        && !self
-                            .evidence
+                    if self.acknowledged.recheck(&evidence).is_ok()
+                        && !key_reflects(&self.key, &evidence)
+                        && !evidence
                             .transport_only()
                             .text_reflects(self.secret_key().expose_secret()) =>
                 {
+                    self.evidence = evidence.held(HeldRoles::All);
                     return Ok(());
                 }
                 Ok(()) => sent(api(
@@ -53,10 +52,11 @@ impl CreateS3KeyOutput {
                     None,
                     "InvalidResponse",
                     "issued key response withheld",
-                    &self.evidence,
+                    &evidence,
                 )),
                 Err(failure) => failure,
             };
+            self.evidence = evidence.held(HeldRoles::All);
             let (error, _, _) = failure.into_parts();
             let deleted = self.discard_after_delivery_failure().await;
             let key = self.redact_reflections(&self.key.user_key_id);
@@ -144,7 +144,7 @@ impl CreateS3KeyOutput {
                                 .unwrap_or(false))
                 }
             };
-            self.evidence = evidence.for_redaction();
+            self.evidence = evidence.held(HeldRoles::All);
             discarded
         })
         .await

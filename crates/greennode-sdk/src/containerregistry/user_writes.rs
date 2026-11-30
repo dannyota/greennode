@@ -79,7 +79,7 @@ pub struct CreateUserOutput {
     #[serde(rename = "SecretKey")]
     secret_key: Secret,
     #[serde(skip)]
-    evidence: Evidence,
+    evidence: crate::wire::product::evidence::HeldEvidence,
 }
 
 crate::wire::product::output::public_fields!(CreateUserOutput { user; secret_key, evidence });
@@ -92,7 +92,7 @@ impl CreateUserOutput {
 
     /// Masks a string if it contains a credential from this operation or the issued secret.
     pub fn redact_reflections<'a>(&self, text: &'a str) -> &'a str {
-        if reflects_credential_forms(text, self.evidence.credentials()) {
+        if self.evidence.credential_forms_reflect(text) {
             "<redacted>"
         } else {
             text
@@ -282,7 +282,7 @@ impl Client {
                     Some(CreateUserOutput {
                         user: User::default(),
                         secret_key,
-                        evidence: evidence.for_redaction(),
+                        evidence: evidence.held(crate::wire::product::evidence::HeldRoles::All),
                     }),
                     dispatch,
                 ))

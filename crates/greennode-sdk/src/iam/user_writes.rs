@@ -12,7 +12,11 @@ use super::{
     Api, Client, LIST_CAP, Operation, Page, User, UserDetail, WriteError, id_input, invalid_input,
     read_operation,
 };
-use crate::wire::product::{evidence::Evidence, options::PathIds, redirect::Retry};
+use crate::wire::product::{
+    evidence::{Evidence, HeldEvidence, Redactor},
+    options::PathIds,
+    redirect::Retry,
+};
 use crate::wire::strict_json::{Shape, ShapeField};
 use crate::{Error, ErrorClass, Failure, RecoveryAdvice, RequestContext, Secret, WriteDispatch};
 
@@ -61,7 +65,7 @@ pub struct CreateUserOutput {
     #[serde(skip)]
     password: Option<Secret>,
     #[serde(skip)]
-    evidence: Evidence,
+    evidence: crate::wire::product::evidence::HeldEvidence,
 }
 
 crate::wire::product::output::public_fields!(custom_debug CreateUserOutput { user, created_id, candidate_id; password_marker, password, evidence });
@@ -145,7 +149,7 @@ pub struct ResetUserPasswordOutput {
     #[serde(skip)]
     password: Option<Secret>,
     #[serde(skip)]
-    evidence: Evidence,
+    evidence: crate::wire::product::evidence::HeldEvidence,
 }
 
 crate::wire::product::output::public_fields!(ResetUserPasswordOutput { ; password_marker, password, evidence });
@@ -349,7 +353,7 @@ impl Client {
                     password: generated
                         .then_some(password)
                         .filter(crate::wire::product::exit::private_safe),
-                    evidence: evidence.for_redaction(),
+                    evidence: evidence.held(crate::wire::product::evidence::HeldRoles::All),
                 }),
                 Err(failure) => Err(create_failed(
                     Some(failure.into_parts().0),
@@ -418,7 +422,7 @@ impl Client {
                     password: generated
                         .then_some(password)
                         .filter(crate::wire::product::exit::private_safe),
-                    evidence: evidence.for_redaction(),
+                    evidence: evidence.held(crate::wire::product::evidence::HeldRoles::All),
                 }),
                 Err(failure) if definite_refusal(&failure) => Err(failure),
                 Err(failure) => {
@@ -427,7 +431,7 @@ impl Client {
                         .then(|| ResetUserPasswordOutput {
                             password_marker: None,
                             password: None,
-                            evidence: evidence.without_operation_passwords(),
+                            evidence: evidence.held(crate::wire::product::evidence::HeldRoles::WithoutOperationPasswords),
                         });
                     let failure = if accepted(&failure) {
                         settle(failure, partial, RESET, &evidence)
@@ -580,11 +584,11 @@ fn valid_username(username: &str) -> bool {
             .chars()
             .any(|ch| ch.is_whitespace() || ch.is_control())
 }
-fn safe_user_id(id: &str, evidence: &Evidence) -> bool {
+fn safe_user_id(id: &str, evidence: &impl Redactor) -> bool {
     PathIds::Strict.allows(id) && !evidence.id_reflects(id)
 }
 
-fn redact_user_id<'a>(evidence: &Evidence, id: &'a str) -> &'a str {
+fn redact_user_id<'a>(evidence: &impl Redactor, id: &'a str) -> &'a str {
     if evidence.can_retain_partial() && safe_user_id(id, evidence) {
         id
     } else {
@@ -592,7 +596,7 @@ fn redact_user_id<'a>(evidence: &Evidence, id: &'a str) -> &'a str {
     }
 }
 
-fn safe_text<'a>(evidence: &Evidence, text: &'a str) -> &'a str {
+fn safe_text<'a>(evidence: &impl Redactor, text: &'a str) -> &'a str {
     if evidence.can_retain_partial() && !evidence.text_reflects(text) {
         text
     } else {
@@ -630,12 +634,13 @@ fn fallback_user(
         candidate_id: retain_id(candidate),
         password_marker: "[redacted]",
         password: None,
-        evidence: evidence.without_operation_passwords(),
+        evidence: evidence
+            .held(crate::wire::product::evidence::HeldRoles::WithoutOperationPasswords),
     }
 }
 
 fn redact_delivery_path<'a>(
-    evidence: &Evidence,
+    evidence: &HeldEvidence,
     password: Option<&Secret>,
     text: &'a str,
 ) -> &'a str {

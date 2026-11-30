@@ -5,7 +5,11 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, value::RawValue};
 
 use crate::model::wire::{Field, WireField, go_json};
-use crate::wire::product::{evidence::Evidence, options::PathIds, redirect::Retry};
+use crate::wire::product::{
+    evidence::{Evidence, Redactor},
+    options::PathIds,
+    redirect::Retry,
+};
 use crate::wire::strict_json;
 use crate::{Error, ErrorClass, Failure, RequestContext, Secret, WriteDispatch};
 
@@ -71,7 +75,7 @@ pub struct CreateSshKeyOutput {
     #[serde(skip)]
     issuer: Client,
     #[serde(skip)]
-    evidence: Evidence,
+    evidence: crate::wire::product::evidence::HeldEvidence,
 }
 
 crate::wire::product::output::public_fields!(custom_debug CreateSshKeyOutput { ssh_key; private_key, ownership, issuer, evidence });
@@ -84,6 +88,11 @@ impl CreateSshKeyOutput {
     /// Borrows the one-time private key for storage in a private destination.
     pub fn private_key(&self) -> &Secret {
         &self.private_key
+    }
+
+    #[cfg(test)]
+    pub(super) fn mark_evidence_incomplete(&mut self) {
+        self.evidence.mark_incomplete();
     }
 
     /// Masks text that reflects the issued key or a credential from this operation.
@@ -247,7 +256,7 @@ impl Client {
                 issuer: self.clone(),
                 ssh_key,
                 private_key,
-                evidence: evidence.for_redaction(),
+                evidence: evidence.held(crate::wire::product::evidence::HeldRoles::All),
             })
         })
     }
