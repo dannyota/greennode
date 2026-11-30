@@ -397,7 +397,7 @@ impl Call {
             stdin_terminal: false,
             stdout_terminal: false,
             stderr_terminal: false,
-            clock: self.wait.clock.as_ref(),
+            clock: self.wait.clock.clone(),
             context: &self.context,
         });
         let (exit, ()) = tokio::time::timeout(Duration::from_secs(60), async {

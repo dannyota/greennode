@@ -33,7 +33,13 @@ impl ObjectClient {
         if !self.metadata_value(reply, value, 128) {
             return None;
         }
-        self.screen_time(reply, OffsetDateTime::parse(value, &Rfc3339).ok()?)
+        self.screen_time(
+            reply,
+            crate::model::timestamp::parse_timestamp(
+                value,
+                crate::model::timestamp::Layout::Rfc3339,
+            )?,
+        )
     }
 
     pub(super) fn screen_time(
@@ -41,13 +47,10 @@ impl ObjectClient {
         reply: &Reply,
         value: OffsetDateTime,
     ) -> Option<OffsetDateTime> {
-        let value = value.to_offset(UtcOffset::UTC);
+        let value = value.checked_to_offset(UtcOffset::UTC)?;
         let normalized = value.format(&Rfc3339).ok()?;
-        let go_display = format!(
-            "{} {} +0000 UTC",
-            &normalized[..10],
-            &normalized[11..normalized.len() - 1]
-        );
+        let (date, clock) = normalized.strip_suffix('Z')?.split_once('T')?;
+        let go_display = format!("{date} {clock} +0000 UTC");
         let go_debug = format!(
             "time.Date({}, time.{}, {}, {}, {}, {}, {}, time.UTC)",
             value.year(),

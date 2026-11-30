@@ -47,35 +47,62 @@ pub struct ObjectClient {
     sender: Sender,
 }
 
-crate::error::debug_record!(ObjectClient unit);
+crate::error::debug_record!(ObjectClient => |self, f| {
+    let text = "ObjectClient";
+    if self.sender.configured_reflects(text) { Ok(()) } else { f.write_str(text) }
+});
 
 #[expect(
     clippy::result_large_err,
     reason = "Errors retain typed SDK diagnostics"
 )]
 impl ObjectClient {
-    #[cfg(feature = "test-support")]
+    #[cfg(any(test, feature = "test-support"))]
     pub(crate) fn loopback(
         config: ObjectConfig,
-        server: &crate::testing::Server,
+        fixture: &crate::wire::s3::Fixture,
     ) -> Result<Self, Error> {
-        let mut client = Self::new(config.clone())?;
-        client.sender = Sender::loopback(
-            server,
-            config.credentials.access_key_id,
-            config.credentials.secret_access_key,
-            if config.timeout.is_zero() {
-                Duration::from_secs(300)
-            } else {
-                config.timeout
-            },
-            config.clock.unwrap_or_else(|| Arc::new(SystemClock)),
-        )?;
-        Ok(client)
+        Self::build(config, |region, access, secret, timeout, clock| {
+            Sender::loopback_region(fixture, region, access, secret, timeout, clock)
+        })
     }
 
     /// Validates the supplied configuration and builds a regional S3 client without sending a request.
     pub fn new(config: ObjectConfig) -> Result<Self, Error> {
+        Self::build(config, Sender::new)
+    }
+
+    fn build(
+        config: ObjectConfig,
+        sender: impl FnOnce(
+            &'static str,
+            Secret,
+            Secret,
+            Duration,
+            Arc<dyn Clock>,
+        ) -> Result<Sender, Error>,
+    ) -> Result<Self, Error> {
+        let credentials = config.credentials.clone();
+        let reflects = |text: &str| {
+            crate::wire::s3::reflect_configured(
+                &credentials.access_key_id,
+                &credentials.secret_access_key,
+                text,
+            )
+        };
+        Self::build_validated(config, sender).map_err(|error| error.screen_public(&reflects))
+    }
+
+    fn build_validated(
+        config: ObjectConfig,
+        sender: impl FnOnce(
+            &'static str,
+            Secret,
+            Secret,
+            Duration,
+            Arc<dyn Clock>,
+        ) -> Result<Sender, Error>,
+    ) -> Result<Self, Error> {
         let ObjectConfig {
             region,
             credentials,
@@ -114,7 +141,7 @@ impl ObjectClient {
         } else {
             timeout
         };
-        let sender = Sender::new(
+        let sender = sender(
             region,
             credentials.access_key_id,
             credentials.secret_access_key,
@@ -148,7 +175,18 @@ mod tests {
                 .iter()
                 .any(|canary| configuration.contains(canary))
         );
-        assert!(ObjectClient::new(valid.clone()).is_ok());
+        let error = ObjectClient::new(valid.clone()).unwrap_err();
+        assert_eq!(
+            error
+                .detail::<RecoveryAdvice>()
+                .map(RecoveryAdvice::message),
+            Some("S3 test builds require a loopback TLS fixture")
+        );
+        let server = crate::wire::test_server::Server::start(vec![]);
+        assert!(
+            ObjectClient::loopback(valid.clone(), &crate::wire::s3::Fixture::new(&server)).is_ok()
+        );
+        assert_eq!(server.connections(), 0);
         let invalid_region = ObjectConfig {
             region: "han02".into(),
             ..valid.clone()

@@ -44,6 +44,7 @@ impl ObjectClient {
         ctx: &RequestContext,
         input: HeadObjectInput,
     ) -> Result<HeadObjectOutput, Failure<HeadObjectOutput>> {
+        crate::wire::s3::finish(&self.sender, READ, async {
         const OP: &str = "storage.HeadObject";
         let path = object_path(&input.bucket, &input.key, READ)?;
         let mut reply = self
@@ -78,6 +79,7 @@ impl ObjectClient {
             return Err(fail("RequestFailed", Some(end)));
         }
         Ok(output)
+        }).await
     }
 
     /// Obtains an owned download body with finite length and deadline limits.
@@ -86,48 +88,56 @@ impl ObjectClient {
         ctx: &RequestContext,
         input: GetObjectInput,
     ) -> Result<GetObjectOutput, Failure<GetObjectOutput>> {
-        const OP: &str = "storage.GetObject";
-        let limit = match input.max_bytes {
-            0 => DEFAULT_MAX_DOWNLOAD_BYTES,
-            value if (1..i64::MAX).contains(&value) => value,
-            _ => {
-                return Err(invalid(
-                    "object input and finite download bound are required",
+        crate::wire::s3::finish(&self.sender, READ, async {
+            const OP: &str = "storage.GetObject";
+            let limit = match input.max_bytes {
+                0 => DEFAULT_MAX_DOWNLOAD_BYTES,
+                value if (1..i64::MAX).contains(&value) => value,
+                _ => {
+                    return Err(invalid(
+                        "object input and finite download bound are required",
+                        READ,
+                    ));
+                }
+            };
+            let path = object_path(&input.bucket, &input.key, READ)?;
+            let mut reply = self
+                .send_empty(ctx, OP, Method::GET, &path, &[], HeaderMap::new())
+                .await
+                .map_err(read_send)?;
+            if reply.observed_status() != StatusCode::OK {
+                return Err(Failure::new(
+                    self.response_error_with_condition(OP, &mut reply, false)
+                        .await,
+                    None,
                     READ,
                 ));
             }
-        };
-        let path = object_path(&input.bucket, &input.key, READ)?;
-        let mut reply = self
-            .send_empty(ctx, OP, Method::GET, &path, &[], HeaderMap::new())
-            .await
-            .map_err(read_send)?;
-        if reply.observed_status() != StatusCode::OK {
-            return Err(Failure::new(
-                self.response_error_with_condition(OP, &mut reply, false)
-                    .await,
-                None,
-                READ,
-            ));
-        }
-        let fail = |code, end| Failure::new(object_error(OP, Some(&reply), code, end), None, READ);
-        let length = self
-            .content_length(&reply, false)
-            .ok_or_else(|| fail("RequestFailed", None))?;
-        if length > limit {
-            return Err(fail("ObjectTooLarge", None));
-        }
-        let etag = self.first_header(&reply, "etag", 1024);
-        let content_type = self.first_header(&reply, "content-type", 256);
-        if let Some(end) = reply.check() {
-            return Err(fail("RequestFailed", Some(end)));
-        }
-        Ok(GetObjectOutput {
-            body: ObjectBody::new(reply, length, limit),
-            content_length: length,
-            etag,
-            content_type,
+            let fail =
+                |code, end| Failure::new(object_error(OP, Some(&reply), code, end), None, READ);
+            let length = self
+                .content_length(&reply, false)
+                .ok_or_else(|| fail("RequestFailed", None))?;
+            if length > limit {
+                return Err(fail("ObjectTooLarge", None));
+            }
+            let etag = self.first_header(&reply, "etag", 1024);
+            let content_type = self.first_header(&reply, "content-type", 256);
+            if let Some(end) = reply.check() {
+                return Err(fail("RequestFailed", Some(end)));
+            }
+            Ok(GetObjectOutput {
+                content_length: if reply.metadata_reflects(&length.to_string()) {
+                    -1
+                } else {
+                    length
+                },
+                body: ObjectBody::new(reply, length, limit),
+                etag,
+                content_type,
+            })
         })
+        .await
     }
 
     pub(super) async fn send_empty(

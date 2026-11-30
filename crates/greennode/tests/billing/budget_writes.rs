@@ -546,7 +546,7 @@ fn confirmed_write_prints_recovery_when_stdout_breaks() {
             stdin_terminal: false,
             stdout_terminal: false,
             stderr_terminal: false,
-            clock: &SystemClock,
+            clock: std::sync::Arc::new(SystemClock),
             context: &context,
         }));
     assert_eq!(server.requests(), 1);

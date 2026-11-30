@@ -1,7 +1,7 @@
 use std::{fs::File, io, path::Path};
 
 use greennode_sdk::{
-    RequestContext, Secret, SystemClock,
+    Clock, ContextEnd, RequestContext, Secret,
     storage::{MAX_PUT_OBJECT_SIZE, ObjectCredentials},
 };
 
@@ -10,13 +10,13 @@ use super::dispatch::LocalError;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 mod unix;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
-pub(crate) use unix::{Destination, Snapshot};
+pub(crate) use unix::{Destination, Snapshot, close};
 
 #[cfg(not(any(target_os = "linux", target_os = "macos")))]
 #[path = "object_files/unsupported.rs"]
 mod unix;
 #[cfg(not(any(target_os = "linux", target_os = "macos")))]
-pub(crate) use unix::{Destination, Snapshot};
+pub(crate) use unix::{Destination, Snapshot, close};
 
 const CREDENTIAL_BYTES: usize = 16 * 1024;
 
@@ -31,9 +31,9 @@ pub(crate) fn credentials(path: &Path) -> Result<ObjectCredentials, LocalError> 
     };
     let file = unix::open_regular(path, true).map_err(|_| error())?;
     let mut raw = zeroize::Zeroizing::new(Vec::new());
-    file.take(CREDENTIAL_BYTES as u64 + 1)
-        .read_to_end(&mut raw)
-        .map_err(|_| error())?;
+    let mut reader = file.take(CREDENTIAL_BYTES as u64 + 1);
+    reader.read_to_end(&mut raw).map_err(|_| error())?;
+    close(reader.into_inner()).map_err(|_| error())?;
     parse_credentials(&raw).ok_or_else(error)
 }
 
@@ -91,13 +91,19 @@ pub(crate) fn check_source(path: &Path) -> Result<File, LocalError> {
     Ok(file)
 }
 
-pub(crate) fn context_check(ctx: &RequestContext) -> io::Result<()> {
-    if let Some(end) = ctx.check(&SystemClock) {
-        let kind = match end {
-            greennode_sdk::ContextEnd::Cancelled => io::ErrorKind::Interrupted,
-            greennode_sdk::ContextEnd::DeadlineExceeded => io::ErrorKind::TimedOut,
-        };
-        return Err(kind.into());
+pub(crate) enum FileFailure {
+    Io,
+    Context(ContextEnd),
+    Published(&'static str),
+}
+
+impl From<io::Error> for FileFailure {
+    fn from(_: io::Error) -> Self {
+        Self::Io
     }
-    Ok(())
+}
+
+pub(crate) fn context_check(ctx: &RequestContext, clock: &dyn Clock) -> Result<(), FileFailure> {
+    ctx.check(clock)
+        .map_or(Ok(()), |end| Err(FileFailure::Context(end)))
 }

@@ -110,7 +110,7 @@ pub struct GetObjectOutput {
     /// Bounded body which must reach clean EOF to confirm completion.
     #[serde(skip)]
     pub body: ObjectBody,
-    /// Declared size in bytes, or -1 when absent.
+    /// Declared size in bytes, or -1 when absent or withheld.
     pub content_length: i64,
     /// Optional opaque entity tag.
     #[serde(rename = "ETag")]
@@ -226,21 +226,21 @@ fn timestamp<S: Serializer>(
     }
 }
 
-crate::error::debug_record!(ObjectSummary {
+crate::wire::product::output::public_fields!(ObjectSummary {
     key,
     size,
     etag,
     last_modified,
     storage_class
 });
-crate::error::debug_record!(ListObjectsOutput {
+crate::wire::product::output::public_fields!(ListObjectsOutput {
     items,
     common_prefixes,
     max_keys,
     is_truncated,
     next_continuation_token
 });
-crate::error::debug_record!(HeadObjectOutput {
+crate::wire::product::output::public_fields!(HeadObjectOutput {
     content_length,
     etag,
     content_type,
@@ -249,19 +249,21 @@ crate::error::debug_record!(HeadObjectOutput {
     version_id,
     server_side_encryption
 });
-crate::error::debug_record!(PutObjectOutput {
+crate::wire::product::output::public_fields!(PutObjectOutput {
     content_length,
     sha256,
     etag
 });
-crate::error::debug_record!(CopyObjectOutput {
+crate::wire::product::output::public_fields!(CopyObjectOutput {
     etag,
     last_modified,
     version_id,
     source_version_id,
     server_side_encryption
 });
-crate::error::debug_record!(DeleteObjectOutput {
+crate::wire::product::output::public_fields!(DeleteObjectOutput {
     delete_marker,
     version_id
 });
+
+crate::wire::product::output::public_fields!(custom_debug GetObjectOutput { body, content_length, etag, content_type });

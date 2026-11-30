@@ -52,7 +52,7 @@ async fn interrupt_project_discovery(
         stdin_terminal: false,
         stdout_terminal: false,
         stderr_terminal: false,
-        clock: clock.as_ref(),
+        clock: clock.clone(),
         context: &context,
     });
     let interrupt = async {

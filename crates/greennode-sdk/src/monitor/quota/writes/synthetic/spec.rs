@@ -212,7 +212,7 @@ impl Spec<'_> {
 }
 
 fn parse_expiry(text: &str) -> Option<OffsetDateTime> {
-    use crate::monitor::timestamp::{Layout, parse_timestamp};
+    use crate::model::timestamp::{Layout, parse_timestamp};
     parse_timestamp(text, Layout::Rfc3339).filter(|&value| value != QuotaTimestamp::default().0)
 }
 

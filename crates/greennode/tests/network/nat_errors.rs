@@ -183,7 +183,7 @@ impl Target {
         self,
         opts: ConfigOptions,
         ctx: &RequestContext,
-        clock: &dyn Clock,
+        clock: std::sync::Arc<dyn Clock>,
         outcome: Outcome,
     ) -> (ExitCode, Vec<u8>) {
         let path = |valid| match outcome {

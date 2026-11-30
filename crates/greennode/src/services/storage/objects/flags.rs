@@ -10,6 +10,7 @@ use crate::cli::{
 use super::Action;
 
 pub(super) struct Values<'a> {
+    pub(super) action: Action,
     pub(super) region: &'a str,
     pub(super) credentials: &'a str,
     pub(super) bucket: &'a str,
@@ -66,15 +67,10 @@ impl<'a> Values<'a> {
                 "--bucket must be a valid storage bucket name",
             ));
         }
-        let timeout = match args
-            .try_get_one::<String>("transfer-timeout")
+        let timeout = u64::try_from(number(args, "transfer-timeout", 300_000_000_000))
             .ok()
-            .flatten()
-        {
-            Some(value) => parse_duration(value),
-            None => Some(Duration::from_secs(300)),
-        }
-        .filter(|value| (Duration::from_secs(1)..=Duration::from_secs(3600)).contains(value));
+            .map(Duration::from_nanos)
+            .filter(|value| (Duration::from_secs(1)..=Duration::from_secs(3600)).contains(value));
         let checked_timeout =
             || timeout.ok_or_else(|| LocalError::usage("--transfer-timeout must be 1s through 1h"));
         if matches!(action, Action::List | Action::Head) {
@@ -159,6 +155,7 @@ impl<'a> Values<'a> {
             ""
         };
         Ok(Self {
+            action,
             region,
             credentials,
             bucket,
@@ -264,69 +261,28 @@ pub(super) fn pre_config(
     invocation: &Invocation<'_>,
     action: Action,
 ) -> Result<(), LocalError> {
-    if boolean(args, "read-only") {
-        return if action.write() {
-            Err(read_only("--read-only"))
-        } else {
-            Ok(())
-        };
-    }
+    let mut active = None;
     for source in ["GREENNODE_READ_ONLY", "VNGCLOUD_READ_ONLY"] {
         let value = invocation.source.var_os(OsStr::new(source));
         let value = value
             .as_deref()
             .map(OsStr::to_string_lossy)
             .unwrap_or_default();
-        if latch(&value, source)? && action.write() {
+        if latch(&value, source)? && active.is_none() {
+            active = Some(source);
+        }
+    }
+    if action.write() {
+        let source = if boolean(args, "read-only") {
+            Some("--read-only")
+        } else {
+            active
+        };
+        if let Some(source) = source {
             return Err(read_only(source));
         }
     }
     Ok(())
-}
-
-fn parse_duration(value: &str) -> Option<Duration> {
-    let mut rest = value.strip_prefix('+').unwrap_or(value);
-    let mut nanos = 0u64;
-    while !rest.is_empty() {
-        let digits = rest.trim_start_matches(|ch: char| ch.is_ascii_digit());
-        let integer = &rest[..rest.len() - digits.len()];
-        rest = digits;
-        let mut fraction = "";
-        if let Some(digits) = rest.strip_prefix('.') {
-            rest = digits.trim_start_matches(|ch: char| ch.is_ascii_digit());
-            fraction = &digits[..digits.len() - rest.len()];
-        }
-        if integer.is_empty() && fraction.is_empty() {
-            return None;
-        }
-        let (unit, scale) = [
-            ("ns", 1),
-            ("us", 1_000),
-            ("µs", 1_000),
-            ("μs", 1_000),
-            ("ms", 1_000_000),
-            ("s", 1_000_000_000),
-            ("m", 60_000_000_000),
-            ("h", 3_600_000_000_000),
-        ]
-        .into_iter()
-        .find(|(unit, _)| rest.starts_with(unit))?;
-        rest = rest.strip_prefix(unit)?;
-        let integer = if integer.is_empty() {
-            0
-        } else {
-            integer.parse::<u64>().ok()?
-        };
-        let fraction = &fraction[..fraction.len().min(19)];
-        let fractional = if fraction.is_empty() {
-            0
-        } else {
-            (fraction.parse::<u128>().ok()? * u128::from(scale) / 10u128.pow(fraction.len() as u32))
-                as u64
-        };
-        nanos = nanos.checked_add(integer.checked_mul(scale)?.checked_add(fractional)?)?;
-    }
-    Some(Duration::from_nanos(nanos))
 }
 
 pub(super) fn escape_json(value: &str) -> String {

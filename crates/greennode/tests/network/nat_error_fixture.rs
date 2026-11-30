@@ -153,12 +153,12 @@ pub(super) async fn run_case(
             std::time::Duration::from_secs(1),
         ))
     });
-    let (opts, clock): (_, &dyn Clock) = if let Some(clock) = &retry_driver {
-        (with_clock(opts, clock.clone()), clock.as_ref())
+    let (opts, clock): (_, Arc<dyn Clock>) = if let Some(clock) = &retry_driver {
+        (with_clock(opts, clock.clone()), clock.clone())
     } else if let Some(clock) = &deadline_clock {
-        (opts, clock.as_ref())
+        (opts, clock.clone())
     } else {
-        (opts, &SystemClock)
+        (opts, Arc::new(SystemClock))
     };
     let call = async {
         if cli {

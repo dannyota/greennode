@@ -1,8 +1,11 @@
 use std::{
+    collections::BTreeMap,
     ffi::{OsStr, OsString},
     fs,
+    io::{self, Write},
     os::unix::fs::{PermissionsExt, symlink},
     path::PathBuf,
+    sync::Arc,
 };
 
 use greennode_sdk::{
@@ -21,7 +24,23 @@ const PAGE: &str = concat!(
 );
 const COPY_XML: &str = "<CopyObjectResult><ETag>&quot;tag&quot;</ETag><LastModified>2026-01-02T03:04:05Z</LastModified></CopyObjectResult>";
 
-struct Fixture(PathBuf);
+struct Fixture(
+    PathBuf,
+    BTreeMap<&'static str, &'static str>,
+    Arc<dyn greennode_sdk::Clock>,
+    bool,
+    bool,
+);
+
+struct BrokenOutput;
+impl Write for BrokenOutput {
+    fn write(&mut self, _: &[u8]) -> io::Result<usize> {
+        Err(io::ErrorKind::BrokenPipe.into())
+    }
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
 
 impl Fixture {
     fn new() -> Self {
@@ -34,7 +53,7 @@ impl Fixture {
         fs::write(&creds, b"[default]\naws_access_key_id = toy-object-cli-access\naws_secret_access_key = toy-object-cli-secret\n").unwrap();
         fs::set_permissions(&creds, fs::Permissions::from_mode(0o600)).unwrap();
         fs::write(path.join("input"), PAYLOAD).unwrap();
-        Self(path)
+        Self(path, BTreeMap::new(), Arc::new(SystemClock), false, false)
     }
 }
 
@@ -46,7 +65,9 @@ impl Drop for Fixture {
 
 impl ConfigSource for Fixture {
     fn var_os(&self, name: &OsStr) -> Option<OsString> {
-        (name == "TMPDIR").then(|| self.0.as_os_str().to_owned())
+        (name == "TMPDIR")
+            .then(|| self.0.as_os_str().to_owned())
+            .or_else(|| self.1.get(name.to_str()?).map(OsString::from))
     }
     fn home_dir(&self) -> Option<PathBuf> {
         Some(self.0.clone())
@@ -83,14 +104,20 @@ fn operation(action: Action) -> &'static Operation {
     }
 }
 
-#[expect(
-    clippy::result_large_err,
-    reason = "Injects the loopback SDK constructor"
-)]
 fn invoke(
     fixture: &Fixture,
     action: Action,
     server: &Server,
+    args: &[&str],
+    defaults: bool,
+) -> (u8, String, String) {
+    invoke_with(fixture, action, Some(server), args, defaults)
+}
+
+fn invoke_with(
+    fixture: &Fixture,
+    action: Action,
+    server: Option<&Server>,
     args: &[&str],
     defaults: bool,
 ) -> (u8, String, String) {
@@ -129,41 +156,54 @@ fn invoke(
         _ => {}
     }
     flags.extend(args.iter().map(|value| (*value).to_owned()));
-    let registry = crate::services::registered().unwrap();
-    let flags = crate::cli::command_with_registry(&registry)
-        .try_get_matches_from(flags)
-        .unwrap();
-    let (selected, _, flags) = registry.select(&flags).unwrap();
     let mut stdout = Vec::new();
     let mut stderr = Vec::new();
     let mut stdin = std::io::empty();
     let (context, _) = RequestContext::new();
-    let mut invocation = Invocation {
-        args: Vec::new(),
+    let invocation = Invocation {
+        args: flags.into_iter().map(OsString::from).collect(),
         source: fixture,
         config_options: ConfigOptions::default(),
         stdin: &mut stdin,
-        stdout: &mut stdout,
+        stdout: if fixture.3 {
+            &mut BrokenOutput
+        } else {
+            &mut stdout
+        },
         stderr: &mut stderr,
         stdin_terminal: false,
         stdout_terminal: false,
         stderr_terminal: false,
-        clock: &SystemClock,
+        clock: fixture.2.clone(),
         context: &context,
     };
     let status = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
         .unwrap()
-        .block_on(RequestContext::with_response_screening(run(
-            action,
-            selected,
-            flags,
-            &mut invocation,
-            |config| testing::object_client(config, server),
-        )));
+        .block_on(async {
+            let cli = crate::cli::run_invocation(invocation);
+            let run = async {
+                if fixture.4 {
+                    transfer::FAILURE_FILE
+                        .scope(fixture.0.join("input"), cli)
+                        .await
+                } else {
+                    cli.await
+                }
+            };
+            if let Some(server) = server {
+                LOOPBACK_FIXTURE
+                    .scope(testing::ObjectFixture::new(server), run)
+                    .await
+            } else {
+                run.await
+            }
+        });
     (
-        status,
+        (0..=4)
+            .find(|code| std::process::ExitCode::from(*code) == status)
+            .unwrap(),
         String::from_utf8(stdout).unwrap(),
         String::from_utf8(stderr).unwrap(),
     )
@@ -430,3 +470,5 @@ fn normalize_destination(output: &str, path: &str, format: &str) -> String {
         .collect::<Vec<_>>()
         .join("\n")
 }
+
+mod safety;

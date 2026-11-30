@@ -76,7 +76,7 @@ fn invoke_with_bearer(args: &[&str], server: &Server, bearer: &str) -> (ExitCode
             stdin_terminal: false,
             stdout_terminal: false,
             stderr_terminal: false,
-            clock: &SystemClock,
+            clock: std::sync::Arc::new(SystemClock),
             context: &context,
         }));
     let (stdout, stderr) = (

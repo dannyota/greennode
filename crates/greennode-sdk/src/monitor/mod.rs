@@ -24,7 +24,6 @@ mod quota;
 mod raw_json;
 mod response_times;
 mod settlement;
-mod timestamp;
 mod wire;
 pub(crate) use wire::response_read_failure;
 

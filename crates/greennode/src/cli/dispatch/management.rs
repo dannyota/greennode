@@ -668,7 +668,7 @@ async fn run_management<T: Send + 'static>(
         file_input: hooks.bind.map(|bind| FileInput {
             stdin: invocation.stdin,
             terminal: invocation.stdin_terminal,
-            clock: invocation.clock,
+            clock: invocation.clock.as_ref(),
             bind,
         }),
     };
@@ -676,7 +676,7 @@ async fn run_management<T: Send + 'static>(
         &mut input,
         &mut adapter,
         invocation.context,
-        invocation.clock,
+        invocation.clock.as_ref(),
         invocation.stdout,
         invocation.stderr,
         operation

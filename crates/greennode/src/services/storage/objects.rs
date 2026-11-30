@@ -9,7 +9,7 @@ use super::field;
 use crate::cli::{
     Invocation,
     dispatch::{self, Format, LocalError, OutputError, OutputView},
-    errors::{self, Rule, RuleExit, RuleName, RuleOperation},
+    errors,
     input::InputDescriptor,
     object_files,
     op::{Field, Handler, Kind, Operation, SelectedOperation},
@@ -18,6 +18,8 @@ use crate::cli::{
 
 mod flags;
 mod help;
+mod rules;
+pub(super) use rules::RULES;
 mod transfer;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -91,7 +93,7 @@ macro_rules! operation {
                         operation,
                         matches,
                         invocation,
-                        ObjectClient::new,
+                        new_client,
                     ))
                 })
                 .with_stdout_failure(
@@ -223,6 +225,18 @@ operation!(
     "operation"
 );
 
+#[cfg(test)]
+tokio::task_local! { static LOOPBACK_FIXTURE: greennode_sdk::testing::ObjectFixture; }
+
+#[expect(clippy::result_large_err, reason = "Matches the SDK constructor")]
+fn new_client(config: ObjectConfig) -> Result<ObjectClient, Error> {
+    #[cfg(test)]
+    if let Ok(result) = LOOPBACK_FIXTURE.try_with(|fixture| fixture.client(config.clone())) {
+        return result;
+    }
+    ObjectClient::new(config)
+}
+
 async fn run(
     action: Action,
     selected: SelectedOperation,
@@ -232,9 +246,11 @@ async fn run(
 ) -> u8 {
     match execute(action, selected, matches, invocation, client).await {
         Ok(()) => 0,
-        Err(CommandError::Local(error)) => dispatch::local(invocation.stderr, error),
+        Err(CommandError::Local(error) | CommandError::Context(error, _)) => {
+            dispatch::local(invocation.stderr, error)
+        }
         Err(CommandError::Sdk(error)) => {
-            let mut classified = errors::classify(&error, RULES);
+            let mut classified = errors::classify(&error, selected.error_rules);
             if error.detail::<ObjectUnconfirmed>() == Some(&ObjectUnconfirmed::Put)
                 && let Some(message) = error.joined_diagnostic()
             {
@@ -253,7 +269,7 @@ async fn execute(
     invocation: &mut Invocation<'_>,
     client: impl FnOnce(ObjectConfig) -> Result<ObjectClient, Error>,
 ) -> Result<(), CommandError> {
-    if action == Action::Put {
+    if action.transfer() {
         flags::pre_config(matches, invocation, action)?;
     }
     let values = flags::Values::parse(action, matches)?;
@@ -261,10 +277,10 @@ async fn execute(
     let query = if query.is_empty() {
         None
     } else {
-        Some(query::compile(query).map_err(|_| LocalError::usage("invalid query"))?)
+        Some(query::compile(query).map_err(|_| LocalError::usage("invalid --query"))?)
     };
     let format = flags::output(flags::text(matches, "output"))?;
-    if action != Action::Put {
+    if !action.transfer() {
         flags::pre_config(matches, invocation, action)?;
     }
     if !cfg!(any(target_os = "linux", target_os = "macos")) {
@@ -298,10 +314,13 @@ async fn execute(
         None => flags::output(profile.profile_setting("output").unwrap_or_default())?
             .unwrap_or(Format::Json),
     };
-    let ctx = invocation
-        .context
-        .child_with_deadline(invocation.clock.monotonic_now() + values.timeout);
-    if let Some(end) = ctx.check(invocation.clock) {
+    let deadline = invocation
+        .clock
+        .monotonic_now()
+        .checked_add(values.timeout)
+        .ok_or_else(|| flags::config_error("S3 transfer deadline is out of range"))?;
+    let ctx = invocation.context.child_with_deadline(deadline);
+    if let Some(end) = ctx.check(invocation.clock.as_ref()) {
         return Err(CommandError::sdk(end.into()));
     }
     let local = transfer::prepare(action, &values, invocation.source).await?;
@@ -315,20 +334,37 @@ async fn execute(
         region: values.region.to_owned(),
         credentials: credentials.clone(),
         timeout: values.timeout,
-        clock: None,
+        clock: Some(invocation.clock.clone()),
     })
     .map_err(CommandError::sdk)?;
     let started = invocation.clock.monotonic_now();
-    let output = request(action, &values, &credentials, &client, &ctx, local).await;
-    let status = output
+    let mut progress = transfer::Progress::default();
+    let output = request(
+        &values,
+        &credentials,
+        &client,
+        &ctx,
+        invocation.clock.clone(),
+        local,
+        &mut progress,
+    )
+    .await;
+    let status = output.as_ref().map_or_else(
+        |error| error.status().unwrap_or(progress.status),
+        |output| output.status,
+    );
+    let count = output
         .as_ref()
-        .map_or_else(CommandError::status, |output| output.status);
-    let count = output.as_ref().map_or(0, |output| output.count);
+        .map_or(progress.count, |output| output.count);
     let result = output.and_then(|output| {
         render_metadata(action, invocation, format, query.as_ref(), &output.metadata)
     });
     if matches.get_one::<bool>("debug") == Some(&true) {
-        let unit = if action.transfer() { "bytes" } else { "count" };
+        let unit = if action.transfer() || action == Action::Delete {
+            "bytes"
+        } else {
+            "count"
+        };
         let code = result.as_ref().err().map_or("", CommandError::debug_code);
         let _ = writeln!(
             invocation.stderr,
@@ -386,13 +422,15 @@ struct Copied<'a> {
 }
 
 async fn request(
-    action: Action,
     v: &flags::Values<'_>,
     credentials: &ObjectCredentials,
     client: &ObjectClient,
     ctx: &RequestContext,
+    clock: std::sync::Arc<dyn greennode_sdk::Clock>,
     local: transfer::Local,
+    progress: &mut transfer::Progress,
 ) -> Result<Output, CommandError> {
+    let action = v.action;
     let redact = |value: &str| flags::redact(value, credentials);
     let bucket = redact(v.bucket);
     let key = redact(v.key);
@@ -484,11 +522,11 @@ async fn request(
                     metadata,
                 },
                 204,
-                1,
+                0,
             )
         }
         Action::Get | Action::Put => {
-            let metadata = transfer::perform(client, ctx, v, local).await?;
+            let metadata = transfer::perform(client, ctx, clock, v, local, progress).await?;
             let count = metadata.content_length;
             let metadata = transfer::Metadata {
                 destination: metadata.destination.map(|value| redact(&value)),
@@ -524,22 +562,16 @@ fn render_metadata(
         query,
         OutputView::default(),
     )
-    .map_err(|error| {
-        if matches!(error, OutputError::Render(render::Error::TableLimit)) && action != Action::Put
-        {
-            return LocalError::usage(
-                "table output exceeds 100 columns, 1000000 cells, or 64 MiB; use --output json",
-            )
-            .into();
-        }
-        completed_error(
-            action,
-            matches!(
-                error,
-                OutputError::Query | OutputError::Render(render::Error::TableLimit)
-            ),
-        )
-    })
+    .map_err(|error| render_failure(action, error))
+}
+
+fn render_failure(action: Action, error: OutputError) -> CommandError {
+    completed_error(
+        action,
+        matches!(error, OutputError::Query)
+            || action == Action::Put
+                && matches!(error, OutputError::Render(render::Error::TableLimit)),
+    )
 }
 
 fn completed_error(action: Action, query: bool) -> CommandError {
@@ -575,26 +607,45 @@ fn failed(message: &'static str) -> LocalError {
 
 enum CommandError {
     Local(LocalError),
+    Context(LocalError, greennode_sdk::ContextEnd),
     Sdk(Box<Error>),
 }
 
 impl CommandError {
-    fn download(error: Error) -> Self {
-        Self::sdk(error)
+    fn file(message: &'static str, error: object_files::FileFailure) -> Self {
+        match error {
+            object_files::FileFailure::Io => failed(message).into(),
+            object_files::FileFailure::Published(message) => failed(message).into(),
+            object_files::FileFailure::Context(end) => {
+                let cause = match end {
+                    greennode_sdk::ContextEnd::Cancelled => "context canceled",
+                    greennode_sdk::ContextEnd::DeadlineExceeded => "context deadline exceeded",
+                };
+                let error = LocalError {
+                    message: format!("{message}: {cause}").into(),
+                    ..failed(message)
+                };
+                Self::Context(error, end)
+            }
+        }
     }
     fn sdk(error: Error) -> Self {
         Self::Sdk(Box::new(error))
     }
-    fn status(&self) -> u16 {
+    fn status(&self) -> Option<u16> {
         if let Self::Sdk(error) = self {
-            return error
-                .api_error()
-                .and_then(|api| api.status())
-                .unwrap_or_default();
+            error.api_error().and_then(|api| api.status())
+        } else {
+            None
         }
-        0
     }
     fn debug_code(&self) -> &'static str {
+        if let Self::Context(_, end) = self {
+            return match end {
+                greennode_sdk::ContextEnd::Cancelled => "Canceled",
+                greennode_sdk::ContextEnd::DeadlineExceeded => "DeadlineExceeded",
+            };
+        }
         if let Self::Sdk(error) = self {
             match error.detail::<ObjectUnconfirmed>() {
                 Some(ObjectUnconfirmed::Copy) => return "ObjectCopyUnconfirmed",
@@ -623,56 +674,6 @@ impl<T> From<Failure<T>> for CommandError {
         Self::sdk(failure.into_parts().0)
     }
 }
-
-const RULES: &[Rule] = &[
-    Rule {
-        identity: "object-copy-unconfirmed",
-        matches: |e| e.detail::<ObjectUnconfirmed>() == Some(&ObjectUnconfirmed::Copy),
-        name: Some(RuleName {
-            rank: 5,
-            code: "ObjectCopyUnconfirmed",
-            operation: RuleOperation::Fixed("storage.CopyObject"),
-            include_api_status: true,
-        }),
-        exit: Some(RuleExit::Failure),
-        message: Some(
-            "storage: object copy is unconfirmed; inspect the destination before deciding whether to repeat the copy",
-        ),
-    },
-    Rule {
-        identity: "object-delete-unconfirmed",
-        matches: |e| e.detail::<ObjectUnconfirmed>() == Some(&ObjectUnconfirmed::Delete),
-        name: Some(RuleName {
-            rank: 6,
-            code: "ObjectDeleteUnconfirmed",
-            operation: RuleOperation::Fixed("storage.DeleteObject"),
-            include_api_status: true,
-        }),
-        exit: Some(RuleExit::Failure),
-        message: Some(
-            "storage: object delete is unconfirmed; inspect the current key and version history before deciding whether to delete again",
-        ),
-    },
-    Rule {
-        identity: "object-write-unconfirmed",
-        matches: |e| e.detail::<ObjectUnconfirmed>() == Some(&ObjectUnconfirmed::Put),
-        name: Some(RuleName {
-            rank: 7,
-            code: "ObjectWriteUnconfirmed",
-            operation: RuleOperation::Api,
-            include_api_status: true,
-        }),
-        exit: Some(RuleExit::Failure),
-        message: None,
-    },
-    Rule {
-        identity: "object-exists",
-        matches: |e| e.detail::<ObjectExists>().is_some(),
-        name: None,
-        exit: Some(RuleExit::Failure),
-        message: None,
-    },
-];
 
 #[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
 mod tests;

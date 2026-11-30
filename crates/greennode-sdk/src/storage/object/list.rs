@@ -32,64 +32,68 @@ impl ObjectClient {
         ctx: &RequestContext,
         input: ListObjectsInput,
     ) -> Result<ListObjectsOutput, Failure<ListObjectsOutput>> {
-        if !(0..=1000).contains(&input.max_keys)
-            || input.prefix.len() > 1024
-            || !matches!(input.delimiter.as_str(), "" | "/")
-            || !valid_token(&input.continuation_token)
-        {
-            return Err(invalid(
-                "valid list input and bounded filters are required",
-                READ,
-            ));
-        }
-        if !allows_bucket(&input.bucket) {
-            return Err(invalid("valid bucket is required", READ));
-        }
-        let max_keys = if input.max_keys == 0 {
-            1000
-        } else {
-            input.max_keys
-        };
-        let max_keys_text = max_keys.to_string();
-        let mut query = vec![
-            ("list-type", "2"),
-            ("encoding-type", "url"),
-            ("max-keys", &max_keys_text),
-        ];
-        for (name, value) in [
-            ("prefix", &input.prefix),
-            ("delimiter", &input.delimiter),
-            ("continuation-token", &input.continuation_token),
-        ] {
-            if !value.is_empty() {
-                query.push((name, value));
+        crate::wire::s3::finish(&self.sender, READ, async {
+            if !(0..=1000).contains(&input.max_keys)
+                || input.prefix.len() > 1024
+                || !matches!(input.delimiter.as_str(), "" | "/")
+                || !valid_token(&input.continuation_token)
+            {
+                return Err(invalid(
+                    "valid list input and bounded filters are required",
+                    READ,
+                ));
             }
-        }
-        let path = format!("/{}", input.bucket);
-        let mut reply = self
-            .send_empty(ctx, OP, Method::GET, &path, &query, HeaderMap::new())
-            .await
-            .map_err(read_send)?;
-        if reply.observed_status() != StatusCode::OK {
-            return Err(Failure::new(
-                self.response_error_with_condition(OP, &mut reply, false)
-                    .await,
-                None,
-                READ,
-            ));
-        }
-        let raw = reply.read(LIMIT).await.map(Zeroizing::new);
-        let fail = |code, end| Failure::new(object_error(OP, Some(&reply), code, end), None, READ);
-        let output = match raw {
-            Ok(raw) => self.list_page(&reply, &raw, &input, max_keys),
-            Err(ReadFailure::TooLarge) => Err(()),
-            Err(ReadFailure::Context(end)) => return Err(fail("RequestFailed", Some(end))),
-            Err(_) => return Err(fail("RequestFailed", None)),
-        };
-        if let Some(end) = reply.check() {
-            return Err(fail("RequestFailed", Some(end)));
-        }
-        output.map_err(|()| fail("InvalidResponse", None))
+            if !allows_bucket(&input.bucket) {
+                return Err(invalid("valid bucket is required", READ));
+            }
+            let max_keys = if input.max_keys == 0 {
+                1000
+            } else {
+                input.max_keys
+            };
+            let max_keys_text = max_keys.to_string();
+            let mut query = vec![
+                ("list-type", "2"),
+                ("encoding-type", "url"),
+                ("max-keys", &max_keys_text),
+            ];
+            for (name, value) in [
+                ("prefix", &input.prefix),
+                ("delimiter", &input.delimiter),
+                ("continuation-token", &input.continuation_token),
+            ] {
+                if !value.is_empty() {
+                    query.push((name, value));
+                }
+            }
+            let path = format!("/{}", input.bucket);
+            let mut reply = self
+                .send_empty(ctx, OP, Method::GET, &path, &query, HeaderMap::new())
+                .await
+                .map_err(read_send)?;
+            if reply.observed_status() != StatusCode::OK {
+                return Err(Failure::new(
+                    self.response_error_with_condition(OP, &mut reply, false)
+                        .await,
+                    None,
+                    READ,
+                ));
+            }
+            let raw = reply.read(LIMIT).await.map(Zeroizing::new);
+            let fail =
+                |code, end| Failure::new(object_error(OP, Some(&reply), code, end), None, READ);
+            let output = match raw {
+                Ok(raw) => self.list_page(&reply, &raw, &input, max_keys),
+                Err(ReadFailure::TooLarge) => Err(()),
+                Err(ReadFailure::Context(end)) => return Err(fail("RequestFailed", Some(end))),
+                Err(_) => return Err(fail("RequestFailed", None)),
+            };
+            if let Some(end) = reply.check() {
+                return Err(fail("RequestFailed", Some(end)));
+            }
+            output.map_err(|()| fail("InvalidResponse", None))
+        })
+        .await
     }
 
     fn list_page(

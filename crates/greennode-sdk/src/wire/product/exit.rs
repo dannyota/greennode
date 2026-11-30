@@ -26,6 +26,19 @@ pub(crate) async fn scope<T>(future: impl Future<Output = T>) -> T {
     scope_with(super::evidence::SharedIndex::default(), future).await
 }
 
+pub(crate) async fn isolated_scope<T>(future: impl Future<Output = T>) -> T {
+    INDEX
+        .scope(
+            super::evidence::SharedIndex::default(),
+            OBSERVED.scope(RefCell::default(), future),
+        )
+        .await
+}
+
+pub(crate) fn observe_signed(credentials: &SentCredentials, dispatch: WriteDispatch) {
+    record(credentials, credentials, dispatch);
+}
+
 pub(super) async fn scope_with<T>(
     index: super::evidence::SharedIndex,
     future: impl Future<Output = T>,
@@ -140,7 +153,7 @@ pub(super) fn admit_local(value: &crate::Secret, source: super::evidence::Source
     let _ = admit_registered(&batch, received);
 }
 
-pub(super) fn admit_registered(batch: &SentCredentials, received: bool) -> bool {
+pub(crate) fn admit_registered(batch: &SentCredentials, received: bool) -> bool {
     let shared = current_index().unwrap_or_else(|| batch.shared_index());
     shared.admit(batch, received).is_some()
 }
@@ -407,8 +420,7 @@ mod tests {
                     if !matches!(
                         file.file_name().and_then(std::ffi::OsStr::to_str),
                         Some("config" | "wire")
-                    ) && !file.ends_with("storage/object")
-                    {
+                    ) {
                         check(&file);
                     }
                     continue;
@@ -428,9 +440,20 @@ mod tests {
                     if signature.starts_with("discard_after_delivery_failure(") {
                         continue;
                     }
+                    let expected = if file
+                        .parent()
+                        .is_some_and(|dir| dir.ends_with("storage/object"))
+                    {
+                        if signature.starts_with("next_chunk(") {
+                            "self.next_screened_chunk("
+                        } else {
+                            "crate::wire::s3::finish("
+                        }
+                    } else {
+                        "crate::wire::product::exit::finish!(async {"
+                    };
                     assert!(
-                        body.trim_start()
-                            .starts_with("crate::wire::product::exit::finish!(async {"),
+                        body.trim_start().starts_with(expected),
                         "{}: {signature}",
                         file.display()
                     );

@@ -61,6 +61,7 @@ Direct owner instructions and platform safety rules come first. An accepted ADR 
 |`crates/greennode-sdk/src/quote/`|Shared price catalog, quote request and quote input code reused by pricing, volume, compute, storage, network and monitor, and the Go-compatible quote serializer (`quote/go_marshal.rs`) used to screen quotes as Go marshals them (crate-private)|
 |`crates/greennode-sdk/src/quote/catalog/corpus.rs`, `tests/fixtures/price_catalogue/`, `scripts/price-catalogue-goldens/`|Price-catalogue decoding parity: the corpus test and the generator that runs Go's own catalogue decoders over row variants|
 |`crates/greennode/src/cli/secret_file.rs`, `src/cli/password.rs`, `src/cli/stdin.rs`|Shared secret-file delivery, post-guard password input and deadline-bounded stdin|
+|`crates/greennode/src/cli/object_files.rs`, `src/cli/object_files/`, `src/services/storage/objects/`|Storage object commands: S3 credentials file, upload source snapshot, download destination publication, and transfer limits|
 |`crates/greennode-sdk/src/cache/`|Token cache: safe path selection, the anchored Unix store, the lock, the entry format and the one-time-code marker (crate-private)|
 |`crates/greennode-sdk/src/session/`|Built-in token sources: the service-account and IAM user sources with the cache, the one-time-code marker, single-flight refresh and rejection rules (crate-private)|
 |`crates/greennode-sdk/src/discovery/`|Project discovery: the region's projects read, selection and the shared discovery gate (crate-private)|

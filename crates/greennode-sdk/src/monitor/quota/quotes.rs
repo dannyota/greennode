@@ -1,6 +1,6 @@
 use std::collections::HashSet;
 
-use crate::monitor::timestamp::{Layout, parse_timestamp};
+use crate::model::timestamp::{Layout, parse_timestamp};
 use http::StatusCode;
 use serde_json::{Value, json};
 

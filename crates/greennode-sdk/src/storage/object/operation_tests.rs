@@ -289,3 +289,320 @@ async fn delete_accepts_only_204_and_never_reads_or_replays_a_success() {
     );
     assert_eq!(server.requests(), 3);
 }
+
+#[tokio::test]
+async fn parked_download_releases_peer_before_next_read() {
+    for expires in [false, true] {
+        let (sent, ready) = tokio::sync::oneshot::channel();
+        let (eof, closed) = tokio::sync::oneshot::channel();
+        let server = Server::start(vec![Response::ObserveStall {
+            head: b"HTTP/1.1 200 OK\r\nContent-Length: 3\r\n\r\n".to_vec(),
+            sent,
+            eof,
+        }]);
+        let clock = crate::TestClock::new(time::OffsetDateTime::UNIX_EPOCH);
+        let client = ObjectClient {
+            sender: Sender::loopback(
+                &server,
+                Secret::new("toy-access-parked"),
+                Secret::new("toy-secret-parked"),
+                Duration::from_secs(2),
+                Arc::new(clock.clone()),
+            )
+            .unwrap(),
+        };
+        let (ctx, cancel) = RequestContext::new();
+        let mut body = client
+            .get_object(
+                &ctx,
+                GetObjectInput {
+                    bucket: "bucket".into(),
+                    key: "key".into(),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap()
+            .body;
+        ready.await.unwrap();
+        if expires {
+            clock.advance(Duration::from_secs(2));
+        } else {
+            cancel.cancel();
+        }
+        assert!(matches!(
+            tokio::time::timeout(Duration::from_secs(1), closed).await,
+            Ok(Ok(true))
+        ));
+        let error = body.next_chunk().await.unwrap_err();
+        assert!(error.has_identity(if expires {
+            ErrorClass::DeadlineExceeded
+        } else {
+            ErrorClass::Cancelled
+        }));
+    }
+}
+
+#[tokio::test]
+async fn delete_rejects_malformed_204_framing_but_ignores_valid_wire_body() {
+    let server = Server::start(
+        [
+            "HTTP/1.1 204 No Content\r\nContent-Length: invalid\r\n\r\n",
+            "HTTP/1.1 204 No Content\r\nBad Header\r\n\r\n",
+            "HTTP/1.1 204 No Content\r\nX-Amz-Version-Id: truncated",
+            "HTTP/1.1 204 No Content\r\nContent-Length: 99\r\n\r\nsuppressed wire content",
+        ]
+        .into_iter()
+        .map(|wire| Response::RawClose(wire.as_bytes().to_vec()))
+        .collect(),
+    );
+    let client = client(&server);
+    let (ctx, _) = RequestContext::new();
+    let input = DeleteObjectInput {
+        bucket: "bucket".into(),
+        key: "key".into(),
+    };
+    for _ in 0..3 {
+        let error = client.delete_object(&ctx, input.clone()).await.unwrap_err();
+        assert_eq!(
+            error.error().detail::<ObjectUnconfirmed>(),
+            Some(&ObjectUnconfirmed::Delete)
+        );
+    }
+    assert!(client.delete_object(&ctx, input).await.is_ok());
+    assert_eq!(server.requests(), 4);
+}
+
+#[tokio::test]
+async fn copy_matches_go_timestamp_grammar_and_omits_out_of_range_utc() {
+    let server = Server::start(["2026-01-02T3:04:05,123Z", "2026-01-02t03:04:05z", "9999-12-31T23:59:59-01:00"].into_iter().map(|stamp| response("200 OK", &format!("<CopyObjectResult><ETag>tag</ETag><LastModified>{stamp}</LastModified></CopyObjectResult>"))).collect());
+    let client = client(&server);
+    let (ctx, _) = RequestContext::new();
+    let input = CopyObjectInput {
+        bucket: "bucket".into(),
+        key: "key".into(),
+        source_bucket: "source".into(),
+        source_key: "key".into(),
+        replace: true,
+    };
+    assert!(
+        client
+            .copy_object(&ctx, input.clone())
+            .await
+            .unwrap()
+            .last_modified
+            .is_some()
+    );
+    for _ in 0..2 {
+        assert!(
+            client
+                .copy_object(&ctx, input.clone())
+                .await
+                .unwrap()
+                .last_modified
+                .is_none()
+        );
+    }
+}
+
+#[tokio::test]
+async fn get_never_exposes_credential_reflected_in_content_length() {
+    let canary = "123456789";
+    let server = Server::start(vec![Response::RawClose(
+        format!("HTTP/1.1 200 OK\r\nContent-Length: {canary}\r\n\r\n").into_bytes(),
+    )]);
+    let client = ObjectClient {
+        sender: Sender::loopback(
+            &server,
+            Secret::new("toy-length-access"),
+            Secret::new(canary),
+            Duration::from_secs(30),
+            Arc::new(SystemClock),
+        )
+        .unwrap(),
+    };
+    let (ctx, _) = RequestContext::new();
+    if let Ok(output) = client
+        .get_object(
+            &ctx,
+            GetObjectInput {
+                bucket: "bucket".into(),
+                key: "key".into(),
+                ..Default::default()
+            },
+        )
+        .await
+    {
+        assert!(!output.content_length.to_string().contains(canary));
+        assert!(!format!("{output:?} {output:#?}").contains(canary));
+        assert!(!serde_json::to_string(&output).unwrap().contains(canary));
+    }
+}
+
+#[tokio::test]
+async fn sdk_s3_errors_and_observed_signing_secret_stay_private() {
+    let canary = "storage: object delete is unconfirmed";
+    let server = Server::start(vec![Response::Close]);
+    let client = ObjectClient {
+        sender: Sender::loopback(
+            &server,
+            Secret::new("toy-boundary-access"),
+            Secret::new(canary),
+            Duration::from_secs(30),
+            Arc::new(SystemClock),
+        )
+        .unwrap(),
+    };
+    let (ctx, _) = RequestContext::new();
+    RequestContext::with_response_screening(async {
+        let error = client
+            .delete_object(
+                &ctx,
+                DeleteObjectInput {
+                    bucket: "bucket".into(),
+                    key: "key".into(),
+                },
+            )
+            .await
+            .unwrap_err();
+        assert!(!format!("{} {error:?} {error:#?}", error.error()).contains(canary));
+        assert!(!RequestContext::response_bytes_reflect(canary.as_bytes()));
+    })
+    .await;
+    let canary = "S3 access ID and secret are required";
+    let error = ObjectClient::new(ObjectConfig {
+        region: "HCM04".into(),
+        credentials: ObjectCredentials {
+            access_key_id: Secret::new(""),
+            secret_access_key: Secret::new(canary),
+        },
+        timeout: Duration::ZERO,
+        clock: None,
+    })
+    .unwrap_err();
+    assert!(!format!("{error} {error:?} {error:#?}").contains(canary));
+    assert!(
+        !error
+            .detail::<RecoveryAdvice>()
+            .is_some_and(|text| text.message().contains(canary))
+    );
+}
+
+#[tokio::test]
+async fn copy_omits_timestamps_that_reflect_credentials_after_utc_conversion() {
+    let canary = "2026-01-02T03:04:05.123Z";
+    let reply = "<CopyObjectResult><ETag>complete</ETag><LastModified>2026-01-02T10:04:05.123+07:00</LastModified></CopyObjectResult>";
+    let server = Server::start(vec![response("200 OK", reply)]);
+    let client = ObjectClient {
+        sender: Sender::loopback(
+            &server,
+            Secret::new("toy-timestamp-access"),
+            Secret::new(canary),
+            Duration::from_secs(30),
+            Arc::new(SystemClock),
+        )
+        .unwrap(),
+    };
+    let (ctx, _) = RequestContext::new();
+    let output = client
+        .copy_object(
+            &ctx,
+            CopyObjectInput {
+                bucket: "bucket".into(),
+                key: "key".into(),
+                source_bucket: "source".into(),
+                source_key: "key".into(),
+                replace: true,
+            },
+        )
+        .await
+        .unwrap();
+    assert!(output.last_modified.is_none());
+    assert!(!format!("{output:?} {output:#?}").contains(canary));
+    assert!(!serde_json::to_string(&output).unwrap().contains(canary));
+}
+
+#[tokio::test]
+async fn head_bounds_user_metadata_entries_and_combined_bytes() {
+    let raw = |fields: usize, len: usize| {
+        let mut raw = String::from("HTTP/1.1 200 OK\r\nContent-Length: 0\r\n");
+        use std::fmt::Write;
+        for count in 0..fields {
+            writeln!(raw, "X-Amz-Meta-tag{count:02}: {}\r", "v".repeat(len)).unwrap();
+        }
+        raw.push_str("\r\n");
+        Response::Raw(raw.into_bytes())
+    };
+    let server = Server::start(vec![raw(70, 1), raw(10, 2043)]);
+    let client = client(&server);
+    let (ctx, _) = RequestContext::new();
+    let input = HeadObjectInput {
+        bucket: "bucket".into(),
+        key: "key".into(),
+    };
+    for expected in [64, 4] {
+        let output = client.head_object(&ctx, input.clone()).await.unwrap();
+        assert_eq!(output.metadata.len(), expected);
+        assert!(
+            output
+                .metadata
+                .iter()
+                .map(|(key, value)| key.len() + value.len())
+                .sum::<usize>()
+                <= 8192
+        );
+    }
+}
+
+#[tokio::test]
+async fn han02_replacement_upload_uses_full_deadline_and_never_sends_create_only() {
+    use std::{future::Future, task::Poll};
+    let (ready, seen) = tokio::sync::oneshot::channel();
+    let server = Server::start(vec![Response::StallBeforeHead(ready)]);
+    let clock = crate::TestClock::new(time::OffsetDateTime::UNIX_EPOCH);
+    let client = ObjectClient::loopback(
+        ObjectConfig {
+            region: "HAN02".into(),
+            credentials: ObjectCredentials {
+                access_key_id: Secret::new("toy-han-access"),
+                secret_access_key: Secret::new("toy-han-secret"),
+            },
+            timeout: Duration::from_secs(90),
+            clock: Some(Arc::new(clock.clone())),
+        },
+        &crate::wire::s3::Fixture::new(&server),
+    )
+    .unwrap();
+    let (ctx, _) = RequestContext::new();
+    let mut source = Cursor::new(b"data");
+    let error = client
+        .put_object(&ctx, put(&mut source, 4))
+        .await
+        .unwrap_err();
+    assert_eq!(error.write_dispatch(), WriteDispatch::NotSent);
+    assert_eq!(server.connections(), 0);
+    let upload = client.put_object(
+        &ctx,
+        PutObjectInput {
+            replace: true,
+            ..put(&mut source, 4)
+        },
+    );
+    let mut upload = std::pin::pin!(upload);
+    tokio::select! { _ = &mut upload => panic!("ended before the response wait"), reply = seen => reply.unwrap() }
+    clock.advance(Duration::from_secs(31));
+    assert!(std::future::poll_fn(|cx| Poll::Ready(upload.as_mut().poll(cx).is_pending())).await);
+    clock.advance(Duration::from_secs(59));
+    let failure = upload.await.unwrap_err();
+    assert_eq!(
+        failure.error().detail::<ObjectUnconfirmed>(),
+        Some(&ObjectUnconfirmed::Put)
+    );
+    assert!(failure.error().has_identity(ErrorClass::DeadlineExceeded));
+    assert_eq!(server.requests(), 1);
+    assert!(
+        !server.heads()[0]
+            .windows(b"if-none-match".len())
+            .any(|part| part == b"if-none-match")
+    );
+}

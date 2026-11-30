@@ -30,7 +30,7 @@ pub struct Invocation<'a> {
     pub stdin_terminal: bool,
     pub stdout_terminal: bool,
     pub stderr_terminal: bool,
-    pub clock: &'a dyn greennode_sdk::Clock,
+    pub clock: std::sync::Arc<dyn greennode_sdk::Clock>,
     pub context: &'a greennode_sdk::RequestContext,
 }
 
@@ -107,7 +107,7 @@ async fn run_registered(
         );
         return ExitCode::from(exit);
     };
-    greennode_sdk::RequestContext::with_response_screening(async {
+    let run = async {
         let write = matches!(
             operation.operation.kind,
             op::Kind::Write | op::Kind::DestructiveWrite | op::Kind::WriteReplacement
@@ -146,8 +146,18 @@ async fn run_registered(
                 .stdout_failure
                 .or(write.then_some(screened_output::WRITE_SUCCEEDED)),
         ))
-    })
-    .await
+    };
+    if operation.operation.sdk_operation.starts_with("storage.")
+        && operation
+            .operation
+            .extra_flags
+            .iter()
+            .any(|flag| flag.name == "s3-region")
+    {
+        greennode_sdk::RequestContext::with_object_response_screening(run).await
+    } else {
+        greennode_sdk::RequestContext::with_response_screening(run).await
+    }
 }
 
 #[cfg(test)]
@@ -320,7 +330,7 @@ mod tests {
                 stdin_terminal: false,
                 stdout_terminal: false,
                 stderr_terminal: false,
-                clock: &SystemClock,
+                clock: std::sync::Arc::new(SystemClock),
                 context: &context,
             };
             assert_eq!(

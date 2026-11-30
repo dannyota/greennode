@@ -63,7 +63,7 @@ fn invoke_using(
         stdin_terminal: false,
         stdout_terminal: false,
         stderr_terminal: false,
-        clock: &SystemClock,
+        clock: std::sync::Arc::new(SystemClock),
         context: &context,
     }));
     (status, stdout, stderr)
@@ -536,7 +536,7 @@ fn database_matches_baseline_goldens() {
                 stdin_terminal: false,
                 stdout_terminal: false,
                 stderr_terminal: false,
-                clock: &SystemClock,
+                clock: std::sync::Arc::new(SystemClock),
                 context: &context,
             }));
             assert_eq!(

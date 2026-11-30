@@ -487,3 +487,47 @@ async fn s3_connect_deadline_uses_the_injected_clock() {
             && failure.error.to_string().contains("timed out")
     }));
 }
+
+#[tokio::test]
+async fn received_headers_win_a_cancellation_race_and_body_reads_cancel() {
+    for status in [
+        StatusCode::NO_CONTENT,
+        StatusCode::FORBIDDEN,
+        StatusCode::INTERNAL_SERVER_ERROR,
+    ] {
+        let (context, cancel) = RequestContext::new();
+        let clock = TestClock::new(time::OffsetDateTime::UNIX_EPOCH);
+        let response = receive_head(&context, &clock, async {
+            cancel.cancel();
+            status
+        })
+        .await;
+        assert_eq!(response, Ok(status));
+        assert_eq!(
+            bounded(&context, &clock, std::future::ready(())).await,
+            Err(ContextEnd::Cancelled)
+        );
+    }
+}
+
+#[tokio::test]
+async fn test_sender_refuses_nonloopback_before_connector() {
+    let server = Server::start(vec![]);
+    let clock = TestClock::new(time::OffsetDateTime::UNIX_EPOCH);
+    let mut sender = sender(&server, clock, Duration::from_secs(30));
+    sender.authority = http::uri::Authority::from_static("s3.example.invalid");
+    let (context, _) = RequestContext::new();
+    let error = sender
+        .send(&context, request("/bucket/key", &[]))
+        .await
+        .err()
+        .unwrap();
+    assert_eq!(
+        error
+            .error
+            .detail::<crate::RecoveryAdvice>()
+            .map(crate::RecoveryAdvice::message),
+        Some("S3 test builds require a loopback TLS fixture")
+    );
+    assert_eq!(server.connections(), 0);
+}

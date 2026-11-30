@@ -121,11 +121,25 @@ mod keys;
 mod objects;
 mod projects;
 
+const RULES: [crate::cli::errors::Rule; projects::RULES.len() + objects::RULES.len()] = {
+    let mut combined = [projects::RULES[0]; projects::RULES.len() + objects::RULES.len()];
+    let mut index = 0;
+    while index < projects::RULES.len() {
+        combined[index] = projects::RULES[index];
+        index += 1;
+    }
+    while index < combined.len() {
+        combined[index] = objects::RULES[index - projects::RULES.len()];
+        index += 1;
+    }
+    combined
+};
+
 pub(super) const SERVICE: Service = Service {
     name: "storage",
     short_help: "vStorage regions, projects, and buckets",
     notes: &[],
-    error_rules: projects::RULES,
+    error_rules: &RULES,
     operations: &[
         objects::LIST,
         objects::HEAD,

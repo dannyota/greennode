@@ -38,7 +38,29 @@ pub fn object_client(
     config: crate::storage::ObjectConfig,
     server: &Server,
 ) -> Result<crate::storage::ObjectClient, Error> {
-    crate::storage::ObjectClient::loopback(config, server)
+    ObjectFixture::new(server).client(config)
+}
+
+#[cfg(feature = "test-support")]
+#[derive(Clone)]
+pub struct ObjectFixture(crate::wire::s3::Fixture);
+
+#[cfg(feature = "test-support")]
+impl ObjectFixture {
+    pub fn new(server: &Server) -> Self {
+        Self(crate::wire::s3::Fixture::new(server))
+    }
+
+    #[expect(
+        clippy::result_large_err,
+        reason = "Matches the production constructor"
+    )]
+    pub fn client(
+        &self,
+        config: crate::storage::ObjectConfig,
+    ) -> Result<crate::storage::ObjectClient, Error> {
+        crate::storage::ObjectClient::loopback(config, &self.0)
+    }
 }
 
 macro_rules! products {
