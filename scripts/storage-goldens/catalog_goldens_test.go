@@ -22,7 +22,7 @@ func TestStorageCatalogGoldens(t *testing.T) {
 	config := map[string]http.HandlerFunc{
 		"vos_billing_normal_min_quota":    fixture("project_configuration_vos_billing_normal_min_quota"),
 		"vos_billing_normal_max_quota":    fixture("project_configuration_vos_billing_normal_max_quota"),
-		"max_project_per_user_per_region": fixture("project_configuration_user_region_limit"),
+		"max_project_per_user_per_region": fixture("project_configuration_max_project_per_user_per_region"),
 		"enable_iam_checkout":             fixture("project_configuration_enable_iam_checkout"),
 	}
 	routes := map[string]func(http.ResponseWriter, *http.Request){
