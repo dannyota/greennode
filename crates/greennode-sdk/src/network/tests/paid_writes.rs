@@ -525,7 +525,7 @@ async fn nat_create_orders_once_and_confirms_manual_billing_after_renewal_write(
     let vnetwork = nat_order_server(r#"{"success":true,"code":0}"#);
     let billing = Server::start(vec![
         response("200 OK", NAT_AUTO),
-        response("200 OK", r#"{"code":200,"data":{"accountId":123456}}"#),
+        response("200 OK", r#"{"code":200,"data":{"accountId":712400}}"#),
         response(
             "200 OK",
             r#"{"code":200,"data":{"successAll":true,"errorAutoRenewResources":[]}}"#,

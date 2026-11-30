@@ -438,6 +438,11 @@ async fn key_cleanup_requires_a_clean_absence_response() {
             false,
         ),
         (response(gone), true),
+        (status_response("404 Not Found", "{}"), true),
+        (
+            status_response("404 Not Found", r#"{"message":"toy-storage-token"}"#),
+            false,
+        ),
     ] {
         let server = Server::start(vec![response(REGIONS), response(CREATED_KEY), reply]);
         let (ctx, _) = RequestContext::new();
@@ -616,5 +621,75 @@ async fn conflicting_project_catalogue_identity_fails_before_config_reads() {
             .unwrap_err();
         assert_eq!(failure.error().class(), ErrorClass::InvalidInput);
         assert_eq!(server.requests(), at + 1);
+    }
+}
+
+#[tokio::test]
+async fn project_writes_report_expiration_during_inventory_reads() {
+    use greennode_sdk::testing::ResponseBodyClock;
+    use std::time::Duration;
+
+    for (create, seconds, expected) in [
+        (true, 120, "project readiness timed out after 120s"),
+        (false, 60, "project still present after 60s"),
+    ] {
+        let order = format!(r#"{{"success":true,"data":{PROJECT}}}"#);
+        let mut replies = if create {
+            catalog_replies(&[EMPTY, GOLD_QUOTE, &order])
+        } else {
+            [REGIONS, &project_list(), EMPTY, ACCEPTED]
+                .into_iter()
+                .map(response)
+                .collect()
+        };
+        let (received, waiting) = tokio::sync::oneshot::channel();
+        replies.push(Response::StallBeforeHead(received));
+        let count = replies.len();
+        let server = Server::start(replies);
+        let clock = Arc::new(ResponseBodyClock::new());
+        let options = ConfigOptions::default()
+            .with_region("hcm-3".into())
+            .with_static_token(Secret::new("toy-storage-token"));
+        let options = with_product_loopback(Product::Storage, options, &server);
+        let client = Client::new(
+            &Config::new(greennode_sdk::testing::with_clock(options, clock.clone())).unwrap(),
+        );
+        let (ctx, _) = RequestContext::new();
+        let (error, ()) = tokio::join!(
+            async {
+                if create {
+                    let mut input = CreateProjectInput::new("Gold", 30);
+                    input.name = "backups".into();
+                    input.max_price = 30000.0;
+                    client
+                        .create_project(&ctx, input)
+                        .await
+                        .unwrap_err()
+                        .into_parts()
+                        .0
+                } else {
+                    client
+                        .delete_project(&ctx, DeleteProjectInput::new("project-1"))
+                        .await
+                        .unwrap_err()
+                        .into_parts()
+                        .0
+                }
+            },
+            async {
+                waiting.await.unwrap();
+                clock.advance(Duration::from_secs(seconds));
+            }
+        );
+        assert!(error.has_identity(ErrorClass::NotSettled));
+        assert!(error.has_identity(ErrorClass::DeadlineExceeded));
+        assert!(
+            error
+                .detail::<greennode_sdk::RecoveryAdvice>()
+                .unwrap()
+                .message()
+                .contains(expected)
+        );
+        assert_eq!(server.requests(), count);
     }
 }

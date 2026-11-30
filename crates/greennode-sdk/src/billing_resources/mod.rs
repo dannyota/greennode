@@ -30,6 +30,10 @@ const ACCOUNT: &str = "billingresources.GetAccount";
 const WITHHELD: &str = "billing response withheld";
 const INVALID: &str = "billing response had invalid structure";
 const CAP: usize = 4 << 20;
+const RECHECK_GUARDS: Options<'static> = Options {
+    recheck_guards: true,
+    ..Options::DEFAULT
+};
 
 pub(crate) struct ResourceList {
     projection: ListResourcesOutput,
@@ -78,8 +82,25 @@ pub(crate) async fn list(
     ctx: &RequestContext,
     evidence: &mut Evidence,
 ) -> Result<ResourceList, Box<Error>> {
+    list_with_options(session, ctx, &Options::DEFAULT, evidence).await
+}
+
+pub(crate) async fn guarded_list(
+    session: &Session,
+    ctx: &RequestContext,
+    evidence: &mut Evidence,
+) -> Result<ResourceList, Box<Error>> {
+    list_with_options(session, ctx, &RECHECK_GUARDS, evidence).await
+}
+
+async fn list_with_options(
+    session: &Session,
+    ctx: &RequestContext,
+    options: &Options<'_>,
+    evidence: &mut Evidence,
+) -> Result<ResourceList, Box<Error>> {
     let op = operation(LIST, "gateway/api/v1/resources", Method::GET);
-    let reply = exchange(session, ctx, &op, &Options::DEFAULT, Bytes::new(), evidence)
+    let reply = exchange(session, ctx, &op, options, Bytes::new(), evidence)
         .await
         .map_err(|failure| Box::new(failure.into_parts().0))?;
     let receipt = reply
@@ -115,9 +136,26 @@ pub(crate) async fn account(
     ctx: &RequestContext,
     evidence: &mut Evidence,
 ) -> Result<AccountId, Box<Error>> {
+    account_with_options(session, ctx, &Options::DEFAULT, evidence).await
+}
+
+pub(crate) async fn guarded_account(
+    session: &Session,
+    ctx: &RequestContext,
+    evidence: &mut Evidence,
+) -> Result<AccountId, Box<Error>> {
+    account_with_options(session, ctx, &RECHECK_GUARDS, evidence).await
+}
+
+async fn account_with_options(
+    session: &Session,
+    ctx: &RequestContext,
+    options: &Options<'_>,
+    evidence: &mut Evidence,
+) -> Result<AccountId, Box<Error>> {
     let mut op = operation(ACCOUNT, "gateway/api/v1/home/user-info", Method::GET);
     op.reflection = Reflection::Guard;
-    let reply = exchange(session, ctx, &op, &Options::DEFAULT, Bytes::new(), evidence)
+    let reply = exchange(session, ctx, &op, options, Bytes::new(), evidence)
         .await
         .map_err(|failure| Box::new(failure.into_parts().0))?;
     reply.decode_projection(|body| {
@@ -190,7 +228,7 @@ pub(crate) async fn put(
         ..Options::DEFAULT
     };
     let mut account_redaction = Evidence::new();
-    account_redaction.add_received_redaction(&account.0);
+    account_redaction.add_diagnostic_redaction(&account.0, true);
     let reply = exchange(session, ctx, &op, &options, body, evidence)
         .await
         .map_err(|failure| {
@@ -208,26 +246,36 @@ pub(crate) async fn put(
             WriteDispatch::MayHaveBeenSent,
         )
     };
-    reply
+    let rejection_count = reply
         .decode_projection(|body| {
-            let count = lossy::with_normalized(body, |text| {
+            lossy::with_normalized(body, |text| {
                 let data = decode_data(&op, text, evidence)?;
                 decode::renewal(data).map_err(|()| invalid(&op, evidence))
-            })?;
-            let Some(count) = count else {
-                return Ok(());
-            };
-            let message = format!("server refused auto-renew setting; error count {count}");
-            Err(Box::new(api(
-                &op,
-                Some(StatusCode::OK),
-                "AutoRenewRejected",
-                &message,
-                false,
-                evidence,
-            )))
+            })
         })
-        .map_err(|error| rejected(evidence.screen_error(*error)))
+        .map_err(|error| rejected(evidence.screen_error(*error)))?;
+    if operation_id == "storage.PutProjectAutoRenew" {
+        let receipt = reply
+            .clean_receipt()
+            .ok_or_else(|| rejected(*invalid(&op, evidence)))?;
+        receipt
+            .guard(())
+            .and_then(|guarded| guarded.retain(evidence))
+            .map_err(|error| rejected(evidence.screen_error(*error)))?;
+    }
+    if let Some(count) = rejection_count {
+        let message = format!("server refused auto-renew setting; error count {count}");
+        let error = api(
+            &op,
+            Some(StatusCode::OK),
+            "AutoRenewRejected",
+            &message,
+            false,
+            evidence,
+        );
+        return Err(rejected(evidence.screen_error(error)));
+    }
+    Ok(())
 }
 
 fn screen_account_error(error: Error, account_redaction: &Evidence) -> Error {

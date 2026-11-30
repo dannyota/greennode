@@ -258,7 +258,19 @@ async fn receipt_regression_remap_keeps_the_outer_absence_witness() {
             "GET",
             op.template
         ));
-        assert!(remapped.classified_source().is_none());
+        let target = url::Url::parse(&format!("{}/items/first?page=2", server.origin)).unwrap();
+        let source = remapped.classified_source().unwrap();
+        let status = StatusCode::NOT_FOUND;
+        assert!(
+            source
+                .for_target(status, op.id, "GET", op.template, &target)
+                .is_some()
+        );
+        assert!(
+            source
+                .for_target(status, "test.get", "GET", op.template, &target)
+                .is_none()
+        );
     })
     .await;
 }

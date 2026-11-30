@@ -82,6 +82,10 @@ impl Proof {
         guard_refusal(self.id)
     }
 
+    pub(in crate::wire::product) fn request(&self) -> Option<&RequestIdentity> {
+        self.request.as_ref()
+    }
+
     pub(in crate::wire::product) fn can_add_operands(&self, id: &str) -> bool {
         self.id == id && self.operands.get().is_none()
     }

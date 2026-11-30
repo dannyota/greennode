@@ -387,15 +387,16 @@ impl<'a> Workflow<'a> {
                         Some(id) => flow.record(ctx, zone_id, id).await.map(drop),
                         None => flow.zone(ctx, zone_id).await.map(drop),
                     };
+                    let (route, ids): (_, &[&str]) = match record_id {
+                        Some(id) => (RECORD, &[zone_id, id]),
+                        None => (ZONE, &[zone_id]),
+                    };
                     match read {
                         Ok(()) => Ok(None),
                         Err(error)
-                            if crate::confirms_absence(
-                                &error,
-                                flow.id,
-                                "GET",
-                                if record_id.is_some() { RECORD } else { ZONE },
-                            ) =>
+                            if flow
+                                .evidence
+                                .use_absence(&error, flow.id, "GET", route, ids)? =>
                         {
                             Ok(Some(()))
                         }

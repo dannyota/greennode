@@ -305,6 +305,7 @@ impl Client {
                             super::inventory::GET_SERVER.id,
                             "GET",
                             super::inventory::GET_SERVER.template,
+                            &[id],
                         )? =>
                 {
                     match mode {

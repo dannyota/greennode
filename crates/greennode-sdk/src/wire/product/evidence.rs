@@ -2,6 +2,7 @@ mod manifest;
 mod matcher;
 mod outbound;
 mod peer;
+mod poll;
 mod projection;
 mod receipts;
 use receipts::GuardRecord;
@@ -293,7 +294,7 @@ impl CachedCheck {
 pub(crate) struct Evidence {
     credentials: SentCredentials,
     cached: Vec<CachedCheck>,
-    guards: Vec<GuardRecord>,
+    guards: poll::GuardReceipts,
     acknowledged: Option<super::guard::AcknowledgedId>,
     guard_scope: Option<Arc<std::sync::atomic::AtomicUsize>>,
     write_flow: bool,
@@ -423,44 +424,6 @@ impl Evidence {
         }
     }
 
-    pub(crate) fn guard_checkpoint(&self) -> usize {
-        self.guards
-            .iter()
-            .rposition(|record| record.proof().is_some())
-            .map_or(0, |index| index + 1)
-    }
-
-    pub(crate) fn discard_guards_after(&mut self, checkpoint: usize) {
-        self.guards.truncate(checkpoint);
-    }
-
-    pub(super) fn guards_after(&self, checkpoint: usize) -> Vec<super::exit::RetainedReceipt> {
-        self.guards
-            .iter()
-            .skip(checkpoint)
-            .filter_map(GuardRecord::proof)
-            .collect()
-    }
-
-    pub(super) fn last_guard(&self) -> Option<super::exit::RetainedReceipt> {
-        self.guards.last().and_then(GuardRecord::proof)
-    }
-
-    pub(super) fn price_proof(
-        &mut self,
-        price: super::guard::DecisionPrice,
-    ) -> Option<super::exit::RetainedReceipt> {
-        let proof = self.last_guard()?;
-        proof.attach_price(price).then_some(proof)
-    }
-
-    pub(super) fn recheck_guards(
-        &self,
-        credentials: &SentCredentials,
-    ) -> Option<Box<crate::Error>> {
-        super::guard::check_proofs(&self.guards_after(0), credentials)
-    }
-
     pub(crate) fn recheck_read_proofs(&self) -> Result<(), Box<crate::Error>> {
         self.check_read_proofs_with(self.credentials())
             .map_or(Ok(()), Err)
@@ -480,9 +443,8 @@ impl Evidence {
     }
 
     pub(super) fn read_proof_bytes(&self, sources: Option<&super::exit::SourceSet>) -> usize {
-        self.guards
+        self.guards_after(0)
             .iter()
-            .filter_map(GuardRecord::proof)
             .filter(|proof| sources.is_none_or(|sources| !sources.contains(proof)))
             .map(|proof| proof.input_bytes())
             .chain(self.cached.iter().map(CachedCheck::input_bytes))

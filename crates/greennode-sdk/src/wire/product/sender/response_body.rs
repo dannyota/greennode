@@ -81,7 +81,13 @@ impl Response {
                 } else {
                     absence::ClassifiedMode::Opaque
                 };
-                absence::RequestIdentity::new(descriptor, &op.method, requested, answered, mode)
+                absence::RequestIdentity::new(
+                    descriptor,
+                    &op.method,
+                    (requested, inputs.path),
+                    answered,
+                    mode,
+                )
             }),
         }
     }
@@ -260,6 +266,28 @@ impl Response {
         allowed_server_errors: &[http::StatusCode],
         evidence: &super::super::evidence::Evidence,
     ) -> Option<Result<absence::ClassifiedSource, Box<crate::Error>>> {
+        self.capture_classified(
+            Some(operation),
+            allowed_server_errors,
+            evidence.receipt_pool(),
+        )
+    }
+
+    pub(in crate::wire::product) fn not_found_source(&self) -> Option<absence::ClassifiedSource> {
+        let pool = self.receipt.pool.clone().or_else(|| {
+            self.approval
+                .as_ref()
+                .and_then(|(index, _)| index.receipt_pool())
+        });
+        self.capture_classified(None, &[], pool)?.ok()
+    }
+
+    fn capture_classified(
+        &self,
+        operation: Option<&'static str>,
+        allowed_server_errors: &[http::StatusCode],
+        pool: Option<crate::wire::product::exit::ReceiptPool>,
+    ) -> Option<Result<absence::ClassifiedSource, Box<crate::Error>>> {
         if self.body.len() > self.body_cap
             || !(absence::is_not_found_status(self.status)
                 || self.status.is_server_error() && allowed_server_errors.contains(&self.status))
@@ -267,17 +295,15 @@ impl Response {
             return None;
         }
         self.clean_request()?;
-        let request = self
-            .request
-            .as_ref()?
-            .direct_identity()
-            .filter(|request| request.operation() == operation)?;
+        let request =
+            self.request.as_ref()?.direct_identity().filter(|request| {
+                operation.is_none_or(|operation| request.operation() == operation)
+            })?;
         let policy = if matches!(self.receipt_policy, guard::ReceiptPolicy::Guard) {
             guard::ReceiptPolicy::Guard
         } else {
             guard::ReceiptPolicy::All
         };
-        let pool = evidence.receipt_pool();
         let body = guard::CleanReceipt::new(
             &self.body,
             self.reflection.clean()?,
@@ -411,7 +437,7 @@ impl Response {
             )
         })
         .map(drop)
-        .map_err(|error| Box::new(error.with_clean_absence(self.retainable_absence())))
+        .map_err(|error| Box::new(error.with_clean_absence(self.clean_absence())))
     }
 
     fn transport_screen(&self) -> response::Screen {

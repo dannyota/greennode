@@ -90,22 +90,33 @@ impl super::Evidence {
         credentials: &SentCredentials,
         recheck_reads: bool,
     ) -> Option<Box<crate::Error>> {
+        let carried = if recheck_reads {
+            Vec::new()
+        } else {
+            self.carried_guards()
+        };
         if self.acknowledged.is_none()
-            && (!recheck_reads || self.guards.is_empty() && self.cached.is_empty())
+            && carried.is_empty()
+            && (!recheck_reads || self.guards.lock().is_empty() && self.cached.is_empty())
         {
             return None;
         }
+        let counted = if recheck_reads {
+            self.guards_after(0)
+        } else {
+            carried.clone()
+        };
         let mut bytes = credentials.receipt_work_bytes();
         if recheck_reads {
             bytes = bytes.saturating_add(self.read_proof_bytes(None));
+        } else {
+            bytes = carried
+                .iter()
+                .map(|proof| proof.input_bytes())
+                .fold(bytes, usize::saturating_add);
         }
         if let Some(id) = &self.acknowledged {
-            let already_counted = recheck_reads
-                && self
-                    .guards
-                    .iter()
-                    .filter_map(super::GuardRecord::proof)
-                    .any(|proof| id.matches_receipt(&proof));
+            let already_counted = counted.iter().any(|proof| id.matches_receipt(proof));
             bytes = bytes.saturating_add(id.input_bytes(!already_counted));
         }
         let budget = ScanBudget::for_decision(bytes);
@@ -113,9 +124,11 @@ impl super::Evidence {
             .as_ref()
             .and_then(|id| id.refusal(credentials, &budget))
             .or_else(|| {
-                recheck_reads
-                    .then(|| self.check_read_proofs_with_budget(credentials, &budget))
-                    .flatten()
+                if recheck_reads {
+                    self.check_read_proofs_with_budget(credentials, &budget)
+                } else {
+                    crate::wire::product::guard::check_proofs_with(&carried, credentials, &budget)
+                }
             })
     }
 }

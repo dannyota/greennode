@@ -47,7 +47,7 @@ impl CachedProof {
 
     pub(crate) fn retain(&self, evidence: &mut Evidence) -> Result<(), Box<Error>> {
         let proof = self.attach(evidence.receipt_pool())?;
-        super::retain_proofs(std::slice::from_ref(&proof), evidence)
+        super::retain_proofs(std::slice::from_ref(&proof), evidence, false)
     }
 
     pub(crate) fn recheck(&self, evidence: &Evidence) -> Result<(), Box<Error>> {

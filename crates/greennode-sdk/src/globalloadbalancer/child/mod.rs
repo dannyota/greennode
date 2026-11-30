@@ -178,7 +178,7 @@ impl Child<'_> {
                     .clean_receipt()
                     .ok_or_else(|| self.invalid(DecodeError::ReflectedCredential))?
                     .guard(())?
-                    .retain(&mut self.0.evidence)?;
+                    .retain_carried(&mut self.0.evidence)?;
                 return Guarded::from_checkpoint(
                     GuardReply::Absent(error),
                     &self.0.evidence,

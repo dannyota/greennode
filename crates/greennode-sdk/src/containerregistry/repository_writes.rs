@@ -355,6 +355,7 @@ impl Client {
                             "containerregistry.GetRepository",
                             "GET",
                             "v1/repository/{}",
+                            &[id],
                         )
                         .map_err(refused)?
                         && error

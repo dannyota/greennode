@@ -43,6 +43,7 @@ impl RequestDescriptor {
 pub(super) struct RequestIdentity {
     descriptor: Arc<RequestDescriptor>,
     target: Arc<Zeroizing<String>>,
+    path: Arc<[Zeroizing<String>]>,
     direct: bool,
     classified_mode: ClassifiedMode,
 }
@@ -79,10 +80,22 @@ impl RequestIdentity {
             && self.target.as_str() == target.as_str()
     }
 
+    pub(super) fn decides(&self, operation: &str, method: &str, route: &str, ids: &[&str]) -> bool {
+        self.direct
+            && self.descriptor.matches(operation, method, route)
+            && self.path.len() >= ids.len()
+            && self
+                .path
+                .iter()
+                .rev()
+                .zip(ids.iter().rev())
+                .all(|(sent, expected)| sent.as_str() == *expected)
+    }
+
     pub(super) fn new(
         (operation, route): (&'static str, &'static str),
         method: &Method,
-        requested: &Url,
+        (requested, path): (&Url, &[&str]),
         answered: &Url,
         classified_mode: ClassifiedMode,
     ) -> Self {
@@ -93,6 +106,10 @@ impl RequestIdentity {
                 route,
             }),
             target: Arc::new(Zeroizing::new(requested.as_str().to_owned())),
+            path: path
+                .iter()
+                .map(|segment| Zeroizing::new((*segment).to_owned()))
+                .collect(),
             direct: requested.as_str() == answered.as_str(),
             classified_mode,
         }
@@ -132,6 +149,10 @@ pub(crate) struct ClassifiedSource {
 }
 
 impl ClassifiedSource {
+    fn decides(&self, operation: &str, method: &str, route: &str, ids: &[&str]) -> bool {
+        is_not_found_status(self.status) && self.request.decides(operation, method, route, ids)
+    }
+
     pub(super) fn new(request: RequestIdentity, status: StatusCode, proof: Guarded<()>) -> Self {
         Self {
             request,
@@ -186,16 +207,11 @@ impl Response {
             return None;
         }
         let witness = self.clean_request()?.0;
-        Some(CleanAbsence {
-            witness,
-            proof: None,
-        })
-    }
-
-    pub(crate) fn retainable_absence(&self) -> Option<CleanAbsence> {
-        let mut absence = self.clean_absence()?;
-        absence.proof = self.pending_absence.clone().map(AbsenceReceipt::Legacy);
-        Some(absence)
+        let proof = match &self.pending_absence {
+            Some(pending) => Some(AbsenceReceipt::Legacy(pending.clone())),
+            None => self.not_found_source().map(AbsenceReceipt::Classified),
+        };
+        Some(CleanAbsence { witness, proof })
     }
 }
 
@@ -270,6 +286,17 @@ impl Error {
     }
 }
 
+impl AbsenceReceipt {
+    fn decides(&self, operation: &str, method: &str, route: &str, ids: &[&str]) -> bool {
+        match self {
+            Self::Classified(source) => source.decides(operation, method, route, ids),
+            Self::Legacy(pending) => pending
+                .request()
+                .is_some_and(|request| request.decides(operation, method, route, ids)),
+        }
+    }
+}
+
 impl super::evidence::Evidence {
     pub(crate) fn use_absence(
         &mut self,
@@ -277,14 +304,24 @@ impl super::evidence::Evidence {
         operation: &str,
         method: &str,
         route: &str,
+        ids: &[&str],
     ) -> Result<bool, Box<Error>> {
-        let Some(absence) = matching_absence(error, operation, method, route) else {
+        let Some(proof) = error
+            .chain()
+            .filter_map(Error::own_detail::<CleanAbsence>)
+            .filter(|absence| absence.witness.matches(operation, method, route))
+            .find_map(|absence| {
+                absence
+                    .proof
+                    .as_ref()
+                    .filter(|proof| proof.decides(operation, method, route, ids))
+            })
+        else {
             return Ok(false);
         };
-        match &absence.proof {
-            Some(AbsenceReceipt::Classified(source)) => source.proof.retain_classified(self)?,
-            Some(AbsenceReceipt::Legacy(pending)) => Guarded::<()>::retain_receipt(pending, self)?,
-            None => {}
+        match proof {
+            AbsenceReceipt::Classified(source) => source.proof.retain_classified(self)?,
+            AbsenceReceipt::Legacy(pending) => Guarded::<()>::retain_receipt(pending, self)?,
         }
         Ok(true)
     }

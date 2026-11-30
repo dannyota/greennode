@@ -167,7 +167,7 @@ pub(crate) async fn execute_with_evidence<T: Output>(
     }
     let output = T::decode_response(operation, &response).map_err(|error| {
         evidence.discard_guards_after(checkpoint);
-        let error = error.with_clean_absence(response.retainable_absence());
+        let error = error.with_clean_absence(response.clean_absence());
         crate::Failure::new(evidence.screen_error(error), None, dispatch)
     })?;
     response.accept_read();

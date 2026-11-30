@@ -134,6 +134,7 @@ impl Client {
                             "vks.GetCluster",
                             "GET",
                             "v1/clusters/{}",
+                            &[&input.cluster_id],
                         )? =>
                     {
                         crate::wire::product::guard::Guarded::from_checkpoint(

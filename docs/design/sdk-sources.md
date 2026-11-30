@@ -71,20 +71,25 @@ decision scope.
 
 ### Classified responses
 
-A guarded operation that declares an error-driven fallback or absence decision
-captures the clean, complete, direct classified response before dropping the
-body. A private receipt binds status, operation, method and the exact requested
-target, and keeps the body in its screening mode. `CleanAbsence` carries that
-receipt for a 404, and a separate classified-status proof carries an eligible
-5xx for a fallback. Each reuses the error body's status-specific screening. A
-body failure, missing receipt, unclean screen or indirect reply supplies no
-source, and absence or a fallback is never inferred from a diagnostic status.
+Every clean, complete, direct 404 is captured before its body is dropped, as is
+a 5xx where a guarded operation declares an error-driven fallback. A private
+receipt binds status, operation, method and the exact requested target, and
+keeps the body in its screening mode. `CleanAbsence` carries that receipt for a
+404, and a separate classified-status proof carries an eligible 5xx for a
+fallback. Each reuses the error body's status-specific screening. A body
+failure, missing receipt, unclean screen or indirect reply supplies no source,
+and absence or a fallback is never inferred from a diagnostic status.
 Classification and wrappers keep the handle across remapping. The consumer
-checks the expected target and binds the proof to the decision's result. A
-public error keeps only the body-free `confirms_absence` witness.
+checks the expected target (operation, method, route and the request's own path
+IDs; the project segment comes from the session) and binds the proof to the
+decision's result. A public error keeps only the body-free `confirms_absence`
+witness, which may choose error wording but never authorizes a send or a write
+outcome.
 
-A 404 that lets a scan continue stays a source of the remaining reads and the
-write decision. A 404 that allows another settlement poll stays a source of that
+An absence receipt is carried: it is rechecked before every later attempt of the
+operation, reads included, until a later receipt supersedes it. So a 404 that
+lets a scan continue stays a source of the remaining reads and the write
+decision, and a 404 that allows another settlement poll stays a source of that
 poll until a later proof supersedes it. A clean 5xx that justifies an inventory
 fallback is a source of each inventory request it authorizes and of the final
 absence decision. If a fallback trigger has no proof or its recheck fails, the
@@ -114,12 +119,12 @@ decision uses gets a full screen against the current eligible memberships, and
 its checked set and traversal record are replaced only after that screen
 succeeds; a longer credential can enable a decoded view in which a shorter one's
 hex spelling matches. That costs at most one full recheck per affected receipt
-in a decision. Equivalent selector setup is shared within a decision, so a walk
-does not rebuild the same selector for each receipt. Selector setup, membership
-construction, comparison, minima selection and each scan are metered under the
-decision's `ScanBudget`, and a budget refusal stops the dependent send. Checked
-membership is published only after a complete clean check at the current
-generation.
+and policy in a decision. Equivalent selector setup is shared within a decision,
+so a walk does not rebuild the same selector for each receipt. Selector setup,
+membership construction, comparison, minima selection and each scan are metered
+under the decision's `ScanBudget`, and a budget refusal stops the dependent
+send. Checked membership is published only after a complete clean check at the
+current generation.
 
 The admission generation authorizes use separately from the checked membership.
 An attempt validates against the generation it hands off under and refuses on an

@@ -113,8 +113,10 @@ impl CreateSshKeyOutput {
                 || result.is_err_and(|failure| {
                     let error = failure.error();
                     failure.write_dispatch() == WriteDispatch::MayHaveBeenSent
-                        && (crate::confirms_absence(error, DELETE.id, "DELETE", DELETE.template)
-                            || already_gone(error))
+                        && (already_gone(error)
+                            || evidence
+                                .use_absence(error, DELETE.id, "DELETE", DELETE.template, &[id])
+                                .unwrap_or(false))
                 })
         })
         .await

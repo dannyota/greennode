@@ -153,17 +153,24 @@ impl Client {
                     );
                 }
                 match poll.and_then(|status| status.into_checked(&evidence)) {
-                    Err(error)
-                        if crate::confirms_absence(
+                    Err(error) => {
+                        match evidence.use_absence(
                             &error,
                             "loadbalancer.GetLoadBalancer",
                             "GET",
                             LB_ROUTE,
-                        ) =>
-                    {
-                        return Ok(DeleteLoadBalancerOutput {});
-                    }
-                    Err(error) => {
+                            &[id],
+                        ) {
+                            Ok(true) => return Ok(DeleteLoadBalancerOutput {}),
+                            Ok(false) => {}
+                            Err(refusal) => {
+                                break (
+                                    ErrorClass::NotSettled,
+                                    "confirmation read failed".into(),
+                                    Some(*refusal),
+                                );
+                            }
+                        }
                         let reason = error
                             .api_error()
                             .map(|api| api.message())

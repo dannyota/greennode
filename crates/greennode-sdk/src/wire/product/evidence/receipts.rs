@@ -8,18 +8,36 @@ use std::sync::{Arc, Mutex};
 
 pub(super) enum GuardRecord {
     Retained(RetainedReceipt),
+    Carried(RetainedReceipt),
     Pending(Arc<Mutex<PendingGuard>>),
 }
 
 impl GuardRecord {
     pub(super) fn proof(&self) -> Option<RetainedReceipt> {
         match self {
-            Self::Retained(proof) => Some(proof.clone()),
+            Self::Retained(proof) | Self::Carried(proof) => Some(proof.clone()),
             Self::Pending(guard) => guard.lock().ok()?.proof.clone(),
         }
     }
 
-    fn merge_matching(&mut self, expected: &RetainedReceipt) -> bool {
+    pub(super) fn is_live(&self) -> bool {
+        match self {
+            Self::Retained(_) | Self::Carried(_) => true,
+            Self::Pending(guard) => guard.lock().is_ok_and(|guard| guard.proof.is_some()),
+        }
+    }
+
+    pub(super) fn carried(&self) -> bool {
+        matches!(self, Self::Carried(_))
+    }
+
+    fn carry(&mut self) {
+        if let Self::Retained(proof) = self {
+            *self = Self::Carried(proof.clone());
+        }
+    }
+
+    fn merge_matching(&mut self, expected: &RetainedReceipt, carried: bool) -> bool {
         let merge = |proof: &mut RetainedReceipt| {
             if !proof.same_receipt(expected) {
                 return false;
@@ -28,14 +46,32 @@ impl GuardRecord {
             true
         };
         match self {
-            Self::Retained(proof) => merge(proof),
-            Self::Pending(guard) => guard.lock().is_ok_and(|mut guard| {
-                if guard.proof.as_mut().is_some_and(merge) {
-                    guard.accepted = true;
-                    return true;
+            Self::Retained(proof) | Self::Carried(proof) => {
+                if !merge(proof) {
+                    return false;
                 }
-                false
-            }),
+                if carried {
+                    self.carry();
+                }
+                true
+            }
+            Self::Pending(guard) => {
+                let Some(proof) = guard.lock().ok().and_then(|mut guard| {
+                    let proof = guard.proof.as_mut()?;
+                    if !merge(proof) {
+                        return None;
+                    }
+                    let proof = proof.clone();
+                    guard.accepted = true;
+                    Some(proof)
+                }) else {
+                    return false;
+                };
+                if carried {
+                    *self = Self::Carried(proof);
+                }
+                true
+            }
         }
     }
 }
@@ -68,21 +104,34 @@ impl Drop for PendingRead {
 impl Evidence {
     fn push_guard(&mut self, record: GuardRecord) {
         self.discard_guards_after(self.guard_checkpoint());
-        self.guards.push(record);
+        self.guards.lock().push(record);
     }
 
     pub(in crate::wire::product) fn keep_proof(&mut self, proof: &RetainedReceipt) -> bool {
+        self.keep_record(proof, false)
+    }
+
+    pub(in crate::wire::product) fn keep_carried(&mut self, proof: &RetainedReceipt) -> bool {
+        self.keep_record(proof, true)
+    }
+
+    fn keep_record(&mut self, proof: &RetainedReceipt, carried: bool) -> bool {
         if self
             .guards
+            .lock()
             .iter_mut()
-            .any(|record| record.merge_matching(proof))
+            .any(|record| record.merge_matching(proof, carried))
         {
             return true;
         }
         let Some(attached) = self.receipt_pool().and_then(|pool| proof.attach(&pool)) else {
             return false;
         };
-        self.push_guard(GuardRecord::Retained(attached));
+        self.push_guard(if carried {
+            GuardRecord::Carried(attached)
+        } else {
+            GuardRecord::Retained(attached)
+        });
         true
     }
 
@@ -116,7 +165,7 @@ impl Evidence {
             .keep_decoded_operands(operation, value, &budget)
             .is_none()
         {
-            self.guards.pop();
+            self.guards.lock().pop();
             return Err(invalid());
         }
         Ok(())

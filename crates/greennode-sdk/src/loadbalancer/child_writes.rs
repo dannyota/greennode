@@ -232,7 +232,13 @@ impl<'a> ChildWriter<'a> {
                     if creating
                         && self
                             .evidence
-                            .use_absence(&error, target.read.id, "GET", target.read.route)
+                            .use_absence(
+                                &error,
+                                target.read.id,
+                                "GET",
+                                target.read.route,
+                                &super::child_deletes::path_values(target.ids),
+                            )
                             .map_err(|error| self.unconfirmed(target, *error))? =>
                 {
                     continue;

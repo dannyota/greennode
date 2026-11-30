@@ -288,7 +288,7 @@ impl Client {
         shape: &Shape<'_>,
     ) -> Result<Vec<T>, Box<Error>> {
         let rows = Read {
-            catalog_guard: Some(op),
+            list_guard: Some(super::wire::ListGuard::Catalog(op)),
             ..Read::get(op, path)
         }
         .send(

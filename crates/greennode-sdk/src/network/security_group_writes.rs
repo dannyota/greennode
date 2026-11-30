@@ -316,6 +316,7 @@ impl Client {
                             "network.GetSecurityGroup",
                             "GET",
                             "v2/{}/secgroups/{}",
+                            &[id],
                         )
                         .map_err(|error| *error)? => {}
                 Err(error) => return Err(error),

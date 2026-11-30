@@ -334,27 +334,34 @@ impl Client {
                     break Settlement::Unknown("delete confirmation interrupted");
                 }
                 match current.and_then(|detail| detail.into_checked(&write.evidence)) {
-                    Err(error)
-                        if crate::confirms_absence(
-                            &error,
-                            "globalloadbalancer.WriteDetail",
-                            "GET",
-                            RESOURCE,
-                        ) =>
-                    {
-                        let output = output(&write, true);
-                        if write.safe_output(&output) {
-                            return Ok(output);
-                        }
-                        break Settlement::Unknown("output withheld");
-                    }
                     Ok(detail) if detail.id.0 != *id => {
                         break Settlement::Unknown("delete detail ID mismatch");
                     }
                     Ok(_) => write.pause(&wait).await,
-                    Err(error) => {
-                        break Settlement::Unreadable("delete confirmation interrupted", error);
-                    }
+                    Err(error) => match write.evidence.use_absence(
+                        &error,
+                        "globalloadbalancer.WriteDetail",
+                        "GET",
+                        RESOURCE,
+                        &[id],
+                    ) {
+                        Ok(true) => {
+                            let output = output(&write, true);
+                            if write.safe_output(&output) {
+                                return Ok(output);
+                            }
+                            break Settlement::Unknown("output withheld");
+                        }
+                        Ok(false) => {
+                            break Settlement::Unreadable("delete confirmation interrupted", error);
+                        }
+                        Err(refusal) => {
+                            break Settlement::Unreadable(
+                                "delete confirmation interrupted",
+                                refusal,
+                            );
+                        }
+                    },
                 }
             });
             Err(write.finish(reason, Some(output(&write, false))))

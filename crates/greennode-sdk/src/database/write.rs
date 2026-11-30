@@ -121,6 +121,7 @@ impl Client {
                             "GetDatabaseInstance",
                             "GET",
                             "vdb-relational/v1/database-instances/id/{}",
+                            &[id],
                         )
                         .map_err(refusal)? =>
                 {

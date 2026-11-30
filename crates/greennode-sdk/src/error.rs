@@ -20,7 +20,7 @@ mod provenance;
 pub(crate) use provenance::ApiProvenance;
 #[path = "error/recovery.rs"]
 mod recovery;
-pub use recovery::RecoveryAction;
+pub use recovery::{RecoveryAction, RecoveryAdvice};
 
 /// Stable categories for operation failures.
 #[derive(Clone, Copy, Eq, PartialEq)]
@@ -153,44 +153,6 @@ impl Diagnostic {
         match self {
             Self::QuotaNotFound => "greennode: not found: quota",
         }
-    }
-}
-
-/// Safe recovery guidance for a write failure.
-pub struct RecoveryAdvice(SafeText);
-
-crate::error::debug_record!(RecoveryAdvice(0));
-
-impl RecoveryAdvice {
-    pub(crate) fn new(message: &str) -> Self {
-        Self(SafeText::new(message, &[]))
-    }
-
-    pub(crate) fn screened(candidates: &[&str], reflects: impl Fn(&str) -> bool) -> Option<Self> {
-        candidates.iter().find_map(|message| {
-            let advice = Self::new(message);
-            (!message.is_empty() && advice.message() == *message && !reflects(message))
-                .then_some(advice)
-        })
-    }
-
-    pub(crate) fn screened_with_cause(
-        candidates: &[&str],
-        cause: &str,
-        reflects: impl Fn(&str) -> bool,
-    ) -> Option<Self> {
-        let cause = Self::screened(&[cause], &reflects)?;
-        candidates.iter().find_map(|line| {
-            let line = Self::screened(&[line], &reflects)?;
-            let joined = format!("{}\n{}", line.message(), cause.message());
-            (joined.len() <= SafeText::LIMIT && !reflects(&joined))
-                .then_some(Self(SafeText(joined)))
-        })
-    }
-
-    /// Returns the recovery guidance, which can include a sanitized service reason.
-    pub fn message(&self) -> &str {
-        self.0.as_str()
     }
 }
 

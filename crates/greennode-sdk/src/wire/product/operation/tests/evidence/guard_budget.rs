@@ -1,3 +1,4 @@
+mod absence_targets;
 mod regressions;
 mod rereview;
 mod reservation;
@@ -249,7 +250,7 @@ fn receipt_rechecks_finalized_operands_and_forgets_membership_across_scopes() {
     let request = absence::RequestIdentity::new(
         ("test.guard", "items/{}"),
         &Method::GET,
-        &target,
+        (&target, &["first"]),
         &target,
         absence::ClassifiedMode::Json,
     )
@@ -476,7 +477,7 @@ fn request_identity() -> absence::RequestIdentity {
     absence::RequestIdentity::new(
         ("test.guard", "items/{}"),
         &Method::GET,
-        &target,
+        (&target, &["first"]),
         &target,
         absence::ClassifiedMode::Json,
     )

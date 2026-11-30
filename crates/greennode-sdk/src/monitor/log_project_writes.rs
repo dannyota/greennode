@@ -214,7 +214,7 @@ impl Client {
                     .await
                 {
                     Ok(project) => Some(project),
-                    Err(error) if input.purge && evidence.use_absence(&error, DELETE.id, "GET", "log-api/v1/projects/{}")
+                    Err(error) if input.purge && evidence.use_absence(&error, DELETE.id, "GET", "log-api/v1/projects/{}", &[id])
                         .map_err(|error| not_sent(*error))? => None,
                     Err(error) => return Err(not_sent(error)),
                 }
@@ -224,7 +224,11 @@ impl Client {
                 .await;
             let mut missing = false;
             if let Err(failure) = delete {
-                if !input.purge || !crate::confirms_absence(failure.error(), DELETE.id, "DELETE", DELETE.route) {
+                if !input.purge
+                    || !evidence
+                        .use_absence(failure.error(), DELETE.id, "DELETE", DELETE.route, &[id])
+                        .map_err(|error| Failure::new(*error, None, failure.write_dispatch()))?
+                {
                     return Err(failure);
                 }
                 missing = true;
@@ -233,7 +237,10 @@ impl Client {
                 && let Err(failure) = self
                     .mutate::<DeleteLogProjectOutput>(ctx, &PURGE, &[id], None, &mut evidence)
                     .await
-                && (missing || !crate::confirms_absence(failure.error(), PURGE.id, "DELETE", PURGE.route))
+                && (missing
+                    || !evidence
+                        .use_absence(failure.error(), PURGE.id, "DELETE", PURGE.route, &[id])
+                        .map_err(|error| maybe_sent(*error))?)
             {
                 return Err(maybe_sent(failure.into_parts().0));
             }
@@ -335,7 +342,7 @@ impl Client {
                 Ok(_) => (),
                 Err(error)
                     if evidence
-                        .use_absence(&error, DELETE.id, "GET", "log-api/v1/projects/{}")
+                        .use_absence(&error, DELETE.id, "GET", "log-api/v1/projects/{}", &[id])
                         .map_err(|error| *error)? =>
                 {
                     return Ok(());

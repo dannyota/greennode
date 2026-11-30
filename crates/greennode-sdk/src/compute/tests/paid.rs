@@ -782,7 +782,7 @@ mod kept_volume_proofs {
                     crate::WriteDispatch::MayHaveBeenSent
                 );
             }
-            assert_eq!(server.heads().len(), 6);
+            assert_eq!(server.heads().len(), if allowed { 6 } else { 5 });
         }
     }
 

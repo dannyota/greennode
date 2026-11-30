@@ -233,7 +233,7 @@ impl Client {
                 Err(error) if error.has_identity(ErrorClass::Auth) => Err(error),
                 read => settlement
                     .check_receipt(evidence)
-                    .and_then(|()| settlement.observe(read, latest, evidence)),
+                    .and_then(|()| settlement.observe(id, read, latest, evidence)),
             };
             let wait_end = wait.check(clock);
             if let Some(end) = ctx.check(clock) {
@@ -276,6 +276,7 @@ impl Settlement<'_> {
 
     fn observe(
         &self,
+        id: &str,
         read: Result<Volume, Box<Error>>,
         latest: &mut Volume,
         evidence: &mut Evidence,
@@ -288,6 +289,7 @@ impl Settlement<'_> {
                         "volume.GetVolume",
                         "GET",
                         super::inventory::VOLUME.route,
+                        &[id],
                     )? =>
             {
                 match self {

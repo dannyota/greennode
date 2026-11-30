@@ -119,19 +119,24 @@ impl CreateS3KeyOutput {
                     &mut evidence,
                 )
                 .await;
-            self.evidence = evidence;
-            match result {
+            let discarded = match result {
                 Ok(()) => true,
                 Err(failure) => {
                     failure.write_dispatch() == WriteDispatch::MayHaveBeenSent
-                        && (crate::confirms_absence(
-                            failure.error(),
-                            DELETE_KEY.op,
-                            "DELETE",
-                            DELETE_KEY.route,
-                        ) || failure.error().detail::<KeyAlreadyGone>().is_some())
+                        && (failure.error().detail::<KeyAlreadyGone>().is_some()
+                            || evidence
+                                .use_absence(
+                                    failure.error(),
+                                    DELETE_KEY.op,
+                                    "DELETE",
+                                    DELETE_KEY.route,
+                                    &[&self.key.user_key_id],
+                                )
+                                .unwrap_or(false))
                 }
-            }
+            };
+            self.evidence = evidence;
+            discarded
         })
         .await
     }

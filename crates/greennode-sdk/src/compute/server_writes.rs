@@ -422,6 +422,7 @@ impl Client {
                                         "volume.GetVolume",
                                         "GET",
                                         "v2/{}/volumes/{}",
+                                        &[&volume_id],
                                     )
                                     .map_err(|error| {
                                         Failure::new(*error, None, WriteDispatch::MayHaveBeenSent)

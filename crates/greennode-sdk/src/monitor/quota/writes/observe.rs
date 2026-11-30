@@ -159,7 +159,7 @@ impl Client {
                     if !strict_absence
                         && reader
                             .evidence
-                            .use_absence(&error, op, "GET", kind.current())
+                            .use_absence(&error, op, "GET", kind.current(), &[])
                             .map_err(|error| *error)? =>
                 {
                     return Ok(Observation::Absent(error));
@@ -183,7 +183,12 @@ impl Client {
                         &reader.evidence,
                     )
                     .with_clean_absence(Some(absence));
-                return if absent {
+                return if absent
+                    && reader
+                        .evidence
+                        .use_absence(&error, op, "GET", kind.current(), &[])
+                        .map_err(|error| *error)?
+                {
                     Ok(Observation::Absent(error))
                 } else {
                     Err(error)

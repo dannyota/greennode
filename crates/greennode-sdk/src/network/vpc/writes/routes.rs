@@ -306,7 +306,7 @@ impl Write<'_> {
             async |write, ctx| {
                 let row = match write.table(ctx, id).await {
                     Ok(row) => row,
-                    Err(error) if write.use_absence(&error, "network.GetRouteTable", "v2/{}/route-table/{}")? => return Ok(None),
+                    Err(error) if write.use_absence(&error, "network.GetRouteTable", "v2/{}/route-table/{}", &[id])? => return Ok(None),
                     Err(error) => return Err(write.settled_error(&format!("{op}: {resource}"), error)),
                 };
                 let status = row.status.clone();

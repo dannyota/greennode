@@ -435,7 +435,13 @@ impl Client {
             match status {
                 Err(error)
                     if evidence
-                        .use_absence(&error, child.read.id, "GET", child.read.route)
+                        .use_absence(
+                            &error,
+                            child.read.id,
+                            "GET",
+                            child.read.route,
+                            &path_values(child.ids),
+                        )
                         .map_err(|error| child.unconfirmed(evidence, *error))? =>
                 {
                     let absence = Guarded::from_checkpoint((), evidence, checkpoint)
@@ -683,4 +689,8 @@ impl Child<'_> {
 
 fn not_sent<T>(error: Error) -> Failure<T> {
     Failure::new(error, None, WriteDispatch::NotSent)
+}
+
+pub(super) fn path_values<'a>(ids: &[(&'static str, &'a str)]) -> Vec<&'a str> {
+    ids.iter().map(|(_, value)| *value).collect()
 }

@@ -120,10 +120,11 @@ impl<'a> Write<'a> {
         error: &Error,
         operation: &str,
         route: &str,
+        ids: &[&str],
     ) -> Result<bool, Error> {
         self.reads
             .evidence_mut()
-            .use_absence(error, operation, "GET", route)
+            .use_absence(error, operation, "GET", route, ids)
             .map_err(|error| *error)
     }
 
