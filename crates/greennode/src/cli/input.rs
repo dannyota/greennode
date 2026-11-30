@@ -38,6 +38,16 @@ pub struct InputField<T> {
     pub requirement: Requirement<T>,
 }
 
+impl<T> InputField<T> {
+    fn meets_requirement(&self, input: &ParsedOperationInput<T>) -> bool {
+        match self.requirement {
+            Requirement::Optional => true,
+            Requirement::Presence => input.present.contains(self.json_name),
+            Requirement::Nonzero(check) => check(&input.value),
+        }
+    }
+}
+
 pub enum JsonSetter<T> {
     Value(fn(&mut T, Value) -> Result<(), ()>),
     Raw(fn(&mut T, &RawValue) -> Result<(), ()>),
@@ -168,13 +178,22 @@ pub(crate) fn merge_checked<T>(
             present.insert(field.json_name);
         }
     }
-    if let Some(project) = project.filter(|project| !project.is_empty())
-        && let Some((field, setter)) = descriptor.project_binding
-    {
-        setter(&mut value, project);
-        present.insert(field);
+    let mut input = ParsedOperationInput { value, present };
+    if let Some((name, setter)) = descriptor.project_binding {
+        if let Some(project) = project.filter(|project| !project.is_empty()) {
+            setter(&mut input.value, project);
+            input.present.insert(name);
+        }
+        let field = descriptor
+            .fields
+            .iter()
+            .find(|field| field.json_name == name)
+            .ok_or(InputError("invalid project binding"))?;
+        if !field.meets_requirement(&input) {
+            return Err(InputError("--project-id is required"));
+        }
     }
-    Ok(ParsedOperationInput { value, present })
+    Ok(input)
 }
 
 pub(crate) fn check_guards<T>(
@@ -230,13 +249,9 @@ pub fn check_required<T: 'static>(
     descriptor: &InputDescriptor<T>,
     input: &ParsedOperationInput<T>,
 ) -> Result<(), InputError> {
+    let project_field = descriptor.project_binding.map(|(name, _)| name);
     for field in descriptor.fields {
-        let valid = match field.requirement {
-            Requirement::Optional => true,
-            Requirement::Presence => input.present.contains(field.json_name),
-            Requirement::Nonzero(check) => check(&input.value),
-        };
-        if !valid {
+        if project_field != Some(field.json_name) && !field.meets_requirement(input) {
             return Err(InputError(
                 field.flag.map_or(field.json_name, |flag| flag.name),
             ));

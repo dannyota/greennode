@@ -140,11 +140,11 @@ The ordinary runner uses these phases, in order:
 1. **Before input.** Parse argv and run argv/source guards such as a refusal of
    literal passwords before decoding JSON. No files open here.
 2. **Merge and input guards.** Read only ordinary `--cli-input-json file://` if
-   given, then merge flags and the global project binding. Run input guards,
-   including a Synthetic quota mutation's query prohibition. `network add-route`
-   and `remove-route` need `--yes` here even though not destructive. With
-   `--read-only` and no `--yes`, `add-route` returns `InvalidUsage`, not
-   `ReadOnly`. Check dedicated file flag shape here without opening its path.
+   given, then merge flags and the global project binding; a missing required
+   binding gives `InvalidUsage` `--project-id is required` first, as the
+   baseline does. Run input guards: a Synthetic quota mutation refuses queries,
+   and `network add-route` and `remove-route` need `--yes`, so `--read-only`
+   without it gives `InvalidUsage`. Check file flag shape here, unopened.
 3. **Local checks.** Refuse a write on flag or environment read-only. Then check
    required input, compile permitted `--query` once, validate explicit output,
    and enforce destructive `--yes`, in that order. No files open here. False

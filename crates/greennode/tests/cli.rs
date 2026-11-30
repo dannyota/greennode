@@ -19,6 +19,7 @@ fn greennode<S: AsRef<std::ffi::OsStr>>(args: &[S]) -> Output {
     let home = Home(home);
     Command::new(env!("CARGO_BIN_EXE_greennode"))
         .args(args)
+        .current_dir(&home.0)
         .env_clear()
         .env("HOME", &home.0)
         .env("USERPROFILE", &home.0)
@@ -216,6 +217,95 @@ fn billing_missing_credentials_exits_three() {
     assert!(output.stdout.is_empty());
     let error: serde_json::Value = serde_json::from_slice(&output.stderr).unwrap();
     assert_eq!(error["error"]["code"], "NoCredentials");
+}
+
+const STORAGE_PROJECT_REQUIRED: &[u8] =
+    include_bytes!("fixtures/storage/project-id-required.stderr.golden");
+const GLB_PROJECT_REQUIRED: &[u8] =
+    include_bytes!("fixtures/globalloadbalancer/project-id-required.stderr.golden");
+
+fn assert_project_required(args: &[&str], expected: &[u8]) {
+    let output = greennode(args);
+    assert_eq!(output.status.code(), Some(2), "{args:?}");
+    assert!(output.stdout.is_empty(), "{args:?}");
+    assert_eq!(
+        String::from_utf8_lossy(&output.stderr),
+        std::str::from_utf8(expected).unwrap(),
+        "{args:?}"
+    );
+}
+
+#[test]
+fn storage_s3_key_list_requires_global_project_id() {
+    assert_project_required(&["storage", "list-s3-keys"], STORAGE_PROJECT_REQUIRED);
+}
+
+#[test]
+fn storage_project_deletion_requires_global_project_id_before_read_only() {
+    assert_project_required(
+        &["--read-only", "storage", "delete-project"],
+        STORAGE_PROJECT_REQUIRED,
+    );
+}
+
+#[test]
+fn storage_s3_key_writes_require_global_project_id_before_read_only() {
+    for command in ["attach-s3-key", "delete-s3-key", "detach-s3-key"] {
+        assert_project_required(
+            &["--read-only", "storage", command],
+            STORAGE_PROJECT_REQUIRED,
+        );
+    }
+}
+
+#[test]
+fn storage_s3_key_creation_requires_global_project_id_before_destination_check() {
+    assert_project_required(
+        &[
+            "--read-only",
+            "storage",
+            "create-s3-key",
+            "--secret-file",
+            "file://missing-parent/key-material",
+        ],
+        STORAGE_PROJECT_REQUIRED,
+    );
+}
+
+#[test]
+fn storage_principal_creation_requires_global_project_id_before_read_only() {
+    assert_project_required(
+        &["--read-only", "storage", "ensure-service-account-principal"],
+        STORAGE_PROJECT_REQUIRED,
+    );
+}
+
+#[test]
+fn global_load_balancer_child_creation_requires_global_project_id_before_consent() {
+    for command in ["create-pool", "create-listener"] {
+        assert_project_required(&["globalloadbalancer", command], GLB_PROJECT_REQUIRED);
+        assert_project_required(
+            &["--read-only", "--yes", "globalloadbalancer", command],
+            GLB_PROJECT_REQUIRED,
+        );
+    }
+}
+
+#[test]
+fn global_project_binding_accepts_json_when_the_flag_is_empty() {
+    let output = greennode(&[
+        "--read-only",
+        "--yes",
+        "--project-id=",
+        "globalloadbalancer",
+        "create-pool",
+        "--cli-input-json",
+        r#"{"BackendProjectID":"project-1"}"#,
+    ]);
+    assert_eq!(output.status.code(), Some(2));
+    assert!(output.stdout.is_empty());
+    let error: serde_json::Value = serde_json::from_slice(&output.stderr).unwrap();
+    assert_eq!(error["error"]["code"], "ReadOnly");
 }
 
 #[cfg(unix)]

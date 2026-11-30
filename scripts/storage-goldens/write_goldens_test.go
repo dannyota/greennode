@@ -1,11 +1,26 @@
 package cli
 
 import (
+	"bytes"
+	"context"
 	"net/http"
 	"os"
 	"path/filepath"
 	"testing"
 )
+
+func TestStorageProjectIDGoldens(t *testing.T) {
+	t.Chdir(withCleanEnv(t))
+	args := []string{"--read-only", "storage", "create-s3-key", "--secret-file", "file://missing-parent/key-material"}
+	var stdout, stderr bytes.Buffer
+	if exit := Main(context.Background(), args, nil, &stdout, &stderr); exit != 2 || stdout.Len() != 0 || stderr.Len() == 0 {
+		t.Fatalf("expected usage error on stderr, got exit %d", exit)
+	}
+	path := filepath.Join(os.Getenv("STORAGE_GOLDEN_DIR"), "project-id-required.stderr.golden")
+	if err := os.WriteFile(path, stderr.Bytes(), 0600); err != nil {
+		t.Fatal(err)
+	}
+}
 
 func TestStorageWriteGoldens(t *testing.T) {
 	for _, op := range []string{"attach-s3-key", "create-project", "create-s3-key", "delete-project", "delete-s3-key", "detach-s3-key", "ensure-service-account-principal"} {
