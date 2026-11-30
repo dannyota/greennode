@@ -115,6 +115,7 @@ macro_rules! read {
 }
 
 mod auto_renew;
+mod buckets;
 mod catalog;
 mod keys;
 mod projects;
@@ -125,6 +126,20 @@ pub(super) const SERVICE: Service = Service {
     notes: &[],
     error_rules: projects::RULES,
     operations: &[
+        buckets::LIST,
+        buckets::GET,
+        buckets::CREATE,
+        buckets::DELETE,
+        buckets::GET_CORS,
+        buckets::PUT_CORS,
+        buckets::DELETE_CORS,
+        buckets::GET_POLICY,
+        buckets::PUT_POLICY,
+        buckets::DELETE_POLICY,
+        buckets::GET_ENCRYPTION,
+        buckets::PUT_ENCRYPTION,
+        buckets::GET_VERSIONING,
+        buckets::PUT_VERSIONING,
         keys::ATTACH,
         keys::CREATE,
         keys::DELETE,

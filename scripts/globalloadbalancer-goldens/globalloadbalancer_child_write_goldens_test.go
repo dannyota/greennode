@@ -2,6 +2,7 @@ package cli
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -9,6 +10,19 @@ import (
 
 	"danny.vn/vngcloud/globalloadbalancer"
 )
+
+func TestGlobalLoadBalancerProjectIDGoldens(t *testing.T) {
+	withCleanEnv(t)
+	args := []string{"globalloadbalancer", "create-listener"}
+	var stdout, stderr bytes.Buffer
+	if exit := Main(context.Background(), args, nil, &stdout, &stderr); exit != 2 || stdout.Len() != 0 || stderr.Len() == 0 {
+		t.Fatalf("expected usage error on stderr, got exit %d", exit)
+	}
+	path := filepath.Join(os.Getenv("GLB_GOLDEN_DIR"), "project-id-required.stderr.golden")
+	if err := os.WriteFile(path, stderr.Bytes(), 0600); err != nil {
+		t.Fatal(err)
+	}
+}
 
 func TestGlobalLoadBalancerChildWriteGoldens(t *testing.T) {
 	raw, err := os.ReadFile(os.Getenv("GLB_CHILD_FIXTURE"))

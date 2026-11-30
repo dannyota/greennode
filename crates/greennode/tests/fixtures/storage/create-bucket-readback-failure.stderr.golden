@@ -1,0 +1,1 @@
+{"error":{"code":"Forbidden","message":"storage.CreateBucket: the bucket was created, but reading it back failed: storage.GetBucket: bucket read forbidden (status 403)","status":403,"operation":"storage.GetBucket"}}

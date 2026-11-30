@@ -38,6 +38,16 @@ pub struct InputField<T> {
     pub requirement: Requirement<T>,
 }
 
+impl<T> InputField<T> {
+    fn meets_requirement(&self, input: &ParsedOperationInput<T>) -> bool {
+        match self.requirement {
+            Requirement::Optional => true,
+            Requirement::Presence => input.present.contains(self.json_name),
+            Requirement::Nonzero(check) => check(&input.value),
+        }
+    }
+}
+
 pub enum JsonSetter<T> {
     Value(fn(&mut T, Value) -> Result<(), ()>),
     Raw(fn(&mut T, &RawValue) -> Result<(), ()>),
@@ -62,6 +72,24 @@ pub struct InputDescriptor<T: 'static> {
     pub project_binding: Option<(&'static str, ProjectSetter<T>)>,
     pub pre_guard: Option<ArgvGuard>,
     pub guard: Option<InputGuard<T>>,
+}
+
+pub(crate) trait DescriptorValidation: Sync {
+    fn validate(&self) -> Result<(), InputError>;
+}
+
+impl<T> DescriptorValidation for InputDescriptor<T> {
+    fn validate(&self) -> Result<(), InputError> {
+        validate_descriptor(self)
+    }
+}
+
+impl std::fmt::Debug for dyn DescriptorValidation {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("InputDescriptor")
+            .finish_non_exhaustive()
+    }
 }
 
 pub struct ParsedOperationInput<T> {
@@ -144,7 +172,7 @@ pub(crate) fn merge_checked<T>(
                 let field = descriptor
                     .fields
                     .iter()
-                    .find(|field| field.json_name == name)
+                    .find(|field| !name.is_empty() && field.json_name == name)
                     .ok_or(InputError("--cli-input-json: unknown field"))?;
                 if field.secret {
                     return Err(InputError("--cli-input-json: secret field is forbidden"));
@@ -168,13 +196,22 @@ pub(crate) fn merge_checked<T>(
             present.insert(field.json_name);
         }
     }
-    if let Some(project) = project.filter(|project| !project.is_empty())
-        && let Some((field, setter)) = descriptor.project_binding
-    {
-        setter(&mut value, project);
-        present.insert(field);
+    let mut input = ParsedOperationInput { value, present };
+    if let Some((name, setter)) = descriptor.project_binding {
+        if let Some(project) = project.filter(|project| !project.is_empty()) {
+            setter(&mut input.value, project);
+            input.present.insert(name);
+        }
+        let field = descriptor
+            .fields
+            .iter()
+            .find(|field| field.json_name == name)
+            .ok_or(InputError("invalid project binding"))?;
+        if !field.meets_requirement(&input) {
+            return Err(InputError("--project-id is required"));
+        }
     }
-    Ok(ParsedOperationInput { value, present })
+    Ok(input)
 }
 
 pub(crate) fn check_guards<T>(
@@ -198,7 +235,12 @@ pub fn validate_descriptor<T: 'static>(descriptor: &InputDescriptor<T>) -> Resul
     let mut names = HashSet::new();
     let mut flags = HashSet::new();
     for field in descriptor.fields {
-        if field.json_name.is_empty() || !names.insert(field.json_name) {
+        let valid_name = if field.json_name.is_empty() {
+            field.flag.is_some() && matches!(field.requirement, Requirement::Optional)
+        } else {
+            names.insert(field.json_name)
+        };
+        if !valid_name {
             return Err(InputError("duplicate or empty input field"));
         }
         if field.secret && (field.flag.is_some() || field.set_flag.is_some()) {
@@ -216,10 +258,12 @@ pub fn validate_descriptor<T: 'static>(descriptor: &InputDescriptor<T>) -> Resul
         }
     }
     if let Some((field, _)) = descriptor.project_binding
-        && !descriptor
-            .fields
-            .iter()
-            .any(|item| item.json_name == field && !item.secret)
+        && !descriptor.fields.iter().any(|item| {
+            !field.is_empty()
+                && item.json_name == field
+                && !item.secret
+                && !matches!(item.requirement, Requirement::Presence)
+        })
     {
         return Err(InputError("invalid project binding"));
     }
@@ -231,12 +275,7 @@ pub fn check_required<T: 'static>(
     input: &ParsedOperationInput<T>,
 ) -> Result<(), InputError> {
     for field in descriptor.fields {
-        let valid = match field.requirement {
-            Requirement::Optional => true,
-            Requirement::Presence => input.present.contains(field.json_name),
-            Requirement::Nonzero(check) => check(&input.value),
-        };
-        if !valid {
+        if !field.meets_requirement(input) {
             return Err(InputError(
                 field.flag.map_or(field.json_name, |flag| flag.name),
             ));
@@ -812,6 +851,143 @@ mod tests {
         );
         desc.project_binding = Some(("Name", project));
         assert!(validate_descriptor(&desc).is_ok());
+    }
+
+    const fn project_field(requirement: Requirement<Staged>) -> InputField<Staged> {
+        InputField {
+            json_name: "ProjectID",
+            flag: None,
+            secret: false,
+            nullable: false,
+            set_json: JsonSetter::Value(json_name),
+            set_flag: None,
+            requirement,
+        }
+    }
+
+    const NONZERO_PROJECT: &[InputField<Staged>] =
+        &[project_field(Requirement::Nonzero(|input| {
+            !input.name.is_empty()
+        }))];
+
+    fn project_descriptor(fields: &'static [InputField<Staged>]) -> InputDescriptor<Staged> {
+        InputDescriptor {
+            fields,
+            project_binding: Some(("ProjectID", |input, value| input.name = value.to_owned())),
+            ..descriptor()
+        }
+    }
+
+    #[test]
+    fn project_binding_rejects_presence_requirement() {
+        const PRESENCE: &[InputField<Staged>] = &[project_field(Requirement::Presence)];
+        assert_eq!(
+            validate_descriptor(&project_descriptor(PRESENCE)),
+            Err(InputError("invalid project binding"))
+        );
+    }
+
+    #[test]
+    fn nonzero_project_binding_checks_the_merged_value() {
+        let desc = project_descriptor(NONZERO_PROJECT);
+        assert!(validate_descriptor(&desc).is_ok());
+        let args = matches(&["toy"]);
+        for json in [
+            None,
+            Some(r#"{"ProjectID":""}"#),
+            Some(r#"{"ProjectID":null}"#),
+        ] {
+            assert!(matches!(
+                merge_checked(&desc, &args, json, None, None),
+                Err(InputError("--project-id is required"))
+            ));
+            let input = parse(&desc, &args, json, Some("flag-project")).unwrap();
+            assert_eq!(input.value.name, "flag-project");
+        }
+        let json = Some(r#"{"ProjectID":"json-project"}"#);
+        let from_json = parse(&desc, &args, json, Some("")).unwrap();
+        let from_flag = parse(&desc, &args, json, Some("flag-project")).unwrap();
+        assert_eq!(from_json.value.name, "json-project");
+        assert_eq!(from_flag.value.name, "flag-project");
+    }
+
+    #[test]
+    fn optional_project_binding_allows_empty_values() {
+        const OPTIONAL: &[InputField<Staged>] = &[project_field(Requirement::Optional)];
+        let desc = project_descriptor(OPTIONAL);
+        assert!(validate_descriptor(&desc).is_ok());
+        let args = matches(&["toy"]);
+        for json in [
+            None,
+            Some(r#"{"ProjectID":""}"#),
+            Some(r#"{"ProjectID":null}"#),
+        ] {
+            assert!(
+                parse(&desc, &args, json, None)
+                    .unwrap()
+                    .value
+                    .name
+                    .is_empty()
+            );
+        }
+        let input = parse(&desc, &args, None, Some("flag-project")).unwrap();
+        assert_eq!(input.value.name, "flag-project");
+    }
+
+    #[test]
+    fn json_input_errors_precede_the_required_project_binding() {
+        let dir = TempDir::new();
+        let missing = format!("file://{}", dir.0.join("missing.json").display());
+        let desc = project_descriptor(NONZERO_PROJECT);
+        let args = matches(&["toy"]);
+        for (json, expected) in [
+            ("{", "--cli-input-json: invalid JSON object"),
+            (r#"{"Unknown":true}"#, "--cli-input-json: unknown field"),
+            (missing.as_str(), "--cli-input-json: cannot open file"),
+        ] {
+            assert_eq!(
+                merge_checked(&desc, &args, Some(json), None, None).err(),
+                Some(InputError(expected))
+            );
+        }
+    }
+
+    #[test]
+    fn check_required_revalidates_project_binding_after_input_changes() {
+        let desc = project_descriptor(NONZERO_PROJECT);
+        let mut input = parse(&desc, &matches(&["toy"]), None, Some("project-1")).unwrap();
+        assert_eq!(check_required(&desc, &input), Ok(()));
+        input.value.name.clear();
+        assert_eq!(check_required(&desc, &input), Err(InputError("ProjectID")));
+    }
+
+    #[test]
+    fn flag_only_fields_accept_flags_and_reject_empty_json_keys() {
+        const FLAG_ONLY: &[InputField<Staged>] = &[InputField {
+            json_name: "",
+            flag: Some(Field {
+                name: "name",
+                go_type: "string",
+                required: false,
+            }),
+            secret: false,
+            nullable: false,
+            set_json: JsonSetter::Value(|_, _| Err(())),
+            set_flag: Some(flag_name),
+            requirement: Requirement::Optional,
+        }];
+        let desc = InputDescriptor {
+            fields: FLAG_ONLY,
+            ..descriptor()
+        };
+        let args = matches(&["toy", "--name", "from-flag"]);
+        assert_eq!(validate_descriptor(&desc), Ok(()));
+        let input = parse(&desc, &args, None, None).unwrap();
+        assert_eq!(input.value.name, "from-flag");
+        assert!(matches!(
+            parse(&desc, &args, Some(r#"{"":null}"#), None),
+            Err(InputError("--cli-input-json: unknown field"))
+        ));
     }
 
     #[test]

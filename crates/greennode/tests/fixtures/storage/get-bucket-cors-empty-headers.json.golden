@@ -1,0 +1,16 @@
+{
+  "Rules": [
+    {
+      "AllowedOrigins": [
+        "*"
+      ],
+      "AllowedMethods": [
+        "GET"
+      ],
+      "AllowedHeaders": [],
+      "MaxAgeSeconds": 0,
+      "ExposeAllowedHeaders": false,
+      "ExposedHeaders": []
+    }
+  ]
+}

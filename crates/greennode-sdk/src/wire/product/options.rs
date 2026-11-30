@@ -58,6 +58,17 @@ impl PathIds {
     }
 }
 
+pub(crate) fn allows_bucket(name: &str) -> bool {
+    name.len() <= 255
+        && name
+            .as_bytes()
+            .first()
+            .is_some_and(u8::is_ascii_alphanumeric)
+        && name
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || b"._-".contains(&byte))
+}
+
 pub(crate) type AttemptCheckFn<'a> =
     &'a (dyn Fn(&super::evidence::SentCredentials) -> Option<Box<crate::Error>> + Sync);
 
@@ -85,6 +96,7 @@ impl std::fmt::Debug for DispatchObservation<'_> {
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Options<'a> {
     pub(crate) path_ids: PathIds,
+    pub(crate) storage_bucket_segment: Option<usize>,
     pub(crate) identifier_query_keys: &'a [&'a str],
     pub(crate) identifier_values: &'a [&'a str],
     pub(crate) identifier_paths: &'a [super::request_roles::IdentifierPath],
@@ -104,6 +116,7 @@ pub(crate) struct Options<'a> {
 impl Options<'_> {
     pub(crate) const DEFAULT: Self = Self {
         path_ids: PathIds::Strict,
+        storage_bucket_segment: None,
         identifier_query_keys: &[],
         identifier_values: &[],
         identifier_paths: &[],

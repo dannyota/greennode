@@ -156,9 +156,11 @@ const GO_FLAGS: &[(&str, &str, u8)] = &[
     ("storage.EnsureServiceAccountPrincipal", "GET", 0),
     ("storage.ListProjectTypes", "POST", NO_FOLLOW),
     ("storage.QuoteCreateProject", "POST", NO_FOLLOW),
+    ("storage.DeleteBucket", "DELETE", REPORT_REDIRECT),
     ("storage.ListProjects", "GET", 0),
     ("storage.ListRegions", "GET", 0),
     ("storage.ListS3Keys", "GET", 0),
+    ("storage.PutBucketEncryption", "PUT", REPORT_REDIRECT),
     ("tagging.TagResource", "PUT", KEEP | REPORT_REDIRECT),
     ("tagging.UntagResource", "PUT", KEEP | REPORT_REDIRECT),
     ("vks.CreateCluster", "POST", NO_FOLLOW | RAW),
@@ -190,6 +192,7 @@ pub(crate) fn assert_matches_go(operation: &Operation, options: &Options<'_>) {
             | "monitor.GetNotificationQuota",
             _,
         ) => monitor_flags(id, method, operation.template),
+        ("storage.GetBucket", "GET") if operation.no_redirect => NO_FOLLOW,
         ("storage.CreateProject", "POST") if operation.template == "billing-api/v2/price" => {
             NO_FOLLOW
         }

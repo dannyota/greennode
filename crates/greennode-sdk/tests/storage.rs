@@ -1070,3 +1070,5 @@ mod writes;
 
 #[path = "storage/auto_renew.rs"]
 mod auto_renew;
+#[path = "storage/buckets.rs"]
+mod buckets;

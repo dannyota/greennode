@@ -36,14 +36,19 @@ pub(crate) struct ParsePreflight {
 pub struct Handler {
     pub(crate) execute: Execute,
     pub(crate) allow_json: bool,
+    pub(crate) descriptor: &'static dyn super::input::DescriptorValidation,
     pub(crate) parse_preflight: Option<ParsePreflight>,
 }
 
 impl Handler {
-    pub(crate) const fn new<T>(input: &super::input::InputDescriptor<T>, execute: Execute) -> Self {
+    pub(crate) const fn new<T>(
+        input: &'static super::input::InputDescriptor<T>,
+        execute: Execute,
+    ) -> Self {
         Self {
             execute,
             allow_json: input.allow_json,
+            descriptor: input,
             parse_preflight: None,
         }
     }

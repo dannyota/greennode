@@ -1,6 +1,6 @@
 use greennode_sdk::storage::{
-    AttachAfterCreateFailed, CreateProjectInput, DeleteProjectInput, PaymentRequired,
-    ProjectNotEmpty,
+    AttachAfterCreateFailed, BucketEncryptionIncomplete, BucketNotEmpty, CreateProjectInput,
+    DeleteProjectInput, PaymentRequired, ProjectNotEmpty,
 };
 use greennode_sdk::{Config, RequestContext};
 
@@ -165,6 +165,30 @@ pub(super) const DELETE: Operation = Operation {
 };
 
 pub(super) const RULES: &[Rule] = &[
+    Rule {
+        identity: "storage:bucket-encryption-incomplete",
+        matches: |error| error.detail::<BucketEncryptionIncomplete>().is_some(),
+        name: Some(RuleName {
+            rank: 9,
+            code: "BucketEncryptionIncomplete",
+            operation: RuleOperation::Omit,
+            include_api_status: false,
+        }),
+        exit: Some(RuleExit::Failure),
+        message: None,
+    },
+    Rule {
+        identity: "storage:bucket-not-empty",
+        matches: |error| error.detail::<BucketNotEmpty>().is_some(),
+        name: Some(RuleName {
+            rank: 34,
+            code: "BucketNotEmpty",
+            operation: RuleOperation::Omit,
+            include_api_status: false,
+        }),
+        exit: Some(RuleExit::Failure),
+        message: None,
+    },
     Rule {
         identity: "storage:attach-for-delivery",
         matches: |error| error.detail::<AttachAfterCreateFailed>().is_some(),
