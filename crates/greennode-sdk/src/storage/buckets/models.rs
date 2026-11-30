@@ -32,16 +32,20 @@ model! {
     /// One cross-origin rule for a bucket.
     pub struct CORSRule {
         /// Origins the rule matches.
+        #[serde(serialize_with = "crate::model::wire::serialize_slice")]
         allowed_origins: Option<Vec<String>> => "allowedOrigins", "AllowedOrigins";
         /// Uppercase HTTP methods the rule allows.
+        #[serde(serialize_with = "crate::model::wire::serialize_slice")]
         allowed_methods: Option<Vec<String>> => "allowedMethods", "AllowedMethods";
         /// Request headers the rule allows.
+        #[serde(serialize_with = "crate::model::wire::serialize_slice")]
         allowed_headers: Option<Vec<String>> => "allowedHeaders", "AllowedHeaders";
         /// Seconds a browser may cache the preflight response.
         max_age_seconds: i64 => "maxAgeSeconds", "MaxAgeSeconds";
         /// On writes, expose the allowed headers to the browser.
         expose_allowed_headers: bool => "exposeAllowedHeaders", "ExposeAllowedHeaders";
         /// Provider-reported exposed headers. Writes ignore this field.
+        #[serde(serialize_with = "crate::model::wire::serialize_slice")]
         exposed_headers: Option<Vec<String>> => "exposedHeaders", "ExposedHeaders";
     }
 }

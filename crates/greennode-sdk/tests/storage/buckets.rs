@@ -1,7 +1,7 @@
 use super::*;
-use greennode_sdk::WriteDispatch;
 use greennode_sdk::storage::*;
 use greennode_sdk::testing::with_clock;
+use greennode_sdk::{Clock, RecoveryAdvice, WriteDispatch, confirms_absence};
 use std::{sync::Arc, time::Duration};
 
 const EMPTY: &str = r#"{"code":200,"success":true,"data":{"name":"box.a_1","count":0,"size":null,"usedCapacity":null}}"#;
@@ -16,7 +16,7 @@ fn project() -> String {
     "project-1".into()
 }
 
-struct AdvanceOnSleep(greennode_sdk::TestClock);
+struct AdvanceOnSleep(greennode_sdk::TestClock, Duration);
 
 impl greennode_sdk::Clock for AdvanceOnSleep {
     fn utc_now(&self) -> time::OffsetDateTime {
@@ -31,8 +31,8 @@ impl greennode_sdk::Clock for AdvanceOnSleep {
     ) -> std::pin::Pin<Box<dyn Future<Output = ()> + Send + '_>> {
         Box::pin(async move {
             let remaining = deadline.saturating_duration_since(self.monotonic_now());
-            if remaining <= Duration::from_secs(15) {
-                self.0.advance(remaining);
+            if remaining <= Duration::from_secs(2) {
+                self.0.advance(remaining.max(self.1));
             }
             self.0.sleep_until(deadline).await;
         })
@@ -129,6 +129,15 @@ async fn bucket_reads_validate_paths_and_report_http_and_envelope_identities() {
             Some(expected)
         );
         assert_eq!(failure.write_dispatch(), WriteDispatch::NotAWrite);
+        assert_eq!(
+            confirms_absence(
+                failure.error(),
+                "storage.GetBucket",
+                "GET",
+                "internal/v1/ceph/projects/{}/{}/details"
+            ),
+            expected == 404
+        );
         assert!(
             server.heads()[1]
                 .starts_with(b"GET /internal/v1/ceph/projects/project-1/box.a_1/details ")
@@ -167,10 +176,13 @@ async fn bucket_delete_polls_until_clean_absence_without_resending() {
         response(""),
         response(MISSING),
     ]);
-    let clock = AdvanceOnSleep(greennode_sdk::TestClock::new(
-        time::OffsetDateTime::UNIX_EPOCH,
-    ));
-    let api = clock_client(&server, Arc::new(clock));
+    let clock = AdvanceOnSleep(
+        greennode_sdk::TestClock::new(time::OffsetDateTime::UNIX_EPOCH),
+        Duration::ZERO,
+    );
+    let clock = Arc::new(clock);
+    let started = clock.monotonic_now();
+    let api = clock_client(&server, clock.clone());
     let (ctx, _) = RequestContext::new();
     api.delete_bucket(
         &ctx,
@@ -183,6 +195,7 @@ async fn bucket_delete_polls_until_clean_absence_without_resending() {
     .await
     .unwrap();
     assert_eq!(server.requests(), 6);
+    assert_eq!(clock.monotonic_now() - started, Duration::from_secs(2));
     assert_eq!(
         server
             .heads()
@@ -217,6 +230,19 @@ async fn bucket_delete_never_treats_a_reflected_404_as_gone() {
         .unwrap_err();
     assert_eq!(failure.write_dispatch(), WriteDispatch::MayHaveBeenSent);
     assert!(!format!("{failure:?}").contains(token));
+    assert!(failure.error().has_identity(ErrorClass::NotSettled));
+    assert!(
+        failure
+            .error()
+            .api_error()
+            .is_some_and(|api| api.code() == "InvalidResponse")
+    );
+    assert!(
+        failure
+            .error()
+            .detail::<RecoveryAdvice>()
+            .is_some_and(|advice| advice.message().contains("do not send DELETE again"))
+    );
     assert_eq!(server.requests(), 4);
 }
 
@@ -279,9 +305,10 @@ async fn bucket_encryption_is_single_send_and_versioning_keeps_retries() {
         status_response("502 Bad Gateway", "{}"),
         response(OK),
     ]);
-    let clock = AdvanceOnSleep(greennode_sdk::TestClock::new(
-        time::OffsetDateTime::UNIX_EPOCH,
-    ));
+    let clock = AdvanceOnSleep(
+        greennode_sdk::TestClock::new(time::OffsetDateTime::UNIX_EPOCH),
+        Duration::ZERO,
+    );
     let api = clock_client(&server, Arc::new(clock));
     api.put_bucket_versioning(
         &ctx,
@@ -493,4 +520,106 @@ async fn bucket_create_preserves_invalid_name_refusal_without_readback() {
             .is_none()
     );
     assert_eq!(server.requests(), 2);
+}
+
+#[tokio::test]
+async fn bucket_delete_retains_a_caller_deadline_during_the_poll_pause() {
+    let server = Server::start(vec![
+        response(REGIONS),
+        response(EMPTY),
+        response(OK),
+        response(EMPTY),
+    ]);
+    let clock = Arc::new(AdvanceOnSleep(
+        greennode_sdk::TestClock::new(time::OffsetDateTime::UNIX_EPOCH),
+        Duration::from_secs(3),
+    ));
+    let api = clock_client(&server, clock.clone());
+    let (ctx, _) = RequestContext::new();
+    let ctx = ctx.child_with_deadline(clock.monotonic_now() + Duration::from_secs(3));
+    let failure = api
+        .delete_bucket(
+            &ctx,
+            DeleteBucketInput {
+                project_id: project(),
+                bucket: target(),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(server.requests(), 4);
+    assert_eq!(failure.write_dispatch(), WriteDispatch::MayHaveBeenSent);
+    assert!(failure.error().has_identity(ErrorClass::DeadlineExceeded));
+    assert!(!failure.error().has_identity(ErrorClass::NotSettled));
+}
+
+#[tokio::test]
+async fn bucket_delete_settlement_deadline_reports_an_unconfirmed_write() {
+    let server = Server::start(vec![
+        response(REGIONS),
+        response(EMPTY),
+        response(OK),
+        response(EMPTY),
+    ]);
+    let clock = Arc::new(AdvanceOnSleep(
+        greennode_sdk::TestClock::new(time::OffsetDateTime::UNIX_EPOCH),
+        Duration::from_secs(30),
+    ));
+    let api = clock_client(&server, clock);
+    let (ctx, _) = RequestContext::new();
+    let failure = api
+        .delete_bucket(
+            &ctx,
+            DeleteBucketInput {
+                project_id: project(),
+                bucket: target(),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(server.requests(), 4);
+    assert_eq!(failure.write_dispatch(), WriteDispatch::MayHaveBeenSent);
+    assert!(failure.error().has_identity(ErrorClass::NotSettled));
+    assert!(!failure.error().has_identity(ErrorClass::DeadlineExceeded));
+    assert!(
+        failure
+            .error()
+            .api_error()
+            .is_some_and(|api| api.message().contains("after 30s"))
+    );
+}
+
+#[tokio::test]
+async fn bucket_policy_accepts_unpaired_surrogates_and_sends_original_policy() {
+    let policy = POLICY.replace("arn:aws:s3:::box.a_1/*", r"\uD800");
+    let server = Server::start(vec![response(REGIONS), response(OK)]);
+    let (ctx, _) = RequestContext::new();
+    assert!(
+        client(&server)
+            .put_bucket_policy(
+                &ctx,
+                PutBucketPolicyInput {
+                    project_id: project(),
+                    bucket: target(),
+                    policy: policy.clone(),
+                    ..Default::default()
+                }
+            )
+            .await
+            .is_ok()
+    );
+    let bodies = server.bodies();
+    let payload: serde_json::Value = serde_json::from_slice(&bodies[1]).unwrap();
+    assert!(payload["policy"].as_str() == Some(&policy));
+}
+
+#[test]
+fn bucket_policy_spelling_names_the_member_and_required_spelling() {
+    let error = policy_has_public_principal(r#"{"statement":[]}"#).unwrap_err();
+    assert!(error.api_error().is_some_and(|api| {
+        api.message()
+            .contains(r#"it has the member "statement", which must be spelled "Statement""#)
+    }));
 }

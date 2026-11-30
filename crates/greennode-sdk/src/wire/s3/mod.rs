@@ -19,7 +19,10 @@ use hyper_util::{
 };
 use tower_service::Service;
 
-use super::connection::{DialConnector, Trust, verified_connector};
+use super::{
+    connection::{DialConnector, Trust, verified_connector},
+    product::response::BodyMatcher,
+};
 use crate::{Clock, ContextEnd, Error, ErrorClass, RequestContext, Secret, WriteDispatch};
 
 const TCP_TIMEOUT: Duration = Duration::from_secs(30);
@@ -99,10 +102,24 @@ crate::error::debug_record!(SendFailure { error, dispatch });
 )]
 impl Sender {
     pub(crate) fn reflects(&self, text: &str, signature: Option<&Secret>) -> bool {
-        use super::product::{
-            evidence::SentCredentials,
-            response::{BodyMatcher, ScanBudget},
-        };
+        self.reflects_text(text, signature, |matcher, text| {
+            matcher.error_text_reflects(text)
+        })
+    }
+
+    pub(crate) fn metadata_reflects(&self, text: &str, signature: &Secret) -> bool {
+        self.reflects_text(text, Some(signature), |matcher, text| {
+            matcher.metadata_reflects(text)
+        })
+    }
+
+    fn reflects_text(
+        &self,
+        text: &str,
+        signature: Option<&Secret>,
+        matches: impl Fn(&BodyMatcher<'_>, &str) -> bool,
+    ) -> bool {
+        use super::product::{evidence::SentCredentials, response::ScanBudget};
         let mut credentials = SentCredentials::isolated();
         credentials.record(&self.access_key);
         credentials.record(&self.secret_key);
@@ -113,8 +130,10 @@ impl Sender {
             .into_iter()
             .flatten()
             .any(|secret| text.contains(secret.expose_secret()))
-            || BodyMatcher::shared(&credentials, &ScanBudget::new(text.len()))
-                .error_text_reflects(text)
+            || matches(
+                &BodyMatcher::shared(&credentials, &ScanBudget::new(text.len())),
+                text,
+            )
     }
 
     pub(crate) fn new(

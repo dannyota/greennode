@@ -16,8 +16,7 @@ impl ObjectClient {
     pub(super) fn metadata_value(&self, reply: &Reply, value: &str, bound: usize) -> bool {
         value.len() <= bound
             && !value.bytes().any(|byte| byte.is_ascii_control())
-            && !credential_marker(value)
-            && !self.sender.reflects(value, Some(&reply.signature))
+            && !self.sender.metadata_reflects(value, &reply.signature)
     }
 
     pub(super) fn scalar_header<'a>(
@@ -66,11 +65,6 @@ impl ObjectClient {
     }
 }
 
-fn credential_marker(value: &str) -> bool {
-    let (_, folded) = crate::go_text::credential_key_forms(value.as_bytes());
-    folded.contains("clientsecret")
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -87,7 +81,7 @@ mod tests {
     async fn optional_metadata_only_keeps_unambiguous_noncredential_fields() {
         let canary = "toy-metadata-secret";
         let raw = format!(
-            "HTTP/1.1 200 OK\r\nContent-Length: 0\r\nETag: first\r\netag: second\r\nX-Amz-Meta-C: retained\r\nX-Amz-Meta-a: {canary}\r\nX-Amz-Meta-B: client_secret=unused\r\nX-Amz-Meta-invalid.suffix: omitted\r\n\r\n"
+            "HTTP/1.1 200 OK\r\nContent-Length: 0\r\nETag: first\r\netag: second\r\nX-Amz-Meta-C: café\r\nX-Amz-Meta-a: café-{canary}\r\nX-Amz-Meta-B: client%5fsecret=unused\r\nX-Amz-Meta-invalid.suffix: omitted\r\n\r\n"
         );
         let server = Server::start(vec![Response::Raw(raw.into_bytes())]);
         let clock = TestClock::new(time::OffsetDateTime::UNIX_EPOCH);
@@ -118,7 +112,7 @@ mod tests {
             .unwrap();
         assert!(client.scalar_header(&reply, "etag", 1024).is_none());
         let metadata = client.user_metadata(&reply);
-        assert!(metadata.len() == 1 && metadata.get("c").is_some_and(|value| value == "retained"));
+        assert!(metadata.len() == 1 && metadata.get("c").is_some_and(|value| value == "café"));
         assert!(!client.metadata_value(&reply, reply.signature.expose_secret(), 64));
     }
 }

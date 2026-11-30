@@ -9,7 +9,7 @@ use crate::go_text::go_lower_ascii;
 use crate::quote::catalog::storage::storage_refusal_class;
 use crate::quote::go_marshal::GoMarshal;
 use crate::wire::product::{
-    absence::{CleanRequest, storage_bucket_absence},
+    absence::CleanRequest,
     evidence::Evidence,
     lossy,
     operation::{MalformedGuard, Operation, Reflection, RouteAuth, execute_raw},
@@ -505,11 +505,10 @@ impl Envelope {
         let message = text
             .get(..text.floor_char_boundary(text.len().min(256)))
             .unwrap_or_default();
-        let err = error(op, &code, message, evidence);
-        let err = Box::new((*err).with_clean_absence(storage_bucket_absence(
-            self.clean_request.as_ref(),
-            code.parse().ok(),
-        )));
+        let err = Box::new(
+            (*error(op, &code, message, evidence))
+                .with_storage_bucket_absence(self.clean_request.as_ref(), code.parse().ok()),
+        );
         Err(match class {
             Some(class) => Box::new(Error::new(class).with_cause(*err)),
             None => err,

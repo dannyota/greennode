@@ -106,7 +106,9 @@ through `--cli-input-json`. With no `Region`, `hcm-3` maps to `HCM04` and
 `han-1` maps to `HAN02`.
 
 Stop all writers and empty the bucket first. `--no-wait` returns after the
-delete is accepted.
+delete is accepted. Otherwise, polls every second for up to 30 seconds. If the
+result is `NotSettled`, read the bucket before taking further action and do not
+repeat the delete.
 
 | Flag                                   | Type     | Required |
 | -------------------------------------- | -------- | -------- |

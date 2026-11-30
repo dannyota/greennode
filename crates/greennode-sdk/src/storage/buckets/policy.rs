@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::fmt;
 
@@ -7,7 +8,8 @@ use serde_json::value::RawValue;
 
 use crate::{
     Error,
-    go_text::{go_equal_fold, go_simple_fold},
+    go_text::{go_equal_fold, go_quote, go_simple_fold},
+    wire::product::lossy,
 };
 
 const KNOWN: &[&str] = &[
@@ -28,7 +30,7 @@ const KNOWN: &[&str] = &[
     "CanonicalUser",
 ];
 
-struct Members<'a>(HashMap<String, &'a RawValue>);
+struct Members<'a>(Vec<(String, &'a RawValue)>);
 
 impl<'de> Deserialize<'de> for Members<'de> {
     fn deserialize<D: Deserializer<'de>>(decoder: D) -> Result<Self, D::Error> {
@@ -41,20 +43,9 @@ impl<'de> Deserialize<'de> for Members<'de> {
             }
 
             fn visit_map<M: MapAccess<'de>>(self, mut map: M) -> Result<Self::Value, M::Error> {
-                use serde::de::Error as _;
-                let mut members = HashMap::new();
-                let mut folded = HashSet::new();
-                while let Some((name, value)) = map.next_entry::<String, &RawValue>()? {
-                    if !folded.insert(name.chars().map(go_simple_fold).collect::<String>()) {
-                        return Err(M::Error::custom("repeats a member name"));
-                    }
-                    if KNOWN
-                        .iter()
-                        .any(|&known| known != name && go_equal_fold(known, &name))
-                    {
-                        return Err(M::Error::custom("has a misspelled member name"));
-                    }
-                    members.insert(name, value);
+                let mut members = Vec::new();
+                while let Some(entry) = map.next_entry()? {
+                    members.push(entry);
                 }
                 Ok(Members(members))
             }
@@ -83,17 +74,20 @@ pub fn policy_has_public_principal(policy: &str) -> Result<bool, Error> {
 }
 
 pub(super) fn check_policy(op: &str, policy: &str) -> Result<bool, Box<Error>> {
+    lossy::with_normalized(policy.trim().as_bytes(), |text| check_policy_text(op, text))
+}
+
+fn check_policy_text(op: &str, text: &str) -> Result<bool, Box<Error>> {
     let invalid = |why: &str| {
         super::invalid_input(&format!(
             "{op} requires Policy to be a JSON object with a non-empty Statement array ({why})"
         ))
     };
-    let text = policy.trim();
     if text.is_empty() {
         return Err(invalid("it is empty"));
     }
     serde_json::from_str::<&RawValue>(text).map_err(|_| invalid("it is not valid JSON"))?;
-    let Members(top) = parse_members(text).map_err(|why| invalid(&format!("it {why}")))?;
+    let top = parse_members(text).map_err(|why| invalid(&format!("it {why}")))?;
     let statements = top
         .get("Statement")
         .and_then(|raw| serde_json::from_str::<Vec<&RawValue>>(raw.get()).ok())
@@ -108,8 +102,7 @@ pub(super) fn check_policy(op: &str, policy: &str) -> Result<bool, Box<Error>> {
                 "{op} requires every statement to be complete (Statement[{index}]: {field} {why})"
             ))
         };
-        let Members(statement) =
-            parse_members(raw.get()).map_err(|why| incomplete("statement", why))?;
+        let statement = parse_members(raw.get()).map_err(|why| incomplete("statement", &why))?;
         let effect = statement
             .get("Effect")
             .and_then(|member| serde_json::from_str::<String>(member.get()).ok())
@@ -124,13 +117,13 @@ pub(super) fn check_policy(op: &str, policy: &str) -> Result<bool, Box<Error>> {
             }
             text.contains('*')
         } else {
-            let Members(members) = parse_members(principal.get()).map_err(|why| {
+            let members = parse_members(principal.get()).map_err(|why| {
                 incomplete(
                     "Principal",
                     if why == "is not a JSON object" {
                         "is missing or empty"
                     } else {
-                        why
+                        &why
                     },
                 )
             })?;
@@ -150,12 +143,26 @@ pub(super) fn check_policy(op: &str, policy: &str) -> Result<bool, Box<Error>> {
     Ok(public)
 }
 
-fn parse_members(raw: &str) -> Result<Members<'_>, &'static str> {
-    serde_json::from_str(raw).map_err(|error| {
-        let message = error.to_string();
-        ["repeats a member name", "has a misspelled member name"]
-            .into_iter()
-            .find(|reason| message.starts_with(reason))
-            .unwrap_or("is not a JSON object")
-    })
+fn parse_members(raw: &str) -> Result<HashMap<String, &RawValue>, Cow<'static, str>> {
+    let Members(entries) = serde_json::from_str(raw).map_err(|_| "is not a JSON object")?;
+    let mut folded = HashSet::new();
+    let mut members = HashMap::new();
+    for (name, value) in entries {
+        if !folded.insert(name.chars().map(go_simple_fold).collect::<String>()) {
+            return Err("repeats a member name".into());
+        }
+        if let Some(spelling) = KNOWN
+            .iter()
+            .find(|&&known| known != name && go_equal_fold(known, &name))
+        {
+            return Err(format!(
+                "has the member {}, which must be spelled {}",
+                go_quote(&name),
+                go_quote(spelling)
+            )
+            .into());
+        }
+        members.insert(name, value);
+    }
+    Ok(members)
 }

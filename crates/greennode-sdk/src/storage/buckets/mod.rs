@@ -19,7 +19,10 @@ use super::{
 };
 use crate::model::wire::{Field, WireField};
 use crate::wire::{
-    product::{evidence::Evidence, guard::Guarded, options::allows_bucket},
+    product::{
+        absence::confirms_storage_bucket_absence, evidence::Evidence, guard::Guarded,
+        options::allows_bucket,
+    },
     strict_json::{FieldNames, response_shape},
 };
 use crate::{Error, Failure, RequestContext};
@@ -30,6 +33,11 @@ const GET: Read = Read::get(
     "internal/v1/ceph/projects/{}/{}/details",
 );
 const BUCKET_ROUTE: &str = "internal/v1/ceph/projects/{}/buckets/{}";
+
+fn confirms_bucket_absence(error: &Error) -> bool {
+    crate::confirms_absence(error, GET.id, "GET", GET.route)
+        || confirms_storage_bucket_absence(error)
+}
 
 struct BucketTarget<'a> {
     region: &'a str,
@@ -248,7 +256,7 @@ impl Client {
         evidence: &mut Evidence,
     ) -> Option<Error> {
         let absence = self.read_bucket(ctx, target, true, evidence).await.err()?;
-        if !crate::confirms_absence(&absence, GET.id, "GET", GET.route) {
+        if !confirms_bucket_absence(&absence) {
             return None;
         }
         Guarded::latest_direct((), evidence, GET.id)

@@ -105,6 +105,14 @@ mod tests {
     use super::*;
 
     #[test]
+    fn error_code_requires_a_supported_xml_declaration() {
+        for decl in [r#"version="1.0" encoding="ISO-8859-1""#, r#"version="1.1""#] {
+            let raw = format!("<?xml {decl}?><Error><Code>NoSuchBucket</Code></Error>");
+            assert!(error_code(raw.as_bytes()).is_none());
+        }
+    }
+
+    #[test]
     fn error_code_is_bounded_and_only_accepts_single_known_code() {
         for valid in [
             b"<?xml version=\"1.0\"?><Error><Code>NoSuchBucket</Code></Error>".as_slice(),
@@ -131,6 +139,18 @@ mod tests {
 #[cfg(test)]
 mod documents {
     use super::*;
+
+    #[test]
+    fn document_rejects_equivalent_namespace_spellings_on_duplicate_attributes() {
+        let raw = br#"<Result xmlns:p="urn:&#97;" xmlns:q="urn:&#x61;"><Child p:a="1" q:a="2"/></Result>"#;
+        assert!(visit_document(raw, raw.len(), &["Result"], |_| Ok(())).is_err());
+    }
+
+    #[test]
+    fn document_accepts_equivalent_s3_root_namespace_spelling() {
+        let raw = br#"<s:Result xmlns:s="http:&#47;/s3.amazonaws.com/doc/2006-03-01/"/>"#;
+        assert!(visit_document(raw, raw.len(), &["Result"], |_| Ok(())).is_ok());
+    }
 
     #[test]
     fn document_validation_matches_baseline_bounds_and_namespaces() {

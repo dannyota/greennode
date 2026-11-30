@@ -340,3 +340,125 @@ fn bucket_guard_refusals_and_unconfirmed_encryption() {
     assert!(stdout.is_empty());
     assert_eq!(server.requests(), 4);
 }
+
+fn response_status(status: &str, body: &str) -> Response {
+    let Response::Http { headers, body, .. } = response(body) else {
+        unreachable!();
+    };
+    Response::Http {
+        status: status.into(),
+        headers,
+        body,
+    }
+}
+
+#[test]
+fn bucket_delete_unproved_404_exits_not_settled() {
+    let reflected = "toy-bucket-404-reflection";
+    let reflection = format!("{{\"message\":\"{reflected}\"}}");
+    let server = Server::start(vec![
+        response(REGIONS),
+        response(EMPTY),
+        response(DELETE),
+        response_status("404 Not Found", &reflection),
+    ]);
+    let (status, stdout, stderr) = run_with_options(
+        &args("delete-bucket", "json", &["--yes"]),
+        &server,
+        ConfigOptions::default().with_static_token(Secret::new(reflected)),
+    );
+    assert!(!String::from_utf8_lossy(&stderr).contains(reflected));
+    assert!(stdout.is_empty());
+    assert_eq!(status, ExitCode::from(1));
+    let document: serde_json::Value = serde_json::from_slice(&stderr).unwrap();
+    assert!(document["error"]["code"] == "NotSettled");
+    assert!(
+        document["error"]["message"]
+            .as_str()
+            .is_some_and(|message| message.contains("do not send DELETE again"))
+    );
+    assert_eq!(server.requests(), 4);
+}
+
+const CORS_EMPTY_HEADERS: &str = r#"{"code":200,"success":true,"data":{"rules":[{"allowedOrigins":["*"],"allowedMethods":["GET"],"exposedHeaders":null}]}}"#;
+
+#[test]
+fn bucket_cors_empty_header_slices_are_arrays_in_output_and_queries() {
+    for (extra, golden) in [
+        (
+            &[][..],
+            include_bytes!("../fixtures/storage/get-bucket-cors-empty-headers.json.golden")
+                .as_slice(),
+        ),
+        (
+            &[
+                "--query",
+                "Rules[].{Allowed:length(AllowedHeaders),Exposed:length(ExposedHeaders)}",
+            ][..],
+            include_bytes!("../fixtures/storage/get-bucket-cors-empty-headers-query.json.golden")
+                .as_slice(),
+        ),
+    ] {
+        let server = Server::start(vec![response(REGIONS), response(CORS_EMPTY_HEADERS)]);
+        let (status, stdout, stderr) = run(&args("get-bucket-cors", "json", extra), &server);
+        assert_eq!(status, ExitCode::SUCCESS);
+        assert!(stderr.is_empty());
+        assert_eq!(
+            String::from_utf8_lossy(&stdout),
+            String::from_utf8_lossy(golden)
+        );
+    }
+}
+
+#[test]
+fn bucket_cors_ignores_a_nonboolean_expose_allowed_headers_on_read() {
+    let body = CORS_EMPTY_HEADERS.replace(
+        "\"exposedHeaders\":null",
+        "\"exposedHeaders\":null,\"exposeAllowedHeaders\":42",
+    );
+    let server = Server::start(vec![response(REGIONS), response(&body)]);
+    let (status, stdout, stderr) = run(&args("get-bucket-cors", "json", &[]), &server);
+    assert_eq!(status, ExitCode::SUCCESS);
+    assert!(stderr.is_empty());
+    assert_eq!(
+        stdout,
+        include_bytes!("../fixtures/storage/get-bucket-cors-empty-headers.json.golden")
+    );
+}
+
+#[test]
+fn bucket_create_encryption_permission_failure_matches_go_stderr() {
+    let server = Server::start(vec![
+        response(REGIONS),
+        response(CREATE),
+        response_status("403 Forbidden", r#"{"message":"permission denied"}"#),
+    ]);
+    let (status, stdout, stderr) = run(&args("create-bucket", "json", &["--encryption"]), &server);
+    assert_eq!(status, ExitCode::from(1));
+    assert!(stdout.is_empty());
+    assert_eq!(server.requests(), 3);
+    assert_eq!(
+        String::from_utf8_lossy(&stderr),
+        include_str!("../fixtures/storage/create-bucket-encryption-forbidden.stderr.golden")
+    );
+}
+
+#[test]
+fn bucket_policy_member_spelling_matches_go_stderr() {
+    let server = Server::start(Vec::new());
+    let (status, stdout, stderr) = run(
+        &args(
+            "put-bucket-policy",
+            "json",
+            &["--policy", r#"{"statement":[]}"#],
+        ),
+        &server,
+    );
+    assert_eq!(status, ExitCode::from(2));
+    assert!(stdout.is_empty());
+    assert_eq!(server.requests(), 0);
+    assert_eq!(
+        String::from_utf8_lossy(&stderr),
+        include_str!("../fixtures/storage/put-bucket-policy-spelling.stderr.golden")
+    );
+}

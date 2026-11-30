@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"bytes"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -72,6 +73,37 @@ func TestStorageBucketGoldens(t *testing.T) {
 			})
 		}
 	}
+	t.Run("cors-empty-headers", func(t *testing.T) {
+		routes := map[string]func(http.ResponseWriter, *http.Request){
+			storageCORSPath: jsonHandler(http.StatusOK, `{"code":200,"success":true,"data":{"rules":[{"allowedOrigins":["*"],"allowedMethods":["GET"],"exposedHeaders":null}]}}`),
+		}
+		for _, tc := range []struct {
+			golden string
+			query  []string
+		}{
+			{"get-bucket-cors-empty-headers.json.golden", nil},
+			{"get-bucket-cors-empty-headers-query.json.golden", []string{"--query", "Rules[].{Allowed:length(AllowedHeaders),Exposed:length(ExposedHeaders)}"}},
+		} {
+			args := []string{"--output", "json", "--project-id", "proj-s1", "storage", "get-bucket-cors", "--bucket", "bucket-a"}
+			result := runStorage(t, routes, append(args, tc.query...)...)
+			if result.err != nil || result.stderr != "" {
+				t.Fatal("get-bucket-cors failed")
+			}
+			writeBucketGolden(t, tc.golden, result.stdout)
+		}
+	})
+	t.Run("create-encryption-forbidden", func(t *testing.T) {
+		result := runStorage(t, map[string]func(http.ResponseWriter, *http.Request){
+			storageBucketPath:                 fixture("create_bucket"),
+			storageBucketPath + "/encryption": jsonHandler(http.StatusForbidden, `{"message":"permission denied"}`),
+		}, "--project-id", "proj-s1", "storage", "create-bucket", "--bucket", "bucket-a", "--encryption")
+		writeBucketErrorGolden(t, "create-bucket-encryption-forbidden", result, 1)
+	})
+	t.Run("policy-member-spelling", func(t *testing.T) {
+		result := runStorage(t, map[string]func(http.ResponseWriter, *http.Request){},
+			"--project-id", "proj-s1", "storage", "put-bucket-policy", "--bucket", "bucket-a", "--policy", `{"statement":[]}`)
+		writeBucketErrorGolden(t, "put-bucket-policy-spelling", result, 2)
+	})
 	t.Run("missing-policy-precedes-read-only", func(t *testing.T) {
 		path := filepath.Join(t.TempDir(), "missing.json")
 		result := runStorage(t, map[string]func(http.ResponseWriter, *http.Request){},
@@ -90,4 +122,14 @@ func writeBucketGolden(t *testing.T, name, output string) {
 	if err := os.WriteFile(filepath.Join(os.Getenv("STORAGE_GOLDEN_DIR"), name), []byte(output), 0600); err != nil {
 		t.Fatal(err)
 	}
+}
+
+func writeBucketErrorGolden(t *testing.T, name string, result storageRun, exit int) {
+	t.Helper()
+	if result.err == nil || exitCode(result.err) != exit || result.stdout != "" {
+		t.Fatal("bucket operation returned an unexpected result")
+	}
+	var stderr bytes.Buffer
+	printError(&stderr, result.err)
+	writeBucketGolden(t, name+".stderr.golden", stderr.String())
 }

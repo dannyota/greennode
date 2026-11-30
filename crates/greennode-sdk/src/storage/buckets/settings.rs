@@ -76,7 +76,34 @@ const ENCRYPTION_RECOVERY: &str = "check with GetBucketEncryption before retryin
 crate::model::wire::model! {
     @ true;
     struct CORSReply {
-        rules: Vec<CORSRule> => "rules", "Rules";
+        rules: Vec<CORSReplyRule> => "rules", "Rules";
+    }
+}
+
+crate::model::wire::model! {
+    @ true;
+    struct CORSReplyRule {
+        allowed_origins: Option<Vec<String>> => "allowedOrigins", "AllowedOrigins";
+        allowed_methods: Option<Vec<String>> => "allowedMethods", "AllowedMethods";
+        allowed_headers: Option<Vec<String>> => "allowedHeaders", "AllowedHeaders";
+        max_age_seconds: i64 => "maxAgeSeconds", "MaxAgeSeconds";
+        exposed_headers: Option<Vec<String>> => "exposedHeaders", "ExposedHeaders";
+    }
+}
+
+impl From<CORSReplyRule> for CORSRule {
+    fn from(rule: CORSReplyRule) -> Self {
+        Self {
+            allowed_origins: rule.allowed_origins,
+            allowed_methods: rule.allowed_methods,
+            allowed_headers: rule.allowed_headers,
+            max_age_seconds: rule.max_age_seconds,
+            expose_allowed_headers: rule
+                .exposed_headers
+                .as_ref()
+                .is_some_and(|headers| !headers.is_empty()),
+            exposed_headers: rule.exposed_headers,
+        }
     }
 }
 
@@ -499,16 +526,12 @@ fn cors(reply: Envelope, evidence: &mut Evidence) -> Result<GetBucketCORSOutput,
         return Ok(GetBucketCORSOutput::default());
     };
     let mut data = decode_field::<CORSReply>(raw, FieldNames::Compatible).ok_or_else(invalid)?;
-    for rule in &mut data.rules {
-        rule.expose_allowed_headers = rule
-            .exposed_headers
-            .as_ref()
-            .is_some_and(|headers| !headers.is_empty());
-    }
     if !data.redact(evidence) {
         return Err(invalid());
     }
-    Ok(GetBucketCORSOutput { rules: data.rules })
+    Ok(GetBucketCORSOutput {
+        rules: data.rules.into_iter().map(CORSRule::from).collect(),
+    })
 }
 
 fn policy(reply: Envelope, evidence: &mut Evidence) -> Result<GetBucketPolicyOutput, Box<Error>> {

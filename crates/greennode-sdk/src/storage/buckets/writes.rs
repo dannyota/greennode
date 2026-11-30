@@ -5,7 +5,7 @@ use serde::Serialize;
 
 use super::super::write_wire::{Change, not_sent, sent, unsettled};
 use super::*;
-use crate::wire::product::redirect::Retry;
+use crate::wire::product::{absence::is_not_found_diagnostic, redirect::Retry};
 use crate::{ErrorClass, RecoveryAdvice, WriteDispatch};
 
 const CREATE: Change = Change {
@@ -96,14 +96,27 @@ impl Client {
                 } else {
                     "the bucket exists without encryption enabled by this call"
                 };
-                let guidance = RecoveryAdvice::new(&format!(
+                let guidance = format!(
                     "{state}; run get-bucket-encryption, then put-bucket-encryption --enabled=true if needed after fixing the cause; do not upload backups until a read confirms true"
-                ));
+                );
+                let bucket = crate::go_text::go_quote(target.bucket);
+                let cause = cause.with_service_display();
+                let message = format!(
+                    "storage: bucket encryption setup incomplete: bucket {bucket}: {guidance}: {cause}"
+                );
+                let without_bucket =
+                    format!("storage: bucket encryption setup incomplete: {guidance}: {cause}");
+                let error = Error::new(ErrorClass::Api)
+                    .with_outer_detail(BucketEncryptionIncomplete)
+                    .with_cause(cause);
                 return Err(sent(
-                    Error::new(ErrorClass::Api)
-                        .with_outer_detail(BucketEncryptionIncomplete)
-                        .with_outer_detail(guidance)
-                        .with_cause(cause),
+                    match RecoveryAdvice::screened(
+                        &[&message, &without_bucket, &guidance],
+                        |text| evidence.text_reflects(text),
+                    ) {
+                        Some(advice) => error.with_outer_detail(advice),
+                        None => error,
+                    },
                 ));
             }
             let bucket = self
@@ -125,6 +138,7 @@ impl Client {
     }
 
     /// Deletes a proven empty bucket and waits for absence unless `no_wait` is set.
+    /// After `NotSettled`, read the bucket before taking further action. Do not repeat the delete.
     pub async fn delete_bucket(
         &self,
         ctx: &RequestContext,
@@ -221,12 +235,11 @@ impl Client {
                 "the delete was accepted, but reading the bucket afterward failed",
             )))
         };
-        let checkpoint = evidence.guard_checkpoint();
-        loop {
-            let prior = evidence.guard_checkpoint();
-            let result = self.read_bucket(&bounded, target, true, evidence).await;
+        let check_wait = |evidence: &Evidence| {
             if let Some(end) = ctx.check(clock) {
-                return Err(failure(end.into()));
+                return Err(sent(Error::from(end).with_outer_detail(
+                    RecoveryAdvice::new("the delete was accepted, but the wait ended"),
+                )));
             }
             if bounded.check(clock).is_some() {
                 let cause = error(
@@ -243,9 +256,26 @@ impl Client {
                     evidence,
                 ));
             }
+            Ok(())
+        };
+        let checkpoint = evidence.guard_checkpoint();
+        loop {
+            check_wait(evidence)?;
+            let prior = evidence.guard_checkpoint();
+            let result = self.read_bucket(&bounded, target, true, evidence).await;
+            check_wait(evidence)?;
             let gone = match result {
                 Ok(_) => false,
-                Err(error) if crate::confirms_absence(&error, GET.id, "GET", GET.route) => true,
+                Err(error) if confirms_bucket_absence(&error) => true,
+                Err(error) if is_not_found_diagnostic(&error) => {
+                    return Err(unsettled(
+                        DELETE.op,
+                        *error,
+                        None,
+                        DELETE_RECOVERY,
+                        evidence,
+                    ));
+                }
                 Err(error)
                     if error
                         .api_error()
@@ -263,23 +293,8 @@ impl Client {
             }
             evidence.discard_guards_after(checkpoint);
             latest.retain(evidence).map_err(|cause| failure(*cause))?;
-            if let Err(cause) = self
-                .poll_again(
-                    &bounded,
-                    DELETE.op,
-                    "the bucket was still readable after 30s",
-                    evidence,
-                )
-                .await
-            {
-                return Err(unsettled(
-                    DELETE.op,
-                    *cause,
-                    None,
-                    DELETE_RECOVERY,
-                    evidence,
-                ));
-            }
+            let pause = bounded.child_with_deadline(clock.monotonic_now() + Duration::from_secs(1));
+            let _ = pause.wait(clock).await;
         }
     }
 }

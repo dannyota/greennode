@@ -1,8 +1,12 @@
-use std::collections::HashSet;
+use std::{
+    borrow::Cow,
+    collections::{HashMap, HashSet},
+};
 
 use quick_xml::{
     NsReader, XmlVersion,
-    events::{BytesDecl, BytesStart, Event},
+    escape::unescape,
+    events::{BytesDecl, BytesStart, BytesText, Event},
     name::{NamespaceResolver, QName, ResolveResult},
 };
 
@@ -63,8 +67,7 @@ impl<'a> Document<'a> {
                         Mode::Error => name.as_ref() == "Error",
                         Mode::Document(roots) => {
                             roots.contains(&name.as_ref())
-                                && (matches!(namespace, ResolveResult::Unbound)
-                                    || matches!(namespace, ResolveResult::Bound(ns) if ns.as_ref() == S3_NAMESPACE))
+                                && matches!(namespace_name(namespace)?.as_ref(), "" | S3_NAMESPACE)
                         }
                     };
                     if !allowed {
@@ -94,7 +97,8 @@ impl<'a> Document<'a> {
                 self.text(ch.encode_utf8(&mut [0; 4]), strict)?;
             }
             Event::Comment(_) => {}
-            Event::Decl(decl) if !strict || (!self.started && valid_declaration(decl)) => {}
+            Event::Decl(decl) if strict && !self.started && valid_declaration(decl) => {}
+            Event::Decl(decl) if !strict && supported_error_declaration(decl) => {}
             Event::PI(_) if !strict => {}
             Event::Eof if self.root && self.depth == 0 => {}
             _ => return Err(()),
@@ -120,6 +124,8 @@ impl<'a> Document<'a> {
 
 fn attributes(tag: &BytesStart<'_>, resolver: &NamespaceResolver, strict: bool) -> Result<(), ()> {
     let mut names = HashSet::new();
+    let mut prefixes = HashMap::new();
+    let mut namespaces = HashMap::new();
     for attr in tag.attributes() {
         let attr = attr.map_err(|_| ())?;
         let value = attr
@@ -137,14 +143,39 @@ fn attributes(tag: &BytesStart<'_>, resolver: &NamespaceResolver, strict: bool) 
         if attr.key.as_namespace_binding().is_some() {
             continue;
         }
-        let (namespace, local) = resolver.resolve_attribute(attr.key);
-        let namespace =
-            Option::<quick_xml::name::Namespace<'_>>::try_from(namespace).map_err(|_| ())?;
+        let local = attr.key.local_name();
+        let prefix = attr.key.prefix();
+        let namespace = match prefixes.entry(prefix) {
+            std::collections::hash_map::Entry::Occupied(entry) => *entry.get(),
+            std::collections::hash_map::Entry::Vacant(entry) => {
+                let (resolved, _) = resolver.resolve_attribute(attr.key);
+                let next_id = namespaces.len();
+                let id = *namespaces
+                    .entry(namespace_name(resolved)?)
+                    .or_insert(next_id);
+                *entry.insert(id)
+            }
+        };
         if !names.insert((namespace, local)) {
             return Err(());
         }
     }
     Ok(())
+}
+
+fn namespace_name(resolved: ResolveResult<'_>) -> Result<Cow<'_, str>, ()> {
+    let raw = match resolved {
+        ResolveResult::Unbound => return Ok(Cow::Borrowed("")),
+        ResolveResult::Bound(namespace) => namespace.into_inner(),
+        ResolveResult::Unknown(_) => return Err(()),
+    };
+    let content = BytesText::from_escaped(raw).xml10_content();
+    match content {
+        Cow::Borrowed(text) => unescape(text).map_err(|_| ()),
+        Cow::Owned(text) => unescape(&text)
+            .map(|value| Cow::Owned(value.into_owned()))
+            .map_err(|_| ()),
+    }
 }
 
 fn name_start(ch: char) -> bool {
@@ -174,6 +205,22 @@ fn valid_character(ch: char) -> bool {
 
 fn xml_space(ch: char) -> bool {
     matches!(ch, ' ' | '\t' | '\r' | '\n')
+}
+
+fn supported_error_declaration(decl: &BytesDecl<'_>) -> bool {
+    let value = |field| {
+        decl.match_indices(field).find_map(|(offset, field)| {
+            let tail = decl.get(offset + field.len()..)?;
+            let quote = tail.chars().next().filter(|ch| matches!(ch, '\'' | '"'))?;
+            tail.strip_prefix(quote)?
+                .split_once(quote)
+                .map(|(value, _)| value)
+        })
+    };
+    matches!(value("version="), None | Some("" | "1.0"))
+        && value("encoding=").is_none_or(|encoding| {
+            encoding.is_empty() || crate::go_text::go_equal_fold(encoding, "UTF-8")
+        })
 }
 
 fn valid_declaration(decl: &BytesDecl<'_>) -> bool {

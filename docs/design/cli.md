@@ -139,12 +139,12 @@ The ordinary runner uses these phases, in order:
 1. **Before input.** Parse argv and run argv/source guards such as a refusal of
    literal passwords before decoding JSON. No files open here.
 2. **Merge and input guards.** Read only ordinary `--cli-input-json file://` if
-   given, and `storage put-bucket-policy --policy file://` as the baseline's
-   guard does, then merge flags and the global project binding. Run input
-   guards, including a Synthetic quota mutation's query prohibition.
-   `network add-route` and `remove-route` need `--yes` here though not
-   destructive, so `add-route` with `--read-only` and no `--yes` returns
-   `InvalidUsage`, not `ReadOnly`. Check a dedicated file flag's shape unopened.
+   given, then merge flags and the global project binding. Run input guards:
+   `storage put-bucket-policy` reads the merged `--policy file://` value and
+   checks its public principal, as the baseline does. A Synthetic quota mutation
+   refuses queries. `network add-route` and `remove-route` need `--yes` here
+   though not destructive: `add-route` with `--read-only` but no `--yes` gives
+   `InvalidUsage`. Check other file flags' shape unopened.
 3. **Local checks.** Refuse a write on flag or environment read-only. Then check
    required input, compile permitted `--query` once, validate explicit output,
    and enforce destructive `--yes`, in that order. No files open here. False

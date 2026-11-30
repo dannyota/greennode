@@ -340,7 +340,7 @@ operation!(
     &[REGION],
     &[
         REGION_NOTE,
-        "Stop all writers and empty the bucket first. `--no-wait` returns after the delete is accepted."
+        "Stop all writers and empty the bucket first. `--no-wait` returns after the delete is accepted. Otherwise, polls every second for up to 30 seconds. If the result is `NotSettled`, read the bucket before taking further action and do not repeat the delete."
     ],
     &[]
 );

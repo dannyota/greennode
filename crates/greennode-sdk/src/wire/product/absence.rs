@@ -66,18 +66,33 @@ pub(crate) struct CleanAbsence(CleanRequest);
 
 crate::error::debug_record!(CleanAbsence unit);
 
-pub(crate) fn storage_bucket_absence(
-    request: Option<&CleanRequest>,
-    code: Option<u64>,
-) -> Option<CleanAbsence> {
-    let request = request?;
-    (code == Some(404)
-        && request.matches(
-            "storage.GetBucket",
-            "GET",
-            "internal/v1/ceph/projects/{}/{}/details",
-        ))
-    .then(|| CleanAbsence(request.clone()))
+#[derive(Debug)]
+struct StorageBucketAbsence;
+
+impl Error {
+    pub(crate) fn with_storage_bucket_absence(
+        self,
+        request: Option<&CleanRequest>,
+        code: Option<u64>,
+    ) -> Self {
+        if code == Some(404)
+            && request.is_some_and(|request| {
+                request.matches(
+                    "storage.GetBucket",
+                    "GET",
+                    "internal/v1/ceph/projects/{}/{}/details",
+                )
+            })
+        {
+            self.with_outer_detail(StorageBucketAbsence)
+        } else {
+            self
+        }
+    }
+}
+
+pub(crate) fn confirms_storage_bucket_absence(error: &Error) -> bool {
+    error.internal_detail::<StorageBucketAbsence>().is_some()
 }
 
 pub(super) fn is_not_found_status(status: StatusCode) -> bool {
