@@ -1,6 +1,6 @@
 mod bucket_proofs;
 
-pub(super) use bucket_proofs::{BUCKET_READ, BucketAbsent, BucketObservation};
+pub(super) use bucket_proofs::{BUCKET_READ, BucketAbsent, BucketObservation, still_deleting};
 
 use bytes::Bytes;
 use http::{Method, StatusCode};
@@ -265,9 +265,12 @@ impl Read {
                 children: &[],
             },
         ];
-        answer
+        if let Err(error) = answer
             .classify_strict_json(self.id, OK, (true, false, Retry::Repeatable), &fields)
-            .map_err(|error| self.http_error(*error, evidence))?;
+            .map_err(|error| self.http_error(*error, evidence))
+        {
+            return bucket_proofs::observe(self.id, Err(error), &answer);
+        }
         let result = answer.decode_projection(|body| {
             if body.len() > CAP
                 || active_budget().is_some_and(|work| !work.charge(body.len().saturating_mul(4)))

@@ -125,3 +125,33 @@ fn bucket_delete_retires_a_superseded_poll_receipt_before_credential_rotation() 
         assert_eq!(server.requests(), 6, "{still_deleting}");
     }
 }
+
+#[test]
+fn bucket_delete_keeps_polling_after_a_clean_400_still_deleting_reply() {
+    for still_deleting in [
+        r#"{"code":-1,"message":"deleting"}"#,
+        r#"{"code":"EmptyResponse","message":"deleting"}"#,
+    ] {
+        let server = Server::start(vec![
+            response(REGIONS),
+            response(EMPTY),
+            response(DELETE),
+            response_status("400 Bad Request", still_deleting),
+            response(ABSENT),
+        ]);
+        let (status, _, stderr) = run(&args("delete-bucket", "json", &["--yes"]), &server);
+        assert_eq!(
+            status,
+            ExitCode::SUCCESS,
+            "{still_deleting}: {}",
+            String::from_utf8_lossy(&stderr)
+        );
+        assert_eq!(server.requests(), 5, "{still_deleting}");
+        let deletes = server
+            .heads()
+            .iter()
+            .filter(|head| head.starts_with(b"DELETE "))
+            .count();
+        assert_eq!(deletes, 1, "{still_deleting}");
+    }
+}

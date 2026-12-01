@@ -15,7 +15,7 @@ use super::{
     reads::{decode_list, read_failure},
     wire::{
         BUCKET_READ, BucketAbsent, BucketObservation, BucketRead, Envelope, Read, error,
-        invalid_input, invalid_input_with_evidence, is_empty_response,
+        invalid_input, invalid_input_with_evidence, is_empty_response, still_deleting,
     },
     write_wire::{Target, field_id},
 };

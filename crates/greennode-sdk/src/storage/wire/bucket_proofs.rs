@@ -11,6 +11,12 @@ pub(in crate::storage) struct BucketObservation(pub(in crate::storage) Guarded<(
 
 impl crate::error::ReceiptDetail for BucketObservation {}
 
+pub(in crate::storage) fn still_deleting(error: &Error) -> bool {
+    error
+        .api_error()
+        .is_some_and(|api| matches!(api.code(), "-1" | "EmptyResponse"))
+}
+
 pub(super) fn envelope_absence(
     id: &str,
     success: Option<bool>,
@@ -32,14 +38,12 @@ pub(super) fn observe<T>(
     answer: &Response,
 ) -> Result<T, Box<Error>> {
     match result {
-        Err(error) if id == BUCKET_READ && error.receipt_detail::<BucketAbsent>().is_none() => {
-            match answer.clean_receipt() {
-                Some(receipt) => Err(Box::new(
-                    (*error).with_receipt_detail(BucketObservation(receipt.guard(())?)),
-                )),
-                None => Err(error),
-            }
-        }
+        Err(error) if id == BUCKET_READ && still_deleting(&error) => match answer.clean_receipt() {
+            Some(receipt) => Err(Box::new(
+                (*error).with_receipt_detail(BucketObservation(receipt.guard(())?)),
+            )),
+            None => Err(error),
+        },
         other => other,
     }
 }

@@ -299,10 +299,7 @@ impl Client {
                         evidence,
                     ));
                 }
-                if !error
-                    .api_error()
-                    .is_some_and(|api| matches!(api.code(), "-1" | "EmptyResponse"))
-                {
+                if !still_deleting(&error) {
                     return Err(failure(*error, evidence));
                 }
                 let Some(observed) = error.receipt_detail::<BucketObservation>() else {
