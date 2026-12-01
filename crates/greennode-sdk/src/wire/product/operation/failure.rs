@@ -1,5 +1,5 @@
 use super::super::{response, retry};
-use super::{Operation, StatusCode, redirect, send, sender};
+use super::{Operation, StatusCode, TerminalGuardRedirect, redirect, send, sender};
 
 pub(super) fn invalid_response(operation: &Operation, status: StatusCode) -> crate::Error {
     use crate::error::SafeText;
@@ -43,8 +43,12 @@ pub(crate) fn raw_overflow_status(error: &crate::Error) -> Option<StatusCode> {
 }
 
 pub(super) fn classify_failure(operation: &Operation, failure: sender::Failure) -> crate::Error {
-    use crate::{ContextEnd, Error, ErrorClass};
+    let terminal = failure.terminal_guard_redirect;
+    TerminalGuardRedirect::mark(classify_wire_failure(operation, failure), terminal)
+}
 
+fn classify_wire_failure(operation: &Operation, failure: sender::Failure) -> crate::Error {
+    use crate::{ContextEnd, Error, ErrorClass};
     use sender::Error as SenderError;
 
     let status = failure.status;
@@ -161,7 +165,8 @@ pub(super) fn classify_failure(operation: &Operation, failure: sender::Failure) 
         SenderError::Redirect(refusal) => (
             None,
             refusal.cause(),
-            matches!(operation.retry, redirect::Retry::Repeatable),
+            !failure.terminal_guard_redirect
+                && matches!(operation.retry, redirect::Retry::Repeatable),
         ),
     };
     let error = request_failure(

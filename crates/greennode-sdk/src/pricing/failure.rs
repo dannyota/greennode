@@ -97,7 +97,10 @@ pub(crate) fn estimate_error(error: Error, evidence: &Evidence) -> Error {
 }
 
 pub(crate) fn copy(error: &Error) -> Error {
-    let copy = error.copy_classified();
+    let copy = crate::wire::product::operation::TerminalGuardRedirect::preserve(
+        error.copy_classified(),
+        error,
+    );
     if error.has_identity(ErrorClass::EstimateLimit)
         && let Some(reason) = error.local_diagnostic()
     {

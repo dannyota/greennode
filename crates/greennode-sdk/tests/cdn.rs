@@ -45,6 +45,51 @@ fn client_with_docs_path(server: &Server, key: Option<&str>, docs_path: &str) ->
 }
 
 #[tokio::test]
+async fn toggle_confirmation_redirect_stops_before_the_next_poll() {
+    let reply = |body| response(body, "application/json");
+    let server = Server::start(vec![
+        reply(include_str!(
+            "fixtures/cdn/webaccelerator-detail-disabled.json"
+        )),
+        reply(include_str!("fixtures/cdn/write-toggle.json")),
+        Response::Http {
+            status: "307 Temporary Redirect".into(),
+            headers: vec![("Location".into(), "/other".into())],
+            body: Vec::new(),
+        },
+        reply(include_str!("fixtures/cdn/webaccelerator-detail.json")),
+    ]);
+    let options = ConfigOptions::default()
+        .with_region("hcm-3".into())
+        .with_static_token(Secret::new(MANAGEMENT))
+        .with_cdn_api_key(Secret::new(CDN_KEY))
+        .with_endpoint_overrides(EndpointOverrides {
+            cdn: Some(format!("{}/vcdn-api/", server.origin)),
+            ..Default::default()
+        });
+    let options =
+        greennode_sdk::testing::with_clock(options, greennode_sdk::testing::retry_clock());
+    let config = Config::new(with_product_loopback(Product::Cdn, options, &server)).unwrap();
+    let result = Client::new(&config)
+        .enable_web_accelerator(
+            &RequestContext::new().0,
+            EnableWebAcceleratorInput::new("cdn-1"),
+        )
+        .await;
+    assert_eq!((server.requests(), result.is_ok()), (3, false));
+    let failure = result.unwrap_err();
+    assert_eq!(
+        failure.error().detail::<ErrorDetail>(),
+        Some(&ErrorDetail::StatusUnconfirmed)
+    );
+    assert_eq!(
+        failure.write_dispatch(),
+        greennode_sdk::WriteDispatch::MayHaveBeenSent
+    );
+    assert!(server.heads()[2].starts_with(b"GET /vcdn-api/v1/cdn/detail/cdn-1 "));
+}
+
+#[tokio::test]
 #[expect(
     clippy::disallowed_methods,
     reason = "RFC 9110 HTTP fixtures here use ASCII"

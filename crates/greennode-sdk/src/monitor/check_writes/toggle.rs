@@ -176,7 +176,13 @@ impl Client {
                     last_status = found.status;
                     last_error = None;
                 }
-                Err(error) => last_error = Some(error),
+                Err(error) => {
+                    let terminal = crate::wire::product::operation::TerminalGuardRedirect::is_in(&error);
+                    last_error = Some(error);
+                    if terminal {
+                        break;
+                    }
+                }
             }
         });
         let status = if last_status.is_empty()

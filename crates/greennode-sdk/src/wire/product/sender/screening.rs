@@ -24,7 +24,10 @@ pub(in crate::wire::product) struct RouteInputs<'a> {
 
 impl RouteInputs<'_> {
     pub(super) fn terminal_redirect(&self, op: &super::Operation<'_>) -> bool {
-        op.guard.is_some() || op.catalogue_stream || self.catalogue_guard
+        op.guard.is_some()
+            || op.catalogue_stream
+            || self.catalogue_guard
+            || op.project_discovery.is_some()
     }
 
     pub(super) fn input_bytes(&self) -> usize {

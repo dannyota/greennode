@@ -1,5 +1,5 @@
 use crate::wire::product::guard::guarded_poll;
-use crate::wire::product::operation::RefusedGuard;
+use crate::wire::product::operation::{RefusedGuard, TerminalGuardRedirect};
 use std::time::Duration;
 
 use bytes::Bytes;
@@ -78,7 +78,11 @@ impl<'a> Poll<'a> {
             .client
             .read_guard_detail(&self.context, self.id, self.cdn_id, self.evidence)
             .await;
-        if self.client.session.clock().monotonic_now() >= self.deadline {
+        if self.client.session.clock().monotonic_now() >= self.deadline
+            && !result
+                .as_ref()
+                .is_err_and(|failure| TerminalGuardRedirect::is_in(failure.error()))
+        {
             return Err(Error::new(ErrorClass::DeadlineExceeded));
         }
         result
@@ -98,7 +102,7 @@ impl<'a> Poll<'a> {
                     return Ok(detail);
                 }
                 Ok(_) => last = None,
-                Err(error) if error.detail::<RefusedGuard>().is_some() => return Err(Some(error)),
+                Err(error) if refuses_confirmation(&error) => return Err(Some(error)),
                 Err(error) => last = Some(error),
             }
         });
@@ -133,7 +137,7 @@ impl<'a> Poll<'a> {
                     Err(error) if crate::cdn::wire::confirms_missing_detail(&error, self.id) => {
                         return (last, Some(error));
                     }
-                    Err(error) if error.detail::<RefusedGuard>().is_some() => {
+                    Err(error) if refuses_confirmation(&error) => {
                         let error = self.not_settled(&last, Some(error));
                         return (last, Some(error));
                     }
@@ -248,6 +252,10 @@ impl Client {
         let (last, error) = poll.settle(target, confirmed, true).await;
         finish(last, error, &evidence, |model| output(model, true))
     }
+}
+
+fn refuses_confirmation(error: &Error) -> bool {
+    TerminalGuardRedirect::is_in(error) || error.detail::<RefusedGuard>().is_some()
 }
 
 pub(super) fn finish<T>(

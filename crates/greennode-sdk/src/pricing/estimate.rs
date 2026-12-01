@@ -226,15 +226,16 @@ impl Run<'_> {
         if !self.input.allow_partial {
             return Err(error);
         }
-        self.stopped |= [
-            ErrorClass::Auth,
-            ErrorClass::EstimateLimit,
-            ErrorClass::RateLimited,
-            ErrorClass::Cancelled,
-            ErrorClass::DeadlineExceeded,
-        ]
-        .into_iter()
-        .any(|class| error.has_class(class));
+        self.stopped |= crate::wire::product::operation::TerminalGuardRedirect::is_in(&error)
+            || [
+                ErrorClass::Auth,
+                ErrorClass::EstimateLimit,
+                ErrorClass::RateLimited,
+                ErrorClass::Cancelled,
+                ErrorClass::DeadlineExceeded,
+            ]
+            .into_iter()
+            .any(|class| error.has_class(class));
         self.record(key, error);
         Ok(())
     }

@@ -50,6 +50,29 @@ pub(crate) struct RefusedGuard;
 impl crate::error::DetailValue for RefusedGuard {}
 
 #[derive(Debug)]
+pub(crate) struct TerminalGuardRedirect;
+
+impl crate::error::DetailValue for TerminalGuardRedirect {}
+
+impl TerminalGuardRedirect {
+    pub(crate) fn is_in(error: &crate::Error) -> bool {
+        error.detail::<Self>().is_some()
+    }
+
+    pub(crate) fn mark(error: crate::Error, terminal: bool) -> crate::Error {
+        if terminal && !Self::is_in(&error) {
+            error.with_outer_detail(Self)
+        } else {
+            error
+        }
+    }
+
+    pub(crate) fn preserve(error: crate::Error, original: &crate::Error) -> crate::Error {
+        Self::mark(error, Self::is_in(original))
+    }
+}
+
+#[derive(Debug)]
 pub(crate) struct MalformedGuard;
 
 impl crate::error::DetailValue for MalformedGuard {}
@@ -496,7 +519,8 @@ async fn send_route<T>(
         Err(failure) => {
             evidence.absorb(&failure.credentials);
             if let Some(error) = credential_error(operation, &failure.credentials) {
-                let error = evidence.screen_error(*error);
+                let error = TerminalGuardRedirect::mark(*error, failure.terminal_guard_redirect);
+                let error = evidence.screen_error(error);
                 return Err(crate::Failure::new(error, None, failure.dispatch));
             }
             let dispatch = failure.dispatch;

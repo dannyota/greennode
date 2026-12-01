@@ -1,6 +1,49 @@
 use super::*;
 
 #[tokio::test]
+async fn certificate_preflight_redirect_stops_before_inventory() {
+    let server = Server::start(vec![
+        Response::Http {
+            status: "307 Temporary Redirect".into(),
+            headers: vec![
+                ("Location".into(), "/other".into()),
+                ("Content-Length".into(), "0".into()),
+            ],
+            body: Vec::new(),
+        },
+        response(
+            "200 OK",
+            r#"{"listData":[],"page":1,"pageSize":10000,"totalPage":0,"totalItem":0}"#,
+        ),
+    ]);
+    let failure = client(&server, CANARY)
+        .delete_certificate(
+            &RequestContext::new().0,
+            DeleteCertificateInput {
+                certificate_id: "cert-1".into(),
+            },
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(
+        (
+            server.requests(),
+            failure.error().class(),
+            failure.write_dispatch()
+        ),
+        (1, ErrorClass::Api, WriteDispatch::NotSent),
+    );
+    assert_eq!(
+        failure
+            .error()
+            .api_error()
+            .and_then(crate::ApiError::status),
+        None
+    );
+    assert!(server.heads()[0].starts_with(b"GET /regional/v2/proj-1/cas/cert-1 "));
+}
+
+#[tokio::test]
 async fn certificate_unclean_not_found_requires_inventory_reconciliation() {
     for dispatched in [false, true] {
         for (refusal, reconciled) in [

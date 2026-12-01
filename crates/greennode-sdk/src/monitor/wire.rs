@@ -369,7 +369,14 @@ impl Client {
         .await;
         let reply = match result {
             Ok(reply) => reply,
-            Err(failure) => return Err(read.failure(failure.into_parts().0, evidence)),
+            Err(failure) => {
+                let error = failure.into_parts().0;
+                let terminal = operation::TerminalGuardRedirect::is_in(&error);
+                return Err(operation::TerminalGuardRedirect::mark(
+                    read.failure(error, evidence),
+                    terminal,
+                ));
+            }
         };
         let absence = reply
             .clean_absence()
@@ -390,9 +397,8 @@ impl Client {
                     ));
             }
             let retryable = matches!(reply.status.as_u16(), 429 | 502 | 503 | 504);
-            return Err(read
-                .request_failed(Some(reply.status.as_u16()), retryable, evidence)
-                .with_clean_absence(absence));
+            let error = read.request_failed(Some(reply.status.as_u16()), retryable, evidence);
+            return Err(reply.with_terminal_guard_redirect(error.with_clean_absence(absence)));
         }
         if reply.status != StatusCode::OK && absence.is_none() {
             return Err(read.error(

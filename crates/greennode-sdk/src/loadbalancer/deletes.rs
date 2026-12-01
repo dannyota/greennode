@@ -398,16 +398,20 @@ impl Client {
         dispatch: WriteDispatch,
         evidence: &mut Evidence,
     ) -> Error {
-        use crate::wire::product::operation::RefusedGuard;
+        use crate::wire::product::operation::{RefusedGuard, TerminalGuardRedirect};
         let unresolved_404 = crate::wire::product::absence::is_not_found_diagnostic(&error);
         if crate::confirms_absence(&error, DELETE_CERT, "DELETE", CERT_ROUTE)
             || crate::confirms_absence(&error, "loadbalancer.GetCertificate", "GET", CERT_ROUTE)
+            || TerminalGuardRedirect::is_in(&error)
             || (error.detail::<RefusedGuard>().is_some() && !unresolved_404)
             || error.has_class(ErrorClass::InvalidInput)
         {
             return evidence.screen_error(error);
         }
         let inventory = self.certificate_absent(ctx, id, evidence).await;
+        let terminal = inventory
+            .as_ref()
+            .is_err_and(|error| TerminalGuardRedirect::is_in(error));
         if !matches!(inventory, Ok(true)) {
             if unresolved_404 {
                 let class = if dispatch == WriteDispatch::MayHaveBeenSent {
@@ -420,15 +424,16 @@ impl Client {
                     "certificate absence could not be confirmed",
                     evidence,
                 );
-                return crate::wire::product::absence::keep_not_found_diagnostic(
+                let uncertain = crate::wire::product::absence::keep_not_found_diagnostic(
                     uncertain, &error, evidence,
                 );
+                return TerminalGuardRedirect::mark(uncertain, terminal);
             }
             let error = match inventory {
                 Err(refusal) if refusal.detail::<RefusedGuard>().is_some() => *refusal,
                 _ => error,
             };
-            return evidence.screen_error(error);
+            return evidence.screen_error(TerminalGuardRedirect::mark(error, terminal));
         }
         let message = format!(
             "vngcloud: resource not found: {DELETE_CERT}: certificate {}",

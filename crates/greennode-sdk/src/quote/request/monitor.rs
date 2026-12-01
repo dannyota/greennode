@@ -168,6 +168,7 @@ pub(super) async fn exchange(
 }
 
 fn failure_error(op: &'static str, failure: Error, evidence: &Evidence) -> Error {
+    let terminal = operation::TerminalGuardRedirect::is_in(&failure);
     let api = failure.api_error();
     let status = api.and_then(ApiError::observed_status);
     let result = if failure.is_body_too_large() && is_log_price(op) {
@@ -213,7 +214,7 @@ fn failure_error(op: &'static str, failure: Error, evidence: &Evidence) -> Error
     } else {
         failure
     };
-    evidence.screen_error(result)
+    evidence.screen_error(operation::TerminalGuardRedirect::mark(result, terminal))
 }
 
 fn invalid(op: &'static str) -> Error {

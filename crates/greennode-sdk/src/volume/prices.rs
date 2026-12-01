@@ -439,15 +439,16 @@ impl Discovery<'_> {
                 &self.catalog.evidence,
             )));
         }
-        let stop = [
-            ErrorClass::Auth,
-            ErrorClass::RateLimited,
-            ErrorClass::Cancelled,
-            ErrorClass::DeadlineExceeded,
-            ErrorClass::EstimateLimit,
-        ]
-        .into_iter()
-        .any(|class| error.has_class(class))
+        let stop = crate::wire::product::operation::TerminalGuardRedirect::is_in(&error)
+            || [
+                ErrorClass::Auth,
+                ErrorClass::RateLimited,
+                ErrorClass::Cancelled,
+                ErrorClass::DeadlineExceeded,
+                ErrorClass::EstimateLimit,
+            ]
+            .into_iter()
+            .any(|class| error.has_class(class))
             || error
                 .api_error()
                 .is_some_and(|api| matches!(api.observed_status(), Some(401 | 429)));

@@ -394,17 +394,18 @@ fn matches_row(input: &ListFlavorPricesInput, f: &Flavor, family: &str, platform
 }
 
 pub(super) fn stops(error: &Error) -> bool {
-    [
-        ErrorClass::Auth,
-        ErrorClass::RateLimited,
-        ErrorClass::NoCredentials,
-        ErrorClass::CredentialsFile,
-        ErrorClass::Cancelled,
-        ErrorClass::DeadlineExceeded,
-        ErrorClass::EstimateLimit,
-    ]
-    .into_iter()
-    .any(|class| error.has_class(class))
+    crate::wire::product::operation::TerminalGuardRedirect::is_in(error)
+        || [
+            ErrorClass::Auth,
+            ErrorClass::RateLimited,
+            ErrorClass::NoCredentials,
+            ErrorClass::CredentialsFile,
+            ErrorClass::Cancelled,
+            ErrorClass::DeadlineExceeded,
+            ErrorClass::EstimateLimit,
+        ]
+        .into_iter()
+        .any(|class| error.has_class(class))
 }
 
 #[cfg(test)]

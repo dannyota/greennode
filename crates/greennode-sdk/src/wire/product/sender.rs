@@ -127,6 +127,7 @@ pub(crate) struct Response {
     pub(crate) credentials: SentCredentials,
     pub(crate) reflection: Screen,
     clean_peer: bool,
+    pub(super) terminal_guard_redirect: bool,
     receipt_screen: Screen,
     receipt_policy: super::guard::ReceiptPolicy,
     pub(super) receipt: super::guard::ReceiptSlot,
@@ -152,6 +153,7 @@ pub(crate) enum Error {
 }
 #[derive(Debug)]
 pub(crate) struct Failure {
+    pub(super) terminal_guard_redirect: bool,
     pub(crate) error: Error,
     pub(crate) status: Option<http::StatusCode>,
     pub(crate) dispatch: crate::WriteDispatch,
@@ -337,6 +339,8 @@ pub(super) async fn run(
                 route_inputs,
             )),
             Err(error) => Err(Failure {
+                terminal_guard_redirect: route_inputs.terminal_redirect(op)
+                    && evidence.status.is_some_and(redirect::is_redirect),
                 error,
                 status: evidence.status,
                 dispatch: evidence.dispatch,

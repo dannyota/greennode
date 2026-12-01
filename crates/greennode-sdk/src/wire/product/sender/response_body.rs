@@ -46,8 +46,9 @@ impl Response {
         } else {
             (inputs.receipt_policy, reflection)
         };
-        let receipt_screen = if inputs.terminal_redirect(op) && redirect::is_redirect(reply.status)
-        {
+        let terminal_guard_redirect =
+            inputs.terminal_redirect(op) && redirect::is_redirect(reply.status);
+        let receipt_screen = if terminal_guard_redirect {
             response::Screen::Indeterminate
         } else {
             receipt_screen
@@ -66,6 +67,7 @@ impl Response {
             credentials,
             reflection,
             clean_peer,
+            terminal_guard_redirect,
             receipt_screen,
             receipt_policy,
             receipt: guard::ReceiptSlot::default(),
@@ -96,6 +98,10 @@ impl Response {
                 )
             }),
         }
+    }
+
+    pub(crate) fn with_terminal_guard_redirect(&self, error: crate::Error) -> crate::Error {
+        operation::TerminalGuardRedirect::mark(error, self.terminal_guard_redirect)
     }
 
     pub(in crate::wire::product) fn approval_current(&self) -> bool {
