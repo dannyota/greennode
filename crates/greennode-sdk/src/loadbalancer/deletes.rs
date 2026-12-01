@@ -437,7 +437,12 @@ impl Client {
                 return TerminalGuardRedirect::mark(uncertain, terminal);
             }
             let error = match inventory {
-                Err(refusal) if refusal.detail::<RefusedGuard>().is_some() => *refusal,
+                Err(refusal)
+                    if refusal.detail::<RefusedGuard>().is_some()
+                        && !refusal.has_identity(ErrorClass::InvalidInput) =>
+                {
+                    *refusal
+                }
                 _ => error,
             };
             return evidence.screen_error(TerminalGuardRedirect::mark(error, terminal));

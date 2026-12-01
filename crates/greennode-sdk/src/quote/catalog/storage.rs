@@ -41,9 +41,9 @@ pub(crate) fn storage_region<'a>(
 }
 
 #[derive(Debug)]
-pub(crate) struct StorageQuoteRejectedInput;
+pub(crate) struct StorageQuoteItemRefusal;
 
-impl crate::error::DetailValue for StorageQuoteRejectedInput {}
+impl crate::error::DetailValue for StorageQuoteItemRefusal {}
 
 pub(crate) fn storage_data<'a>(
     op: &'static str,
@@ -84,9 +84,9 @@ pub(crate) fn storage_data<'a>(
             );
             if let Some(class) = storage_refusal_class(code) {
                 error = error.with_cause(Error::new(class));
-            }
-            if !list && code == Some(112) {
-                error = error.with_outer_detail(StorageQuoteRejectedInput);
+                if !list && !matches!(class, ErrorClass::Auth | ErrorClass::RateLimited) {
+                    error = error.with_outer_detail(StorageQuoteItemRefusal);
+                }
             }
             return Err(Box::new(error));
         }

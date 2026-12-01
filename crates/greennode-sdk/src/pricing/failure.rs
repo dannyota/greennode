@@ -104,7 +104,7 @@ pub(crate) fn can_continue(error: &Error) -> bool {
             || error.has_identity(ErrorClass::Unpriced)
             || error.detail::<EstimateArithmeticError>().is_some()
             || error
-                .detail::<crate::quote::catalog::storage::StorageQuoteRejectedInput>()
+                .detail::<crate::quote::catalog::storage::StorageQuoteItemRefusal>()
                 .is_some())
 }
 

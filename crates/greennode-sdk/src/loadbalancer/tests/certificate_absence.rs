@@ -1,6 +1,42 @@
 use super::*;
 
 #[tokio::test]
+async fn certificate_inventory_admission_refusal_preserves_delete_error() {
+    let server = Server::start(vec![
+        response("200 OK", r#"{"uuid":"cert-1","inUse":false}"#),
+        response(
+            "500 Internal Server Error",
+            r#"{"message":"confirmation-bearer"}"#,
+        ),
+        response(
+            "200 OK",
+            r#"{"listData":[],"page":1,"pageSize":10000,"totalPage":0,"totalItem":0}"#,
+        ),
+    ]);
+    let failure = super::receipt_fixtures::rotating_client(&server, 2)
+        .delete_certificate(
+            &RequestContext::new().0,
+            DeleteCertificateInput {
+                certificate_id: "cert-1".into(),
+            },
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(
+        (
+            server.requests(),
+            failure
+                .error()
+                .api_error()
+                .and_then(crate::ApiError::status),
+            failure.write_dispatch()
+        ),
+        (2, Some(500), WriteDispatch::MayHaveBeenSent),
+    );
+    assert!(!failure.error().to_string().contains("confirmation-bearer"));
+}
+
+#[tokio::test]
 async fn oversized_certificate_delete_failure_does_not_start_inventory() {
     let server = Server::start(vec![
         response("200 OK", r#"{"uuid":"cert-1","inUse":false}"#),
