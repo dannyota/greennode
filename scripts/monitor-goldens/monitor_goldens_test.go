@@ -725,6 +725,7 @@ func TestMonitorChannelDeleteErrorGoldens(t *testing.T) {
 		{"wrong-suffix", "Notification with id channel-A is disabled", 1},
 		{"wrong-case", "Notification with id channel-a is not found", 1},
 		{"complete", "NOTIFICATION with id channel-A IS not FOUND", 4},
+		{"outer-space", "  NOTIFICATION with id channel-A IS not FOUND  ", 4},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			body, err := json.Marshal(map[string]string{"message": tc.message})
@@ -745,5 +746,19 @@ func TestMonitorChannelDeleteErrorGoldens(t *testing.T) {
 				t.Fatal(err)
 			}
 		})
+	}
+}
+
+func TestMonitorDuplicateInputErrorGolden(t *testing.T) {
+	server := newSvcFixture(nil)
+	root, stdout, stderr := newSvcRoot(t, server)
+	root.SetArgs([]string{"--region", "hcm-3", "monitor", "update-log-alarm", "--alarm-id", "alarm-1", "--no-wait", "--cli-input-json", `{"Resend":{"Enabled":true,"enabled":false,"Statuses":["ALARM"],"Period":30},"TimeFrame":1,"TimeFrame":2}`})
+	err := root.ExecuteContext(context.Background())
+	if exitCode(err) != 2 || stdout.Len() != 0 || server.requestCount() != 0 {
+		t.Fatalf("exit = %d, requests = %d", exitCode(err), server.requestCount())
+	}
+	printError(stderr, err)
+	if err := os.WriteFile(filepath.Join(os.Getenv("MONITOR_GOLDEN_DIR"), "resend-duplicate-folded.stderr.golden"), stderr.Bytes(), 0600); err != nil {
+		t.Fatal(err)
 	}
 }

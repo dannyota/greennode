@@ -33,7 +33,7 @@ It reads and writes `user-writes/` in the same fixture directory. Run:
 
     GOPROXY=off GOTOOLCHAIN=local go test ./internal/cli -run '^TestIAMUserWritePortGoldens$' -count=1
 
-For the four `policy-writes/policy-duplicate-*.stderr.golden` files, use a separate archive
+For the seven `policy-writes/policy-duplicate-*.stderr.golden` files, use a separate archive
 of vngcloud v1.8.3 (0c21540fbd2c2fa4a9a815230c8a76637d2ce463) with the same
 temporary HOME, cache settings, and loopback access. Run:
 

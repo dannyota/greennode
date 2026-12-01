@@ -12,7 +12,11 @@ use super::render::decode_string;
 pub type FlagSetter<T> = fn(&mut T, &ArgMatches) -> Result<(), ()>;
 pub type ProjectSetter<T> = fn(&mut T, &str);
 pub type InputGuard<T> = fn(&T, &ArgMatches) -> Result<(), InputError>;
-pub(crate) type JsonNormalization = fn(&[u8]) -> Result<Vec<u8>, InputError>;
+#[derive(Clone, Copy)]
+pub(crate) struct JsonNormalization {
+    pub(crate) normalize: fn(&[u8]) -> Result<Vec<u8>, InputError>,
+    pub(crate) field_shape: fn(&str) -> JsonShape,
+}
 #[derive(Clone, Copy)]
 pub(crate) struct JsonChecks {
     pub(crate) custom_keys: bool,
@@ -52,6 +56,7 @@ impl<T> InputField<T> {
 pub enum JsonSetter<T> {
     Value(fn(&mut T, Value) -> Result<(), ()>),
     Raw(fn(&mut T, &RawValue) -> Result<(), ()>),
+    Structured(JsonShape, fn(&mut T, &RawValue) -> Result<(), ()>),
 }
 
 impl<T> JsonSetter<T> {
@@ -59,7 +64,7 @@ impl<T> JsonSetter<T> {
         const INVALID: InputError = InputError("--cli-input-json: invalid field");
         match self {
             Self::Value(set) => set(target, raw_value(raw).map_err(|_| INVALID)?),
-            Self::Raw(set) => set(target, raw),
+            Self::Raw(set) | Self::Structured(_, set) => set(target, raw),
         }
         .map_err(|_| INVALID)
     }
@@ -155,8 +160,17 @@ pub(crate) fn merge_checked<T>(
             && let Ok(raw) = serde_json::from_str::<&RawValue>(&text)
         {
             validate_unique_keys(raw, |key| {
-                matching_field(descriptor.fields, key, |field| field.json_name)
-                    .map(|field| field.json_name)
+                let field = matching_field(descriptor.fields, key, |field| field.json_name)?;
+                if field.json_name.is_empty() {
+                    return None;
+                }
+                let shape = match field.set_json {
+                    JsonSetter::Structured(shape, _) => shape,
+                    _ => checks
+                        .and_then(|checks| checks.normalize)
+                        .map_or(JsonShape::Any, |codec| (codec.field_shape)(field.json_name)),
+                };
+                Some((field.json_name, shape))
             })
             .map_err(|error| match error {
                 DuplicateKey::Key => InputError("--cli-input-json: duplicate or invalid JSON key"),
@@ -173,7 +187,7 @@ pub(crate) fn merge_checked<T>(
             };
             (checks.validate)(typed.as_bytes())?;
             if let Some(normalize) = checks.normalize {
-                normalize(text.as_bytes())?
+                (normalize.normalize)(text.as_bytes())?
             } else {
                 text.into_bytes()
             }
@@ -344,13 +358,64 @@ pub(crate) enum DuplicateKey {
     Field,
 }
 
+#[derive(Clone, Copy)]
+pub enum JsonShape {
+    Any,
+    Object(&'static dyn JsonObject),
+    ObjectArray(&'static dyn JsonObject),
+}
+
+pub trait JsonObject: Sync {
+    fn member(&self, key: &str) -> Option<(&'static str, JsonShape)>;
+}
+
+struct ObjectKeys {
+    schema: Option<&'static dyn JsonObject>,
+    exact: HashSet<String>,
+    assigned: HashSet<&'static str>,
+    child: JsonShape,
+}
+
+impl ObjectKeys {
+    fn check(
+        &mut self,
+        key: String,
+        field: Option<(&'static str, JsonShape)>,
+    ) -> Result<(), DuplicateKey> {
+        if !self.exact.insert(key) {
+            return Err(DuplicateKey::Key);
+        }
+        self.child = JsonShape::Any;
+        if let Some((name, shape)) = field {
+            if !self.assigned.insert(name) {
+                return Err(DuplicateKey::Field);
+            }
+            self.child = shape;
+        }
+        Ok(())
+    }
+}
+
+enum KeyScope {
+    Object(ObjectKeys),
+    Array(JsonShape),
+}
+
+impl KeyScope {
+    fn child(&self) -> JsonShape {
+        match self {
+            Self::Object(keys) => keys.child,
+            Self::Array(shape) => *shape,
+        }
+    }
+}
+
 pub(crate) fn validate_unique_keys(
     raw: &RawValue,
-    root_field: impl Fn(&str) -> Option<&'static str>,
+    root_field: impl Fn(&str) -> Option<(&'static str, JsonShape)>,
 ) -> Result<(), DuplicateKey> {
     let text = raw.get();
-    let mut containers: Vec<Option<HashSet<String>>> = Vec::new();
-    let mut assigned = HashSet::new();
+    let mut containers: Vec<KeyScope> = Vec::new();
     let mut quoted = None;
     let mut escaped = false;
     for (index, character) in text.char_indices() {
@@ -362,27 +427,43 @@ pub(crate) fn validate_unique_keys(
             } else if character == '"' {
                 quoted = None;
                 let root = containers.len() == 1;
-                if let Some(Some(keys)) = containers.last_mut()
+                if let Some(KeyScope::Object(keys)) = containers.last_mut()
                     && text.as_bytes()[index + 1..]
                         .trim_ascii_start()
                         .starts_with(b":")
                 {
                     let key = input_string(&text[start..=index]).map_err(|_| DuplicateKey::Key)?;
-                    let field = if root { root_field(&key) } else { None };
-                    if !keys.insert(key) {
-                        return Err(DuplicateKey::Key);
-                    }
-                    if field.is_some_and(|field| !assigned.insert(field)) {
-                        return Err(DuplicateKey::Field);
-                    }
+                    let field = if root {
+                        root_field(&key)
+                    } else {
+                        keys.schema.and_then(|schema| schema.member(&key))
+                    };
+                    keys.check(key, field)?;
                 }
             }
             continue;
         }
         match character {
             '"' => quoted = Some(index),
-            '{' => containers.push(Some(HashSet::new())),
-            '[' => containers.push(None),
+            '{' => {
+                let schema = match containers.last().map(KeyScope::child) {
+                    Some(JsonShape::Object(schema)) => Some(schema),
+                    _ => None,
+                };
+                containers.push(KeyScope::Object(ObjectKeys {
+                    schema,
+                    exact: HashSet::new(),
+                    assigned: HashSet::new(),
+                    child: JsonShape::Any,
+                }));
+            }
+            '[' => {
+                let element = match containers.last().map(KeyScope::child) {
+                    Some(JsonShape::ObjectArray(schema)) => JsonShape::Object(schema),
+                    _ => JsonShape::Any,
+                };
+                containers.push(KeyScope::Array(element));
+            }
             '}' | ']' => {
                 containers.pop();
             }
@@ -409,14 +490,8 @@ type NestedSetter<T> = fn(&mut T, &RawValue) -> Result<(), ()>;
 pub(crate) struct NestedField<T> {
     name: &'static str,
     set: NestedSetter<T>,
-    kind: NestedKind,
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum NestedKind {
-    Scalar,
-    Pointer,
-    Collection,
+    skip_null: bool,
+    shape: JsonShape,
 }
 
 impl<T> NestedField<T> {
@@ -424,24 +499,29 @@ impl<T> NestedField<T> {
         Self {
             name,
             set,
-            kind: NestedKind::Scalar,
+            skip_null: true,
+            shape: JsonShape::Any,
         }
     }
 
-    pub(crate) const fn pointer(name: &'static str, set: NestedSetter<T>) -> Self {
+    pub(crate) const fn nullable(name: &'static str, set: NestedSetter<T>) -> Self {
         Self {
             name,
             set,
-            kind: NestedKind::Pointer,
+            skip_null: false,
+            shape: JsonShape::Any,
         }
     }
 
-    pub(crate) const fn collection(name: &'static str, set: NestedSetter<T>) -> Self {
-        Self {
-            name,
-            set,
-            kind: NestedKind::Collection,
-        }
+    pub(crate) const fn with_shape(mut self, shape: JsonShape) -> Self {
+        self.shape = shape;
+        self
+    }
+}
+
+impl<T, const N: usize> JsonObject for [NestedField<T>; N] {
+    fn member(&self, key: &str) -> Option<(&'static str, JsonShape)> {
+        matching_field(self, key, |field| field.name).map(|field| (field.name, field.shape))
     }
 }
 
@@ -454,15 +534,11 @@ pub(crate) fn decode_struct<T>(
         return Ok(target);
     }
     let mut first_error = Ok(());
-    let mut assigned = HashSet::new();
     for (key, raw) in raw_members(raw)? {
         let result = matching_field(fields, &key, |field| field.name)
             .ok_or(())
             .and_then(|field| {
-                if !assigned.insert(field.name) {
-                    return Err(());
-                }
-                if field.kind == NestedKind::Scalar && raw.get() == "null" {
+                if field.skip_null && raw.get() == "null" {
                     return Ok(());
                 }
                 (field.set)(&mut target, raw)

@@ -286,20 +286,30 @@ fn create_alarm_rejects_explicit_null_filter_before_name_lookup() {
 }
 
 #[test]
-fn resend_refuses_duplicate_folded_fields() {
+fn resend_reports_folded_duplicate_before_later_exact_key() {
     let server = Server::start(vec![]);
-    let (status, _, _) = invoke(
-        &[
-            "update-log-alarm",
-            "--alarm-id",
-            "alarm-1",
-            "--no-wait",
-            "--cli-input-json",
-            r#"{"Resend":{"Enabled":true,"ENABLED":false,"Statuses":["ALARM"],"Period":30}}"#,
-        ],
-        &server,
-    );
-    assert_eq!(status, ExitCode::from(2));
+    for json in [
+        r#"{"Resend":{"Enabled":true,"enabled":false,"Statuses":["ALARM"],"Period":30}}"#,
+        r#"{"Resend":{"Enabled":true,"enabled":false,"Statuses":["ALARM"],"Period":30},"TimeFrame":1,"TimeFrame":2}"#,
+    ] {
+        let (status, stdout, stderr) = invoke(
+            &[
+                "update-log-alarm",
+                "--alarm-id",
+                "alarm-1",
+                "--no-wait",
+                "--cli-input-json",
+                json,
+            ],
+            &server,
+        );
+        assert_eq!(status, ExitCode::from(2));
+        assert!(stdout.is_empty());
+        assert_eq!(
+            stderr,
+            include_bytes!("../fixtures/monitor/resend-duplicate-folded.stderr.golden")
+        );
+    }
     assert_eq!(server.requests(), 0);
 }
 

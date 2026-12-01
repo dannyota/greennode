@@ -135,6 +135,12 @@ fn delete_channel_requires_the_complete_message_and_exact_id() {
             4,
             include_str!("../fixtures/monitor/delete-channel-complete.stderr.golden"),
         ),
+        (
+            "outer-space",
+            "  NOTIFICATION with id channel-A IS not FOUND  ",
+            4,
+            include_str!("../fixtures/monitor/delete-channel-outer-space.stderr.golden"),
+        ),
     ] {
         let server = Server::start(vec![super::response_with_status(
             "400 Bad Request",

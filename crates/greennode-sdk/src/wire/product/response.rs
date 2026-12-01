@@ -200,7 +200,8 @@ pub(super) fn complete_error_message_matches(
     predicate: impl FnOnce(&str) -> bool,
 ) -> bool {
     restricted_error_message(body).is_some_and(|message| {
-        predicate(&message) && !unsafe_with(&message, &BodyMatcher::new(credentials, message.len()))
+        !unsafe_with(&message, &BodyMatcher::new(credentials, message.len()))
+            && predicate(message.trim())
     })
 }
 

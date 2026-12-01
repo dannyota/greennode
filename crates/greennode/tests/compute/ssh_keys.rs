@@ -118,6 +118,12 @@ async fn delete_ssh_key_requires_the_complete_message_and_exact_id() {
             4,
             include_str!("../fixtures/compute/delete-ssh-key-complete.stderr.golden"),
         ),
+        (
+            "outer-space",
+            "  Cannot get SSH key with ID key-A  ",
+            4,
+            include_str!("../fixtures/compute/delete-ssh-key-outer-space.stderr.golden"),
+        ),
     ] {
         let server = Server::start(vec![response(
             "400 Bad Request",

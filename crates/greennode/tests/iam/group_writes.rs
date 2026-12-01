@@ -270,14 +270,20 @@ async fn policy_document_file_overrides_json_after_local_guards() {
         assert!(String::from_utf8_lossy(&stderr).contains(diagnostic));
         assert_eq!(server.requests(), 0);
     };
-    for malformed in [
-        r#"{"Statement":[]}"#,
-        r#"{"statements":false,"Statements":[]}"#,
-        r#"{"statements":[],"Statementſ":[{"Effect":"allow","Actions":["iam:ListActions"],"Resources":["*"]}]}"#,
-        r#"{"statements":[]}{}"#,
+    for (malformed, diagnostic) in [
+        (r#"{"Statement":[]}"#, "invalid policy document"),
+        (
+            r#"{"statements":false,"Statements":[]}"#,
+            "duplicate JSON field",
+        ),
+        (
+            r#"{"statements":[],"Statementſ":[{"Effect":"allow","Actions":["iam:ListActions"],"Resources":["*"]}]}"#,
+            "duplicate JSON field",
+        ),
+        (r#"{"statements":[]}{}"#, "invalid policy document"),
     ] {
         std::fs::write(path, malformed).unwrap();
-        invalid("invalid policy document").await;
+        invalid(diagnostic).await;
     }
     std::fs::write(path, vec![b' '; (64 << 10) + 1]).unwrap();
     invalid("file exceeds 64 KiB").await;
@@ -392,8 +398,73 @@ async fn policy_create_refuses_folded_top_level_fields() {
 }
 
 #[tokio::test]
-async fn policy_create_refuses_folded_scalar_statement_fields() {
-    assert_invalid_policy_json(r#"{"Name":"reader","Statements":[{"effect":"deny","Effect":"allow","actions":["iam:ListActions"],"resources":["*"]}]}"#).await;
+async fn policy_create_reports_the_first_nested_duplicate_in_source_order() {
+    for (json, expected) in [
+        (
+            r#"{"Name":"reader","Statements":[{"Effect":"deny","effect":"allow","actions":["iam:ListActions"],"resources":["*"]}]}"#,
+            include_bytes!(
+                "../fixtures/iam/policy-writes/policy-duplicate-folded-statement.stderr.golden"
+            ),
+        ),
+        (
+            r#"{"Name":"reader","Statements":[{"Effect":"deny","effect":"allow","actions":["iam:ListActions"],"actions":["iam:ListActions"],"resources":["*"]}]}"#,
+            include_bytes!(
+                "../fixtures/iam/policy-writes/policy-duplicate-folded-statement-first.stderr.golden"
+            ),
+        ),
+        (
+            r#"{"Name":"reader","Statements":[{"Effect":false},{"Effect":"deny","effect":"allow"}]}"#,
+            include_bytes!(
+                "../fixtures/iam/policy-writes/policy-duplicate-folded-statement-first.stderr.golden"
+            ),
+        ),
+    ] {
+        let server = Server::start(vec![]);
+        let (exit, stdout, stderr) = invoke(
+            &["iam", "create-policy", "--cli-input-json", json],
+            &server,
+            BEARER,
+        )
+        .await;
+        assert_eq!(exit, ExitCode::from(2));
+        assert!(stdout.is_empty());
+        assert_eq!(stderr, expected.as_slice());
+        assert_eq!(server.requests(), 0);
+    }
+}
+
+#[tokio::test]
+async fn policy_document_file_reports_folded_statement_before_later_exact_key() {
+    let path = std::env::temp_dir().join(format!(
+        "greennode-policy-folded-{}.json",
+        getrandom::u64().unwrap()
+    ));
+    let document = r#"{"statements":[{"Effect":"deny","effect":"allow","actions":["iam:ListActions"],"actions":["iam:ListActions"],"resources":["*"]}]}"#;
+    std::fs::write(&path, document).unwrap();
+    let server = Server::start(vec![]);
+    let (exit, stdout, stderr) = invoke(
+        &[
+            "iam",
+            "create-policy",
+            "--name",
+            "reader",
+            "--document-file",
+            path.to_str().unwrap(),
+        ],
+        &server,
+        BEARER,
+    )
+    .await;
+    std::fs::remove_file(&path).unwrap();
+    assert_eq!(exit, ExitCode::from(2));
+    assert!(stdout.is_empty());
+    assert_eq!(
+        stderr,
+        include_bytes!(
+            "../fixtures/iam/policy-writes/policy-duplicate-folded-document.stderr.golden"
+        )
+    );
+    assert_eq!(server.requests(), 0);
 }
 
 #[tokio::test]

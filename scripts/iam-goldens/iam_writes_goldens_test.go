@@ -116,6 +116,9 @@ func TestIAMPolicyDuplicateErrorGoldens(t *testing.T) {
 		{"folded", `{"Name":"reader","name":"reader","Statements":[]}`, "inline"},
 		{"condition-array", `{"Name":"reader","Statements":[{"effect":"allow","actions":["iam:ListActions"],"resources":["*"],"condition":{"equals":{"values":[{"region":"first","region":"last"}]}}}]}`, "file"},
 		{"document", `{"statements":[{"effect":"allow","actions":["iam:ListActions"],"resources":["*"],"condition":{"equals":{"region":"first","regi\u006fn":"last"}}}]}`, "document"},
+		{"folded-statement", `{"Name":"reader","Statements":[{"Effect":"deny","effect":"allow","actions":["iam:ListActions"],"resources":["*"]}]}`, "inline"},
+		{"folded-statement-first", `{"Name":"reader","Statements":[{"Effect":"deny","effect":"allow","actions":["iam:ListActions"],"actions":["iam:ListActions"],"resources":["*"]}]}`, "inline"},
+		{"folded-document", `{"statements":[{"Effect":"deny","effect":"allow","actions":["iam:ListActions"],"actions":["iam:ListActions"],"resources":["*"]}]}`, "document"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			args := []string{"--region", "hcm-3", "iam", "create-policy", "--name", "reader"}

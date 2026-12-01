@@ -8,7 +8,7 @@ Go dependencies, GOPROXY=off and GOTOOLCHAIN=local, run
 `go test ./internal/cli -run '^TestCompute(Price|Server|Action|Group|SSH|Floating)?PortGoldens$' -count=1` from the archive.
 Copy the generated stdout and discovery stderr files into crates/greennode/tests/fixtures/compute/.
 
-For the three `delete-ssh-key-*.stderr.golden` files, use a separate archive
+For the four `delete-ssh-key-*.stderr.golden` files, use a separate archive
 of vngcloud v1.8.3 (0c21540fbd2c2fa4a9a815230c8a76637d2ce463) with the same
 temporary HOME, cache settings, and loopback access. Run:
 

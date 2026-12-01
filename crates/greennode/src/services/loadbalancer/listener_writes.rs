@@ -2,7 +2,7 @@ use std::net::Ipv4Addr;
 
 use super::*;
 use crate::cli::input::{
-    JsonSetter, NestedField, decode_list, decode_member, decode_strings, decode_struct,
+    JsonSetter, JsonShape, NestedField, decode_list, decode_member, decode_strings, decode_struct,
 };
 use serde_json::{Value, value::RawValue};
 
@@ -38,13 +38,13 @@ macro_rules! option_field {
 }
 
 macro_rules! json_list {
-    ($field:ident, $name:literal, $decode:ident, $into:expr) => {
+    ($field:ident, $name:literal, $decode:ident, $into:expr, $shape:expr) => {
         InputField {
             json_name: $name,
             flag: None,
             secret: false,
             nullable: false,
-            set_json: JsonSetter::Raw(|input: &mut _, raw| {
+            set_json: JsonSetter::Structured($shape, |input: &mut _, raw| {
                 input.$field = ($into)($decode(raw)?);
                 Ok(())
             }),
@@ -113,22 +113,20 @@ macro_rules! listener_op {
     }};
 }
 
+const HEADER_FIELDS: [NestedField<sdk::ListenerInsertHeader>; 2] = [
+    NestedField::scalar("headerName", |header, raw| {
+        header.header_name = decode_member(raw)?;
+        Ok(())
+    }),
+    NestedField::scalar("headerValue", |header, raw| {
+        header.header_value = decode_member(raw)?;
+        Ok(())
+    }),
+];
+
 fn headers(raw: &RawValue) -> Result<Vec<sdk::ListenerInsertHeader>, ()> {
     decode_list(raw, |item| {
-        decode_struct(
-            item,
-            sdk::ListenerInsertHeader::default(),
-            &[
-                NestedField::scalar("headerName", |header, raw| {
-                    header.header_name = decode_member(raw)?;
-                    Ok(())
-                }),
-                NestedField::scalar("headerValue", |header, raw| {
-                    header.header_value = decode_member(raw)?;
-                    Ok(())
-                }),
-            ],
-        )
+        decode_struct(item, sdk::ListenerInsertHeader::default(), &HEADER_FIELDS)
     })
 }
 
@@ -227,8 +225,8 @@ pub(super) const CREATE_LISTENER: Operation = listener_op!(
         NO_WAIT => optional_bool!(no_wait, NO_WAIT, "NoWait"),
         CIDRS_REQUIRED => cidr_field!(CIDRS_REQUIRED, std::convert::identity),
     ], [
-        flag("CertificateIDs", "[]string", false) => json_list!(certificate_ids, "CertificateIDs", decode_strings, std::convert::identity),
-        flag("InsertHeaders", "[]loadbalancer.ListenerInsertHeader", false) => json_list!(insert_headers, "InsertHeaders", headers, std::convert::identity),
+        flag("CertificateIDs", "[]string", false) => json_list!(certificate_ids, "CertificateIDs", decode_strings, std::convert::identity, JsonShape::Any),
+        flag("InsertHeaders", "[]loadbalancer.ListenerInsertHeader", false) => json_list!(insert_headers, "InsertHeaders", headers, std::convert::identity, JsonShape::ObjectArray(&HEADER_FIELDS)),
     ]
 );
 
@@ -247,7 +245,7 @@ pub(super) const UPDATE_LISTENER: Operation = listener_op!(
         NO_WAIT => optional_bool!(no_wait, NO_WAIT, "NoWait"),
         CIDRS => cidr_field!(CIDRS, Some),
     ], [
-        flag("CertificateIDs", "*[]string", false) => json_list!(certificate_ids, "CertificateIDs", decode_strings, Some),
-        flag("InsertHeaders", "*[]loadbalancer.ListenerInsertHeader", false) => json_list!(insert_headers, "InsertHeaders", headers, Some),
+        flag("CertificateIDs", "*[]string", false) => json_list!(certificate_ids, "CertificateIDs", decode_strings, Some, JsonShape::Any),
+        flag("InsertHeaders", "*[]loadbalancer.ListenerInsertHeader", false) => json_list!(insert_headers, "InsertHeaders", headers, Some, JsonShape::ObjectArray(&HEADER_FIELDS)),
     ]
 );

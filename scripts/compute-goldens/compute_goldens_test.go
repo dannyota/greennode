@@ -367,6 +367,7 @@ func TestComputeSSHDeleteErrorGoldens(t *testing.T) {
 		{"embedded", "Earlier: Cannot get ssh key with id key-A", 1},
 		{"wrong-case", "Cannot get ssh key with id key-a", 1},
 		{"complete", "Cannot get SSH key with ID key-A", 4},
+		{"outer-space", "  Cannot get SSH key with ID key-A  ", 4},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			body, err := json.Marshal(map[string]string{"message": tc.message})

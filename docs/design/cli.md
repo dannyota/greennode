@@ -65,15 +65,15 @@ The `pricing estimate` codec caps both at 1 MiB within 16 container levels.
 Start with operation defaults, overlay JSON, then overlay only explicit flags.
 Apply the nonempty global `--project-id` last when the operation binds it to an
 input field; JSON can still supply that field. Ordinary JSON matches
-case-sensitive top-level Go names and lets the last duplicate top-level key win.
-Reject trailing data and unknown nested struct fields. Nested codecs keep the
-baseline's JSON tags and decode as `encoding/json` does: source order, Go case
-folding, first type error kept, last match wins, except that a repeated array or
-object field is refused. Map keys are data. Top-level `null` is a no-op for the
-ordinary decoder; field `null` clears nullable fields and does not replace
-nonnullable scalar defaults. It does not count for presence. Reject secret
-fields, nested ones included, even if null, inline or from a file. Parse
-integers at their declared width, without a float round trip.
+case-sensitive top-level Go names. Reject trailing data and unknown nested
+struct fields. Nested codecs keep the baseline's JSON tags and decode as
+`encoding/json` does: source order, Go case folding, first type error kept. In
+one source-order pass, an exact repeated key at any depth, or a second spelling
+of an assigned typed field, is `duplicate JSON field`. Map keys compare exactly.
+Top-level `null` is a no-op for the ordinary decoder; field `null` clears
+nullable fields and does not replace nonnullable scalar defaults. It does not
+count for presence. Reject secret fields, nested ones included, even if null,
+inline or from a file. Parse integers at declared width, never via float.
 
 Invalid type, unknown field, malformed or trailing JSON, inaccessible or
 oversized file, missing required input, and wrong flag form are `InvalidUsage`.
