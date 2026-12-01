@@ -123,19 +123,7 @@ impl Client {
                         if !input.allow_partial {
                             return Err(failure(pricing_failure::screen(error, &catalog.evidence)));
                         }
-                        let stop =
-                            crate::wire::product::operation::TerminalGuardRedirect::is_in(&error)
-                                || [
-                                    ErrorClass::Auth,
-                                    ErrorClass::RateLimited,
-                                    ErrorClass::NoCredentials,
-                                    ErrorClass::CredentialsFile,
-                                    ErrorClass::Cancelled,
-                                    ErrorClass::DeadlineExceeded,
-                                    ErrorClass::EstimateLimit,
-                                ]
-                                .into_iter()
-                                .any(|class| error.has_class(class));
+                        let stop = !pricing_failure::can_continue(&error);
                         failures.push(pricing_failure::row(
                             QUOTE,
                             kind,

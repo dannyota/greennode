@@ -397,6 +397,9 @@ impl Client {
                 if let Some(in_use) = in_use {
                     error = error.with_outer_detail(in_use);
                 }
+                if require_complete && read.id == super::deletes::GET_CERT {
+                    error = super::deletes::with_certificate_reconciliation(&received, error);
+                }
                 Box::new(error)
             })?;
         received.decode_projection(|body| {

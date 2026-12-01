@@ -315,6 +315,7 @@ pub(super) async fn run(
         };
         let mut evidence = Evidence {
             status: None,
+            terminal_guard_redirect: false,
             dispatch,
             sent: SentCredentials::default(),
             reflection: runtime.configured_credentials.cloned().unwrap_or_default(),
@@ -339,8 +340,7 @@ pub(super) async fn run(
                 route_inputs,
             )),
             Err(error) => Err(Failure {
-                terminal_guard_redirect: route_inputs.terminal_redirect(op)
-                    && evidence.status.is_some_and(redirect::is_redirect),
+                terminal_guard_redirect: evidence.terminal_guard_redirect,
                 error,
                 status: evidence.status,
                 dispatch: evidence.dispatch,
@@ -352,6 +352,7 @@ pub(super) async fn run(
 }
 
 struct Evidence {
+    terminal_guard_redirect: bool,
     status: Option<http::StatusCode>,
     dispatch: crate::WriteDispatch,
     sent: SentCredentials,
@@ -518,6 +519,8 @@ async fn run_inner(
             })
             .await;
             if let Some(status) = observed.status {
+                evidence.terminal_guard_redirect |=
+                    terminal_redirect && redirect::is_redirect(status);
                 evidence.status = Some(status);
             }
             if evidence.dispatch == crate::WriteDispatch::NotSent

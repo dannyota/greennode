@@ -3,6 +3,7 @@ use std::collections::{HashMap, HashSet};
 use serde::Deserialize;
 use serde_json::Value;
 
+use crate::Error;
 use crate::model::pricing::DiscoveryPrice;
 use crate::model::wire::Field;
 use crate::quote::catalog::{
@@ -10,7 +11,6 @@ use crate::quote::catalog::{
 };
 use crate::quote::request::{Product, Request, invalid};
 use crate::wire::product::options::PathIds;
-use crate::{Error, ErrorClass};
 
 use super::super::{Flavor, FlavorZone};
 use super::run::Run;
@@ -394,18 +394,7 @@ fn matches_row(input: &ListFlavorPricesInput, f: &Flavor, family: &str, platform
 }
 
 pub(super) fn stops(error: &Error) -> bool {
-    crate::wire::product::operation::TerminalGuardRedirect::is_in(error)
-        || [
-            ErrorClass::Auth,
-            ErrorClass::RateLimited,
-            ErrorClass::NoCredentials,
-            ErrorClass::CredentialsFile,
-            ErrorClass::Cancelled,
-            ErrorClass::DeadlineExceeded,
-            ErrorClass::EstimateLimit,
-        ]
-        .into_iter()
-        .any(|class| error.has_class(class))
+    !crate::pricing::failure::can_continue(error)
 }
 
 #[cfg(test)]

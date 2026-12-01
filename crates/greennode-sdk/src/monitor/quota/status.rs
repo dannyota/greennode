@@ -227,7 +227,11 @@ impl Client {
                     Err(error) => {
                         reader.decision_ids.truncate(retained_ids);
                         rows.push(unavailable_row(*kind, &error));
+                        let scoped_failure = crate::wire::product::operation::is_scoped_read_failure(&error);
                         causes.push(error);
+                        if !scoped_failure {
+                            break;
+                        }
                     }
                 }
                 row_ids.push(reader.decision_ids[retained_ids..].to_vec());

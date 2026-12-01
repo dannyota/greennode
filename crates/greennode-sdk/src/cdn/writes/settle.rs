@@ -1,5 +1,7 @@
 use crate::wire::product::guard::guarded_poll;
-use crate::wire::product::operation::{RefusedGuard, TerminalGuardRedirect};
+use crate::wire::product::operation::{
+    RefusedGuard, TerminalGuardRedirect, retryable_confirmation_read,
+};
 use std::time::Duration;
 
 use bytes::Bytes;
@@ -102,8 +104,8 @@ impl<'a> Poll<'a> {
                     return Ok(detail);
                 }
                 Ok(_) => last = None,
-                Err(error) if refuses_confirmation(&error) => return Err(Some(error)),
-                Err(error) => last = Some(error),
+                Err(error) if retryable_confirmation_read(&error) => last = Some(error),
+                Err(error) => return Err(Some(error)),
             }
         });
         Err(last)
@@ -137,11 +139,11 @@ impl<'a> Poll<'a> {
                     Err(error) if crate::cdn::wire::confirms_missing_detail(&error, self.id) => {
                         return (last, Some(error));
                     }
-                    Err(error) if refuses_confirmation(&error) => {
+                    Err(error) if retryable_confirmation_read(&error) => cause = Some(error),
+                    Err(error) => {
                         let error = self.not_settled(&last, Some(error));
                         return (last, Some(error));
                     }
-                    Err(error) => cause = Some(error),
                 }
             }
             if observed {
@@ -252,10 +254,6 @@ impl Client {
         let (last, error) = poll.settle(target, confirmed, true).await;
         finish(last, error, &evidence, |model| output(model, true))
     }
-}
-
-fn refuses_confirmation(error: &Error) -> bool {
-    TerminalGuardRedirect::is_in(error) || error.detail::<RefusedGuard>().is_some()
 }
 
 pub(super) fn finish<T>(

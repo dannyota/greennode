@@ -787,16 +787,49 @@ mod kept_volume_proofs {
     }
 
     #[tokio::test]
-    async fn delete_server_keeps_volume_after_ordinary_read_failure_and_continues() {
+    async fn delete_server_stops_after_a_volume_redirect() {
         let mut replies = preflight();
-        replies.extend([http("403 Forbidden", "{}"), http("404 Not Found", "{}")]);
+        replies.extend([
+            Response::Http {
+                status: "307 Temporary Redirect".into(),
+                headers: vec![("Location".into(), "/other-volume".into())],
+                body: Vec::new(),
+            },
+            response(r#"{"data":{"uuid":"vol-b","status":"AVAILABLE"}}"#),
+        ]);
         let server = TestServer::start(replies);
         let result = client(&server)
             .delete_server(&RequestContext::new().0, delete())
+            .await;
+        assert_eq!((server.requests(), result.is_ok()), (5, false));
+        let failure = result.unwrap_err();
+        assert_eq!(failure.error().class(), crate::ErrorClass::NotSettled);
+        assert_eq!(
+            failure.write_dispatch(),
+            crate::WriteDispatch::MayHaveBeenSent
+        );
+    }
+
+    #[tokio::test]
+    async fn delete_server_cannot_count_a_forbidden_volume_as_kept() {
+        let mut replies = preflight();
+        replies.extend([http("403 Forbidden", "{}"), http("404 Not Found", "{}")]);
+        let server = TestServer::start(replies);
+        let failure = client(&server)
+            .delete_server(&RequestContext::new().0, delete())
             .await
-            .unwrap();
-        assert_eq!(result.kept_volume_ids, ["vol-a"]);
-        assert_eq!(server.heads().len(), 6);
+            .unwrap_err();
+        assert_eq!(failure.error().class(), crate::ErrorClass::NotSettled);
+        assert_eq!(
+            failure.write_dispatch(),
+            crate::WriteDispatch::MayHaveBeenSent
+        );
+        assert!(
+            failure
+                .partial()
+                .is_none_or(|partial| partial.kept_volume_ids.is_empty())
+        );
+        assert_eq!(server.heads().len(), 5);
     }
 }
 

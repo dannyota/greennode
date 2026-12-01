@@ -6,7 +6,6 @@ use crate::endpoint::{Base, vnetwork_regional_gateway};
 use crate::model::wire::{Field, go_json};
 use crate::wire::product::{
     evidence::Evidence,
-    operation::TerminalGuardRedirect,
     options::{Options, PathIds},
 };
 use crate::{Error, ErrorClass, Failure, List, PagedList, RequestContext};
@@ -393,12 +392,7 @@ impl Client {
         let scope = evidence.guard_reads();
         let regions = self.regions(ctx, base, evidence).await;
         drop(scope);
-        let regions = match regions {
-            Ok(regions) => regions,
-            Err(error) if TerminalGuardRedirect::is_in(&error) => return Err(error),
-            Err(_) => return Ok((self.region.clone(), false)),
-        };
-        for region in regions {
+        for region in regions? {
             if (region_label_matches(&region.name, &region.code, &self.region)
                 || region.dashboard_url.trim_end_matches('/') == origin
                 || region

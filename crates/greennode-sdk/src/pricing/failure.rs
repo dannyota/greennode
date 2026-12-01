@@ -96,6 +96,18 @@ pub(crate) fn estimate_error(error: Error, evidence: &Evidence) -> Error {
     screen(error, evidence)
 }
 
+pub(crate) fn can_continue(error: &Error) -> bool {
+    use crate::wire::product::operation::{TerminalGuardRedirect, is_scoped_read_failure};
+
+    !TerminalGuardRedirect::is_in(error)
+        && (is_scoped_read_failure(error)
+            || error.has_identity(ErrorClass::Unpriced)
+            || error.detail::<EstimateArithmeticError>().is_some()
+            || error
+                .detail::<crate::quote::catalog::storage::StorageQuoteRejectedInput>()
+                .is_some())
+}
+
 pub(crate) fn copy(error: &Error) -> Error {
     let copy = crate::wire::product::operation::TerminalGuardRedirect::preserve(
         error.copy_classified(),

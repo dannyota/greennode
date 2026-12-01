@@ -1,6 +1,39 @@
 use super::*;
 
 #[tokio::test]
+async fn oversized_certificate_delete_failure_does_not_start_inventory() {
+    let server = Server::start(vec![
+        response("200 OK", r#"{"uuid":"cert-1","inUse":false}"#),
+        Server::oversized("500 Internal Server Error"),
+        response(
+            "200 OK",
+            r#"{"listData":[],"page":1,"pageSize":10000,"totalPage":0,"totalItem":0}"#,
+        ),
+    ]);
+    let failure = client(&server, CANARY)
+        .delete_certificate(
+            &RequestContext::new().0,
+            DeleteCertificateInput {
+                certificate_id: "cert-1".into(),
+            },
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(
+        (server.requests(), failure.write_dispatch()),
+        (2, WriteDispatch::MayHaveBeenSent)
+    );
+    assert_eq!(failure.error().class(), ErrorClass::Api);
+    assert_eq!(
+        failure
+            .error()
+            .api_error()
+            .and_then(crate::ApiError::status),
+        Some(500)
+    );
+}
+
+#[tokio::test]
 async fn certificate_preflight_redirect_stops_before_inventory() {
     let server = Server::start(vec![
         Response::Http {

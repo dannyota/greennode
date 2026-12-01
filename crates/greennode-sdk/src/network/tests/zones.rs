@@ -5,38 +5,41 @@ const ZONE_BODY: &str = r#"{"success":true,"data":[{"uuid":"zone-1","gatewayUrl"
 
 #[tokio::test]
 async fn endpoint_region_redirect_stops_before_fallback() {
-    let server = Server::start(vec![
-        Response::Http {
-            status: "307 Temporary Redirect".into(),
-            headers: vec![
-                ("Location".into(), "/other".into()),
-                ("Content-Length".into(), "2".into()),
-            ],
-            body: b"{}".to_vec(),
-        },
-        response(
-            "200 OK",
-            include_str!("../../../tests/fixtures/network/get_endpoint.json"),
-        ),
-    ]);
-    let config = nat_detail_config(&server, true);
-    let result = Client::new(&config)
-        .get_endpoint(
-            &RequestContext::new().0,
-            GetEndpointInput::new("endpoint-1"),
-        )
-        .await;
-    assert_eq!((server.requests(), result.is_ok()), (1, false));
-    let failure = result.unwrap_err();
-    assert_eq!(
-        failure
-            .error()
-            .api_error()
-            .and_then(crate::ApiError::status),
-        Some(307)
-    );
-    assert_eq!(failure.write_dispatch(), crate::WriteDispatch::NotAWrite);
-    assert!(server.heads()[0].starts_with(b"GET /vnetwork/v1/regions "));
+    for (body, status) in [("{}", Some(307)), (r#"{"note":"xyz"}"#, None)] {
+        let server = Server::start(vec![
+            Response::Http {
+                status: "307 Temporary Redirect".into(),
+                headers: vec![
+                    ("Location".into(), "/other".into()),
+                    ("Content-Length".into(), body.len().to_string()),
+                ],
+                body: body.as_bytes().to_vec(),
+            },
+            response(
+                "200 OK",
+                include_str!("../../../tests/fixtures/network/get_endpoint.json"),
+            ),
+        ]);
+        let config = nat_detail_config(&server, true);
+        let result = Client::new(&config)
+            .get_endpoint(
+                &RequestContext::new().0,
+                GetEndpointInput::new("endpoint-1"),
+            )
+            .await;
+        assert_eq!((server.requests(), result.is_ok()), (1, false));
+        let failure = result.unwrap_err();
+        assert!(crate::wire::product::operation::TerminalGuardRedirect::is_in(failure.error()));
+        assert_eq!(
+            failure
+                .error()
+                .api_error()
+                .and_then(crate::ApiError::status),
+            status
+        );
+        assert_eq!(failure.write_dispatch(), crate::WriteDispatch::NotAWrite);
+        assert!(server.heads()[0].starts_with(b"GET /vnetwork/v1/regions "));
+    }
 }
 
 #[tokio::test]

@@ -177,9 +177,9 @@ impl Client {
                     last_error = None;
                 }
                 Err(error) => {
-                    let terminal = crate::wire::product::operation::TerminalGuardRedirect::is_in(&error);
+                    let retry = crate::wire::product::operation::retryable_confirmation_read(&error);
                     last_error = Some(error);
-                    if terminal {
+                    if !retry {
                         break;
                     }
                 }

@@ -11,7 +11,7 @@ use crate::quote::{
     request::{self, Product, Request, decode},
 };
 use crate::wire::product::options::PathIds;
-use crate::{Error, ErrorClass, Failure, RequestContext, WriteDispatch};
+use crate::{Error, Failure, RequestContext, WriteDispatch};
 
 use super::wire::{failure, invalid};
 use super::{Client, VolumeType, path_id};
@@ -439,19 +439,7 @@ impl Discovery<'_> {
                 &self.catalog.evidence,
             )));
         }
-        let stop = crate::wire::product::operation::TerminalGuardRedirect::is_in(&error)
-            || [
-                ErrorClass::Auth,
-                ErrorClass::RateLimited,
-                ErrorClass::Cancelled,
-                ErrorClass::DeadlineExceeded,
-                ErrorClass::EstimateLimit,
-            ]
-            .into_iter()
-            .any(|class| error.has_class(class))
-            || error
-                .api_error()
-                .is_some_and(|api| matches!(api.observed_status(), Some(401 | 429)));
+        let stop = !pricing_failure::can_continue(&error);
         self.out.metadata.failures.push(pricing_failure::row(
             operation,
             key,
@@ -571,7 +559,7 @@ mod tests {
                     },
                 };
                 let errors = if has_failure {
-                    vec![Error::new(ErrorClass::Cancelled)]
+                    vec![Error::new(crate::ErrorClass::Cancelled)]
                 } else {
                     Vec::new()
                 };

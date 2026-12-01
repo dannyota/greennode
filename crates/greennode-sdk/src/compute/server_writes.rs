@@ -1,5 +1,4 @@
 use crate::wire::product::guard::{Decision, decide};
-use crate::wire::product::operation::RefusedGuard;
 use std::collections::HashSet;
 
 use crate::model::wire::{Field, go_json};
@@ -395,10 +394,14 @@ impl Client {
                             .get_volume_with_evidence(ctx, &volume_id, &mut evidence)
                             .await;
                         match result {
+                            Ok(_) => kept.push(volume_id),
                             Err(error)
-                                if error.detail::<RefusedGuard>().is_some()
-                                    || error.is_body_too_large() =>
-                            {
+                                if evidence
+                                    .use_absence(&error, VOLUME_ABSENCE, &[&volume_id])
+                                    .map_err(|error| {
+                                        Failure::new(*error, None, WriteDispatch::MayHaveBeenSent)
+                                    })? => {}
+                            Err(error) => {
                                 let partial = decide(&evidence, |decision| {
                                     delete_output(decision, kept, false)
                                 })
@@ -415,13 +418,6 @@ impl Client {
                                     WriteDispatch::MayHaveBeenSent,
                                 ));
                             }
-                            Err(error)
-                                if evidence
-                                    .use_absence(&error, VOLUME_ABSENCE, &[&volume_id])
-                                    .map_err(|error| {
-                                        Failure::new(*error, None, WriteDispatch::MayHaveBeenSent)
-                                    })? => {}
-                            _ => kept.push(volume_id),
                         }
                     }
                     ids = kept;
