@@ -8,6 +8,7 @@ use super::*;
 use crate::cli::dispatch::LocalError;
 use crate::cli::input::{
     JsonChecks, JsonSetter, NestedField, decode_list, decode_struct, document_text, raw_members,
+    validate_unique_keys,
 };
 use crate::cli::render::decode_string;
 
@@ -159,6 +160,7 @@ const UPDATE_INPUT: InputDescriptor<PolicyInput<sdk::UpdatePolicyInput>> = Input
 };
 
 const JSON_CHECKS: Option<JsonChecks> = Some(JsonChecks {
+    custom_keys: false,
     validate: check_input_json,
     read_error: std::convert::identity,
     normalize: None,
@@ -284,7 +286,11 @@ fn read_document(path: &str) -> Result<Vec<sdk::Statement>, LocalError> {
     let raw: Option<&RawValue> = serde_json::from_str(&text).map_err(|_| invalid(()))?;
     raw.map_or_else(
         || Ok(Vec::new()),
-        |raw| policy_document(raw).map_err(invalid),
+        |raw| {
+            validate_unique_keys(raw, |_| None)
+                .map_err(|_| LocalError::usage("--document-file: duplicate or invalid JSON key"))?;
+            policy_document(raw).map_err(invalid)
+        },
     )
 }
 

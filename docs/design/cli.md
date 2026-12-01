@@ -53,14 +53,14 @@ required input, not a required occurrence of a flag that JSON can satisfy.
 
 ## Input JSON
 
-The baseline's input merge is unchanged. An absent or empty argument is a no-op.
-Otherwise `--cli-input-json` takes an inline JSON object or a literal `file://`
-prefix followed by a local path, not a URL. No decoding, remote fetch or stdin
-expansion. Follow input symlinks but check the opened handle is a regular file;
-on Unix open nonblocking so a FIFO cannot hang the CLI. Read at most 1 MiB plus
-one byte before rejecting oversized files. Inline input has the process argument
-limit, not the file limit. The baseline `pricing estimate` codec caps both at 1
-MiB and needs exact, unique keys within 16 container levels.
+Input merge follows the baseline, but a repeated key at any depth or two
+spellings of one typed field is `InvalidUsage`, as in vngcloud `v1.8.3`. An
+empty argument is a no-op. Otherwise `--cli-input-json` takes an inline JSON
+object or a literal `file://` local path, not a URL, with no decoding or stdin
+expansion. Follow input symlinks but require a regular file; on Unix open
+nonblocking so a FIFO cannot hang the CLI. Read at most 1 MiB plus one byte
+before rejecting oversized files; inline input has the process argument limit.
+The `pricing estimate` codec caps both at 1 MiB within 16 container levels.
 
 Start with operation defaults, overlay JSON, then overlay only explicit flags.
 Apply the nonempty global `--project-id` last when the operation binds it to an

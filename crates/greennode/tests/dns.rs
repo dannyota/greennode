@@ -522,14 +522,15 @@ async fn partial_dns_write_output_ignores_query_and_omits_nested_http_status() {
 }
 
 #[tokio::test]
-async fn dns_values_require_objects_and_accept_case_insensitive_member_names() {
+async fn dns_values_require_objects_with_unique_case_insensitive_member_names() {
     let mut outcomes = Vec::new();
     for command in ["create-record", "update-record"] {
         for (input, accepted) in [
             (r#"{"Values":[["192.0.2.1",null,0]]}"#, false),
+            (r#"{"Values":[{"VALUE":"192.0.2.1","wEiGhT":0}]}"#, true),
             (
                 r#"{"Values":[{"VALUE":"192.0.2.1","value":null,"location":"location-1","Location":null,"wEiGhT":0}]}"#,
-                true,
+                false,
             ),
             (r#"{"Values":[{"unknown":true}]}"#, false),
         ] {

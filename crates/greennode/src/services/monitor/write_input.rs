@@ -85,6 +85,7 @@ pub(super) const ALARM: JsonChecks = checks(|bytes| {
 
 const fn checks(normalize: JsonNormalization) -> JsonChecks {
     JsonChecks {
+        custom_keys: false,
         validate: |_| Ok(()),
         read_error: |error| error,
         normalize: Some(normalize),

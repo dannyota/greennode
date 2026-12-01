@@ -54,3 +54,9 @@ module. Use the same fixture directory and an empty output directory.
     go test ./monitor -run '^TestSyntheticRetainedMutationGoldens$' -count=1
 
 Copy the four JSON files into crates/greennode-sdk/tests/fixtures/monitor/.
+
+For the three `delete-channel-*.stderr.golden` files, use a separate archive
+of vngcloud v1.8.3 (0c21540fbd2c2fa4a9a815230c8a76637d2ce463) with the same
+temporary HOME, cache settings, and loopback access. Run:
+
+    GOPROXY=off GOTOOLCHAIN=local go test ./internal/cli -run '^TestMonitorChannelDeleteErrorGoldens$' -count=1

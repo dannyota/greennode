@@ -225,8 +225,10 @@ pub(crate) fn generate(dir: &Path, registry: &Registry) -> io::Result<()> {
         "\n## --cli-input-json\n\n",
         "Operations accept an inline JSON object or `file://` followed by a local path,\n",
         "unless the operation disables input JSON. Keys use exact, case-sensitive Go\n",
-        "input field names. Explicit flags override JSON. Unknown fields and trailing\n",
-        "data are errors.\n",
+        "input field names. Explicit flags override JSON. Unknown fields, trailing data,\n",
+        "and duplicate keys at any depth are usage errors (exit 2). Duplicate keys\n",
+        "include escaped spellings of the same key and keys that resolve to the same\n",
+        "typed field. IAM `--document-file` follows the same rule.\n",
         "\n## Exit codes\n\n",
     ));
     table(

@@ -475,7 +475,7 @@
         "greennode iam create-policy",
         "greennode iam update-policy"
       ],
-      "reason": "Top-level CLI JSON keeps last-key-wins. Rust refuses repeated collections in nested structs and policy documents.",
+      "reason": "The IAM notes describe how repeated collections are handled. The CLI overview documents the full duplicate rule adopted from Go v1.8.3.",
       "baseline": "decode the same way as the console's lower-case ones.",
       "greennode": "decode the same way as the console's lower-case ones. Repeated array and object fields are refused in nested structs in --cli-input-json and in policy documents supplied via --document-file."
     },

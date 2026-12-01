@@ -150,11 +150,8 @@ fn resend_codec_refuses_unknown_nested_fields() {
 }
 
 #[test]
-fn superseded_filter_value_is_ignored() {
-    let server = Server::start(vec![
-        response_with_status("200 OK", ALARM),
-        response_with_status("200 OK", ""),
-    ]);
+fn repeated_filter_is_refused_before_requests() {
+    let server = Server::start(vec![]);
     let (status, _, _) = invoke(
         &[
             "update-log-alarm",
@@ -166,8 +163,8 @@ fn superseded_filter_value_is_ignored() {
         ],
         &server,
     );
-    assert_eq!(status, ExitCode::SUCCESS);
-    assert_eq!(server.requests(), 2);
+    assert_eq!(status, ExitCode::from(2));
+    assert_eq!(server.requests(), 0);
 }
 
 #[test]
@@ -255,11 +252,9 @@ fn duplicate_members_in_caller_filter_are_refused_before_requests() {
     assert_eq!(status, ExitCode::from(2));
     assert!(stdout.is_empty());
     let error: serde_json::Value = serde_json::from_slice(&stderr).unwrap();
-    assert!(
-        error["error"]["message"]
-            .as_str()
-            .is_some_and(|text| text.contains("Filter must be a JSON object")),
-        "wrong filter refusal"
+    assert_eq!(
+        error["error"]["message"],
+        "--cli-input-json: duplicate or invalid JSON key"
     );
     assert_eq!(server.requests(), 0);
 }
@@ -291,11 +286,8 @@ fn create_alarm_rejects_explicit_null_filter_before_name_lookup() {
 }
 
 #[test]
-fn resend_resolves_mixed_case_keys_in_source_order() {
-    let server = Server::start(vec![
-        response_with_status("200 OK", ALARM),
-        response_with_status("200 OK", ""),
-    ]);
+fn resend_refuses_duplicate_folded_fields() {
+    let server = Server::start(vec![]);
     let (status, _, _) = invoke(
         &[
             "update-log-alarm",
@@ -307,9 +299,8 @@ fn resend_resolves_mixed_case_keys_in_source_order() {
         ],
         &server,
     );
-    assert_eq!(status, ExitCode::SUCCESS);
-    let body: serde_json::Value = serde_json::from_slice(&server.bodies()[1]).unwrap();
-    assert!(body["resendEnabled"] == false);
+    assert_eq!(status, ExitCode::from(2));
+    assert_eq!(server.requests(), 0);
 }
 
 #[test]

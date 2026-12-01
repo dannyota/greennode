@@ -312,67 +312,120 @@ async fn policy_document_file_overrides_json_after_local_guards() {
 }
 
 #[tokio::test]
-async fn policy_create_uses_last_top_level_json_values() {
-    let server = Server::start(vec![
-        response(200, br#"{"userId":"usr-1","userType":"iam-user"}"#.to_vec()),
-        response(
-            200,
-            br#"[{"action":"CreatePolicy","label":"Write"}]"#.to_vec(),
-        ),
-        response(201, br#"{"id":"pol-1"}"#.to_vec()),
-        response(200, br#"{"id":"pol-1"}"#.to_vec()),
-    ]);
-    let (exit, _, stderr) = invoke(&["iam", "create-policy", "--cli-input-json", r#"{"Name":3,"Name":"reader","Statements":false,"Statements":[{"Effect":"allow","Actions":["iam:ListActions"],"Resources":["*"]}]}"#], &server, BEARER).await;
+async fn policy_document_file_refuses_escaped_duplicate_condition_keys() {
+    let path = std::env::temp_dir().join(format!(
+        "greennode-policy-duplicate-{}.json",
+        getrandom::u64().unwrap()
+    ));
+    let document = r#"{"statements":[{"effect":"allow","actions":["iam:ListActions"],"resources":["*"],"condition":{"equals":{"region":"first","regi\u006fn":"last"}}}]}"#;
+    std::fs::write(&path, document).unwrap();
+    let server = Server::start(vec![]);
+    let (exit, stdout, stderr) = invoke(
+        &[
+            "iam",
+            "create-policy",
+            "--name",
+            "reader",
+            "--document-file",
+            path.to_str().unwrap(),
+        ],
+        &server,
+        BEARER,
+    )
+    .await;
+    std::fs::remove_file(&path).unwrap();
+    assert_eq!(exit, ExitCode::from(2));
+    assert!(stdout.is_empty());
     assert_eq!(
-        exit,
-        ExitCode::SUCCESS,
-        "{}",
-        String::from_utf8_lossy(&stderr)
+        stderr,
+        include_bytes!("../fixtures/iam/policy-writes/policy-duplicate-document.stderr.golden")
     );
-    assert_eq!(server.requests(), 4);
-    let body: Value = serde_json::from_slice(&server.bodies()[2]).unwrap();
-    assert!(body["name"] == "reader");
+    assert_eq!(server.requests(), 0);
 }
 
 #[tokio::test]
-async fn policy_create_submits_last_matching_statement_member() {
-    for json in [
-        r#"{"Name":"reader","Statements":[{"effect":"deny","Effect":"allow","actions":["iam:ListActions"],"resources":["*"]}]}"#,
-        r#"{"Name":"reader","Statements":[{"effect":"deny","effect":"allow","actions":["iam:ListActions"],"resources":["*"]}]}"#,
-    ] {
-        let server = Server::start(vec![
-            response(200, br#"{"userId":"usr-1","userType":"iam-user"}"#.to_vec()),
-            response(
-                200,
-                br#"[{"action":"CreatePolicy","label":"Write"}]"#.to_vec(),
-            ),
-            response(201, br#"{"id":"pol-1"}"#.to_vec()),
-            response(200, br#"{"id":"pol-1"}"#.to_vec()),
-        ]);
-        let (exit, _, stderr) = invoke(
-            &["iam", "create-policy", "--cli-input-json", json],
-            &server,
-            BEARER,
+async fn policy_create_refuses_duplicate_top_level_keys_even_with_a_flag_override() {
+    let server = Server::start(vec![]);
+    let (exit, stdout, stderr) = invoke(
+        &[
+            "iam",
+            "create-policy",
+            "--name",
+            "reader",
+            "--cli-input-json",
+            r#"{"Name":"earlier","N\u0061me":"later","Statements":[]}"#,
+        ],
+        &server,
+        BEARER,
+    )
+    .await;
+    assert_eq!(exit, ExitCode::from(2));
+    assert!(stdout.is_empty());
+    assert_eq!(
+        stderr,
+        include_bytes!("../fixtures/iam/policy-writes/policy-duplicate-escaped.stderr.golden")
+    );
+    assert_eq!(server.requests(), 0);
+}
+
+#[tokio::test]
+async fn policy_create_refuses_folded_top_level_fields() {
+    let server = Server::start(vec![]);
+    let (exit, stdout, stderr) = invoke(
+        &[
+            "iam",
+            "create-policy",
+            "--cli-input-json",
+            r#"{"Name":"reader","name":"reader","Statements":[]}"#,
+        ],
+        &server,
+        BEARER,
+    )
+    .await;
+    assert_eq!(exit, ExitCode::from(2));
+    assert!(stdout.is_empty());
+    assert_eq!(
+        stderr,
+        include_bytes!("../fixtures/iam/policy-writes/policy-duplicate-folded.stderr.golden")
+    );
+    assert_eq!(server.requests(), 0);
+}
+
+#[tokio::test]
+async fn policy_create_refuses_folded_scalar_statement_fields() {
+    assert_invalid_policy_json(r#"{"Name":"reader","Statements":[{"effect":"deny","Effect":"allow","actions":["iam:ListActions"],"resources":["*"]}]}"#).await;
+}
+
+#[tokio::test]
+async fn policy_create_refuses_duplicate_condition_keys_through_arrays() {
+    let path = std::env::temp_dir().join(format!(
+        "greennode-policy-condition-{}.json",
+        getrandom::u64().unwrap()
+    ));
+    let json = r#"{"Name":"reader","Statements":[{"effect":"allow","actions":["iam:ListActions"],"resources":["*"],"condition":{"equals":{"values":[{"region":"first","region":"last"}]}}}]}"#;
+    std::fs::write(&path, json).unwrap();
+    let file = format!("file://{}", path.display());
+    let server = Server::start(vec![]);
+    let (exit, stdout, stderr) = invoke(
+        &["iam", "create-policy", "--cli-input-json", &file],
+        &server,
+        BEARER,
+    )
+    .await;
+    std::fs::remove_file(&path).unwrap();
+    assert_eq!(exit, ExitCode::from(2));
+    assert!(stdout.is_empty());
+    assert_eq!(
+        stderr,
+        include_bytes!(
+            "../fixtures/iam/policy-writes/policy-duplicate-condition-array.stderr.golden"
         )
-        .await;
-        assert_eq!(exit, ExitCode::SUCCESS);
-        assert!(stderr.is_empty());
-        assert_eq!(server.requests(), 4);
-        assert!(server.heads()[2].starts_with(b"POST "));
-        let body: Value = serde_json::from_slice(&server.bodies()[2]).unwrap();
-        assert!(
-            body["statements"][0]["actions"] == serde_json::json!(["iam:ListActions"]),
-            "wrong policy actions submitted"
-        );
-        assert!(
-            body["statements"][0]["effect"] == "allow",
-            "wrong policy effect submitted"
-        );
-    }
+    );
+    assert_eq!(server.requests(), 0);
 }
 
 #[tokio::test]
-async fn policy_create_submits_last_condition_map_entry() {
+async fn policy_create_preserves_case_distinct_condition_keys() {
     let server = Server::start(vec![
         response(200, br#"{"userId":"usr-1","userType":"iam-user"}"#.to_vec()),
         response(
@@ -382,15 +435,14 @@ async fn policy_create_submits_last_condition_map_entry() {
         response(201, br#"{"id":"pol-1"}"#.to_vec()),
         response(200, br#"{"id":"pol-1"}"#.to_vec()),
     ]);
-    let (exit, _, stderr) = invoke(&["iam", "create-policy", "--cli-input-json", r#"{"Name":"reader","Statements":[{"effect":"allow","actions":["iam:ListActions"],"resources":["*"],"condition":{"equals":{"tenant":"old"},"equals":{"region":"first","region":"last","Region":"distinct"}}}]}"#], &server, BEARER).await;
+    let (exit, _, stderr) = invoke(&["iam", "create-policy", "--cli-input-json", r#"{"Name":"reader","Statements":[{"effect":"allow","actions":["iam:ListActions"],"resources":["*"],"condition":{"equals":{"region":"lower","Region":"upper"}}}]}"#], &server, BEARER).await;
     assert_eq!(exit, ExitCode::SUCCESS);
     assert!(stderr.is_empty());
     assert_eq!(server.requests(), 4);
     let body: Value = serde_json::from_slice(&server.bodies()[2]).unwrap();
     assert!(
         body["statements"][0]["condition"]
-            == serde_json::json!({"equals":{"region":"last","Region":"distinct"}}),
-        "wrong policy condition submitted"
+            == serde_json::json!({"equals":{"region":"lower","Region":"upper"}})
     );
 }
 

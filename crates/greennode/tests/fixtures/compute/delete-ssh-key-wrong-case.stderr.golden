@@ -1,0 +1,1 @@
+{"error":{"code":"BadRequest","message":"Cannot get ssh key with id key-a","status":400,"operation":"compute.DeleteSSHKey"}}

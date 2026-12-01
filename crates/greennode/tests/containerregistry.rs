@@ -491,31 +491,10 @@ fn assert_invalid_permission(json: &str) {
 
 #[cfg(unix)]
 #[test]
-fn nested_permission_uses_last_match_in_source_order() {
-    for (json, expected) in [
-        (
-            r#"{"Permissions":[{"RepoſitoryID":"repo-a","RepositoryID":"repo-b","Actions":["Pull Images"]}]}"#,
-            "repo-b",
-        ),
-        (
-            r#"{"Permissions":[{"RepositoryID":"repo-a","RepoſitoryID":"repo-b","RepositoryID":"repo-c","Actions":["Pull Images"]}]}"#,
-            "repo-c",
-        ),
-    ] {
-        let secret_path = LocalSecret::new();
-        let server = Server::start(create_user_responses(USER_SECRET));
-        let mut args = user_args(&secret_path.0);
-        args[4] = json;
-        let (status, _, _) = run_write(&server, &args);
-        assert_eq!(status, ExitCode::from(1));
-        let bodies = server.bodies();
-        let body = bodies.iter().find(|body| !body.is_empty()).unwrap();
-        let body: serde_json::Value = serde_json::from_slice(body).unwrap();
-        assert!(
-            body["permissionRequestList"][0]["repoId"].as_str() == Some(expected),
-            "wrong repository in submitted permission"
-        );
-    }
+fn nested_permission_refuses_folded_field_duplicates() {
+    assert_invalid_permission(
+        r#"{"Permissions":[{"RepoſitoryID":"repo-a","RepositoryID":"repo-b","Actions":["Pull Images"]}]}"#,
+    );
 }
 
 #[cfg(unix)]

@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"os"
@@ -352,6 +353,37 @@ func TestComputeFloatingPortGoldens(t *testing.T) {
 				t.Fatal("unexpected stderr")
 			}
 			if err := os.WriteFile(filepath.Join(os.Getenv("COMPUTE_GOLDEN_DIR"), fmt.Sprintf("create-server-floating-ip.%s.golden", format)), stdout.Bytes(), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+}
+
+func TestComputeSSHDeleteErrorGoldens(t *testing.T) {
+	for _, tc := range []struct {
+		name, message string
+		exit          int
+	}{
+		{"embedded", "Earlier: Cannot get ssh key with id key-A", 1},
+		{"wrong-case", "Cannot get ssh key with id key-a", 1},
+		{"complete", "Cannot get SSH key with ID key-A", 4},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			body, err := json.Marshal(map[string]string{"message": tc.message})
+			if err != nil {
+				t.Fatal(err)
+			}
+			server := newSvcFixture(map[string]func(http.ResponseWriter, *http.Request){
+				"/v2/proj-1/sshKeys/key-A": jsonHandler(http.StatusBadRequest, string(body)),
+			})
+			root, stdout, stderr := newSvcRoot(t, server)
+			root.SetArgs([]string{"--region", "hcm-3", "--project-id", "proj-1", "compute", "delete-ssh-key", "--ssh-key-id", "key-A", "--yes"})
+			err = root.ExecuteContext(computeDiscoveryCLIContext())
+			if exitCode(err) != tc.exit || stdout.Len() != 0 || server.requestCount() != 1 {
+				t.Fatalf("exit = %d, requests = %d", exitCode(err), server.requestCount())
+			}
+			printError(stderr, err)
+			if err := os.WriteFile(filepath.Join(os.Getenv("COMPUTE_GOLDEN_DIR"), "delete-ssh-key-"+tc.name+".stderr.golden"), stderr.Bytes(), 0600); err != nil {
 				t.Fatal(err)
 			}
 		})
