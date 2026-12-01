@@ -68,12 +68,12 @@ input field; JSON can still supply that field. Ordinary JSON matches
 case-sensitive top-level Go names. Reject trailing data and unknown nested
 struct fields. Nested codecs keep the baseline's JSON tags and decode as
 `encoding/json` does: source order, Go case folding, first type error kept. In
-one source-order pass, an exact repeated key at any depth, or a second spelling
-of an assigned typed field, is `duplicate JSON field`. Map keys compare exactly.
-Top-level `null` is a no-op for the ordinary decoder; field `null` clears
-nullable fields and does not replace nonnullable scalar defaults. It does not
-count for presence. Reject secret fields, nested ones included, even if null,
-inline or from a file. Parse integers at declared width, never via float.
+one source-order pass, an exact repeated key at any depth is
+`duplicate or invalid JSON key` and a second spelling of an assigned typed field
+is `duplicate JSON field`; map keys compare exactly. Top-level `null` is a
+no-op; field `null` clears nullable fields, keeps nonnullable defaults and is
+not presence. Reject secret fields at any depth, even null, inline or from a
+file. Parse integers at declared width.
 
 Invalid type, unknown field, malformed or trailing JSON, inaccessible or
 oversized file, missing required input, and wrong flag form are `InvalidUsage`.

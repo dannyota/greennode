@@ -232,7 +232,7 @@ const CREATE_USER_INPUT: InputDescriptor<Input> = InputDescriptor {
             requirement: Requirement::Nonzero(|input| !input.permissions.is_empty()),
         },
         InputField {
-            json_name: "SecretFile",
+            json_name: "",
             flag: Some(SECRET_FILE),
             secret: false,
             nullable: true,

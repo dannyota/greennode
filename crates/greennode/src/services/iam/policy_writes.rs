@@ -32,7 +32,7 @@ impl<T> PolicyInput<T> {
 
 const fn document_file<T>() -> InputField<PolicyInput<T>> {
     InputField {
-        json_name: "DocumentFile",
+        json_name: "",
         flag: Some(DOCUMENT_FILE),
         secret: false,
         nullable: false,

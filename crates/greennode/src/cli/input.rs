@@ -161,9 +161,6 @@ pub(crate) fn merge_checked<T>(
         {
             validate_unique_keys(raw, |key| {
                 let field = matching_field(descriptor.fields, key, |field| field.json_name)?;
-                if field.json_name.is_empty() {
-                    return None;
-                }
                 let shape = match field.set_json {
                     JsonSetter::Structured(shape, _) => shape,
                     _ => checks
@@ -222,7 +219,9 @@ pub(crate) fn merge_checked<T>(
         {
             let setter = field.set_flag.ok_or(InputError("invalid flag binding"))?;
             setter(&mut value, matches).map_err(|_| InputError("invalid flag value"))?;
-            present.insert(field.json_name);
+            if !field.json_name.is_empty() {
+                present.insert(field.json_name);
+            }
         }
     }
     let mut input = ParsedOperationInput { value, present };
@@ -478,11 +477,11 @@ fn matching_field<'a, T>(
     key: &str,
     name: impl Fn(&T) -> &'static str,
 ) -> Option<&'a T> {
-    fields.iter().find(|field| name(field) == key).or_else(|| {
-        fields
-            .iter()
-            .find(|field| greennode_sdk::go_case::go_equal_fold(key, name(field)))
-    })
+    let mut fields = fields.iter().filter(|field| !name(field).is_empty());
+    fields
+        .clone()
+        .find(|field| name(field) == key)
+        .or_else(|| fields.find(|field| greennode_sdk::go_case::go_equal_fold(key, name(field))))
 }
 
 type NestedSetter<T> = fn(&mut T, &RawValue) -> Result<(), ()>;

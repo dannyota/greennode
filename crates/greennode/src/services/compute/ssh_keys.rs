@@ -25,7 +25,7 @@ const CREATE_INPUT: InputDescriptor<CreateArgs> = InputDescriptor {
     fields: &[
         required_id!(CreateArgs, name, KEY_NAME, "Name"),
         InputField {
-            json_name: "SecretFile",
+            json_name: "",
             flag: Some(SECRET_FILE),
             secret: false,
             nullable: false,

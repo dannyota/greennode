@@ -114,6 +114,7 @@ func TestIAMPolicyDuplicateErrorGoldens(t *testing.T) {
 	}{
 		{"escaped", `{"Name":"earlier","N\u0061me":"later","Statements":[]}`, "inline"},
 		{"folded", `{"Name":"reader","name":"reader","Statements":[]}`, "inline"},
+		{"flag-only", `{"DocumentFile":null,"documentFile":null,"Name":"a","Name":"b"}`, "inline"},
 		{"condition-array", `{"Name":"reader","Statements":[{"effect":"allow","actions":["iam:ListActions"],"resources":["*"],"condition":{"equals":{"values":[{"region":"first","region":"last"}]}}}]}`, "file"},
 		{"document", `{"statements":[{"effect":"allow","actions":["iam:ListActions"],"resources":["*"],"condition":{"equals":{"region":"first","regi\u006fn":"last"}}}]}`, "document"},
 		{"folded-statement", `{"Name":"reader","Statements":[{"Effect":"deny","effect":"allow","actions":["iam:ListActions"],"resources":["*"]}]}`, "inline"},

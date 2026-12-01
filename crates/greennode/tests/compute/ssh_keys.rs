@@ -151,6 +151,30 @@ async fn delete_ssh_key_requires_the_complete_message_and_exact_id() {
 }
 
 #[tokio::test]
+async fn ssh_secret_file_flag_has_no_typed_json_field() {
+    let server = Server::start(vec![]);
+    let (exit, stdout, stderr) = invoke(
+        &server,
+        &[
+            "create-ssh-key",
+            "--project-id",
+            "proj-1",
+            "--cli-input-json",
+            r#"{"SecretFile":null,"secretFile":null,"Name":"a","Name":"b"}"#,
+        ],
+        false,
+    )
+    .await;
+    assert_eq!(exit, ExitCode::from(2));
+    assert!(stdout.is_empty());
+    assert_eq!(
+        stderr,
+        include_bytes!("../fixtures/compute/create-ssh-key-duplicate-flag-only.stderr.golden")
+    );
+    assert_eq!(server.requests(), 0);
+}
+
+#[tokio::test]
 async fn ssh_guards_refuse_existing_destinations_and_unconfirmed_deletes() {
     let directory = TestDirectory::new();
     let path = directory.0.join("present.key");

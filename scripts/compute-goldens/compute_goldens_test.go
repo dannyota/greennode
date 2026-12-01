@@ -390,3 +390,17 @@ func TestComputeSSHDeleteErrorGoldens(t *testing.T) {
 		})
 	}
 }
+
+func TestComputeSSHFlagOnlyErrorGolden(t *testing.T) {
+	server := newSvcFixture(nil)
+	root, stdout, stderr := newSvcRoot(t, server)
+	root.SetArgs([]string{"--region", "hcm-3", "--project-id", "proj-1", "compute", "create-ssh-key", "--cli-input-json", `{"SecretFile":null,"secretFile":null,"Name":"a","Name":"b"}`})
+	err := root.ExecuteContext(computeDiscoveryCLIContext())
+	if exitCode(err) != 2 || stdout.Len() != 0 || server.requestCount() != 0 {
+		t.Fatalf("exit = %d, requests = %d", exitCode(err), server.requestCount())
+	}
+	printError(stderr, err)
+	if err := os.WriteFile(filepath.Join(os.Getenv("COMPUTE_GOLDEN_DIR"), "create-ssh-key-duplicate-flag-only.stderr.golden"), stderr.Bytes(), 0600); err != nil {
+		t.Fatal(err)
+	}
+}

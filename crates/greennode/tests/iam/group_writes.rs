@@ -375,6 +375,31 @@ async fn policy_create_refuses_duplicate_top_level_keys_even_with_a_flag_overrid
 }
 
 #[tokio::test]
+async fn policy_document_flag_has_no_typed_json_field() {
+    let server = Server::start(vec![]);
+    for json in [
+        r#"{"DocumentFile":null,"documentFile":null,"Name":"a","Name":"b"}"#,
+        r#"{"DocumentFile":null,"DocumentFile":null}"#,
+    ] {
+        let (exit, stdout, stderr) = invoke(
+            &["iam", "create-policy", "--cli-input-json", json],
+            &server,
+            BEARER,
+        )
+        .await;
+        assert_eq!(exit, ExitCode::from(2));
+        assert!(stdout.is_empty());
+        assert_eq!(
+            stderr,
+            include_bytes!(
+                "../fixtures/iam/policy-writes/policy-duplicate-flag-only.stderr.golden"
+            )
+        );
+    }
+    assert_eq!(server.requests(), 0);
+}
+
+#[tokio::test]
 async fn policy_create_refuses_folded_top_level_fields() {
     let server = Server::start(vec![]);
     let (exit, stdout, stderr) = invoke(
