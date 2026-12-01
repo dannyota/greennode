@@ -489,7 +489,7 @@ async fn prepare(
     let raw = write.read_data(pre, &MEMBERS, target.ids).await;
     write.ready_time(ctx, pre, Some(target))?;
     let members = member_state::read_members(&raw?, &write.evidence)?;
-    member_state::check_agree(write, target, &pool, embedded, &members)?;
+    member_state::check_agree(write, &pool, embedded, &members)?;
     Ok((pool, members))
 }
 

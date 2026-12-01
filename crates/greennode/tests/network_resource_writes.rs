@@ -301,6 +301,78 @@ fn vserver_resource_writes_match_go_goldens() {
 }
 
 #[test]
+fn security_group_and_virtual_ip_guards_omit_resource_ids() {
+    let system_group = GROUP.replace("false", "true");
+    let mut vip = serde_json::from_str::<serde_json::Value>(VIP).unwrap();
+    vip["data"]["addressPairIps"] = serde_json::json!(["192.0.2.25"]);
+    let vip = vip.to_string();
+    for (command, input, responses, exit, code, reason) in [
+        (
+            "delete-security-group",
+            r#"{"SecurityGroupID":"secg-1"}"#,
+            &[system_group.as_str()][..],
+            1,
+            "SystemSecurityGroup",
+            "security group is a system group",
+        ),
+        (
+            "delete-security-group",
+            r#"{"SecurityGroupID":"secg-1"}"#,
+            &[GROUP, r#"{"data":[{"uuid":"toy-server"}]}"#][..],
+            1,
+            "SecurityGroupInUse",
+            "security group has 1 server(s) attached",
+        ),
+        (
+            "delete-security-group-rule",
+            r#"{"SecurityGroupID":"secg-1","SecurityGroupRuleID":"toy-missing-rule"}"#,
+            &[r#"{"data":[]}"#][..],
+            4,
+            "NotFound",
+            "security group does not contain the requested rule",
+        ),
+        (
+            "delete-virtual-ip-address",
+            r#"{"VirtualIPAddressID":"vip-1"}"#,
+            &[vip.as_str()][..],
+            1,
+            "ResourceInUse",
+            "virtual IP has 1 address pair(s) attached",
+        ),
+    ] {
+        let server = Server::start(
+            responses
+                .iter()
+                .map(|body| response("200 OK", body))
+                .collect(),
+        );
+        let (status, stdout, stderr) = invoke(
+            &server,
+            "json",
+            command,
+            &["--yes", "--cli-input-json", input],
+        );
+        assert_eq!(status, ExitCode::from(exit));
+        assert!(stdout.is_empty());
+        let stderr = String::from_utf8(stderr).unwrap();
+        for canary in [
+            "secg-1",
+            "toy-server",
+            "toy-missing-rule",
+            "vip-1",
+            "192.0.2.25",
+        ] {
+            assert!(!stderr.contains(canary), "{command} {code}");
+        }
+        let error: serde_json::Value = serde_json::from_str(&stderr).unwrap();
+        assert_eq!(error["error"]["code"], code);
+        assert!(stderr.contains(reason));
+        assert_eq!(server.requests(), responses.len());
+        assert!(server.heads().iter().all(|head| head.starts_with(b"GET ")));
+    }
+}
+
+#[test]
 fn endpoint_writes_match_go_goldens() {
     const PATH: &str =
         "/vnetwork/v1/66b500000000000000000001/pro-00000000-0000-0000-0000-000000000001/endpoints";

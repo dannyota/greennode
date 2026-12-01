@@ -459,7 +459,7 @@ impl Client {
                 return Err(Error::from(end));
             }
             if clock.monotonic_now() >= bound {
-                return Err(outcome(ErrorClass::Api, &format!("loadbalancer: resource busy: {RESIZE}: load balancer {id} is not ready within 10m0s; nothing sent"), evidence).with_outer_detail(ResourceBusy));
+                return Err(outcome(ErrorClass::Api, &format!("loadbalancer: resource busy: {RESIZE}: load balancer is not ready within 10m0s; nothing sent"), evidence).with_outer_detail(ResourceBusy));
             }
             match self
                 .read_state(&wait, id, evidence, PackageRequirement::Required)

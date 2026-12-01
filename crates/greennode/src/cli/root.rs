@@ -314,11 +314,10 @@ fn unknown_flag(error: &clap::Error) -> Option<&str> {
     };
     let name = arg.split('=').next()?;
     if let Some(long) = name.strip_prefix("--") {
-        return (!long.is_empty() && !long.contains(char::REPLACEMENT_CHARACTER)).then_some(name);
+        return crate::services::valid_name(long).then_some(name);
     }
-    let mut short = name.strip_prefix('-')?.chars();
-    let flag = short.next()?;
-    (flag != char::REPLACEMENT_CHARACTER && short.next().is_none()).then_some(name)
+    let short = name.strip_prefix('-')?.as_bytes();
+    matches!(short, [flag] if flag.is_ascii_alphanumeric()).then_some(name)
 }
 
 pub(super) fn parse(
@@ -357,10 +356,13 @@ pub(super) fn parse(
                                     .is_err_and(|prefix| unknown_flag(&prefix) == Some(name))
                             })
                     });
-                    flag.map_or_else(
-                        || super::dispatch::LocalError::usage("unknown argument or flag"),
-                        |name| super::dispatch::LocalError::usage(format!("unknown flag: {name}")),
-                    )
+                    match flag {
+                        Some(name) if name.starts_with("--") => {
+                            super::dispatch::LocalError::usage(format!("unknown flag: {name}"))
+                        }
+                        Some(_) => super::dispatch::LocalError::usage("invalid flag or flag value"),
+                        None => super::dispatch::LocalError::usage("unknown argument or flag"),
+                    }
                 }
                 ErrorKind::InvalidValue => super::dispatch::LocalError::usage("invalid flag value"),
                 _ => super::dispatch::LocalError::usage("invalid command usage"),

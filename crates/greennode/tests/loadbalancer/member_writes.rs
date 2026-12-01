@@ -191,3 +191,34 @@ async fn missing_member_refusal_omits_address_port_and_pool() {
     assert!(stderr.contains("pool has no member matching Address and Port"));
     assert_eq!(server.requests(), 3);
 }
+
+#[tokio::test]
+async fn duplicate_member_guard_omits_address_port_and_pool_id() {
+    let duplicate = r#"{"data":[{"address":"192.0.2.10","protocolPort":54321},{"address":"192.0.2.10","protocolPort":54321}]}"#;
+    let server = Server::start(vec![
+        response("200 OK", PARENT),
+        response("200 OK", POOL),
+        response("200 OK", duplicate),
+    ]);
+    let args = [
+        &["add-pool-member"][..],
+        REQUIRED,
+        &["--address", "192.0.2.11"],
+    ]
+    .concat();
+    let (exit, stdout, stderr) = invoke(&server, &args, false).await;
+    assert_eq!(exit, ExitCode::from(1));
+    assert!(stdout.is_empty());
+    let stderr = String::from_utf8(stderr).unwrap();
+    for canary in ["192.0.2.10", "54321", "pool-1"] {
+        assert!(!stderr.contains(canary));
+    }
+    let error: serde_json::Value = serde_json::from_str(&stderr).unwrap();
+    assert_eq!(error["error"]["code"], "ResourceBusy");
+    assert_eq!(
+        error["error"]["message"],
+        "loadbalancer: resource busy: loadbalancer.AddPoolMember: pool: ListPoolMembers names more than one member at the same address and port; nothing sent, retry"
+    );
+    assert_eq!(server.requests(), 3);
+    assert!(server.heads().iter().all(|head| head.starts_with(b"GET ")));
+}

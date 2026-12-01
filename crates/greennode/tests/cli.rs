@@ -96,7 +96,11 @@ fn unknown_flags_report_the_name_without_the_value() {
             &["version", "--nope=private-canary"][..],
             "unknown flag: --nope",
         ),
-        (&["version", "-xprivate-canary"], "unknown flag: -x"),
+        (
+            &["version", "-xprivate-canary"],
+            "invalid flag or flag value",
+        ),
+        (&["version", "-x"], "invalid flag or flag value"),
         (
             &["version", "--nope=private-canary", "--", "--private-canary"],
             "unknown flag: --nope",

@@ -524,3 +524,136 @@ fn network_resource_guard_refusals_omit_ids() {
         assert_eq!(server.requests(), reads);
     }
 }
+
+#[test]
+fn absent_acl_after_detail_failure_omits_the_acl_id() {
+    let server = Server::start(vec![
+        response("500 Internal Server Error", "{}"),
+        response(
+            "200 OK",
+            r#"{"listData":[],"page":1,"pageSize":1,"totalPage":0,"totalItem":0}"#,
+        ),
+    ]);
+    let (exit, stdout, stderr) = run(
+        &server,
+        "delete-network-acl",
+        &["--network-acl-id", "toy-absent-acl", "--yes"],
+        "json",
+        false,
+    );
+    assert_eq!(exit, ExitCode::from(4));
+    assert!(stdout.is_empty());
+    let stderr = String::from_utf8(stderr).unwrap();
+    assert!(!stderr.contains("toy-absent-acl"));
+    let error: Value = serde_json::from_str(&stderr).unwrap();
+    assert_eq!(error["error"]["code"], "NotFound");
+    assert_eq!(
+        error["error"]["message"],
+        "vngcloud: resource not found: network.GetNetworkACL: network ACL"
+    );
+    assert_eq!(server.requests(), 2);
+    assert!(server.heads().iter().all(|head| head.starts_with(b"GET ")));
+}
+
+#[test]
+fn vpc_and_dhcp_guards_omit_local_and_provider_operands() {
+    for (command, index, field, value, code, phrase) in [
+        (
+            "delete-vpc",
+            0,
+            "serverCount",
+            serde_json::json!(1),
+            "ResourceInUse",
+            "VPC has 1 server(s)",
+        ),
+        (
+            "delete-vpc",
+            1,
+            "",
+            serde_json::json!([{"uuid":"toy-child-subnet"}]),
+            "ResourceInUse",
+            "VPC has 1 subnet(s)",
+        ),
+        (
+            "enable-vpc-private-dns",
+            0,
+            "dnsStatus",
+            serde_json::json!("toy-status"),
+            "UnexpectedStatus",
+            "VPC has an unexpected dnsStatus",
+        ),
+        (
+            "delete-dhcp-options",
+            0,
+            "uuid",
+            serde_json::json!("toy-other-dhcp"),
+            "RequestFailed",
+            "returned a different DHCP options set",
+        ),
+        (
+            "delete-dhcp-options",
+            0,
+            "associatedNetworks",
+            serde_json::json!(["toy-attached-vpc"]),
+            "ResourceInUse",
+            "DHCP options set is attached to a VPC",
+        ),
+        (
+            "set-vpc-dhcp-options",
+            0,
+            "dnsStatus",
+            serde_json::json!("ENABLED"),
+            "DefaultResource",
+            "VPC has Private DNS enabled or a system DHCP options set",
+        ),
+        (
+            "set-vpc-dhcp-options",
+            1,
+            "name",
+            serde_json::json!("dhcp-option-dns-toy-name"),
+            "DefaultResource",
+            "DHCP options set is a system set",
+        ),
+        (
+            "set-vpc-dhcp-options",
+            1,
+            "status",
+            serde_json::json!("toy-status"),
+            "ResourceBusy",
+            "DHCP options set is not ACTIVE",
+        ),
+    ] {
+        let case = cases()
+            .into_iter()
+            .find(|case| case.command == command)
+            .unwrap();
+        let args: Vec<_> = case.args.iter().map(String::as_str).collect();
+        let mut bodies: Vec<_> = case.requests[..=index]
+            .iter()
+            .map(|req| req.response.clone().unwrap())
+            .collect();
+        if field.is_empty() {
+            bodies[index] = value;
+        } else {
+            bodies[index][field] = value;
+        }
+        let server = Server::start(
+            bodies
+                .iter()
+                .map(|body| response("200 OK", &body.to_string()))
+                .collect(),
+        );
+        let (status, stdout, stderr) = run(&server, command, &args, "json", false);
+        assert_eq!(status, ExitCode::from(1));
+        assert!(stdout.is_empty());
+        let stderr = String::from_utf8(stderr).unwrap();
+        for canary in ["vpc-1", "dop-1", "toy-"] {
+            assert!(!stderr.contains(canary), "{command} {field}");
+        }
+        let error: Value = serde_json::from_str(&stderr).unwrap();
+        assert_eq!(error["error"]["code"], code);
+        assert!(stderr.contains(phrase));
+        assert_eq!(server.requests(), index + 1);
+        assert!(server.heads().iter().all(|head| head.starts_with(b"GET ")));
+    }
+}

@@ -179,12 +179,9 @@ impl<'a> ChildWriter<'a> {
         if wait.check(clock).is_none() {
             return Ok(());
         }
-        let resource = child.map_or_else(String::new, |child| {
-            format!(" or {} {}", child.kind, safe_text(child.id, &self.evidence))
-        });
-        let parent = safe_text(self.lb_id, &self.evidence);
+        let resource = child.map_or_else(String::new, |child| format!(" or {}", child.kind));
         let message = format!(
-            "loadbalancer: resource busy: {}: load balancer {parent}{resource} is not ready within 10m0s; nothing sent",
+            "loadbalancer: resource busy: {}: load balancer{resource} is not ready within 10m0s; nothing sent",
             self.operation
         );
         Err(Box::new(

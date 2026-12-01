@@ -107,11 +107,13 @@ async fn child_pool_delete_refuses_a_listeners_default_pool() {
     let (exit, stdout, stderr) = invoke(&server, &args, false).await;
     assert_eq!(exit, ExitCode::from(1));
     assert!(stdout.is_empty());
+    let stderr_text = String::from_utf8_lossy(&stderr);
+    assert!(!stderr_text.contains("pool-1") && !stderr_text.contains("listener_1"));
     let envelope: serde_json::Value = serde_json::from_slice(&stderr).unwrap();
     assert_eq!(envelope["error"]["code"], "ResourceInUse");
     assert_eq!(
         envelope["error"]["message"],
-        "loadbalancer: resource in use: loadbalancer.DeletePool: pool pool-1 is used in listener listener_1 as its default pool"
+        "loadbalancer: resource in use: loadbalancer.DeletePool: pool is used as a listener's default pool"
     );
     assert!(envelope["error"].get("status").is_none());
     assert!(envelope["error"].get("operation").is_none());
@@ -141,4 +143,93 @@ async fn child_delete_preserves_partial_when_confirmation_is_denied() {
         include_bytes!("../fixtures/loadbalancer/delete-listener.partial.stderr.golden")
     );
     assert_eq!(server.requests(), 4);
+}
+
+#[tokio::test]
+async fn readiness_guards_omit_load_balancer_and_child_ids() {
+    use greennode_sdk::testing::{ResponseBodyClock, with_clock};
+    use std::{sync::Arc, time::Duration};
+
+    for (args, initial, operation, resource, canary) in [
+        (
+            &[
+                "update-pool",
+                "--load-balancer-id",
+                "lb-1",
+                "--pool-id",
+                "pool-1",
+                "--algorithm",
+                "ROUND_ROBIN",
+            ][..],
+            None,
+            "UpdatePool",
+            "load balancer or pool",
+            "pool-1",
+        ),
+        (
+            DELETE_LISTENER,
+            None,
+            "DeleteListener",
+            "load balancer or listener",
+            "listener-1",
+        ),
+        (
+            &[
+                "resize-load-balancer",
+                "--load-balancer-id",
+                "lb-1",
+                "--package-id",
+                "toy-new-package",
+            ][..],
+            Some(
+                r#"{"data":{"uuid":"lb-1","packageId":"toy-current-package","progressStatus":"UPDATING"}}"#,
+            ),
+            "ResizeLoadBalancer",
+            "load balancer",
+            "toy-new-package",
+        ),
+    ] {
+        let (arrived, started) = tokio::sync::oneshot::channel();
+        let replies = initial
+            .into_iter()
+            .map(|body| response("200 OK", body))
+            .chain([Response::StallBeforeHead(arrived)])
+            .collect();
+        let server = Server::start(replies);
+        let clock = Arc::new(ResponseBodyClock::new());
+        let options = with_product_loopback(
+            Product::Vlb,
+            with_clock(
+                ConfigOptions::default().with_static_token(Secret::new(BEARER)),
+                clock.clone(),
+            ),
+            &server,
+        );
+        let args = [args, PROJECT, &["--yes"]].concat();
+        let mut stdin = std::io::empty();
+        let invocation = invoke_options(&args, false, options, &mut stdin);
+        tokio::pin!(invocation);
+        let (exit, stdout, stderr) = tokio::select! {
+            result = &mut invocation => result,
+            started = started => {
+                started.unwrap();
+                clock.advance(Duration::from_secs(600));
+                invocation.await
+            }
+        };
+        assert_eq!(exit, ExitCode::from(1));
+        assert!(stdout.is_empty());
+        let stderr = String::from_utf8(stderr).unwrap();
+        assert!(!stderr.contains("lb-1") && !stderr.contains(canary));
+        let error: serde_json::Value = serde_json::from_str(&stderr).unwrap();
+        assert_eq!(error["error"]["code"], "ResourceBusy");
+        assert_eq!(
+            error["error"]["message"],
+            format!(
+                "loadbalancer: resource busy: loadbalancer.{operation}: {resource} is not ready within 10m0s; nothing sent"
+            )
+        );
+        assert_eq!(server.requests(), 1 + usize::from(initial.is_some()));
+        assert!(server.heads().iter().all(|head| head.starts_with(b"GET ")));
+    }
 }

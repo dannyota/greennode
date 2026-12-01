@@ -278,6 +278,29 @@ fn set_rejects_unknown_flag_in_value_position() {
     assert_eq!(std::fs::read_dir(&home.0).unwrap().count(), 0);
 }
 
+#[test]
+fn set_rejects_malformed_flags_without_echoing_secret_values() {
+    let home = Home::new();
+    for value in [
+        "-----BEGIN TOY KEY-----\ntoy-private-value\n-----END TOY KEY-----",
+        "--toy_private_value",
+        "--toy.private.value",
+        "--toy--private-value",
+        "--toy-private-value-",
+    ] {
+        let output = home.run(&["configure", "set", "client_secret", value]);
+        assert_eq!(output.status.code(), Some(2));
+        assert!(output.stdout.is_empty());
+        let stderr = String::from_utf8(output.stderr).unwrap();
+        assert!(!stderr.contains("toy-private-value"));
+        assert!(!stderr.contains(value));
+        let error: serde_json::Value = serde_json::from_str(&stderr).unwrap();
+        assert_eq!(error["error"]["code"], "InvalidUsage");
+        assert_eq!(error["error"]["message"], "unknown argument or flag");
+    }
+    assert_eq!(std::fs::read_dir(&home.0).unwrap().count(), 0);
+}
+
 #[cfg(not(windows))]
 #[test]
 fn set_accepts_flag_like_value_after_separator() {

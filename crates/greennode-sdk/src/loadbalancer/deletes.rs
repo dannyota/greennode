@@ -379,10 +379,8 @@ impl Client {
         }
         screen_input(evidence, [&*cert.uuid])?;
         if cert.in_use {
-            let message = format!(
-                "loadbalancer: certificate in use: {DELETE_CERT}: certificate {} is in use",
-                safe_text(id, evidence)
-            );
+            let message =
+                format!("loadbalancer: certificate in use: {DELETE_CERT}: certificate is in use");
             return Err(Box::new(decide(evidence, |decision| {
                 resource_in_use(decision, local(ErrorClass::Api, &message, evidence))
             })?));
@@ -430,10 +428,7 @@ impl Client {
             };
             return evidence.screen_error(error);
         }
-        let message = format!(
-            "vngcloud: resource not found: {DELETE_CERT}: certificate {}",
-            safe_text(id, evidence)
-        );
+        let message = format!("vngcloud: resource not found: {DELETE_CERT}: certificate");
         Error::new(ErrorClass::NotFound)
             .with_detail(RecoveryAdvice::new(safe_text(&message, evidence)))
     }

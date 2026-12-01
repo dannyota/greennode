@@ -284,7 +284,7 @@ async fn member_required_fields_all_precede_path_and_address_checks() {
 }
 
 #[tokio::test]
-async fn member_pre_write_timeout_names_load_balancer_and_pool() {
+async fn member_pre_write_timeout_omits_load_balancer_and_pool_ids() {
     let (arrived, started) = tokio::sync::oneshot::channel();
     let server = Server::start(vec![
         response("200 OK", PARENT),
@@ -299,13 +299,22 @@ async fn member_pre_write_timeout_names_load_balancer_and_pool() {
         tokio::time::advance(std::time::Duration::from_secs(600)).await;
     });
     let failure = result.unwrap_err();
+    assert_eq!(failure.write_dispatch(), WriteDispatch::NotSent);
+    assert_eq!(
+        failure.error().detail::<WriteError>(),
+        Some(&WriteError::ResourceBusy)
+    );
+    for canary in ["lb-1", "pool-1"] {
+        assert!(!failure.error().to_string().contains(canary));
+        assert!(!format!("{failure:?}").contains(canary));
+    }
     assert_eq!(
         failure
             .error()
             .detail::<crate::RecoveryAdvice>()
             .unwrap()
             .message(),
-        "loadbalancer: resource busy: loadbalancer.AddPoolMember: load balancer lb-1 or pool pool-1 is not ready within 10m0s; nothing sent"
+        "loadbalancer: resource busy: loadbalancer.AddPoolMember: load balancer or pool is not ready within 10m0s; nothing sent"
     );
 }
 

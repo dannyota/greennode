@@ -492,10 +492,11 @@ async fn deletes_match_go_goldens_and_regional_routes() {
 
 #[tokio::test]
 async fn deletes_report_certificate_in_use_without_api_status() {
-    for (responses, message) in [
+    for (responses, message, preflight) in [
         (
             vec![response("200 OK", r#"{"uuid":"cert-1","inUse":true}"#)],
-            "loadbalancer: certificate in use: loadbalancer.DeleteCertificate: certificate cert-1 is in use",
+            "loadbalancer: certificate in use: loadbalancer.DeleteCertificate: certificate is in use",
+            true,
         ),
         (
             vec![
@@ -506,6 +507,7 @@ async fn deletes_report_certificate_in_use_without_api_status() {
                 ),
             ],
             "loadbalancer: certificate in use: loadbalancer.DeleteCertificate: certificate cert-1: loadbalancer.DeleteCertificate: certificate is used by a listener (status 409)",
+            false,
         ),
     ] {
         let requests = responses.len();
@@ -525,6 +527,10 @@ async fn deletes_report_certificate_in_use_without_api_status() {
         .await;
         assert_eq!(exit, ExitCode::from(1));
         assert!(stdout.is_empty());
+        if preflight {
+            assert!(!String::from_utf8_lossy(&stderr).contains("cert-1"));
+            assert!(server.heads().iter().all(|head| head.starts_with(b"GET ")));
+        }
         let envelope: serde_json::Value = serde_json::from_slice(&stderr).unwrap();
         assert_eq!(envelope["error"]["code"], "ResourceInUse");
         assert_eq!(envelope["error"]["message"], message);
@@ -575,4 +581,43 @@ async fn certificate_refusal_keeps_go_status_based_exits() {
         assert_eq!(envelope["error"]["code"], code);
         assert_eq!(server.requests(), requests);
     }
+}
+
+#[tokio::test]
+async fn certificate_absence_guard_omits_the_certificate_id() {
+    let server = Server::start(vec![
+        response(
+            "400 Bad Request",
+            r#"{"message":"certificate detail failed"}"#,
+        ),
+        response(
+            "200 OK",
+            r#"{"listData":[],"page":1,"pageSize":10000,"totalPage":0,"totalItem":0}"#,
+        ),
+    ]);
+    let (exit, stdout, stderr) = invoke(
+        &server,
+        &[
+            "delete-certificate",
+            "--certificate-id",
+            "toy-absent-cert",
+            "--project-id",
+            "proj-1",
+            "--yes",
+        ],
+        false,
+    )
+    .await;
+    assert_eq!(exit, ExitCode::from(4));
+    assert!(stdout.is_empty());
+    let stderr = String::from_utf8(stderr).unwrap();
+    assert!(!stderr.contains("toy-absent-cert"));
+    let error: serde_json::Value = serde_json::from_str(&stderr).unwrap();
+    assert_eq!(error["error"]["code"], "NotFound");
+    assert_eq!(
+        error["error"]["message"],
+        "vngcloud: resource not found: loadbalancer.DeleteCertificate: certificate"
+    );
+    assert_eq!(server.requests(), 2);
+    assert!(server.heads().iter().all(|head| head.starts_with(b"GET ")));
 }

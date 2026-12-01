@@ -355,7 +355,7 @@ impl<'a> Write<'a> {
                 {
                     Err(self.local(
                         ErrorClass::NotFound,
-                        &format!("vngcloud: resource not found: {op}: network ACL {id}"),
+                        &format!("vngcloud: resource not found: {op}: network ACL"),
                     ))
                 } else {
                     Err(self.screen(error))
