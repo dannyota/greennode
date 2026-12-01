@@ -4,6 +4,7 @@ use crate::{
     wire::test_server::{Response as Script, Server},
 };
 use http::{HeaderValue, StatusCode};
+use http_body_util::Full;
 use sha2::{Digest, Sha256};
 use time::macros::datetime;
 
@@ -197,9 +198,11 @@ async fn streamed_request_waits_for_its_operation_deadline_and_reports_dispatch(
         Request {
             method: Method::PUT,
             payload: Payload::Streamed {
-                body: Full::new(bytes)
-                    .map_err(|never| match never {})
-                    .boxed_unsync(),
+                body: RequestBody::Test(
+                    Full::new(bytes)
+                        .map_err(|never| match never {})
+                        .boxed_unsync(),
+                ),
                 sha256,
             },
             ..request("/bucket/key", &[])
@@ -458,9 +461,11 @@ async fn s3_connect_deadline_uses_the_injected_clock() {
         Request {
             method: Method::PUT,
             payload: Payload::Streamed {
-                body: Full::new(bytes)
-                    .map_err(|never| match never {})
-                    .boxed_unsync(),
+                body: RequestBody::Test(
+                    Full::new(bytes)
+                        .map_err(|never| match never {})
+                        .boxed_unsync(),
+                ),
                 sha256,
             },
             ..request("/bucket/key", &[])

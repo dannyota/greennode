@@ -578,3 +578,24 @@ async fn a_later_clean_bearer_does_not_restore_invalidated_ssh_ownership() {
     assert!(!key.discard_after_delivery_failure().await);
     assert_eq!(server.requests(), 1);
 }
+
+#[tokio::test]
+async fn an_incomplete_key_evidence_redacts_every_display_value_after_creation() {
+    let server = TestServer::start(vec![http(
+        "201 Created",
+        r#"{"data":{"id":"key-1","name":"example","pubKey":"ssh-rsa toy public","privateKey":"toy-private-key"}}"#,
+    )]);
+    let (ctx, _) = RequestContext::new();
+    let mut output = client(&server)
+        .create_ssh_key(
+            &ctx,
+            CreateSshKeyInput {
+                name: "example".into(),
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(output.redact_reflections("plain display"), "plain display");
+    output.mark_evidence_incomplete();
+    assert_eq!(output.redact_reflections("plain display"), "<redacted>");
+}

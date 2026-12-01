@@ -245,12 +245,15 @@ async fn capped_guard_and_outbound_body_allow_a_loopback_write() {
     guard
         .keep_decoded_operands("test.guard", &bulk(CAP, false))
         .unwrap();
-    guard.keep_cached_check(CAP, move |creds, budget| {
-        let matcher = crate::wire::product::response::BodyMatcher::shared(creds, budget);
-        matcher
-            .reflects(bulk(CAP, false).as_bytes(), false)
-            .then(|| Box::new(crate::Error::new(crate::ErrorClass::Api)))
-    });
+    guard
+        .keep_cached_check("test.guard", CAP, CAP, || {
+            |matcher| {
+                matcher
+                    .reflects(bulk(CAP, false).as_bytes(), false)
+                    .then(|| Box::new(crate::Error::new(crate::ErrorClass::Api)))
+            }
+        })
+        .unwrap();
     let price = crate::wire::product::guard::Guarded::price(&mut guard, 10.0, 20.0).unwrap();
     assert!(price.recheck(&guard).is_ok());
     assert!(guard.recheck_read_proofs().is_ok());

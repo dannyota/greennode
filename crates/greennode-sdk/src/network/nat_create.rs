@@ -149,7 +149,7 @@ impl Client {
                         let receipt = reply
                             .clean_receipt()
                             .ok_or_else(|| Box::new(invalid(OP, &evidence)))?;
-                        receipt.guard(()).retain(&mut evidence)
+                        receipt.guard(())?.retain(&mut evidence)
                     })
                     .err()
                     .map(|error| *error),

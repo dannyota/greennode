@@ -14,6 +14,10 @@ const STAGING_PAGES: usize = pages(MAX_ROOTS * RECORD_SIZE);
 const DIGEST_PREFIX: usize = 24;
 
 impl Index {
+    pub(in crate::wire::product) fn empty_setup_work() -> usize {
+        Layout::default().bound()
+    }
+
     #[cfg(any(test, feature = "test-support"))]
     pub(crate) fn append(&mut self, candidates: &[Candidate<'_>]) -> Result<(), AdmissionError> {
         self.append_iter(candidates.iter().copied())
@@ -67,6 +71,26 @@ impl Index {
 
     pub(crate) fn root_id(&self, value: &str) -> Option<usize> {
         self.find_root(value, &digest(value)).map(|(id, _)| id)
+    }
+
+    pub(in crate::wire::product) fn root_id_with_work(
+        &self,
+        value: &str,
+        work: &mut usize,
+    ) -> Option<Option<usize>> {
+        *work = work.checked_sub(value.len())?;
+        let digest = digest(value);
+        for id in 0..self.layout.roots {
+            *work = work.checked_sub(1)?;
+            let root = self.root(id);
+            if root.len() == value.len() && root.digest_is(&digest) {
+                *work = work.checked_sub(value.len())?;
+                if self.bytes.equals(root.offset(), value.as_bytes()) {
+                    return Some(Some(id));
+                }
+            }
+        }
+        Some(None)
     }
 
     fn find_root(&self, value: &str, digest: &[u8; 32]) -> Option<(usize, u8)> {

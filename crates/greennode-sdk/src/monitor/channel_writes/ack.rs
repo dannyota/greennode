@@ -116,7 +116,8 @@ pub(super) fn challenge(
     }
     receipt
         .ok_or_else(invalid)?
-        .bind_id(reference.clone())
+        .bind_id(&reference)
+        .map_err(|error| *error)?
         .recheck(evidence)
         .map_err(|error| *error)?;
     Ok(SendChannelOtpOutput {
@@ -154,7 +155,8 @@ pub(super) fn validation(
     }
     let id = receipt
         .ok_or_else(invalid)?
-        .bind_id(code.expose_secret().to_owned());
+        .bind_id(code.expose_secret())
+        .map_err(|error| *error)?;
     evidence.keep_acknowledgement(&id).map_err(|error| *error)?;
     Ok(code)
 }

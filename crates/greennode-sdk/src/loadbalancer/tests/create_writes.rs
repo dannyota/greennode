@@ -557,6 +557,35 @@ async fn load_balancer_creation_reports_oversized_404_as_unconfirmed() {
 }
 
 #[tokio::test]
+async fn load_balancer_creation_polls_again_after_a_complete_404() {
+    let server = Server::start(vec![
+        response("200 OK", r#"{"optimumPrice":9}"#),
+        response("202 Accepted", r#"{"uuid":"lb-1"}"#),
+        response("404 Not Found", "{}"),
+        lb_status("CREATED"),
+    ]);
+    let clock = crate::testing::clock_advancing_on_sleep(
+        crate::TestClock::new(time::OffsetDateTime::UNIX_EPOCH),
+        std::time::Duration::from_secs(10),
+    );
+    let client = client_with_options(
+        &server,
+        CANARY,
+        ConfigOptions::default().with_clock(std::sync::Arc::new(clock)),
+    );
+    let input = CreateLoadBalancerInput {
+        no_wait: false,
+        ..create()
+    };
+    let output = client
+        .create_load_balancer(&RequestContext::new().0, input)
+        .await
+        .unwrap();
+    assert_eq!(output.load_balancer.uuid, "lb-1");
+    assert_eq!(server.requests(), 4);
+}
+
+#[tokio::test]
 async fn paid_create_checks_the_whole_acknowledgement_before_using_uuid() {
     let server = Server::start(vec![
         response("200 OK", r#"{"optimumPrice":9}"#),

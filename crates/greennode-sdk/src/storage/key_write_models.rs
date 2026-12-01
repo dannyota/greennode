@@ -3,7 +3,10 @@ use serde::Serialize;
 use super::{Client, S3Key};
 use crate::{
     Secret,
-    wire::product::{evidence::Evidence, guard::AcknowledgedId},
+    wire::product::{
+        evidence::{HeldEvidence, Redactor},
+        guard::AcknowledgedId,
+    },
 };
 
 /// Storage key creation returned no usable secret.
@@ -37,7 +40,7 @@ pub struct CreateS3KeyOutput {
     #[serde(rename = "SecretKey")]
     pub(super) secret_key: Secret,
     #[serde(skip)]
-    pub(super) evidence: Evidence,
+    pub(super) evidence: HeldEvidence,
     #[serde(skip)]
     pub(super) acknowledged: AcknowledgedId,
     #[serde(skip)]

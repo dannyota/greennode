@@ -16,8 +16,8 @@ use std::{
 
 use bytes::Bytes;
 use http::{HeaderMap, HeaderValue, Method, StatusCode, Uri, header};
-use http_body_util::{BodyExt, Full, combinators::UnsyncBoxBody};
-use hyper::body::{Body, Incoming};
+use http_body_util::BodyExt;
+use hyper::body::{Body, Frame, Incoming, SizeHint};
 use hyper_rustls::HttpsConnector;
 use hyper_util::{
     client::legacy::{Client, connect::capture_connection},
@@ -28,7 +28,7 @@ use tower_service::Service;
 use super::{
     connection::{DialConnector, Trust, verified_connector},
     product::{
-        evidence::SentCredentials,
+        evidence::HeldEvidence,
         exit,
         response::{BodyMatcher, ScanBudget},
         retry,
@@ -82,7 +82,47 @@ impl Service<Uri> for Connector {
     }
 }
 
-pub(crate) type RequestBody = UnsyncBoxBody<Bytes, std::io::Error>;
+pub(crate) enum RequestBody {
+    Empty,
+    Upload(upload::UploadBody),
+    #[cfg(test)]
+    Test(http_body_util::combinators::UnsyncBoxBody<Bytes, std::io::Error>),
+}
+
+impl Body for RequestBody {
+    type Data = Bytes;
+    type Error = std::io::Error;
+
+    fn poll_frame(
+        self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+    ) -> Poll<Option<Result<Frame<Bytes>, std::io::Error>>> {
+        match self.get_mut() {
+            Self::Empty => Poll::Ready(None),
+            Self::Upload(body) => Pin::new(body).poll_frame(cx),
+            #[cfg(test)]
+            Self::Test(body) => Pin::new(body).poll_frame(cx),
+        }
+    }
+
+    fn is_end_stream(&self) -> bool {
+        match self {
+            Self::Empty => true,
+            Self::Upload(body) => body.is_end_stream(),
+            #[cfg(test)]
+            Self::Test(body) => body.is_end_stream(),
+        }
+    }
+
+    fn size_hint(&self) -> SizeHint {
+        match self {
+            Self::Empty => SizeHint::with_exact(0),
+            Self::Upload(body) => body.size_hint(),
+            #[cfg(test)]
+            Self::Test(body) => body.size_hint(),
+        }
+    }
+}
 
 pub(crate) enum Payload {
     Empty,
@@ -302,9 +342,7 @@ impl Sender {
                     || context.clone(),
                     |deadline| context.child_with_deadline(deadline),
                 ),
-                Full::new(Bytes::new())
-                    .map_err(|never| match never {})
-                    .boxed_unsync(),
+                RequestBody::Empty,
                 Sha256::digest([]).into(),
             ),
             Payload::Streamed { body, sha256 } => (context.clone(), body, sha256),
@@ -453,7 +491,7 @@ fn valid_content_length(headers: &HeaderMap) -> bool {
 
 struct ReplyScreening {
     keys: [Secret; 3],
-    prepared: OnceLock<(SentCredentials, ScanBudget)>,
+    prepared: OnceLock<(HeldEvidence, ScanBudget)>,
 }
 
 impl ReplyScreening {
@@ -480,13 +518,17 @@ impl ReplyScreening {
         {
             return true;
         }
-        let (credentials, budget) = self.prepared.get_or_init(|| {
-            let mut credentials = SentCredentials::isolated();
-            credentials.record(&self.keys[0]);
-            credentials.record(&self.keys[1]);
-            credentials.record_wire(&self.keys[2]);
-            (credentials, ScanBudget::new(0))
+        let (held, budget) = self.prepared.get_or_init(|| {
+            let held = HeldEvidence::isolated(|credentials| {
+                credentials.record(&self.keys[0]);
+                credentials.record(&self.keys[1]);
+                credentials.record_wire(&self.keys[2]);
+            });
+            (held, ScanBudget::new(0))
         });
+        let Some(credentials) = held.complete_credentials() else {
+            return true;
+        };
         !budget.credit(text.len()) || matches(&BodyMatcher::shared(credentials, budget))
     }
 }

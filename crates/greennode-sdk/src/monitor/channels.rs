@@ -1,6 +1,6 @@
 use super::Client;
 use super::inventory::{PAGE, Page, get_input, id, list_input, output, page_values, plain};
-use super::wire::{failure, requires_failure};
+use super::wire::{ReadGuards, failure, requires_failure};
 use crate::model::wire::{Field, WireField, go_json, model};
 use crate::wire::product::{evidence::Evidence, identifier};
 use crate::wire::strict_json::{Shape, ShapeField, validate};
@@ -542,18 +542,26 @@ impl Client {
         let result = crate::wire::product::guard::Guarded::read_preflight(
             evidence,
             async |evidence| {
-                self.read_projected(ctx, &LIST, &[], &query, evidence, |raw, evidence| {
-                    let wire: Option<Page<Channel>> =
-                        super::wire::decode_typed(&raw, &GUARD_PAGE, &LIST, evidence)?;
-                    let wire = wire.unwrap_or_default();
-                    for Field(channel) in wire.items.iter().flatten() {
-                        super::channel_writes::admit_channel_response(
-                            channel, operation, evidence, privacy,
-                        )?;
-                    }
-                    wire.into_page(false, &LIST, evidence)
-                })
+                self.read_status_projected(
+                    ctx,
+                    &LIST,
+                    (&[], &query),
+                    evidence,
+                    ReadGuards::page(),
+                    |raw, evidence| {
+                        let wire: Option<Page<Channel>> =
+                            super::wire::decode_typed(&raw, &GUARD_PAGE, &LIST, evidence)?;
+                        let wire = wire.unwrap_or_default();
+                        for Field(channel) in wire.items.iter().flatten() {
+                            super::channel_writes::admit_channel_response(
+                                channel, operation, evidence, privacy,
+                            )?;
+                        }
+                        wire.into_page(false, &LIST, evidence)
+                    },
+                )
                 .await
+                .map(|(_, page, _, _)| page)
             },
             |error| *error,
         )

@@ -487,7 +487,7 @@ mod tests {
                     .map_err(|error| error.reason),
                 expected
             );
-            assert_eq!(glb.requests(), 6);
+            assert_eq!(glb.requests(), if expected.is_ok() { 6 } else { 5 });
         }
     }
 }

@@ -4,12 +4,24 @@ use zeroize::Zeroizing;
 
 type Value = dyn Any + Send + Sync;
 
+pub(crate) trait DetailValue: Any + Send + Sync + Debug {}
+
+impl DetailValue for String {}
+
+impl DetailValue for &'static str {}
+
+impl DetailValue for http::StatusCode {}
+
+impl DetailValue for u32 {}
+
+impl DetailValue for usize {}
+
 trait Erased: Debug + Send + Sync {
     fn value(&self) -> &Value;
     fn value_mut(&mut self) -> &mut Value;
 }
 
-impl<T: Any + Send + Sync + Debug> Erased for T {
+impl<T: DetailValue> Erased for T {
     fn value(&self) -> &Value {
         self
     }
@@ -22,10 +34,11 @@ impl<T: Any + Send + Sync + Debug> Erased for T {
 pub(super) struct Detail {
     value: Box<dyn Erased>,
     withheld: bool,
+    private: bool,
 }
 
 impl Detail {
-    pub(super) fn new(value: impl Any + Send + Sync + Debug) -> Self {
+    pub(super) fn new(value: impl DetailValue) -> Self {
         let value: Box<dyn Erased> = match (&value as &dyn Any).downcast_ref::<http::StatusCode>() {
             Some(status) => Box::new(HttpStatus(*status)),
             None => Box::new(value),
@@ -33,7 +46,16 @@ impl Detail {
         Self {
             value,
             withheld: false,
+            private: false,
         }
+    }
+
+    pub(super) fn mark_private(&mut self) {
+        self.private = true;
+    }
+
+    pub(super) fn is_private(&self) -> bool {
+        self.private
     }
 
     pub(super) fn value(&self) -> &Value {
@@ -45,7 +67,7 @@ impl Detail {
     }
 
     pub(super) fn public<T: Any>(&self) -> Option<&T> {
-        (!self.withheld)
+        (!self.withheld && !self.private)
             .then(|| self.value().downcast_ref())
             .flatten()
     }
@@ -176,6 +198,7 @@ fn render_debug(value: &(impl Debug + ?Sized), alternate: bool) -> Option<Zeroiz
 
 macro_rules! debug_record {
     ($name:ident $(<$item:ident>)? { $($field:ident),* $(,)? }) => {
+        impl $(<$item: crate::error::DetailValue>)? crate::error::DetailValue for $name $(<$item>)? {}
         impl $(<$item: std::fmt::Debug>)? std::fmt::Debug for $name $(<$item>)? {
             fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
                 crate::error::write_debug(formatter, |f| {
@@ -188,6 +211,7 @@ macro_rules! debug_record {
         }
     };
     ($name:ident; $($variant:ident),* $(,)?) => {
+        impl crate::error::DetailValue for $name {}
         impl std::fmt::Debug for $name {
             fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
                 formatter.write_str(match self { $(Self::$variant => stringify!($variant),)* })
@@ -195,6 +219,7 @@ macro_rules! debug_record {
         }
     };
     ($name:ident<$item:ident>; $value:ident, $empty:ident) => {
+        impl<$item: crate::error::DetailValue> crate::error::DetailValue for $name<$item> {}
         impl<$item: std::fmt::Debug> std::fmt::Debug for $name<$item> {
             fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
                 crate::error::write_debug(formatter, |f| match self {
@@ -205,6 +230,7 @@ macro_rules! debug_record {
         }
     };
     ($name:ident [ $($variant:ident { $($field:ident),* }),* $(,)? ]) => {
+        impl crate::error::DetailValue for $name {}
         impl std::fmt::Debug for $name {
             fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
                 crate::error::write_debug(formatter, |f| match self {
@@ -216,6 +242,7 @@ macro_rules! debug_record {
         }
     };
     ($name:ident $(<$item:ident>)? => |$value:ident, $formatter:ident| $body:block) => {
+        impl $(<$item: crate::error::DetailValue>)? crate::error::DetailValue for $name $(<$item>)? {}
         impl $(<$item>)? std::fmt::Debug for $name $(<$item>)? {
             fn fmt(&$value, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
                 crate::error::write_debug(formatter, |$formatter| $body)
@@ -223,6 +250,10 @@ macro_rules! debug_record {
         }
     };
     ($name:ident unit) => {
+        impl crate::error::DetailValue for $name {}
+        crate::error::debug_record!($name unit without_detail);
+    };
+    ($name:ident unit without_detail) => {
         impl std::fmt::Debug for $name {
             fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
                 formatter.write_str(stringify!($name))
@@ -230,6 +261,7 @@ macro_rules! debug_record {
         }
     };
     ($name:ident ($field:tt)) => {
+        impl crate::error::DetailValue for $name {}
         impl std::fmt::Debug for $name {
             fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
                 crate::error::write_debug(formatter, |f| {

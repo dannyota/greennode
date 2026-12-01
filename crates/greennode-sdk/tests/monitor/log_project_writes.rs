@@ -1,12 +1,45 @@
 use super::{channel_writes::client, response, target};
+use greennode_sdk::monitor::Client;
 use greennode_sdk::monitor::{CreateLogProjectInput, DeleteLogProjectInput};
-use greennode_sdk::testing::Server;
-use greennode_sdk::{ErrorClass, RequestContext, WriteDispatch};
+use greennode_sdk::testing::{Product, Server, with_write_loopback};
+use greennode_sdk::{
+    Config, ConfigOptions, CredentialsProvider, Error, ErrorClass, RequestContext, Secret, Token,
+    WriteDispatch,
+};
+use std::future::Future;
+use std::pin::Pin;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 const EMPTY: &str =
     r#"{"content":[],"currentPage":0,"pageSize":100,"totalPages":0,"totalElements":0}"#;
 const CLASSES: &str = include_str!("../fixtures/monitor/remaining_log_classes.json");
 const QUOTE: &str = include_str!("../fixtures/monitor/remaining_log_quote.json");
+
+#[tokio::test]
+async fn guarded_log_project_lookup_passes_the_ordinary_receipt_limit() {
+    let mut responses: Vec<_> = (0..513)
+        .map(|page| {
+            response(
+                "200 OK",
+                &format!(r#"{{"content":[{{"id":"other-{page}","name":"Different"}}],"currentPage":{page},"pageSize":100,"totalPages":513,"totalElements":513}}"#),
+            )
+        })
+        .collect();
+    responses.extend([
+        response("200 OK", CLASSES),
+        response("200 OK", QUOTE),
+        response("201 Created", r#"{"orderId":4001}"#),
+    ]);
+    let server = Server::start(responses);
+    let (ctx, _) = RequestContext::new();
+    let mut input = CreateLogProjectInput::new("Logs");
+    input.max_price = 5.0;
+    input.no_wait = true;
+    let result = client(&server).create_log_project(&ctx, input).await;
+    assert_eq!(server.requests(), 516);
+    assert!(result.is_ok_and(|out| out.order_id == "4001"));
+}
 
 #[tokio::test]
 async fn log_order_uses_the_exact_body_that_was_priced() {
@@ -88,6 +121,61 @@ async fn log_project_purge_after_a_missing_live_resource_uses_the_trash_route() 
     let heads = server.heads();
     assert!(heads[0].starts_with(b"DELETE /billing-api/v1/log/quotas/project-1 "));
     assert!(heads[1].starts_with(b"DELETE /billing-api/v1/trash/log/quotas/project-1 "));
+}
+
+struct PurgeBearer(AtomicUsize);
+
+impl CredentialsProvider for PurgeBearer {
+    fn token<'a>(
+        &'a self,
+        _: &'a RequestContext,
+    ) -> Pin<Box<dyn Future<Output = Result<Token, Error>> + Send + 'a>> {
+        let token = if self.0.fetch_add(1, Ordering::SeqCst) == 0 {
+            "toy-delete-bearer"
+        } else {
+            "toy-purge-bearer"
+        };
+        Box::pin(async move { Ok(Token::new(Secret::new(token), None)) })
+    }
+
+    fn invalidate<'a>(
+        &'a self,
+        _: &'a RequestContext,
+        _: &'a Secret,
+    ) -> Pin<Box<dyn Future<Output = Result<(), Error>> + Send + 'a>> {
+        Box::pin(async { Ok(()) })
+    }
+}
+
+#[tokio::test]
+async fn log_project_purge_rechecks_the_missing_delete_reply_against_its_own_bearer() {
+    for reflected in [false, true] {
+        let missing = if reflected {
+            r#"{"trace":"toy-purge-bearer"}"#
+        } else {
+            r#"{"trace":"unrelated"}"#
+        };
+        let server = Server::start(vec![
+            response("404 Not Found", missing),
+            response("204 No Content", ""),
+        ]);
+        let options = ConfigOptions::default()
+            .with_region("hcm-3".into())
+            .with_credentials_provider(Arc::new(PurgeBearer(AtomicUsize::new(0))));
+        let client = Client::new(
+            &Config::new(with_write_loopback(Product::Monitor, options, &server)).unwrap(),
+        );
+        let (ctx, _) = RequestContext::new();
+        let mut input = DeleteLogProjectInput::new("project-1");
+        input.purge = true;
+        input.no_wait = true;
+        let result = client.delete_log_project(&ctx, input).await;
+        assert_eq!(result.is_ok(), !reflected);
+        if let Err(failure) = result {
+            assert_eq!(failure.write_dispatch(), WriteDispatch::MayHaveBeenSent);
+        }
+        assert_eq!(server.requests(), if reflected { 1 } else { 2 });
+    }
 }
 
 #[tokio::test]

@@ -112,7 +112,12 @@ impl<'a> Workflow<'a> {
         let resource = id.recheck(&self.evidence).map_err(refusal)?;
         self.evidence.keep_acknowledgement(id).map_err(refusal)?;
         let result = settle(self, resource).await;
-        id.recheck(&self.evidence).map_err(refusal)?;
+        if let Err(error) = id.recheck(&self.evidence) {
+            return Err(match result {
+                Err(failure) if !self.evidence.can_retain_partial() => discard_partial(failure),
+                _ => refusal(error),
+            });
+        }
         result
     }
 
@@ -382,15 +387,20 @@ impl<'a> Workflow<'a> {
                         Some(id) => flow.record(ctx, zone_id, id).await.map(drop),
                         None => flow.zone(ctx, zone_id).await.map(drop),
                     };
+                    let (route, ids): (_, &[&str]) = match record_id {
+                        Some(id) => (RECORD, &[zone_id, id]),
+                        None => (ZONE, &[zone_id]),
+                    };
                     match read {
                         Ok(()) => Ok(None),
                         Err(error)
-                            if crate::confirms_absence(
+                            if flow.evidence.use_absence(
                                 &error,
-                                flow.id,
-                                "GET",
-                                if record_id.is_some() { RECORD } else { ZONE },
-                            ) =>
+                                crate::wire::product::absence::AbsenceRoute::global(
+                                    flow.id, "GET", route,
+                                ),
+                                ids,
+                            )? =>
                         {
                             Ok(Some(()))
                         }

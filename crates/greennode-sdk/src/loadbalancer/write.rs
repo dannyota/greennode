@@ -137,7 +137,7 @@ pub(super) fn reject<O>(
                 evidence.screen_error(*error)
             };
             Failure::new(
-                error.with_clean_absence(reply.clean_absence()),
+                reply.with_absence(error),
                 None,
                 WriteDispatch::MayHaveBeenSent,
             )
@@ -147,17 +147,18 @@ pub(super) fn reject<O>(
 #[derive(Clone)]
 pub(super) struct BusyRefusal(Guarded<()>);
 
-crate::error::debug_record!(BusyRefusal unit);
+impl crate::error::ReceiptDetail for BusyRefusal {}
 
 impl BusyRefusal {
     pub(super) fn from_receipt(
         receipt: CleanReceipt<'_>,
         credentials: &SentCredentials,
         busy: impl FnOnce(&str) -> bool,
-    ) -> Option<Self> {
-        response::inspect_error_message(&receipt, credentials, busy)
-            .filter(|busy| *busy)
-            .map(|_| Self(receipt.guard(())))
+    ) -> Result<Option<Self>, Box<Error>> {
+        if response::inspect_error_message(&receipt, credentials, busy) == Some(true) {
+            return receipt.guard(()).map(Self).map(Some);
+        }
+        Ok(None)
     }
 
     pub(super) fn retain(&self, evidence: &mut Evidence) -> Result<(), Box<Error>> {

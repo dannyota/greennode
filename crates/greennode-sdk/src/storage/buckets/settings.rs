@@ -155,6 +155,8 @@ struct Policy<'a> {
 #[derive(Debug)]
 pub(super) struct EncryptionMismatch;
 
+impl crate::error::DetailValue for EncryptionMismatch {}
+
 macro_rules! change_setting {
     ($(#[$doc:meta])* $method:ident, $input:ty, $output:ident, $operation:ident, $body:expr) => {
         $(#[$doc])*

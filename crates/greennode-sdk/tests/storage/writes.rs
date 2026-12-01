@@ -438,6 +438,11 @@ async fn key_cleanup_requires_a_clean_absence_response() {
             false,
         ),
         (response(gone), true),
+        (status_response("404 Not Found", "{}"), true),
+        (
+            status_response("404 Not Found", r#"{"message":"toy-storage-token"}"#),
+            false,
+        ),
     ] {
         let server = Server::start(vec![response(REGIONS), response(CREATED_KEY), reply]);
         let (ctx, _) = RequestContext::new();

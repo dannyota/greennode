@@ -50,6 +50,8 @@ winapi-util = "0.1.11"
 windows-sys = { version = "0.61.2", features = ["Win32_Storage_FileSystem"] }
 
 [dev-dependencies]
+proc-macro2 = { version = "1.0.107", default-features = false }
+syn = { version = "3.0.10", default-features = false, features = ["full", "parsing", "visit"] }
 dhat = "0.3.3"
 tokio = { version = "1.54", features = ["time", "sync", "rt", "macros", "test-util", "net", "io-util"] }
 tokio-rustls = { version = "0.26.6", default-features = false, features = ["ring", "tls12"] }

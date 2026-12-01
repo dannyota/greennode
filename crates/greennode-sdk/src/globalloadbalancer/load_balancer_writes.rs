@@ -14,7 +14,7 @@ use crate::wire::product::{
     evidence::Evidence, identifier, operation::Operation, options::Options,
 };
 use crate::wire::strict_json::{self, Shape, ShapeField};
-use crate::{Error, Failure, RequestContext};
+use crate::{Error, Failure, RequestContext, WriteDispatch};
 
 const COLLECTION: &str = "v1/global-load-balancers";
 const RESOURCE: &str = "v1/global-load-balancers/{}";
@@ -178,7 +178,9 @@ impl Client {
                     .map_err(|_| {
                         write.finish(Settlement::Unknown("create request unconfirmed"), None)
                     })?;
-                receipt.bind_id(accepted.load_balancer.0.id)
+                receipt
+                    .bind_id(&accepted.load_balancer.0.id)
+                    .map_err(|error| Failure::new(*error, None, WriteDispatch::MayHaveBeenSent))?
             } else if reply.status.is_client_error() {
                 return Err(Failure::new(
                     rejected_response(&operation, &reply, Some(&body), None),
@@ -332,27 +334,36 @@ impl Client {
                     break Settlement::Unknown("delete confirmation interrupted");
                 }
                 match current.and_then(|detail| detail.into_checked(&write.evidence)) {
-                    Err(error)
-                        if crate::confirms_absence(
-                            &error,
-                            "globalloadbalancer.WriteDetail",
-                            "GET",
-                            RESOURCE,
-                        ) =>
-                    {
-                        let output = output(&write, true);
-                        if write.safe_output(&output) {
-                            return Ok(output);
-                        }
-                        break Settlement::Unknown("output withheld");
-                    }
                     Ok(detail) if detail.id.0 != *id => {
                         break Settlement::Unknown("delete detail ID mismatch");
                     }
                     Ok(_) => write.pause(&wait).await,
-                    Err(error) => {
-                        break Settlement::Unreadable("delete confirmation interrupted", error);
-                    }
+                    Err(error) => match write.evidence.use_absence(
+                        &error,
+                        crate::wire::product::absence::AbsenceRoute::global(
+                            "globalloadbalancer.WriteDetail",
+                            "GET",
+                            RESOURCE,
+                        ),
+                        &[id],
+                    ) {
+                        Ok(true) => {
+                            let output = output(&write, true);
+                            if write.safe_output(&output) {
+                                return Ok(output);
+                            }
+                            break Settlement::Unknown("output withheld");
+                        }
+                        Ok(false) => {
+                            break Settlement::Unreadable("delete confirmation interrupted", error);
+                        }
+                        Err(refusal) => {
+                            break Settlement::Unreadable(
+                                "delete confirmation interrupted",
+                                refusal,
+                            );
+                        }
+                    },
                 }
             });
             Err(write.finish(reason, Some(output(&write, false))))
@@ -428,8 +439,8 @@ impl Write<'_> {
             .map_err(|failure| Box::new(failure.into_parts().0))?;
         target.checked(&self.evidence)?;
         match reply.status {
-            StatusCode::OK => Guarded::latest(
-                decode_with(
+            StatusCode::OK => {
+                let detail = decode_with(
                     &operation,
                     reply
                         .clean_receipt()
@@ -441,12 +452,13 @@ impl Write<'_> {
                         .body(),
                     &DETAIL_SHAPE,
                     strict_json::validate_canonical_shape,
-                )?,
-                &self.evidence,
-            ),
+                )?;
+                reply.accept_read();
+                Guarded::latest(detail, &self.evidence)
+            }
             _ => {
                 let error = rejected_response(&operation, &reply, None, Some("response withheld"));
-                Err(Box::new(error.with_clean_absence(reply.clean_absence())))
+                Err(Box::new(reply.with_absence(error)))
             }
         }
     }

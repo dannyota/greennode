@@ -90,7 +90,7 @@ impl Client {
             async |write, ctx| {
                 vpc = match write.vpc(ctx, &id).await {
                     Ok(row) => row,
-                    Err(error) if crate::confirms_absence(&error, "network.GetVPC", "GET", "v2/{}/networks/{}") => return Ok(None),
+                    Err(error) if write.use_absence(&error, super::wire::VPC_ABSENCE, &[&id])? => return Ok(None),
                     Err(error) => return Err(write.settled_error(&format!("{}: {resource}", CREATE.id), error)),
                 };
                 match vpc.status.as_str() {
@@ -184,7 +184,7 @@ impl Client {
             async |write, ctx| match write.vpc(ctx, id).await {
                 Ok(row) if row.status == "ERROR" => Err(write.status_error(DELETE.id, &resource)),
                 Ok(_) => Ok(None),
-                Err(error) if crate::confirms_absence(&error, "network.GetVPC", "GET", "v2/{}/networks/{}") => Ok(Some(())),
+                Err(error) if write.use_absence(&error, super::wire::VPC_ABSENCE, &[id])? => Ok(Some(())),
                 Err(error) => Err(write.settled_error(&format!("{}: {resource}", DELETE.id), error)),
             }).await;
             write.outcome(DELETE.id, (), result, |()| DeleteVpcOutput {})

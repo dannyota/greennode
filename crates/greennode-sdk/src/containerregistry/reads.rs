@@ -3,6 +3,8 @@ use super::*;
 #[derive(Debug)]
 pub(super) struct RepositoryAbsentFromInventory;
 
+impl crate::error::DetailValue for RepositoryAbsentFromInventory {}
+
 /// Filters and selects a page of registry users.
 #[derive(Clone, Default)]
 pub struct ListUsersInput {

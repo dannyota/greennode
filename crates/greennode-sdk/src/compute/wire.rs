@@ -135,6 +135,8 @@ pub(super) fn api(
 #[derive(Debug)]
 pub(super) struct EnvelopeDecode;
 
+impl crate::error::DetailValue for EnvelopeDecode {}
+
 #[derive(Default)]
 pub(super) struct Envelope {
     fields: BTreeMap<String, Box<RawValue>>,
@@ -391,7 +393,7 @@ impl Client {
                 false,
             )
             .map_err(|error| {
-                let error = error.with_clean_absence(response.clean_absence());
+                let error = response.with_absence(*error);
                 failure(evidence.screen_error(error))
             })?;
         response

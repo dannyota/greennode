@@ -8,13 +8,12 @@ use std::{
 };
 
 use bytes::Bytes;
-use http_body_util::BodyExt;
 use hyper::body::{Body, Frame, SizeHint};
 use tokio::io::{AsyncRead, AsyncReadExt};
 
 use crate::RequestContext;
 
-use super::{Payload, Reply, Request, SendFailure, Sender};
+use super::{Payload, Reply, Request, RequestBody, SendFailure, Sender};
 
 impl Sender {
     #[expect(
@@ -40,7 +39,7 @@ impl Sender {
             delivered: delivered.clone(),
         };
         request.payload = Payload::Streamed {
-            body: body.boxed_unsync(),
+            body: RequestBody::Upload(body),
             sha256: hash,
         };
         let send_request = self.send(ctx, request);
@@ -57,7 +56,7 @@ impl Sender {
 
 type UploadFrame = Result<Frame<Bytes>, std::io::Error>;
 
-struct UploadBody {
+pub(crate) struct UploadBody {
     receive: tokio::sync::mpsc::Receiver<UploadFrame>,
     remaining: u64,
     delivered: Arc<AtomicU64>,

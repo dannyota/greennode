@@ -103,6 +103,7 @@ pub(crate) struct Options<'a> {
     pub(crate) pacing: Option<&'a Pacing>,
     pub(crate) project_discovery: bool,
     pub(crate) catalogue_stream: bool,
+    pub(crate) keep_catalogue_receipt: bool,
     pub(crate) response_guard: Option<super::sender::ResponseGuard>,
     pub(crate) password_slot: Option<PasswordSlot<'a>>,
     pub(crate) headers: &'a [(&'static str, &'a str)],
@@ -111,6 +112,7 @@ pub(crate) struct Options<'a> {
     pub(crate) subordinate_write: bool,
     pub(crate) dispatch_observer: Option<DispatchObservation<'a>>,
     pub(crate) receipt_policy: super::guard::ReceiptPolicy,
+    pub(crate) receipt_class: super::guard::ReceiptClass,
 }
 
 impl Options<'_> {
@@ -123,6 +125,7 @@ impl Options<'_> {
         pacing: None,
         project_discovery: false,
         catalogue_stream: false,
+        keep_catalogue_receipt: false,
         response_guard: None,
         password_slot: None,
         headers: &[],
@@ -131,6 +134,7 @@ impl Options<'_> {
         subordinate_write: false,
         dispatch_observer: None,
         receipt_policy: super::guard::ReceiptPolicy::All,
+        receipt_class: super::guard::ReceiptClass::Ordinary,
     };
 
     pub(crate) fn apply_headers(&self, headers: &mut http::HeaderMap) -> Result<(), ()> {

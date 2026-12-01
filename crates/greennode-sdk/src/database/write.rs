@@ -115,12 +115,17 @@ impl Client {
             let instance = match result {
                 Ok(instance) => Some(instance),
                 Err(failure)
-                    if crate::confirms_absence(
-                        failure.error(),
-                        "GetDatabaseInstance",
-                        "GET",
-                        "vdb-relational/v1/database-instances/id/{}",
-                    ) =>
+                    if evidence
+                        .use_absence(
+                            failure.error(),
+                            crate::wire::product::absence::AbsenceRoute::global(
+                                "GetDatabaseInstance",
+                                "GET",
+                                "vdb-relational/v1/database-instances/id/{}",
+                            ),
+                            &[id],
+                        )
+                        .map_err(refusal)? =>
                 {
                     None
                 }

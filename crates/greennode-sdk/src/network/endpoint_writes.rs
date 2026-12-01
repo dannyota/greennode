@@ -317,7 +317,7 @@ impl Client {
                     let accepted = receipt.and_then(|receipt| {
                         checked_response(DELETE.id, &go_json(receipt.body()), scope.evidence)
                             .map_err(Box::new)?;
-                        Ok(receipt.guard(()))
+                        receipt.guard(())
                     });
                     match accepted {
                         Ok(acceptance) => acceptance,

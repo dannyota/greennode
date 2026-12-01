@@ -13,7 +13,12 @@ use crate::go_text::go_upper;
 use crate::model::wire::{Field, WireField};
 use crate::output_number::{self, Style};
 use crate::quote::catalog::{StorageRegion, storage_region_name};
-use crate::wire::product::{evidence::Evidence, guard::Guarded, identifier, options::PathIds};
+use crate::wire::product::{
+    evidence::Evidence,
+    guard::{CachedProof, Guarded},
+    identifier,
+    options::PathIds,
+};
 use crate::wire::strict_json::{
     FieldNames, Shape, ShapeFailure, ShapeField, response_shape, validate_canonical_shape,
 };
@@ -272,7 +277,7 @@ impl Client {
         let Some(selected) = rows.get(name).cloned() else {
             return Ok(None);
         };
-        let proof = Guarded::latest_direct((), evidence, REGIONS.id)?;
+        let proof = Guarded::latest_direct((), evidence, REGIONS.id)?.into_cached_legacy()?;
         *self
             .regions
             .lock()
@@ -284,7 +289,7 @@ impl Client {
 
 pub(super) struct RegionCatalog {
     rows: HashMap<String, StorageRegion>,
-    proof: Guarded<()>,
+    proof: CachedProof,
 }
 
 pub(crate) struct ValidatedRegionRows(Vec<StorageRegion>);

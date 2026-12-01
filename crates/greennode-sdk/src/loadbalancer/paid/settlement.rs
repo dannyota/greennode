@@ -60,16 +60,25 @@ impl Client {
                         }
                     }
                 }
-                Err(error)
-                    if matches!(target, Target::Create)
-                        && crate::confirms_absence(&error, GET.id, "GET", GET.route) => {}
                 Err(error) => {
-                    break outcome(
-                        ErrorClass::NotSettled,
-                        &format!("{why}; {warning}"),
-                        evidence,
-                    )
-                    .with_cause(*error);
+                    let absent = if matches!(target, Target::Create) {
+                        evidence.use_absence(&error, GET.absence(), &[id])
+                    } else {
+                        Ok(false)
+                    };
+                    let error = match absent {
+                        Ok(true) => None,
+                        Ok(false) => Some(error),
+                        Err(refusal) => Some(refusal),
+                    };
+                    if let Some(error) = error {
+                        break outcome(
+                            ErrorClass::NotSettled,
+                            &format!("{why}; {warning}"),
+                            evidence,
+                        )
+                        .with_cause(*error);
+                    }
                 }
             }
             wait.child_with_deadline(clock.monotonic_now() + POLL)

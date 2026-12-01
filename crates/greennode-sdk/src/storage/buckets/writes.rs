@@ -280,16 +280,17 @@ impl Client {
             }
             Ok(())
         };
-        let checkpoint = evidence.guard_checkpoint();
-        loop {
+        crate::wire::product::guard::guarded_poll!(evidence, {
             check_wait(evidence)?;
-            let prior = evidence.guard_checkpoint();
             let result = self.read_bucket(&bounded, target, true, evidence).await;
             check_wait(evidence)?;
-            let gone = match result {
-                Ok(_) => false,
-                Err(error) if confirms_bucket_absence(&error) => true,
-                Err(error) if is_not_found_diagnostic(&error) => {
+            if let Err(error) = result {
+                if use_bucket_absence(&error, target, evidence)
+                    .map_err(|cause| failure(*cause, evidence))?
+                {
+                    return Ok(());
+                }
+                if is_not_found_diagnostic(&error) {
                     return Err(unsettled(
                         DELETE.op,
                         *error,
@@ -298,30 +299,20 @@ impl Client {
                         evidence,
                     ));
                 }
-                Err(error)
-                    if error
-                        .api_error()
-                        .is_some_and(|api| matches!(api.code(), "-1" | "EmptyResponse")) =>
-                {
-                    false
+                if !still_deleting(&error) {
+                    return Err(failure(*error, evidence));
                 }
-                Err(error) => return Err(failure(*error, evidence)),
-            };
-            let latest = Guarded::from_checkpoint((), evidence, prior)
-                .map_err(|cause| failure(*cause, evidence))?;
-            latest
-                .recheck(evidence)
-                .map_err(|cause| failure(*cause, evidence))?;
-            if gone {
-                return Ok(());
+                let Some(observed) = error.receipt_detail::<BucketObservation>() else {
+                    return Err(failure(*error, evidence));
+                };
+                observed
+                    .0
+                    .retain(evidence)
+                    .map_err(|cause| failure(*cause, evidence))?;
             }
-            evidence.discard_guards_after(checkpoint);
-            latest
-                .retain(evidence)
-                .map_err(|cause| failure(*cause, evidence))?;
             let pause = bounded.child_with_deadline(clock.monotonic_now() + Duration::from_secs(1));
             let _ = pause.wait(clock).await;
-        }
+        });
     }
 }
 

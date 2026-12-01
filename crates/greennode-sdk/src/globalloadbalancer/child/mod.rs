@@ -167,13 +167,20 @@ impl Child<'_> {
             return Err(self.invalid(DecodeError::InvalidShape));
         }
         if reply.status != StatusCode::OK {
-            let error = Box::new(
-                rejected_response(&op, &reply, None, Some(PROVIDER_TEXT))
-                    .with_clean_absence(reply.clean_absence()),
-            );
+            let error = Box::new(reply.with_absence(rejected_response(
+                &op,
+                &reply,
+                None,
+                Some(PROVIDER_TEXT),
+            )));
             if crate::confirms_absence(&error, op.id, "GET", op.template)
                 || (reply.reflection.clean().is_some() && internal_error(&reply))
             {
+                reply
+                    .clean_receipt()
+                    .ok_or_else(|| self.invalid(DecodeError::ReflectedCredential))?
+                    .guard(())?
+                    .retain_carried(&mut self.0.evidence)?;
                 return Guarded::from_checkpoint(
                     GuardReply::Absent(error),
                     &self.0.evidence,
@@ -199,6 +206,7 @@ impl Child<'_> {
         if !reply.reflection.is_clean() {
             return Err(self.invalid(DecodeError::ReflectedCredential));
         }
+        reply.accept_read();
         Guarded::from_checkpoint(GuardReply::Present(result), &self.0.evidence, checkpoint)
     }
 
@@ -250,18 +258,20 @@ impl Child<'_> {
         reply: &Response,
         template: &'static str,
         valid: impl FnOnce(&model::Acceptance) -> bool,
-    ) -> Option<Guarded<model::Acceptance>> {
-        let receipt = reply.clean_receipt()?;
+    ) -> Result<Option<Guarded<model::Acceptance>>, Box<Error>> {
+        let Some(receipt) = reply.clean_receipt() else {
+            return Ok(None);
+        };
         let op = guard_operation(self.0.id, template);
-        let value = decode_canonical(&op, receipt.body(), &model::Acceptance::SHAPE).ok()?;
+        let Ok(value) = decode_canonical(&op, receipt.body(), &model::Acceptance::SHAPE) else {
+            return Ok(None);
+        };
         if !valid(&value) {
-            return None;
+            return Ok(None);
         }
-        let guarded = receipt.guard(value);
-        guarded
-            .register_acknowledgement(&mut self.0.evidence, |value| Some(&value.id))
-            .ok()?;
-        Some(guarded)
+        let guarded = receipt.guard(value)?;
+        guarded.register_acknowledgement(&mut self.0.evidence, |value| Some(&value.id))?;
+        Ok(Some(guarded))
     }
 
     fn fail<O: Serialize>(&self, reason: &'static str, partial: O) -> Failure<O> {

@@ -531,6 +531,7 @@ async fn runtime_deadline_crossed_before_publish_leaves_cache_empty() {
     let advanced = clock.clone();
     let discovery = Discovery {
         selected: Mutex::new(None),
+        published: std::sync::RwLock::new(None),
         proof: std::sync::RwLock::new(None),
         configured: false,
         before_publish: Some(Box::new(move || advanced.advance(Duration::from_secs(1)))),
@@ -584,3 +585,28 @@ async fn discovery_plain_text_404_keeps_http_refusal() {
 }
 
 mod receipts;
+
+#[tokio::test]
+async fn a_held_metadata_lock_does_not_hide_the_session_project() {
+    let configured = Discovery::new(Some("proj-1".into()), "hcm-3");
+    let server = Server::start(vec![response(
+        "200 OK",
+        br#"{"projects":[{"projectId":"one"}]}"#,
+    )]);
+    let discovered = Discovery::default();
+    let (ctx, _) = RequestContext::new();
+    assert_eq!(call(&discovered, &server, &ctx).await.unwrap().id, "one");
+    for (discovery, project) in [(&configured, "proj-1"), (&discovered, "one")] {
+        let held = discovery.selected.lock().await;
+        assert!(leads_with_session_project(
+            Some(discovery),
+            &[project, "item-1"]
+        ));
+        assert!(!leads_with_session_project(
+            Some(discovery),
+            &["other", "item-1"]
+        ));
+        drop(held);
+    }
+    assert!(!leads_with_session_project(None, &["proj-1", "item-1"]));
+}

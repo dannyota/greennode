@@ -56,7 +56,9 @@ impl Output for CreateReply {
         );
         let acknowledged = match &outcome {
             Outcome::Accepted(output) | Outcome::Unconfirmed(output) if !output.id.is_empty() => {
-                receipt.map(|receipt| receipt.bind_id(output.id.clone()))
+                receipt
+                    .map(|receipt| receipt.bind_id(&output.id))
+                    .transpose()?
             }
             _ => None,
         };

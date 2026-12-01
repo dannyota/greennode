@@ -176,7 +176,10 @@ impl Client {
                     }));
                 }
             };
-            let Some((_, acknowledged)) = reply.into_id(|row| row.instance_id(&evidence)) else {
+            let Some((_, acknowledged)) = reply
+                .into_id(|row| row.instance_id(&evidence))
+                .map_err(|error| Failure::new(*error, None, WriteDispatch::MayHaveBeenSent))?
+            else {
                 return Err(create_unsettled(
                     "vngcloud: write outcome not confirmed: create response lacks a valid instance ID",
                     &evidence,
@@ -585,3 +588,5 @@ impl Output for CreateReply {
 
 #[derive(Debug)]
 pub(super) struct RejectedFields(pub(super) Vec<&'static str>);
+
+impl crate::error::DetailValue for RejectedFields {}

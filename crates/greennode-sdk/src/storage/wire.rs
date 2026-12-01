@@ -1,3 +1,7 @@
+mod bucket_proofs;
+
+pub(super) use bucket_proofs::{BUCKET_READ, BucketAbsent, BucketObservation, still_deleting};
+
 use bytes::Bytes;
 use http::{Method, StatusCode};
 use serde::{Deserialize, Serialize};
@@ -11,6 +15,7 @@ use crate::quote::go_marshal::GoMarshal;
 use crate::wire::product::{
     absence::CleanRequest,
     evidence::Evidence,
+    guard::Guarded,
     lossy,
     operation::{MalformedGuard, Operation, Reflection, RouteAuth, execute_raw},
     options::Options,
@@ -45,6 +50,7 @@ pub(super) enum BucketRead {
     Output,
     Setting,
     Guard,
+    GuardSetting,
 }
 
 struct ReadRoute<'a> {
@@ -132,8 +138,8 @@ impl Read {
                 scope: Some(target.region),
                 path: target.path,
                 query: target.query,
-                no_redirect: mode == BucketRead::Guard,
-                probe_empty: mode == BucketRead::Setting,
+                no_redirect: matches!(mode, BucketRead::Guard | BucketRead::GuardSetting),
+                probe_empty: matches!(mode, BucketRead::Setting | BucketRead::GuardSetting),
             },
             Bytes::new(),
             evidence,
@@ -259,9 +265,12 @@ impl Read {
                 children: &[],
             },
         ];
-        answer
+        if let Err(error) = answer
             .classify_strict_json(self.id, OK, (true, false, Retry::Repeatable), &fields)
-            .map_err(|error| self.http_error(*error, evidence))?;
+            .map_err(|error| self.http_error(*error, evidence))
+        {
+            return bucket_proofs::observe(self.id, Err(error), &answer);
+        }
         let result = answer.decode_projection(|body| {
             if body.len() > CAP
                 || active_budget().is_some_and(|work| !work.charge(body.len().saturating_mul(4)))
@@ -271,6 +280,12 @@ impl Read {
             lossy::with_normalized(body, |text| self.decode(text, evidence)).and_then(
                 |mut envelope| {
                     envelope.clean_request = answer.clean_request();
+                    envelope.absence = bucket_proofs::envelope_absence(
+                        self.id,
+                        envelope.success,
+                        envelope.code.as_deref().and_then(parse_code),
+                        &answer,
+                    )?;
                     if operation.reflection == Reflection::Guard
                         && has_alias(&envelope.fields, ENVELOPE.iter().map(|field| field.name))
                     {
@@ -289,6 +304,7 @@ impl Read {
                 },
             )
         });
+        let result = bucket_proofs::observe(self.id, result, &answer);
         if probe_empty
             && result
                 .as_ref()
@@ -296,7 +312,7 @@ impl Read {
                 .is_some_and(|error| is_empty_response(error))
             && let Some(receipt) = answer.clean_receipt()
         {
-            receipt.guard(()).retain(evidence)?;
+            receipt.guard(())?.retain(evidence)?;
         }
         result
     }
@@ -476,6 +492,8 @@ pub(super) struct Envelope {
     fields: Fields,
     #[serde(skip)]
     clean_request: Option<CleanRequest>,
+    #[serde(skip)]
+    absence: Option<Guarded<()>>,
 }
 
 impl Envelope {
@@ -538,9 +556,10 @@ impl Envelope {
         let message = text
             .get(..text.floor_char_boundary(text.len().min(256)))
             .unwrap_or_default();
-        let err = Box::new(
-            (*error(op, &code, message, evidence))
-                .with_storage_bucket_absence(self.clean_request.as_ref(), code.parse().ok()),
+        let err = bucket_proofs::with_absence(
+            error(op, &code, message, evidence),
+            self.absence.as_ref(),
+            &code,
         );
         Err(match class {
             Some(class) => Box::new(Error::new(class).with_cause(*err)),

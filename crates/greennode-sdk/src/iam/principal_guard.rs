@@ -8,6 +8,7 @@ use serde_json::value::RawValue;
 use super::wire::{self, Wire};
 use super::writes::{
     check_cached_actions, confirmed_identity, guard_failed, guard_refusal, keep_actions_check,
+    not_sent,
 };
 use super::{
     Action, Api, Client, LIST_CAP, OBJECT_CAP, Operation, Policy, PolicySummary, WriteError,
@@ -135,7 +136,7 @@ impl Client {
         let mut slot = self.lock_bounded(&self.guard.write_actions, ctx).await?;
         if !slot.is_empty() {
             check_cached_actions(&slot, evidence)?;
-            keep_actions_check(&slot, evidence);
+            keep_actions_check(&slot, evidence).map_err(|error| not_sent(*error))?;
             return Ok(slot.clone());
         }
         let actions: Vec<Action> = self
@@ -167,7 +168,7 @@ impl Client {
             unsafe_text
         };
         require_safe(&names, derived_text, evidence)?;
-        keep_actions_check(&names, evidence);
+        keep_actions_check(&names, evidence).map_err(|error| not_sent(*error))?;
         slot.clone_from(&names);
         Ok(names)
     }

@@ -13,6 +13,12 @@ struct Observed {
     write: Option<WriteDispatch>,
 }
 
+mod receipts;
+pub(in crate::wire::product) use receipts::{
+    CachedReceipt, ReceiptCharge, ReceiptPool, RetainedReceipt, SourceApproval,
+};
+pub(crate) use receipts::{ReceiptClass, SourceSet, check_sources};
+
 tokio::task_local! {
     static OBSERVED: RefCell<Observed>;
     static INDEX: super::evidence::SharedIndex;
@@ -328,7 +334,14 @@ pub(crate) fn verify_with_completed_error<T: Serialize + super::output::PublicOu
                 if approved { result } else { refused() }
             };
             if state.public.is_empty() {
-                return finish(result.map_err(Box::new));
+                return finish(result.map_err(|failure| {
+                    Box::new(failure.screen_exit(
+                        Error::without_response_sources,
+                        |_| false,
+                        |_| false,
+                        |_| false,
+                    ))
+                }));
             }
             let evidence = Evidence::from_credentials(&state.public);
             let budget = ScanBudget::new(0);
@@ -359,7 +372,7 @@ pub(crate) fn verify_with_completed_error<T: Serialize + super::output::PublicOu
             };
             let failure = budget.with_debug(|| {
                 result.screen_exit(
-                    |error| error.screen_public(&diagnostic),
+                    |error| error.without_response_sources().screen_public(&diagnostic),
                     reflected,
                     |secret| {
                         let value = secret.expose_secret();

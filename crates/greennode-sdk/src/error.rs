@@ -7,6 +7,7 @@ use cause::CauseChain;
 #[path = "error/detail.rs"]
 mod detail;
 use detail::Detail;
+pub(crate) use detail::DetailValue;
 pub(crate) use detail::debug_record;
 pub(crate) use detail::{debug_reflects, write_debug};
 #[path = "error/parts.rs"]
@@ -20,7 +21,19 @@ mod provenance;
 pub(crate) use provenance::ApiProvenance;
 #[path = "error/recovery.rs"]
 mod recovery;
-pub use recovery::RecoveryAction;
+pub use recovery::{RecoveryAction, RecoveryAdvice};
+
+pub(crate) trait ReceiptDetail: Any + Send + Sync {}
+
+struct PrivateReceipt<T>(T);
+
+impl<T: ReceiptDetail> DetailValue for PrivateReceipt<T> {}
+
+impl<T> fmt::Debug for PrivateReceipt<T> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("PrivateReceipt")
+    }
+}
 
 /// Stable categories for operation failures.
 #[derive(Clone, Copy, Eq, PartialEq)]
@@ -156,78 +169,6 @@ impl Diagnostic {
     }
 }
 
-/// Safe recovery guidance for a write failure.
-pub struct RecoveryAdvice(SafeText);
-
-crate::error::debug_record!(RecoveryAdvice(0));
-
-impl RecoveryAdvice {
-    pub(crate) fn new(message: &str) -> Self {
-        Self(SafeText::new(message, &[]))
-    }
-
-    pub(crate) fn screened(candidates: &[&str], reflects: impl Fn(&str) -> bool) -> Option<Self> {
-        candidates.iter().find_map(|message| {
-            let advice = Self::new(message);
-            (!message.is_empty() && advice.message() == *message && !reflects(message))
-                .then_some(advice)
-        })
-    }
-
-    pub(crate) fn screened_with_cause(
-        candidates: &[&str],
-        cause: &str,
-        reflects: impl Fn(&str) -> bool,
-    ) -> Option<Self> {
-        let cause = Self::screened(&[cause], &reflects)?;
-        candidates.iter().find_map(|line| {
-            let line = Self::screened(&[line], &reflects)?;
-            let joined = format!("{}\n{}", line.message(), cause.message());
-            (joined.len() <= SafeText::LIMIT && !reflects(&joined))
-                .then_some(Self(SafeText(joined)))
-        })
-    }
-
-    pub(crate) fn with_details(
-        prefix: &str,
-        details: impl IntoIterator<Item = SafeText>,
-        advice: &str,
-        reflects: impl Fn(&str) -> bool,
-    ) -> Self {
-        let fallback = format!("{prefix}; {advice}");
-        let mut message = prefix.to_owned();
-        for detail in details {
-            let text = detail.as_str();
-            let separator = if message.len() == prefix.len() {
-                "; "
-            } else {
-                "\n"
-            };
-            let remaining =
-                SafeText::LIMIT.saturating_sub(message.len() + separator.len() + 2 + advice.len());
-            let text = &text[..text.floor_char_boundary(remaining)];
-            if !text.is_empty() {
-                message.push_str(separator);
-                message.push_str(text);
-            }
-        }
-        message.push_str("; ");
-        message.push_str(advice);
-        if message.len() <= SafeText::LIMIT && !reflects(&message) {
-            Self(SafeText(message))
-        } else if fallback.len() <= SafeText::LIMIT && !reflects(&fallback) {
-            Self(SafeText(fallback))
-        } else {
-            Self::new("")
-        }
-    }
-
-    /// Returns the recovery guidance, which can include a sanitized service reason.
-    pub fn message(&self) -> &str {
-        self.0.as_str()
-    }
-}
-
 /// Full refusal text for a system tag key, without the generic length cap.
 pub struct SystemTagText(pub(crate) String);
 
@@ -246,6 +187,8 @@ pub struct HttpStatus(http::StatusCode);
 
 #[derive(Debug)]
 struct ObservedHttpStatus(http::StatusCode);
+
+impl crate::error::DetailValue for ObservedHttpStatus {}
 
 impl HttpStatus {
     /// Returns the numeric HTTP response status.
@@ -283,6 +226,8 @@ crate::error::debug_record!(SanitizedAuthentication unit);
 
 #[derive(Debug)]
 struct BodyTooLarge;
+
+impl crate::error::DetailValue for BodyTooLarge {}
 
 impl Error {
     /// Creates an authentication failure for a custom credential provider.
@@ -476,7 +421,7 @@ impl Error {
         self.detail.as_ref()?.value().downcast_ref()
     }
 
-    pub(crate) fn with_outer_detail<T: Any + Send + Sync + fmt::Debug>(self, detail: T) -> Self {
+    pub(crate) fn with_outer_detail<T: DetailValue>(self, detail: T) -> Self {
         Self {
             class: self.class,
             identity: false,
@@ -491,6 +436,41 @@ impl Error {
             cause: CauseChain::from(self),
         }
     }
+    pub(crate) fn with_private_detail<T: DetailValue>(self, detail: T) -> Self {
+        let mut error = self.with_outer_detail(detail);
+        if let Some(detail) = &mut error.detail {
+            detail.mark_private();
+        }
+        error
+    }
+
+    pub(crate) fn with_receipt_detail<T: ReceiptDetail>(self, detail: T) -> Self {
+        self.with_private_detail(PrivateReceipt(detail))
+    }
+
+    pub(crate) fn receipt_detail<T: ReceiptDetail>(&self) -> Option<&T> {
+        self.chain().find_map(Self::own_receipt_detail)
+    }
+
+    pub(crate) fn own_receipt_detail<T: ReceiptDetail>(&self) -> Option<&T> {
+        self.own_detail::<PrivateReceipt<T>>()
+            .map(|receipt| &receipt.0)
+    }
+
+    pub(crate) fn remove_receipt_details<T: ReceiptDetail>(&mut self) {
+        self.remove_details::<PrivateReceipt<T>>(|_| true);
+    }
+
+    pub(crate) fn remove_private_details(&mut self) {
+        let mut error = Some(self);
+        while let Some(node) = error {
+            if node.detail.as_ref().is_some_and(Detail::is_private) {
+                node.detail = None;
+            }
+            error = node.cause.0.as_deref_mut();
+        }
+    }
+
     pub(crate) fn bare_body_limit() -> Self {
         Self::new(ErrorClass::Api)
             .with_detail("transport: response body exceeds limit".to_owned())
@@ -504,7 +484,7 @@ impl Error {
     pub(crate) fn with_body_too_large(self) -> Self {
         self.with_outer_detail(BodyTooLarge)
     }
-    pub(crate) fn with_detail<T: Any + Send + Sync + fmt::Debug>(mut self, detail: T) -> Self {
+    pub(crate) fn with_detail<T: DetailValue>(mut self, detail: T) -> Self {
         self.detail = Some(Detail::new(detail));
         self
     }

@@ -440,3 +440,59 @@ async fn non_ascii_provider_error_is_withheld_before_in_use_classification() {
     assert!(error.error().detail::<SecurityGroupInUse>().is_none());
     assert_eq!(server.requests(), 3);
 }
+
+fn advancing_session(replies: Vec<Response>) -> (Server, Client, RequestContext) {
+    let server = Server::start(replies);
+    let clock = crate::testing::clock_advancing_on_sleep(
+        crate::TestClock::new(time::OffsetDateTime::UNIX_EPOCH),
+        std::time::Duration::from_secs(2),
+    );
+    let config = Config::new(with_product_loopback(
+        Product::Vserver,
+        options()
+            .with_project_id("proj-1".into())
+            .with_clock(std::sync::Arc::new(clock)),
+        &server,
+    ))
+    .unwrap();
+    (server, Client::new(&config), RequestContext::new().0)
+}
+
+#[tokio::test]
+async fn creates_keep_polling_after_a_clean_404_for_the_new_resource() {
+    let (server, client, ctx) = advancing_session(vec![
+        response(
+            "201 Created",
+            r#"{"data":{"id":10,"uuid":"sg-1","secgroupName":"test"}}"#,
+        ),
+        response("404 Not Found", "{}"),
+        response(
+            "200 OK",
+            r#"{"data":{"id":"sg-1","name":"test","status":"ACTIVE"}}"#,
+        ),
+    ]);
+    let output = client
+        .create_security_group(&ctx, CreateSecurityGroupInput::new("test"))
+        .await
+        .unwrap();
+    assert_eq!(output.security_group.status, "ACTIVE");
+    assert!(server.heads()[2].starts_with(b"GET /v2/proj-1/secgroups/sg-1 "));
+
+    let (server, client, ctx) = advancing_session(vec![
+        response(
+            "201 Created",
+            r#"{"data":{"uuid":"vip-1","status":"CREATING"}}"#,
+        ),
+        response("404 Not Found", "{}"),
+        response("200 OK", r#"{"data":{"uuid":"vip-1","status":"ACTIVE"}}"#),
+    ]);
+    let output = client
+        .create_virtual_ip_address(
+            &ctx,
+            CreateVirtualIpAddressInput::new("sub-1", "vip", "Active/Active"),
+        )
+        .await
+        .unwrap();
+    assert_eq!(output.virtual_ip_address.status, "ACTIVE");
+    assert!(server.heads()[2].starts_with(b"GET /v2/proj-1/virtualIpAddress/vip-1 "));
+}

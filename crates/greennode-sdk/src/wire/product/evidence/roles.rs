@@ -1,4 +1,4 @@
-use super::{SentCredentials, Source};
+use super::{ScanBudget, SentCredentials, Source};
 
 impl SentCredentials {
     pub(in crate::wire::product) fn transport_only(&self) -> Self {
@@ -79,15 +79,56 @@ impl super::Evidence {
         &mut self,
         id: &super::super::guard::AcknowledgedId,
     ) -> Result<(), Box<crate::Error>> {
+        let id = id.attach(self)?;
         id.recheck(self)?;
-        self.acknowledged = Some(id.clone());
+        self.acknowledged = Some(id);
         Ok(())
     }
 
-    pub(in crate::wire::product) fn check_acknowledged(
+    pub(in crate::wire::product) fn check_attempt_proofs(
         &self,
         credentials: &SentCredentials,
+        recheck_reads: bool,
     ) -> Option<Box<crate::Error>> {
-        self.acknowledged.as_ref()?.refusal(credentials)
+        let carried = if recheck_reads {
+            Vec::new()
+        } else {
+            self.carried_guards()
+        };
+        if self.acknowledged.is_none()
+            && carried.is_empty()
+            && (!recheck_reads || self.guards.lock().is_empty() && self.cached.is_empty())
+        {
+            return None;
+        }
+        let counted = if recheck_reads {
+            self.guards_after(0)
+        } else {
+            carried.clone()
+        };
+        let mut bytes = credentials.receipt_work_bytes();
+        if recheck_reads {
+            bytes = bytes.saturating_add(self.read_proof_bytes(None));
+        } else {
+            bytes = carried
+                .iter()
+                .map(|proof| proof.input_bytes())
+                .fold(bytes, usize::saturating_add);
+        }
+        if let Some(id) = &self.acknowledged {
+            let already_counted = counted.iter().any(|proof| id.matches_receipt(proof));
+            bytes = bytes.saturating_add(id.input_bytes(!already_counted));
+        }
+        let budget = ScanBudget::for_decision(bytes);
+        self.acknowledged
+            .as_ref()
+            .and_then(|id| id.refusal(credentials, &budget))
+            .or_else(|| {
+                if recheck_reads {
+                    self.check_read_proofs_with_budget(credentials, &budget)
+                } else {
+                    crate::wire::product::guard::check_proofs_with(&carried, credentials, &budget)
+                }
+            })
     }
 }

@@ -227,12 +227,17 @@ impl Client {
                     }
                 }
                 Err(error)
-                    if crate::confirms_absence(
-                        &error,
-                        "network.GetVirtualIPAddress",
-                        "GET",
-                        "v2/{}/virtualIpAddress/{}",
-                    ) => {}
+                    if evidence
+                        .use_absence(
+                            &error,
+                            crate::wire::product::absence::AbsenceRoute::in_project(
+                                "network.GetVirtualIPAddress",
+                                "GET",
+                                "v2/{}/virtualIpAddress/{}",
+                            ),
+                            &[id],
+                        )
+                        .map_err(|error| *error)? => {}
                 Err(error) => return Err(error),
             }
             tick_active_wait(&wait, ctx, clock).await?;

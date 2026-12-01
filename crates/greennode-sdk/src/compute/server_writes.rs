@@ -416,12 +416,11 @@ impl Client {
                                 ));
                             }
                             Err(error)
-                                if crate::confirms_absence(
-                                    &error,
-                                    "volume.GetVolume",
-                                    "GET",
-                                    "v2/{}/volumes/{}",
-                                ) => {}
+                                if evidence
+                                    .use_absence(&error, VOLUME_ABSENCE, &[&volume_id])
+                                    .map_err(|error| {
+                                        Failure::new(*error, None, WriteDispatch::MayHaveBeenSent)
+                                    })? => {}
                             _ => kept.push(volume_id),
                         }
                     }
@@ -565,7 +564,7 @@ fn create_id(
     if evidence.id_reflects(&id) || path_id(CREATE.id, "ServerID", &id).is_err() {
         return Err(invalid());
     }
-    Ok(receipt.bind_id(id))
+    receipt.bind_id(&id)
 }
 
 fn invalid_response(evidence: &Evidence) -> Error {
@@ -660,3 +659,10 @@ pub(super) fn check_price(
         Error::new(class).with_cause(api("", None, code, &message, evidence)),
     ))
 }
+
+const VOLUME_ABSENCE: crate::wire::product::absence::AbsenceRoute =
+    crate::wire::product::absence::AbsenceRoute::in_project(
+        "volume.GetVolume",
+        "GET",
+        "v2/{}/volumes/{}",
+    );

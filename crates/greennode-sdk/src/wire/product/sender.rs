@@ -129,12 +129,15 @@ pub(crate) struct Response {
     clean_peer: bool,
     receipt_screen: Screen,
     receipt_policy: super::guard::ReceiptPolicy,
+    pub(super) receipt: super::guard::ReceiptSlot,
+    pub(super) pending_read: Option<super::evidence::PendingRead>,
+    pub(super) pending_absence: Option<super::exit::RetainedReceipt>,
     project_output: bool,
     write_response: bool,
     transport_screen: std::sync::OnceLock<Screen>,
     pub(super) request: Option<super::absence::RequestIdentity>,
 }
-crate::error::debug_record!(Response unit);
+crate::error::debug_record!(Response unit without_detail);
 
 #[derive(Debug)]
 pub(crate) enum Error {
@@ -300,6 +303,8 @@ pub(super) async fn run(
     let shared = runtime
         .configured_credentials
         .map_or_else(Default::default, SentCredentials::shared_index);
+    let session_project =
+        crate::discovery::leads_with_session_project(runtime.discovery, route_inputs.path);
     let exchange = Box::pin(async move {
         let dispatch = if matches!(op.class, redirect::Classification::Write) {
             crate::WriteDispatch::NotSent
@@ -327,7 +332,7 @@ pub(super) async fn run(
                 reflection,
                 credentials,
                 op,
-                &request.url,
+                (&request.url, session_project),
                 &answered,
                 route_inputs,
             )),

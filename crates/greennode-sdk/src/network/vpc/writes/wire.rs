@@ -1,3 +1,4 @@
+use crate::wire::product::absence::AbsenceRoute;
 use std::net::IpAddr;
 use std::time::Duration;
 
@@ -113,6 +114,18 @@ impl<'a> Write<'a> {
 
     pub(super) fn evidence(&self) -> &Evidence {
         self.reads.evidence()
+    }
+
+    pub(super) fn use_absence(
+        &mut self,
+        error: &Error,
+        target: AbsenceRoute,
+        ids: &[&str],
+    ) -> Result<bool, Error> {
+        self.reads
+            .evidence_mut()
+            .use_absence(error, target, ids)
+            .map_err(|error| *error)
     }
 
     pub(super) fn check_proofs(&self) -> Result<(), Error> {
@@ -435,7 +448,7 @@ impl<'a> Write<'a> {
         if !allowed.allows(id) || self.evidence().id_reflects(id) {
             return Err(invalid());
         }
-        let acknowledged = receipt.bind_id(id.to_owned());
+        let acknowledged = receipt.bind_id(id).map_err(|error| sent(*error, None))?;
         if !out.redact(self.evidence()) {
             return Err(invalid());
         }
@@ -592,6 +605,8 @@ pub(super) fn api(op: &'static str, status: Option<u16>, code: &str, message: &s
 #[derive(Debug)]
 struct InterruptedResponse;
 
+impl crate::error::DetailValue for InterruptedResponse {}
+
 pub(super) fn can_confirm(error: &Error) -> bool {
     error.detail::<InterruptedResponse>().is_none() && !error.is_body_too_large()
 }
@@ -673,3 +688,12 @@ pub(super) fn ipv4_prefix<T>(op: &'static str, value: &str) -> Result<(), Failur
 }
 
 crate::error::debug_record!(NetworkWriteError; DefaultResource, Busy, UnexpectedStatus);
+
+pub(super) const SUBNET_ABSENCE: AbsenceRoute =
+    AbsenceRoute::in_project("network.GetSubnet", "GET", "v2/{}/networks/{}/subnets/{}");
+pub(super) const ACL_ABSENCE: AbsenceRoute =
+    AbsenceRoute::in_project("network.GetNetworkACL", "GET", "v2/{}/network-acl/{}");
+pub(super) const VPC_ABSENCE: AbsenceRoute =
+    AbsenceRoute::in_project("network.GetVPC", "GET", "v2/{}/networks/{}");
+pub(super) const ROUTE_TABLE_ABSENCE: AbsenceRoute =
+    AbsenceRoute::in_project("network.GetRouteTable", "GET", "v2/{}/route-table/{}");

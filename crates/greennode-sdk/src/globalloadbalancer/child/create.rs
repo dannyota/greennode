@@ -121,9 +121,12 @@ impl Client {
             let reply = run
                 .send(ctx, POOLS, Method::POST, &[glb], Some(&body), |_| None)
                 .await?;
-            let Some(acceptance) = run.acceptance(&reply, POOLS, |row| {
-                row.glb == glb && PathIds::Strict.allows(&row.id)
-            }) else {
+            let Some(acceptance) = run
+                .acceptance(&reply, POOLS, |row| {
+                    row.glb == glb && PathIds::Strict.allows(&row.id)
+                })
+                .map_err(|error| Failure::new(*error, None, WriteDispatch::MayHaveBeenSent))?
+            else {
                 return Err(run.0.finish(
                     Settlement::Unknown("create response lacks a valid pool"),
                     None,
@@ -162,19 +165,22 @@ impl Client {
             }
             let group_id = acceptance
                 .acknowledged_id(|row| row.groups.first().map(|group| group.id.as_str()))
+                .map_err(|error| Failure::new(*error, None, WriteDispatch::MayHaveBeenSent))?
                 .ok_or_else(|| {
                     run.fail(
                         "create response lacks a valid member group",
                         partial(&run, ""),
                     )
                 })?;
-            let member_id = acceptance.acknowledged_id(|row| {
-                row.groups
-                    .first()?
-                    .members
-                    .first()
-                    .map(|member| member.id.as_str())
-            });
+            let member_id = acceptance
+                .acknowledged_id(|row| {
+                    row.groups
+                        .first()?
+                        .members
+                        .first()
+                        .map(|member| member.id.as_str())
+                })
+                .map_err(|error| Failure::new(*error, None, WriteDispatch::MayHaveBeenSent))?;
             if member_id.as_ref().is_some_and(|id| {
                 !id.recheck(&run.0.evidence)
                     .is_ok_and(|id| PathIds::Strict.allows(id))
@@ -347,9 +353,12 @@ impl Client {
             let reply = run
                 .send(ctx, LISTENERS, Method::POST, &[glb], Some(&body), |_| None)
                 .await?;
-            let Some(acceptance) = run.acceptance(&reply, LISTENERS, |row| {
-                row.glb == glb && row.pool == pool && PathIds::Strict.allows(&row.id)
-            }) else {
+            let Some(acceptance) = run
+                .acceptance(&reply, LISTENERS, |row| {
+                    row.glb == glb && row.pool == pool && PathIds::Strict.allows(&row.id)
+                })
+                .map_err(|error| Failure::new(*error, None, WriteDispatch::MayHaveBeenSent))?
+            else {
                 return Err(run.0.finish(
                     Settlement::Unknown("create response lacks a valid listener"),
                     None,
@@ -444,7 +453,7 @@ impl Child<'_> {
         let glb = input.load_balancer_id.as_str();
         let pool = input.pool_id.as_str();
         let listener_id = acceptance
-            .acknowledged_id(|row| Some(&row.id))
+            .acknowledged_id(|row| Some(&row.id))?
             .ok_or_else(|| refuse("create response lacks a listener ID"))?;
         let id = listener_id.recheck(&self.0.evidence)?;
         let listener = self.read_guard(ctx, LISTENER, &[glb, id], false).await?;

@@ -285,7 +285,7 @@ impl Client {
         let first = self.send_child_delete(ctx, &child, &mut evidence).await;
         match first {
             Err(failure)
-                if let Some(busy) = failure.error().internal_detail::<BusyRefusal>().cloned() =>
+                if let Some(busy) = failure.error().receipt_detail::<BusyRefusal>().cloned() =>
             {
                 self.wait_child_ready(ctx, &child, &mut evidence)
                     .await
@@ -434,7 +434,9 @@ impl Client {
             check_confirm_time(ctx, &wait, clock, child, evidence)?;
             match status {
                 Err(error)
-                    if crate::confirms_absence(&error, child.read.id, "GET", child.read.route) =>
+                    if evidence
+                        .use_absence(&error, child.read.absence(), &path_values(child.ids))
+                        .map_err(|error| child.unconfirmed(evidence, *error))? =>
                 {
                     let absence = Guarded::from_checkpoint((), evidence, checkpoint)
                         .map_err(|error| child.unconfirmed(evidence, *error))?;
@@ -579,19 +581,24 @@ impl Client {
             return Ok(reply);
         }
         let busy = if status.is_client_error() {
-            reply.clean_receipt().and_then(|receipt| {
-                BusyRefusal::from_receipt(receipt, evidence.credentials(), |message| {
-                    message_has_phrase(
-                        message,
-                        &[
-                            b"is not ready",
-                            b"is updating",
-                            b"is creating",
-                            b"is deleting",
-                        ],
-                    )
+            reply
+                .clean_receipt()
+                .map(|receipt| {
+                    BusyRefusal::from_receipt(receipt, evidence.credentials(), |message| {
+                        message_has_phrase(
+                            message,
+                            &[
+                                b"is not ready",
+                                b"is updating",
+                                b"is creating",
+                                b"is deleting",
+                            ],
+                        )
+                    })
                 })
-            })
+                .transpose()
+                .map_err(|error| Failure::new(*error, None, WriteDispatch::MayHaveBeenSent))?
+                .flatten()
         } else {
             None
         };
@@ -610,12 +617,12 @@ impl Client {
                 evidence.credentials().is_empty(),
             )
             .map_err(|error| {
-                let mut error = screen(error.with_clean_absence(reply.clean_absence()));
+                let mut error = screen(reply.with_absence(*error));
                 if let Some(in_use) = in_use {
                     error = child.in_use_refusal(error.with_outer_detail(in_use), evidence);
                 }
                 if let Some(busy) = busy {
-                    error = error.with_outer_detail(busy);
+                    error = error.with_receipt_detail(busy);
                 }
                 Failure::new(error, None, WriteDispatch::MayHaveBeenSent)
             })?;
@@ -676,4 +683,8 @@ impl Child<'_> {
 
 fn not_sent<T>(error: Error) -> Failure<T> {
     Failure::new(error, None, WriteDispatch::NotSent)
+}
+
+pub(super) fn path_values<'a>(ids: &[(&'static str, &'a str)]) -> Vec<&'a str> {
+    ids.iter().map(|(_, value)| *value).collect()
 }

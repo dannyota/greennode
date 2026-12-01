@@ -32,6 +32,8 @@ pub(super) use super::write::BusyRefusal;
 #[derive(Debug)]
 pub(super) struct CompleteRefusal;
 
+impl crate::error::DetailValue for CompleteRefusal {}
+
 pub(super) type WriteResult<T> = Result<T, Failure<T>>;
 
 type Validate = fn(&Read, &str, &Evidence) -> Result<(), Box<Error>>;
@@ -230,12 +232,14 @@ impl<'a> ChildWriter<'a> {
                 Ok(data) => data,
                 Err(error)
                     if creating
-                        && crate::confirms_absence(
-                            &error,
-                            target.read.id,
-                            "GET",
-                            target.read.route,
-                        ) =>
+                        && self
+                            .evidence
+                            .use_absence(
+                                &error,
+                                target.read.absence(),
+                                &super::child_deletes::path_values(target.ids),
+                            )
+                            .map_err(|error| self.unconfirmed(target, *error))? =>
                 {
                     continue;
                 }
@@ -312,7 +316,7 @@ impl<'a> ChildWriter<'a> {
             .await;
         match first {
             Err(failure)
-                if let Some(busy) = failure.error().internal_detail::<BusyRefusal>().cloned() =>
+                if let Some(busy) = failure.error().receipt_detail::<BusyRefusal>().cloned() =>
             {
                 self.ready(ctx, busy_child)
                     .await
@@ -405,23 +409,26 @@ impl<'a> ChildWriter<'a> {
         }
         let refusal = status.is_client_error();
         let busy = if refusal {
-            reply.clean_receipt().and_then(|receipt| {
-                BusyRefusal::from_receipt(receipt, self.evidence.credentials(), busy_message)
-            })
+            reply
+                .clean_receipt()
+                .map(|receipt| {
+                    BusyRefusal::from_receipt(receipt, self.evidence.credentials(), busy_message)
+                })
+                .transpose()
+                .map_err(|error| Failure::new(*error, None, WriteDispatch::MayHaveBeenSent))?
+                .flatten()
         } else {
             None
         };
         reply
             .classify(op.id, op.success, (true, false, op.retry), false)
             .map_err(|error| {
-                let mut error = self
-                    .evidence
-                    .screen_error(error.with_clean_absence(reply.clean_absence()));
+                let mut error = self.evidence.screen_error(reply.with_absence(*error));
                 if refusal {
                     error = error.with_outer_detail(CompleteRefusal);
                 }
                 if let Some(busy) = busy {
-                    error = error.with_outer_detail(busy);
+                    error = error.with_receipt_detail(busy);
                 }
                 Failure::new(error, None, WriteDispatch::MayHaveBeenSent)
             })?;
@@ -506,9 +513,12 @@ impl<'a> ChildWriter<'a> {
             )));
             Failure::new(error, None, WriteDispatch::MayHaveBeenSent)
         })?;
-        let acknowledgement = receipt.bind_id(id.clone());
-        self.evidence
-            .keep_acknowledgement(&acknowledgement)
+        let acknowledgement = receipt
+            .bind_id(&id)
+            .and_then(|acknowledgement| {
+                self.evidence.keep_acknowledgement(&acknowledgement)?;
+                Ok(acknowledgement)
+            })
             .map_err(|error| {
                 self.create_failure(
                     Failure::new(*error, None, WriteDispatch::MayHaveBeenSent),

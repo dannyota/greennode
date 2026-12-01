@@ -104,7 +104,7 @@ impl Output for Acknowledgement {
         };
         let data = Object::parse(data, crate::wire::strict_json::FieldNames::Compatible)
             .map_err(|_| malformed())?;
-        let uuid = data
+        let uuid: Option<String> = data
             .exact("uuid")
             .map_err(|_| noncanonical())?
             .map(|field| serde_json::from_str(field.get()))
@@ -114,7 +114,7 @@ impl Output for Acknowledgement {
             return Ok(Self::default());
         };
         Ok(Self {
-            receipt: Some(receipt.bind_id(uuid)),
+            receipt: Some(receipt.bind_id(&uuid)?),
         })
     }
 }
@@ -229,9 +229,12 @@ impl Client {
             let read = self.volume(&wait, id, evidence).await;
             #[cfg(any(test, feature = "test-support"))]
             clock.volume_confirmation_read_completed();
-            let step = settlement
-                .check_receipt(evidence)
-                .and_then(|()| settlement.observe(read, latest, evidence));
+            let step = match read {
+                Err(error) if error.has_identity(ErrorClass::Auth) => Err(error),
+                read => settlement
+                    .check_receipt(evidence)
+                    .and_then(|()| settlement.observe(id, read, latest, evidence)),
+            };
             let wait_end = wait.check(clock);
             if let Some(end) = ctx.check(clock) {
                 return Err(step.err().unwrap_or_else(|| Box::new(end.into())));
@@ -273,18 +276,15 @@ impl Settlement<'_> {
 
     fn observe(
         &self,
+        id: &str,
         read: Result<Volume, Box<Error>>,
         latest: &mut Volume,
-        evidence: &Evidence,
+        evidence: &mut Evidence,
     ) -> Result<bool, Box<Error>> {
         match read {
             Err(error)
-                if crate::confirms_absence(
-                    &error,
-                    "volume.GetVolume",
-                    "GET",
-                    super::inventory::VOLUME.route,
-                ) =>
+                if matches!(self, Self::Created(_) | Self::Deleted)
+                    && evidence.use_absence(&error, super::inventory::VOLUME_ABSENCE, &[id])? =>
             {
                 match self {
                     Self::Created(_) => Ok(false),

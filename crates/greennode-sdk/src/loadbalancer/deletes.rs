@@ -153,17 +153,26 @@ impl Client {
                     );
                 }
                 match poll.and_then(|status| status.into_checked(&evidence)) {
-                    Err(error)
-                        if crate::confirms_absence(
-                            &error,
-                            "loadbalancer.GetLoadBalancer",
-                            "GET",
-                            LB_ROUTE,
-                        ) =>
-                    {
-                        return Ok(DeleteLoadBalancerOutput {});
-                    }
                     Err(error) => {
+                        match evidence.use_absence(
+                            &error,
+                            crate::wire::product::absence::AbsenceRoute::in_project(
+                                "loadbalancer.GetLoadBalancer",
+                                "GET",
+                                LB_ROUTE,
+                            ),
+                            &[id],
+                        ) {
+                            Ok(true) => return Ok(DeleteLoadBalancerOutput {}),
+                            Ok(false) => {}
+                            Err(refusal) => {
+                                break (
+                                    ErrorClass::NotSettled,
+                                    "confirmation read failed".into(),
+                                    Some(*refusal),
+                                );
+                            }
+                        }
                         let reason = error
                             .api_error()
                             .map(|api| api.message())
@@ -558,7 +567,6 @@ impl Client {
         if success.contains(&status) {
             return Ok(reply);
         }
-        let absence = reply.clean_absence();
         let in_use = id == DELETE_CERT
             && reply.clean_receipt().is_some_and(|receipt| {
                 response::error_message_matches(
@@ -570,7 +578,7 @@ impl Client {
         reply
             .classify(id, success, (true, false, op.retry), false)
             .map_err(|error| {
-                let mut error = screen(error.with_clean_absence(absence));
+                let mut error = screen(reply.with_absence(*error));
                 if in_use {
                     error = decide(evidence, |decision| resource_in_use(decision, error))
                         .unwrap_or_else(|error| *error);

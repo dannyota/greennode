@@ -28,6 +28,8 @@ pub(super) enum Family {
 #[derive(Debug)]
 pub(super) struct ResponseReadFailure;
 
+impl crate::error::DetailValue for ResponseReadFailure {}
+
 pub(crate) fn response_read_failure(error: Error, safe: Error) -> Error {
     let safe = safe.with_outer_detail(ResponseReadFailure);
     let class = error.class();
@@ -176,7 +178,17 @@ pub(super) type CredentialObserver<'a> = &'a (
 pub(super) struct ReadGuards<'a> {
     pub(super) accept_not_found: bool,
     pub(super) recheck_guards: bool,
+    pub(super) receipt_class: crate::wire::product::guard::ReceiptClass,
     pub(super) observe: Option<CredentialObserver<'a>>,
+}
+
+impl ReadGuards<'_> {
+    pub(super) fn page() -> Self {
+        Self {
+            receipt_class: crate::wire::product::guard::ReceiptClass::Page,
+            ..Self::default()
+        }
+    }
 }
 
 impl Client {
@@ -266,7 +278,7 @@ impl Client {
             .await
     }
 
-    async fn read_status_projected<T>(
+    pub(super) async fn read_status_projected<T>(
         &self,
         ctx: &RequestContext,
         read: &Read,
@@ -336,6 +348,7 @@ impl Client {
             &operation,
             &Options {
                 recheck_guards: guards.recheck_guards,
+                receipt_class: guards.receipt_class,
                 attempt_check: guards
                     .observe
                     .map(|_| crate::wire::product::options::AttemptCheck(&observe)),
@@ -358,7 +371,9 @@ impl Client {
             Ok(reply) => reply,
             Err(failure) => return Err(read.failure(failure.into_parts().0, evidence)),
         };
-        let absence = reply.clean_absence();
+        let absence = reply
+            .clean_absence()
+            .map_err(|refusal| evidence.screen_error(*refusal))?;
         if !operation.success.contains(&reply.status) {
             if matches!(read.family, Family::Plain { .. }) {
                 return Err(reply

@@ -110,6 +110,29 @@ async fn update_channel_preserves_the_opaque_header_and_requires_guard_identity(
 }
 
 #[tokio::test]
+async fn guarded_channel_lookup_can_use_all_page_receipt_slots() {
+    let mut responses: Vec<_> = (1..1000)
+        .map(|page| {
+            response(
+                "200 OK",
+                &format!(
+                    r#"{{"lstData":[{{"id":"other-{page}"}}],"page":{page},"totalItem":1000}}"#
+                ),
+            )
+        })
+        .collect();
+    responses.push(response("200 OK", CHANNELS));
+    responses.push(response("200 OK", ""));
+    let server = Server::start(responses);
+    let (ctx, _) = RequestContext::new();
+    let mut input = UpdateChannelInput::new("channel-1");
+    input.name = Some("Changed".into());
+    let result = client(&server).update_channel(&ctx, input).await;
+    assert_eq!(server.requests(), 1001);
+    assert!(result.is_ok_and(|out| out.channel.name == "Changed"));
+}
+
+#[tokio::test]
 async fn delete_channel_maps_only_its_own_not_found_envelope() {
     let server = Server::start(vec![response(
         "400 Bad Request",

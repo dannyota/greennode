@@ -35,6 +35,8 @@ crate::error::debug_record!(DecodeError; MalformedJson, InvalidShape, ReflectedC
 #[derive(Debug)]
 pub(super) struct PoolInUseRefusal(pub(super) SafeText);
 
+impl crate::error::DetailValue for PoolInUseRefusal {}
+
 #[expect(
     clippy::disallowed_methods,
     reason = "sdk-screening.md withholds non-ASCII authenticated error messages"
@@ -67,6 +69,10 @@ pub(super) struct Read {
 }
 
 impl Read {
+    pub(super) const fn absence(&self) -> crate::wire::product::absence::AbsenceRoute {
+        crate::wire::product::absence::AbsenceRoute::in_project(self.id, "GET", self.route)
+    }
+
     pub(super) fn decode_error(&self, evidence: &Evidence, detail: DecodeError) -> Box<Error> {
         let message = format!("{}: request failed: response failed to decode", self.id);
         Box::new(self.api("", &message, evidence).with_detail(detail))
@@ -372,7 +378,6 @@ impl Client {
         let screen = |error: Error| Box::new(evidence.screen_error(error));
         let received = result.map_err(|failure| screen(failure.into_parts().0))?;
         let status = received.status;
-        let absence = received.clean_absence();
         let in_use = if require_complete && !operation.success.contains(&status) {
             received
                 .clean_receipt()
@@ -388,7 +393,7 @@ impl Client {
                 false,
             )
             .map_err(|error| {
-                let mut error = *screen(error.with_clean_absence(absence));
+                let mut error = *screen(received.with_absence(*error));
                 if let Some(in_use) = in_use {
                     error = error.with_outer_detail(in_use);
                 }

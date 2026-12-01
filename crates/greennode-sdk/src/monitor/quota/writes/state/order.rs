@@ -1,5 +1,3 @@
-use std::sync::Arc;
-
 use serde::Deserialize;
 use serde_json::value::RawValue;
 
@@ -14,7 +12,7 @@ use super::super::super::wire::Object;
 pub(in crate::monitor::quota::writes) enum OrderReference {
     #[default]
     Missing,
-    Acknowledged(Arc<crate::wire::product::guard::AcknowledgedId>),
+    Acknowledged(crate::wire::product::guard::DetachedAcknowledgement),
 }
 
 pub(in crate::monitor::quota::writes) fn decode_order(
@@ -64,9 +62,10 @@ pub(in crate::monitor::quota::writes) fn decode_order(
         OrderReference::Missing
     } else {
         let receipt = reply
-            .acknowledged_id(&id)
+            .acknowledged_id(&id)?
+            .and_then(|receipt| receipt.detach())
             .ok_or_else(|| mutation.invalid(reply.status, evidence))?;
-        OrderReference::Acknowledged(Arc::new(receipt))
+        OrderReference::Acknowledged(receipt)
     };
     Ok((
         order_id,

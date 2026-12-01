@@ -266,7 +266,7 @@ impl Client {
                 )));
             }
             let id = receipt.ok_or_else(|| maybe_sent(CREATE.invalid(reply.status, &evidence)))?
-                .bind_id(channel.id.clone());
+                .bind_id(&channel.id).map_err(|error| maybe_sent(*error))?;
             id.recheck(&evidence).map_err(|error| maybe_sent(*error))?;
             channel.r#type = input.r#type;
             validate_channel(

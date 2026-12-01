@@ -8,6 +8,29 @@ const PROJECT: &str = include_str!("../fixtures/monitor/remaining_log_project.js
 const ALARM: &str = include_str!("../fixtures/monitor/log_alarm_guard.json");
 
 #[tokio::test]
+async fn guarded_log_alarm_lookup_passes_the_ordinary_receipt_limit() {
+    let mut responses: Vec<_> = (1..=513)
+        .map(|page| {
+            response(
+                "200 OK",
+                &format!(r#"{{"lstData":[{{"id":"other-{page}","name":"Different"}}],"page":{page},"pageSize":10000,"totalItem":513,"totalPage":513}}"#),
+            )
+        })
+        .collect();
+    responses.extend([
+        response("200 OK", PROJECT),
+        response("201 Created", r#"{"data":{"id":"alarm-1"}}"#),
+    ]);
+    let server = Server::start(responses);
+    let (ctx, _) = RequestContext::new();
+    let mut input = CreateLogAlarmInput::new("Read alarm", "project-1", 0.0);
+    input.no_wait = true;
+    let result = client(&server).create_log_alarm(&ctx, input).await;
+    assert_eq!(server.requests(), 515);
+    assert!(result.is_ok_and(|out| out.alarm_id == "alarm-1"));
+}
+
+#[tokio::test]
 async fn create_log_alarm_searches_exact_name_and_builds_console_defaults() {
     let server = Server::start(vec![
         response("200 OK", PAGE),

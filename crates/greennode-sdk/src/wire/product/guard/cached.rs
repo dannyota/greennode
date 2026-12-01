@@ -1,0 +1,75 @@
+use super::{Evidence, Guarded, ScanBudget, guard_refusal};
+use crate::Error;
+use crate::wire::product::{
+    evidence::SentCredentials,
+    exit::{CachedReceipt, ReceiptPool, RetainedReceipt},
+};
+
+#[derive(Clone)]
+pub(crate) struct CachedProof(CachedReceipt);
+
+impl Guarded<()> {
+    pub(crate) fn into_cached_legacy(self) -> Result<CachedProof, Box<Error>> {
+        let [proof] = self.proofs.as_slice() else {
+            return Err(guard_refusal(""));
+        };
+        if !self.sources.is_empty() {
+            return Err(proof.refusal());
+        }
+        proof
+            .detach()
+            .map(CachedProof)
+            .ok_or_else(|| proof.refusal())
+    }
+}
+
+impl CachedProof {
+    fn attach(&self, pool: Option<ReceiptPool>) -> Result<RetainedReceipt, Box<Error>> {
+        pool.and_then(|pool| self.0.attach(&pool))
+            .ok_or_else(|| self.0.proof().refusal())
+    }
+
+    pub(crate) fn input_bytes(&self) -> usize {
+        self.0.proof().input_bytes()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn checks(&self) -> usize {
+        self.0.proof().checks()
+    }
+
+    pub(crate) fn retained_in(&self, evidence: &Evidence) -> bool {
+        evidence
+            .guards_after(0)
+            .iter()
+            .any(|receipt| self.0.is_same(receipt))
+    }
+
+    pub(crate) fn retain(&self, evidence: &mut Evidence) -> Result<(), Box<Error>> {
+        let proof = self.attach(evidence.receipt_pool())?;
+        super::retain_proofs(std::slice::from_ref(&proof), evidence, false)
+    }
+
+    pub(crate) fn recheck(&self, evidence: &Evidence) -> Result<(), Box<Error>> {
+        self.recheck_with(
+            evidence.credentials(),
+            &ScanBudget::for_decision(
+                self.input_bytes()
+                    .saturating_add(evidence.credentials().receipt_work_bytes()),
+            ),
+        )
+    }
+
+    pub(crate) fn recheck_with(
+        &self,
+        credentials: &SentCredentials,
+        budget: &ScanBudget,
+    ) -> Result<(), Box<Error>> {
+        if !budget.charge(1) {
+            return Err(self.0.proof().refusal());
+        }
+        let proof = self.attach(credentials.index_owner().receipt_pool())?;
+        super::check_proofs_with(std::slice::from_ref(&proof), credentials, budget)
+            .map_or(Ok(()), Err)
+    }
+}

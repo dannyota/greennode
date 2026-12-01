@@ -305,7 +305,7 @@ impl Client {
                 .map_err(|error| Failure::new(*error, None, previous))?;
             if let Err(failure) = &sent
                 && previous == WriteDispatch::NotSent
-                && let Some(busy) = failure.error().internal_detail::<BusyRefusal>()
+                && let Some(busy) = failure.error().receipt_detail::<BusyRefusal>()
             {
                 busy_receipt = Some(busy.clone());
                 previous = failure.write_dispatch();

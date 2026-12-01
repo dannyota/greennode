@@ -2,7 +2,9 @@ use super::mutation::{GuardedBody, Mutation, before_write, maybe_sent, not_sent,
 use super::settlement::{NAME_PAGE_CAP, Names, Wait, name_failure, uncertain};
 use super::wire::{check_path_id, input_error, requires_failure};
 use super::{Client, CreateLogProjectInput, LogProject, ResponseField};
-use crate::wire::product::{evidence::Evidence, options::PathIds, redirect::Retry};
+use crate::wire::product::{
+    absence::AbsenceRoute, evidence::Evidence, options::PathIds, redirect::Retry,
+};
 use crate::wire::strict_json::{Shape, ShapeField};
 use crate::{Error, ErrorClass, Failure, RequestContext, WriteDispatch};
 use http::{Method, StatusCode};
@@ -19,6 +21,10 @@ const ORDER: Mutation = Mutation {
         &Method::POST,
     )
 };
+const PROJECT_ABSENCE: AbsenceRoute =
+    AbsenceRoute::global(DELETE.id, "GET", "log-api/v1/projects/{}");
+const DELETE_ABSENCE: AbsenceRoute = AbsenceRoute::global(DELETE.id, "DELETE", DELETE.route);
+const PURGE_ABSENCE: AbsenceRoute = AbsenceRoute::global(PURGE.id, "DELETE", PURGE.route);
 const DELETE: Mutation = Mutation {
     discard_ack: true,
     success: &[StatusCode::OK, StatusCode::NO_CONTENT],
@@ -163,7 +169,7 @@ impl Client {
             let receipt = if order_id.is_empty() {
                 None
             } else {
-                let receipt = reply.acknowledged_id(&order_id)
+                let receipt = reply.acknowledged_id(&order_id).map_err(maybe_sent)?
                     .ok_or_else(|| maybe_sent(ORDER.invalid(reply.status, &evidence)))?;
                 receipt.recheck(&evidence).map_err(|error| maybe_sent(*error))?;
                 Some(receipt)
@@ -214,7 +220,8 @@ impl Client {
                     .await
                 {
                     Ok(project) => Some(project),
-                    Err(error) if input.purge && crate::confirms_absence(&error, DELETE.id, "GET", "log-api/v1/projects/{}") => None,
+                    Err(error) if input.purge && evidence.use_absence(&error, PROJECT_ABSENCE, &[id])
+                        .map_err(|error| not_sent(*error))? => None,
                     Err(error) => return Err(not_sent(error)),
                 }
             };
@@ -223,7 +230,11 @@ impl Client {
                 .await;
             let mut missing = false;
             if let Err(failure) = delete {
-                if !input.purge || !crate::confirms_absence(failure.error(), DELETE.id, "DELETE", DELETE.route) {
+                if !input.purge
+                    || !evidence
+                        .use_absence(failure.error(), DELETE_ABSENCE, &[id])
+                        .map_err(|error| Failure::new(*error, None, failure.write_dispatch()))?
+                {
                     return Err(failure);
                 }
                 missing = true;
@@ -232,7 +243,10 @@ impl Client {
                 && let Err(failure) = self
                     .mutate::<DeleteLogProjectOutput>(ctx, &PURGE, &[id], None, &mut evidence)
                     .await
-                && (missing || !crate::confirms_absence(failure.error(), PURGE.id, "DELETE", PURGE.route))
+                && (missing
+                    || !evidence
+                        .use_absence(failure.error(), PURGE_ABSENCE, &[id])
+                        .map_err(|error| maybe_sent(*error))?)
             {
                 return Err(maybe_sent(failure.into_parts().0));
             }
@@ -333,12 +347,9 @@ impl Client {
                 }
                 Ok(_) => (),
                 Err(error)
-                    if crate::confirms_absence(
-                        &error,
-                        DELETE.id,
-                        "GET",
-                        "log-api/v1/projects/{}",
-                    ) =>
+                    if evidence
+                        .use_absence(&error, PROJECT_ABSENCE, &[id])
+                        .map_err(|error| *error)? =>
                 {
                     return Ok(());
                 }

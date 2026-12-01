@@ -379,6 +379,8 @@ impl DeleteReply {
 #[derive(Debug)]
 struct UnsafeReply;
 
+impl crate::error::DetailValue for UnsafeReply {}
+
 impl Output for DeleteReply {
     const SCHEMA: Shape<'static> = Shape::Any;
 

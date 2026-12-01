@@ -9,9 +9,9 @@ use super::wire::{Body, ObservedResponse, Wire};
 use super::{Api, Client, DEFAULT_CAP, OBJECT_CAP, read_operation, require_identity, screen_error};
 use crate::error::RecoveryAdvice;
 use crate::wire::product::{
-    evidence::{Evidence, SentCredentials},
+    evidence::Evidence,
     operation::{self, Operation},
-    options::{AttemptCheck, Options, PasswordSlot},
+    options::{Options, PasswordSlot},
     redirect::{Classification, Retry},
 };
 use crate::{Error, ErrorClass, Failure, RequestContext, Secret, WriteDispatch};
@@ -157,19 +157,6 @@ impl Client {
         let runtime = session
             .runtime(ctx, &mut jitter)
             .map_err(|e| not_sent(*e))?;
-        let checks = evidence.cached_checks().to_vec();
-        let attempt = move |credentials: &SentCredentials| {
-            let budget = crate::wire::product::response::ScanBudget::for_decision(
-                checks.iter().map(|check| check.input_bytes()).sum(),
-            );
-            checks
-                .iter()
-                .find_map(|check| check.run(credentials, &budget))
-        };
-        let options = Options {
-            attempt_check: Some(AttemptCheck(&attempt)),
-            ..options
-        };
         operation::execute_with_evidence::<Body<T>>(
             runtime,
             base,
@@ -205,7 +192,7 @@ impl Client {
         let mut slot = self.lock_bounded(&self.guard.caller, ctx).await?;
         if let Some(caller) = slot.as_ref() {
             check_cached_caller(caller, evidence)?;
-            keep_caller_check(caller, evidence);
+            keep_caller_check(caller, evidence).map_err(|error| not_sent(*error))?;
             return self.classified(caller.clone(), op, evidence);
         }
         let fetched: super::GetCallerIdentityOutput = self
@@ -243,7 +230,7 @@ impl Client {
             ));
         }
         let fetched = self.classified(fetched, op, evidence)?;
-        keep_caller_check(&fetched, evidence);
+        keep_caller_check(&fetched, evidence).map_err(|error| not_sent(*error))?;
         *slot = Some(fetched.clone());
         drop(slot);
         Ok(fetched)
@@ -454,36 +441,75 @@ fn unsafe_cached<O>(op: &str) -> Failure<O> {
     not_sent(unsafe_cached_error(op))
 }
 
-fn keep_caller_check(caller: &super::GetCallerIdentityOutput, evidence: &mut Evidence) {
-    let caller = caller.clone();
-    let account_id = caller.account_id.to_string();
-    let bytes =
-        caller.user_id.len() + account_id.len() + caller.user_type.len() + caller.username.len();
-    evidence.keep_cached_check(bytes, move |credentials, budget| {
-        let matcher = crate::wire::product::response::BodyMatcher::shared(credentials, budget);
-        (matcher.reflects(caller.user_id.as_bytes(), true)
-            || matcher.reflects(account_id.as_bytes(), true)
-            || matcher.reflects(caller.user_type.as_bytes(), false)
-            || matcher.reflects(caller.username.as_bytes(), false)
-            || crate::output_number::any_spelling(caller.account_id as f64, false, |text| {
-                !budget.credit(text.len()) || matcher.reflects(text.as_bytes(), false)
-            }))
-        .then(|| Box::new(unsafe_cached_error("iam.GetCallerIdentity")))
-    });
+fn cached_caller_bytes(caller: &super::GetCallerIdentityOutput) -> usize {
+    let digits = caller
+        .account_id
+        .unsigned_abs()
+        .checked_ilog10()
+        .unwrap_or(0) as usize
+        + 1;
+    [
+        caller.user_id.len(),
+        caller.user_type.len(),
+        caller.username.len(),
+        digits,
+        usize::from(caller.account_id < 0),
+    ]
+    .into_iter()
+    .fold(0usize, usize::saturating_add)
 }
 
-pub(super) fn keep_actions_check(names: &[String], evidence: &mut Evidence) {
-    let names = names.to_vec();
-    evidence.keep_cached_check(
-        names.iter().map(String::len).sum(),
-        move |credentials, budget| {
-            let matcher = crate::wire::product::response::BodyMatcher::shared(credentials, budget);
-            names
-                .iter()
-                .any(|name| matcher.reflects(name.as_bytes(), false))
+fn cached_caller_reflects(
+    caller: &super::GetCallerIdentityOutput,
+    account_id: &str,
+    matcher: &crate::wire::product::response::ReceiptMatcher<'_>,
+) -> bool {
+    matcher.reflects(caller.user_id.as_bytes(), true)
+        || matcher.reflects(account_id.as_bytes(), true)
+        || matcher.reflects(caller.user_type.as_bytes(), false)
+        || matcher.reflects(caller.username.as_bytes(), false)
+        || crate::output_number::any_spelling(caller.account_id as f64, false, |text| {
+            matcher.rendered_reflects(text, false)
+        })
+}
+
+fn keep_caller_check(
+    caller: &super::GetCallerIdentityOutput,
+    evidence: &mut Evidence,
+) -> Result<(), Box<Error>> {
+    let bytes = cached_caller_bytes(caller);
+    evidence.keep_cached_check("iam.GetCallerIdentity", bytes, bytes, || {
+        let caller = caller.clone();
+        let account_id = caller.account_id.to_string();
+        move |matcher| {
+            cached_caller_reflects(&caller, &account_id, matcher)
+                .then(|| Box::new(unsafe_cached_error("iam.GetCallerIdentity")))
+        }
+    })
+}
+
+fn cached_actions_reflect(
+    names: &[String],
+    matcher: &crate::wire::product::response::ReceiptMatcher<'_>,
+) -> bool {
+    names
+        .iter()
+        .any(|name| !matcher.budget().charge(1) || matcher.reflects(name.as_bytes(), false))
+}
+
+pub(super) fn keep_actions_check(
+    names: &[String],
+    evidence: &mut Evidence,
+) -> Result<(), Box<Error>> {
+    let bytes = names.iter().map(String::len).sum::<usize>();
+    let retained_bytes = bytes.saturating_add(std::mem::size_of_val(names));
+    evidence.keep_cached_check("iam.ListActions", retained_bytes, bytes, || {
+        let names = names.to_vec();
+        move |matcher| {
+            cached_actions_reflect(&names, matcher)
                 .then(|| Box::new(unsafe_cached_error("iam.ListActions")))
-        },
-    );
+        }
+    })
 }
 
 #[expect(clippy::result_large_err, reason = "The SDK returns Failure by value")]
@@ -491,7 +517,10 @@ pub(super) fn check_cached_caller<O>(
     caller: &super::GetCallerIdentityOutput,
     evidence: &Evidence,
 ) -> Result<(), Failure<O>> {
-    if caller_reflected(caller, evidence) {
+    if evidence.cached_payload_reflects(cached_caller_bytes(caller), |matcher| {
+        !matcher.budget().charge(20)
+            || cached_caller_reflects(caller, &caller.account_id.to_string(), matcher)
+    }) {
         return Err(unsafe_cached("iam.GetCallerIdentity"));
     }
     Ok(())
@@ -502,9 +531,66 @@ pub(super) fn check_cached_actions<O>(
     names: &[String],
     evidence: &Evidence,
 ) -> Result<(), Failure<O>> {
-    if serde_json::to_value(names).is_ok_and(|value| !evidence.output_reflects(&value)) {
-        Ok(())
-    } else {
-        Err(unsafe_cached("iam.ListActions"))
+    if evidence.cached_payload_reflects(names.iter().map(String::len).sum(), |matcher| {
+        cached_actions_reflect(names, matcher)
+    }) {
+        return Err(unsafe_cached("iam.ListActions"));
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod receipt_tests {
+    use super::*;
+
+    #[test]
+    fn receipt_regression_cached_actions_use_the_shared_byte_cap() {
+        let mut evidence = Evidence::new();
+        let body = vec![b' '; 8 << 20];
+        keep_actions_check(&["CreateRecords".to_owned()], &mut evidence).unwrap();
+        for _ in 0..7 {
+            assert!(evidence.keep_guard_for_test("test.guard", &body));
+        }
+        assert!(!evidence.keep_guard_for_test("test.guard", &body));
+    }
+
+    #[test]
+    fn receipt_rereview_iam_cached_checks_refuse_incomplete_signin_and_exhausted_setup() {
+        let mut evidence = Evidence::new();
+        keep_actions_check(&["CreateRecords".to_owned()], &mut evidence).unwrap();
+        keep_caller_check(
+            &super::super::GetCallerIdentityOutput::default(),
+            &mut evidence,
+        )
+        .unwrap();
+        let mut credentials = Evidence::new();
+        credentials.add_secret(&crate::Secret::new("z".repeat(2048)));
+        assert!(!credentials.text_reflects("ordinary"));
+        let budget = crate::wire::product::response::ScanBudget::new(0);
+        for check in evidence.cached_checks() {
+            assert!(check.run(credentials.credentials(), &budget).is_none());
+        }
+        credentials.mark_incomplete();
+        for check in evidence.cached_checks() {
+            assert!(check.run(credentials.credentials(), &budget).is_some());
+        }
+        assert!(check_cached_actions::<()>(&["CreateRecords".into()], &credentials).is_err());
+        assert!(
+            check_cached_caller::<()>(
+                &super::super::GetCallerIdentityOutput::default(),
+                &credentials
+            )
+            .is_err()
+        );
+        let mut fresh_credentials = Evidence::new();
+        fresh_credentials.add_secret(&crate::Secret::new("z".repeat(2048)));
+        assert!(!fresh_credentials.text_reflects("ordinary"));
+        let fresh = fresh_credentials.transport_only();
+        for check in evidence.cached_checks() {
+            let budget = crate::wire::product::response::ScanBudget::new(0);
+            assert!(budget.charge(budget.remaining() - 1024));
+            assert!(check.run(fresh.credentials(), &budget).is_some());
+            assert_eq!(budget.remaining(), 0);
+        }
     }
 }

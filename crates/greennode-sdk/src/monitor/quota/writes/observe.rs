@@ -157,7 +157,18 @@ impl Client {
                 Ok(value) => value,
                 Err(error)
                     if !strict_absence
-                        && crate::confirms_absence(&error, op, "GET", kind.current()) =>
+                        && reader
+                            .evidence
+                            .use_absence(
+                                &error,
+                                crate::wire::product::absence::AbsenceRoute::global(
+                                    op,
+                                    "GET",
+                                    kind.current(),
+                                ),
+                                &[],
+                            )
+                            .map_err(|error| *error)? =>
                 {
                     return Ok(Observation::Absent(error));
                 }
@@ -180,7 +191,20 @@ impl Client {
                         &reader.evidence,
                     )
                     .with_clean_absence(Some(absence));
-                return if absent {
+                return if absent
+                    && reader
+                        .evidence
+                        .use_absence(
+                            &error,
+                            crate::wire::product::absence::AbsenceRoute::global(
+                                op,
+                                "GET",
+                                kind.current(),
+                            ),
+                            &[],
+                        )
+                        .map_err(|error| *error)?
+                {
                     Ok(Observation::Absent(error))
                 } else {
                     Err(error)

@@ -1,3 +1,5 @@
+#[cfg(test)]
+mod absence_tests;
 mod models;
 mod policy;
 mod settings;
@@ -12,31 +14,36 @@ use super::{
     Client,
     reads::{decode_list, read_failure},
     wire::{
-        BucketRead, Envelope, Read, error, invalid_input, invalid_input_with_evidence,
-        is_empty_response,
+        BUCKET_READ, BucketAbsent, BucketObservation, BucketRead, Envelope, Read, error,
+        invalid_input, invalid_input_with_evidence, is_empty_response, still_deleting,
     },
     write_wire::{Target, field_id},
 };
 use crate::model::wire::{Field, WireField};
 use crate::wire::{
-    product::{
-        absence::confirms_storage_bucket_absence, evidence::Evidence, guard::Guarded,
-        options::allows_bucket,
-    },
+    product::{absence::AbsenceRoute, evidence::Evidence, guard::Guarded, options::allows_bucket},
     strict_json::{FieldNames, response_shape},
 };
 use crate::{Error, Failure, RequestContext};
 
 const LIST: Read = Read::get("storage.ListBuckets", "internal/v1/ceph/projects/{}");
-const GET: Read = Read::get(
-    "storage.GetBucket",
-    "internal/v1/ceph/projects/{}/{}/details",
-);
+const GET_ROUTE: &str = "internal/v1/ceph/projects/{}/{}/details";
+const GET: Read = Read::get(BUCKET_READ, GET_ROUTE);
 const BUCKET_ROUTE: &str = "internal/v1/ceph/projects/{}/buckets/{}";
+const BUCKET_ABSENCE: AbsenceRoute = AbsenceRoute::global(BUCKET_READ, "GET", GET_ROUTE);
 
-fn confirms_bucket_absence(error: &Error) -> bool {
-    crate::confirms_absence(error, GET.id, "GET", GET.route)
-        || confirms_storage_bucket_absence(error)
+fn use_bucket_absence(
+    error: &Error,
+    target: &BucketTarget<'_>,
+    evidence: &mut Evidence,
+) -> Result<bool, Box<Error>> {
+    if evidence.use_absence(error, BUCKET_ABSENCE, &target.path())? {
+        return Ok(true);
+    }
+    match error.receipt_detail::<BucketAbsent>() {
+        Some(absent) => evidence.use_answer(&absent.0, BUCKET_ABSENCE, &target.path()),
+        None => Ok(false),
+    }
 }
 
 struct BucketTarget<'a> {
@@ -256,12 +263,9 @@ impl Client {
         evidence: &mut Evidence,
     ) -> Option<Error> {
         let absence = self.read_bucket(ctx, target, true, evidence).await.err()?;
-        if !confirms_bucket_absence(&absence) {
+        if !use_bucket_absence(&absence, target, evidence).ok()? {
             return None;
         }
-        Guarded::latest_direct((), evidence, GET.id)
-            .and_then(|proof| proof.into_checked(evidence))
-            .ok()?;
         Some((*absence).with_api_operation(op))
     }
 
@@ -282,7 +286,7 @@ impl Client {
                 target.wire(&target.path()),
                 evidence,
                 if guarded {
-                    BucketRead::Guard
+                    BucketRead::GuardSetting
                 } else {
                     BucketRead::Setting
                 },

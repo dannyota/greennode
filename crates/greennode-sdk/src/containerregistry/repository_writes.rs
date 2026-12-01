@@ -204,8 +204,9 @@ impl Client {
                     WriteDispatch::MayHaveBeenSent,
                 )
             };
-            let Some((RepositoryWrite(repo), acknowledged)) =
-                receipt.into_id(|row| (!row.0.id.is_empty()).then_some(row.0.id.as_str()))
+            let Some((RepositoryWrite(repo), acknowledged)) = receipt
+                .into_id(|row| (!row.0.id.is_empty()).then_some(row.0.id.as_str()))
+                .map_err(|error| Failure::new(*error, None, WriteDispatch::MayHaveBeenSent))?
             else {
                 return Err(bad_id("create response had no id"));
             };
@@ -348,15 +349,21 @@ impl Client {
             match read {
                 Ok(RepositoryRead { repository, .. }) if !absent => return Ok(Some(repository)),
                 Err(error)
-                    if !crate::confirms_absence(
-                        error.error(),
-                        "containerregistry.GetRepository",
-                        "GET",
-                        "v1/repository/{}",
-                    ) && error
-                        .error()
-                        .internal_detail::<RepositoryAbsentFromInventory>()
-                        .is_none() =>
+                    if !evidence
+                        .use_absence(
+                            error.error(),
+                            crate::wire::product::absence::AbsenceRoute::global(
+                                "containerregistry.GetRepository",
+                                "GET",
+                                "v1/repository/{}",
+                            ),
+                            &[id],
+                        )
+                        .map_err(refused)?
+                        && error
+                            .error()
+                            .internal_detail::<RepositoryAbsentFromInventory>()
+                            .is_none() =>
                 {
                     return Err(error);
                 }

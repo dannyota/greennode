@@ -18,7 +18,7 @@ use super::{
     read_operation,
 };
 use crate::wire::product::{
-    evidence::{Evidence, SentCredentials},
+    evidence::{Evidence, HeldEvidence, HeldRoles, Redactor},
     options::Options,
     redirect::Retry,
 };
@@ -66,7 +66,7 @@ pub struct CreateServiceAccountOutput {
     #[serde(rename = "ClientSecret", skip_serializing_if = "Option::is_none")]
     client_secret: Option<Secret>,
     #[serde(skip)]
-    evidence: Evidence,
+    evidence: crate::wire::product::evidence::HeldEvidence,
 }
 
 crate::wire::product::output::public_fields!(CreateServiceAccountOutput { service_account; cleanup_id, client_secret, evidence });
@@ -97,7 +97,7 @@ impl CreateServiceAccountOutput {
         Some(DeleteServiceAccountInput {
             service_account_id: ownership.recheck(&evidence).ok()?.to_owned(),
             cleanup: Some(CleanupOwnership {
-                credentials: evidence.credentials().clone(),
+                evidence: evidence.held(HeldRoles::All),
                 id: ownership.clone(),
             }),
         })
@@ -216,7 +216,7 @@ pub struct ResetServiceAccountSecretOutput {
     #[serde(rename = "ClientSecret")]
     client_secret: Secret,
     #[serde(skip)]
-    evidence: Evidence,
+    evidence: crate::wire::product::evidence::HeldEvidence,
 }
 
 crate::wire::product::output::public_fields!(ResetServiceAccountSecretOutput { ; client_secret, evidence });
@@ -244,7 +244,7 @@ impl ResetServiceAccountSecretOutput {
 
 #[derive(Clone, Debug)]
 struct CleanupOwnership {
-    credentials: SentCredentials,
+    evidence: HeldEvidence,
     id: crate::wire::product::guard::AcknowledgedId,
 }
 
@@ -334,7 +334,8 @@ impl Client {
                         service_account: account,
                         cleanup_id,
                         client_secret: None,
-                        evidence: evidence.transport_only(),
+                        evidence: evidence
+                            .held(crate::wire::product::evidence::HeldRoles::Transport),
                     });
                 let failed = Failure::new(error, partial, WriteDispatch::MayHaveBeenSent);
                 return Err(match secret {
@@ -346,7 +347,7 @@ impl Client {
                 service_account: account,
                 cleanup_id,
                 client_secret: secret,
-                evidence,
+                evidence: evidence.held(crate::wire::product::evidence::HeldRoles::All),
             })
         })
     }
@@ -436,7 +437,7 @@ impl Client {
             let mut evidence =
                 self.write_evidence(ctx, DELETE, &[("ServiceAccountID", id)], &[])?;
             if let Some(cleanup) = &input.cleanup {
-                evidence.absorb(&cleanup.credentials);
+                evidence.absorb(cleanup.evidence.credentials());
                 let owned = cleanup.id.recheck(&evidence).is_ok_and(|owned| owned == id);
                 if !owned || evidence.keep_acknowledgement(&cleanup.id).is_err() {
                     return Err(guard_failed(invalid_input(
@@ -518,7 +519,7 @@ impl Client {
             }
             Ok(ResetServiceAccountSecretOutput {
                 client_secret,
-                evidence,
+                evidence: evidence.held(crate::wire::product::evidence::HeldRoles::All),
             })
         })
     }
@@ -575,7 +576,7 @@ fn record_issued(evidence: &mut Evidence, secret: &Secret) -> bool {
     evidence.add_issued_with_trimmed(secret)
 }
 
-fn safe_text<'a>(evidence: &Evidence, text: &'a str) -> &'a str {
+fn safe_text<'a>(evidence: &impl Redactor, text: &'a str) -> &'a str {
     if evidence.can_retain_partial() && !evidence.text_reflects(text) {
         text
     } else {
@@ -583,7 +584,7 @@ fn safe_text<'a>(evidence: &Evidence, text: &'a str) -> &'a str {
     }
 }
 
-fn usable_account_id(id: &str, evidence: &Evidence) -> bool {
+fn usable_account_id(id: &str, evidence: &impl Redactor) -> bool {
     Options::DEFAULT.path_ids.allows(id) && !evidence.id_reflects(id)
 }
 

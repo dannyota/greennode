@@ -96,6 +96,7 @@ impl<'a> Reader<'a> {
                     accept_not_found,
                     recheck_guards: true,
                     observe: self.observe,
+                    ..ReadGuards::default()
                 },
             )
             .await?;

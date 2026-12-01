@@ -5,7 +5,11 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, value::RawValue};
 
 use crate::model::wire::{Field, WireField, go_json};
-use crate::wire::product::{evidence::Evidence, options::PathIds, redirect::Retry};
+use crate::wire::product::{
+    evidence::{Evidence, Redactor},
+    options::PathIds,
+    redirect::Retry,
+};
 use crate::wire::strict_json;
 use crate::{Error, ErrorClass, Failure, RequestContext, Secret, WriteDispatch};
 
@@ -33,6 +37,13 @@ const IMPORT: Mutation = Mutation {
     success: &[StatusCode::CREATED],
     overflow_overrides_status: false,
 };
+const DELETE_ABSENCE: crate::wire::product::absence::AbsenceRoute =
+    crate::wire::product::absence::AbsenceRoute::in_project(
+        "compute.DeleteSSHKey",
+        "DELETE",
+        "v2/{}/sshKeys/{}",
+    );
+
 const DELETE: Mutation = Mutation {
     id: "compute.DeleteSSHKey",
     template: "v2/{}/sshKeys/{}",
@@ -64,7 +75,7 @@ pub struct CreateSshKeyOutput {
     #[serde(skip)]
     issuer: Client,
     #[serde(skip)]
-    evidence: Evidence,
+    evidence: crate::wire::product::evidence::HeldEvidence,
 }
 
 crate::wire::product::output::public_fields!(custom_debug CreateSshKeyOutput { ssh_key; private_key, ownership, issuer, evidence });
@@ -77,6 +88,11 @@ impl CreateSshKeyOutput {
     /// Borrows the one-time private key for storage in a private destination.
     pub fn private_key(&self) -> &Secret {
         &self.private_key
+    }
+
+    #[cfg(test)]
+    pub(super) fn mark_evidence_incomplete(&mut self) {
+        self.evidence.mark_incomplete();
     }
 
     /// Masks text that reflects the issued key or a credential from this operation.
@@ -113,8 +129,16 @@ impl CreateSshKeyOutput {
                 || result.is_err_and(|failure| {
                     let error = failure.error();
                     failure.write_dispatch() == WriteDispatch::MayHaveBeenSent
-                        && (crate::confirms_absence(error, DELETE.id, "DELETE", DELETE.template)
-                            || already_gone(error))
+                        && (error
+                            .receipt_detail::<KeyAlreadyGone>()
+                            .is_some_and(|gone| {
+                                evidence
+                                    .use_answer(&gone.0, DELETE_ABSENCE, &[id])
+                                    .unwrap_or(false)
+                            })
+                            || evidence
+                                .use_absence(error, DELETE_ABSENCE, &[id])
+                                .unwrap_or(false))
                 })
         })
         .await
@@ -228,11 +252,11 @@ impl Client {
                 return Err(sent(invalid_mutation_response(&CREATE, &evidence)));
             }
             Ok(CreateSshKeyOutput {
-                ownership: receipt.bind_id(ssh_key.id.clone()),
+                ownership: receipt.bind_id(&ssh_key.id).map_err(|error| sent(*error))?,
                 issuer: self.clone(),
                 ssh_key,
                 private_key,
-                evidence,
+                evidence: evidence.held(crate::wire::product::evidence::HeldRoles::All),
             })
         })
     }
@@ -365,14 +389,12 @@ fn valid_key_output(key: &mut SshKey, evidence: &Evidence) -> bool {
         && !evidence.text_reflects("SSHKey")
 }
 
-struct KeyAlreadyGone(crate::wire::product::absence::CleanRequest);
+struct KeyAlreadyGone(crate::wire::product::guard::Guarded<()>);
 
-crate::error::debug_record!(KeyAlreadyGone unit);
+impl crate::error::ReceiptDetail for KeyAlreadyGone {}
 
 fn already_gone(error: &Error) -> bool {
-    error
-        .internal_detail::<KeyAlreadyGone>()
-        .is_some_and(|proof| proof.0.matches(DELETE.id, "DELETE", DELETE.template))
+    error.receipt_detail::<KeyAlreadyGone>().is_some()
 }
 
 pub(super) fn key_already_gone(
@@ -391,7 +413,10 @@ pub(super) fn key_already_gone(
             |message| provider_key_absent(message, id),
         )
     {
-        error = error.with_outer_detail(KeyAlreadyGone(request));
+        error = match body.guard(()) {
+            Ok(proof) => error.with_receipt_detail(KeyAlreadyGone(proof)),
+            Err(refusal) => refusal.with_cause(error),
+        };
     }
     error
 }

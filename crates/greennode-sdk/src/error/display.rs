@@ -41,6 +41,8 @@ enum ServiceDisplay {
     Withheld(DisplayOverride),
 }
 
+impl crate::error::DetailValue for ServiceDisplay {}
+
 impl Error {
     pub(crate) fn with_service_display(self) -> Self {
         if self.service_display().is_some() {

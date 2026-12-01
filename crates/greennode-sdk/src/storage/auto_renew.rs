@@ -33,6 +33,8 @@ pub(super) struct Observation {
 #[derive(Debug)]
 pub(super) struct RenewalDisagreement;
 
+impl crate::error::DetailValue for RenewalDisagreement {}
+
 #[expect(
     clippy::result_large_err,
     reason = "SDK failures retain typed errors and partial output"

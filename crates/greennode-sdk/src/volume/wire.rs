@@ -324,6 +324,8 @@ pub(super) fn screen<T: serde::Serialize>(
 #[derive(Debug)]
 pub(super) struct LocalShapeFailure;
 
+impl crate::error::DetailValue for LocalShapeFailure {}
+
 pub(super) fn shape(op: &'static str, message: &'static str) -> Box<Error> {
     let (status, code) = if message == SNAPSHOT_SHAPE {
         (None, "")

@@ -17,7 +17,7 @@ impl Response {
         reflection: response::Screen,
         credentials: super::SentCredentials,
         op: &super::Operation<'_>,
-        requested: &url::Url,
+        (requested, session_project): (&url::Url, bool),
         answered: &url::Url,
         inputs: super::RouteInputs<'_>,
     ) -> Self {
@@ -62,12 +62,32 @@ impl Response {
             clean_peer,
             receipt_screen,
             receipt_policy,
+            receipt: guard::ReceiptSlot::default(),
+            pending_read: None,
+            pending_absence: None,
             project_output: inputs.project_output
                 && (inputs.redact_output || reflection.is_clean()),
             write_response: matches!(op.class, redirect::Classification::Write),
             transport_screen: std::sync::OnceLock::new(),
             request: inputs.descriptor.map(|descriptor| {
-                absence::RequestIdentity::new(descriptor, &op.method, requested, answered)
+                let mode = if absence::is_not_found_status(reply.status) {
+                    absence::ClassifiedMode::NotFound
+                } else if let Some(project) = op.project_discovery {
+                    absence::ClassifiedMode::Stream(project.accepted.contains(&reply.status))
+                } else if op.catalogue_stream {
+                    absence::ClassifiedMode::Stream(true)
+                } else if authenticated {
+                    absence::ClassifiedMode::Json
+                } else {
+                    absence::ClassifiedMode::Opaque
+                };
+                absence::RequestIdentity::new(
+                    descriptor,
+                    &op.method,
+                    (requested, inputs.path, session_project),
+                    answered,
+                    mode,
+                )
             }),
         }
     }
@@ -82,16 +102,39 @@ impl Response {
         if !self.approval_current() || !self.work.charge(0) {
             return None;
         }
-        let request = self.request.as_ref()?.direct()?;
-        Some(guard::CleanReceipt::new(
-            &self.body,
-            self.receipt_screen.clean()?,
-            request,
-            self.receipt_policy,
-        ))
+        let request = self.request.as_ref()?.direct_identity()?;
+        let pool = self.receipt.pool.clone().or_else(|| {
+            self.approval
+                .as_ref()
+                .and_then(|(index, _)| index.receipt_pool())
+        });
+        Some(
+            guard::CleanReceipt::new(
+                &self.body,
+                self.receipt_screen.clean()?,
+                request,
+                self.receipt_policy,
+            )
+            .with_slot(pool, &self.receipt, &self.work),
+        )
+    }
+
+    pub(crate) fn accept_read(&self) {
+        if let Some(read) = &self.pending_read {
+            read.accept();
+        }
     }
 
     pub(crate) fn decode_projection<T>(
+        &self,
+        decode: impl FnOnce(&[u8]) -> Result<T, Box<crate::Error>>,
+    ) -> Result<T, Box<crate::Error>> {
+        let value = self.decode_projected_body(decode)?;
+        self.accept_read();
+        Ok(value)
+    }
+
+    fn decode_projected_body<T>(
         &self,
         decode: impl FnOnce(&[u8]) -> Result<T, Box<crate::Error>>,
     ) -> Result<T, Box<crate::Error>> {
@@ -181,6 +224,99 @@ impl Response {
             response::classify
         };
         self.classify_body(operation, success, rules, &self.body, classify)
+    }
+
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "classified producers migrate under docs/design/sdk-sources.md"
+        )
+    )]
+    pub(crate) fn classify_with_source(
+        &self,
+        operation: &'static str,
+        success: &[http::StatusCode],
+        rules: (bool, bool, redirect::Retry),
+        allowed_server_errors: &[http::StatusCode],
+        evidence: &super::super::evidence::Evidence,
+    ) -> Result<(), Box<crate::Error>> {
+        self.classify(operation, success, rules, false)
+            .map_err(|mut error| {
+                match self.classified_source(operation, allowed_server_errors, evidence) {
+                    Some(Ok(source)) => {
+                        error.remove_absence();
+                        Box::new(error.with_classified_source(source))
+                    }
+                    Some(Err(refusal)) => {
+                        error.remove_absence();
+                        Box::new(refusal.with_cause(*error))
+                    }
+                    None => {
+                        error.remove_absence();
+                        error
+                    }
+                }
+            })
+    }
+
+    fn classified_source(
+        &self,
+        operation: &'static str,
+        allowed_server_errors: &[http::StatusCode],
+        evidence: &super::super::evidence::Evidence,
+    ) -> Option<Result<absence::ClassifiedSource, Box<crate::Error>>> {
+        self.capture_classified(
+            Some(operation),
+            allowed_server_errors,
+            evidence.receipt_pool(),
+        )
+    }
+
+    pub(in crate::wire::product) fn not_found_source(
+        &self,
+    ) -> Option<Result<absence::ClassifiedSource, Box<crate::Error>>> {
+        let pool = self.receipt.pool.clone().or_else(|| {
+            self.approval
+                .as_ref()
+                .and_then(|(index, _)| index.receipt_pool())
+        });
+        self.capture_classified(None, &[], pool)
+    }
+
+    fn capture_classified(
+        &self,
+        operation: Option<&'static str>,
+        allowed_server_errors: &[http::StatusCode],
+        pool: Option<crate::wire::product::exit::ReceiptPool>,
+    ) -> Option<Result<absence::ClassifiedSource, Box<crate::Error>>> {
+        if self.body.len() > self.body_cap
+            || !(absence::is_not_found_status(self.status)
+                || self.status.is_server_error() && allowed_server_errors.contains(&self.status))
+        {
+            return None;
+        }
+        self.clean_request()?;
+        let request =
+            self.request.as_ref()?.direct_identity().filter(|request| {
+                operation.is_none_or(|operation| request.operation() == operation)
+            })?;
+        let policy = if matches!(self.receipt_policy, guard::ReceiptPolicy::Guard) {
+            guard::ReceiptPolicy::Guard
+        } else {
+            guard::ReceiptPolicy::All
+        };
+        let body = guard::CleanReceipt::new(
+            &self.body,
+            self.reflection.clean()?,
+            request.clone(),
+            policy,
+        )
+        .with_slot(pool, &self.receipt, &self.work);
+        Some(
+            body.classified()
+                .map(|proof| absence::ClassifiedSource::new(request, self.status, proof)),
+        )
     }
 
     pub(crate) fn classify_normalized_json(
@@ -303,7 +439,7 @@ impl Response {
             )
         })
         .map(drop)
-        .map_err(|error| Box::new(error.with_clean_absence(self.clean_absence())))
+        .map_err(|error| Box::new(self.with_absence(*error)))
     }
 
     fn transport_screen(&self) -> response::Screen {

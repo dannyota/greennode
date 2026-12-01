@@ -5,7 +5,6 @@ use crate::config::session::Session;
 use crate::wire::product::{
     DiscoveryDocument,
     evidence::Evidence,
-    guard::ReceiptPolicy,
     operation::{self, Operation, Output},
     options::{AttemptCheck, Options, Pacing},
     redirect::{Classification, Retry},
@@ -314,11 +313,7 @@ async fn exchange_validated_with_attempt(
         response_guard: (!direct && !vnetwork).then_some(guard_catalogue),
         catalogue_stream: !direct && !vnetwork,
         recheck_guards: !direct,
-        receipt_policy: if guard_catalogue_receipt {
-            ReceiptPolicy::Catalogue
-        } else {
-            ReceiptPolicy::All
-        },
+        keep_catalogue_receipt: guard_catalogue_receipt,
         identifier_paths: if matches!(req.product, Product::Storage(_)) && req.body.is_some() {
             super::input::STORAGE_IDENTIFIERS
         } else {

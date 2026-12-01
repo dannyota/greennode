@@ -1,14 +1,19 @@
+mod held;
+pub(crate) use held::{HeldEvidence, HeldRoles, Redactor};
 mod manifest;
 mod matcher;
 mod outbound;
 mod peer;
 mod poll;
 mod projection;
+mod receipts;
+use receipts::GuardRecord;
+pub(super) use receipts::PendingRead;
 mod roles;
 
 pub(crate) use manifest::SigninManifest;
-pub(super) use matcher::SelectionKey;
 pub(crate) use matcher::SharedIndex;
+pub(super) use matcher::{CheckedMembership, SelectionKey, SourceSelection};
 
 #[cfg(test)]
 use outbound::body_reflects;
@@ -46,7 +51,7 @@ impl Source {
         Self::Bearer,
     ];
 
-    fn bit(self) -> u8 {
+    pub(super) const fn bit(self) -> u8 {
         1 << self as u8
     }
 }
@@ -255,28 +260,35 @@ pub(crate) fn redact_identifier(value: &mut String, credentials: &SentCredential
 
 pub(super) const REDACTED: &str = "<redacted>";
 
-const GUARD_BYTES: usize = 64 << 20;
-
 type CachedCheckFn =
-    dyn Fn(&SentCredentials, &ScanBudget) -> Option<Box<crate::Error>> + Send + Sync;
+    dyn Fn(&super::response::ReceiptMatcher<'_>) -> Option<Box<crate::Error>> + Send + Sync;
 
-#[derive(Clone)]
 pub(crate) struct CachedCheck {
+    id: &'static str,
     bytes: usize,
     check: Arc<CachedCheckFn>,
+    _charge: Arc<super::exit::ReceiptCharge>,
 }
 
 impl CachedCheck {
-    pub(crate) fn input_bytes(&self) -> usize {
+    fn input_bytes(&self) -> usize {
         self.bytes
     }
 
+    fn run_with(&self, matcher: &super::response::ReceiptMatcher<'_>) -> Option<Box<crate::Error>> {
+        if matcher.selection().is_none() {
+            return Some(super::guard::guard_refusal(self.id));
+        }
+        (self.check)(matcher)
+    }
+
+    #[cfg(test)]
     pub(crate) fn run(
         &self,
         credentials: &SentCredentials,
         budget: &ScanBudget,
     ) -> Option<Box<crate::Error>> {
-        (self.check)(credentials, budget)
+        self.run_with(&BodyMatcher::for_receipt(credentials, budget))
     }
 }
 
@@ -414,15 +426,6 @@ impl Evidence {
         }
     }
 
-    #[cfg(test)]
-    pub(crate) fn keep_guard_for_test(&mut self, id: &'static str, body: &[u8]) -> bool {
-        self.keep_proof(super::guard::Proof::new(
-            id,
-            body,
-            Screen::Clean.clean().unwrap(),
-        ))
-    }
-
     pub(crate) fn recheck_read_proofs(&self) -> Result<(), Box<crate::Error>> {
         self.check_read_proofs_with(self.credentials())
             .map_or(Ok(()), Err)
@@ -432,39 +435,38 @@ impl Evidence {
         &self,
         credentials: &SentCredentials,
     ) -> Option<Box<crate::Error>> {
-        let guards = self.guards.lock();
-        let length = guards
-            .proofs
+        self.check_read_proofs_with_budget(
+            credentials,
+            &ScanBudget::for_decision(
+                self.read_proof_bytes(None)
+                    .saturating_add(credentials.receipt_work_bytes()),
+            ),
+        )
+    }
+
+    pub(super) fn read_proof_bytes(&self, sources: Option<&super::exit::SourceSet>) -> usize {
+        self.guards_after(0)
             .iter()
-            .map(super::guard::Proof::input_bytes)
-            .sum::<usize>()
-            + self
-                .cached
-                .iter()
-                .map(CachedCheck::input_bytes)
-                .sum::<usize>();
-        let budget = ScanBudget::for_decision(length);
-        super::guard::check_proofs_with(&guards.proofs, credentials, &budget).or_else(|| {
+            .filter(|proof| sources.is_none_or(|sources| !sources.contains(proof)))
+            .map(|proof| proof.input_bytes())
+            .chain(self.cached.iter().map(CachedCheck::input_bytes))
+            .fold(0usize, usize::saturating_add)
+    }
+
+    pub(super) fn check_read_proofs_with_budget(
+        &self,
+        credentials: &SentCredentials,
+        budget: &ScanBudget,
+    ) -> Option<Box<crate::Error>> {
+        super::guard::check_proofs_with(&self.guards_after(0), credentials, budget).or_else(|| {
+            let matcher = BodyMatcher::for_receipt(credentials, budget);
             self.cached
                 .iter()
-                .find_map(|check| check.run(credentials, &budget))
+                .find_map(|check| check.run_with(&matcher))
         })
     }
 
-    pub(crate) fn keep_cached_check(
-        &mut self,
-        bytes: usize,
-        check: impl Fn(&SentCredentials, &ScanBudget) -> Option<Box<crate::Error>>
-        + Send
-        + Sync
-        + 'static,
-    ) {
-        self.cached.push(CachedCheck {
-            bytes,
-            check: Arc::new(check),
-        });
-    }
-
+    #[cfg(test)]
     pub(crate) fn cached_checks(&self) -> &[CachedCheck] {
         &self.cached
     }
@@ -610,6 +612,7 @@ impl Evidence {
     }
 
     pub(crate) fn screen_public_error(&self, error: crate::Error) -> crate::Error {
+        let error = error.without_response_sources();
         let matcher = BodyMatcher::new(&self.credentials, 0);
         matcher
             .budget()

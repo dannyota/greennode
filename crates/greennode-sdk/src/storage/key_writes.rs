@@ -120,7 +120,7 @@ impl Client {
                 key,
                 secret_key: secret,
                 acknowledged,
-                evidence,
+                evidence: evidence.held(crate::wire::product::evidence::HeldRoles::All),
                 client: self.clone(),
                 region_id: region.region_id,
             };
@@ -130,7 +130,7 @@ impl Client {
                 None,
                 "NoSecret",
                 "storage.CreateS3Key: the key exists but is unusable; delete it with DeleteS3Key",
-                &output.evidence,
+                &evidence,
             )
             .with_detail(NoSecret);
                 return Err(Failure::new(

@@ -115,9 +115,10 @@ async fn list_with_options(
     }
     let receipt = if evidence.guards_reads() {
         evidence.keep_decoded_operands(op.id, &projection)?;
+        reply.accept_read();
         Guarded::latest_direct((), evidence, op.id)?
     } else {
-        receipt.guard(())
+        receipt.guard(())?
     };
     Ok(ResourceList {
         projection,
@@ -259,7 +260,7 @@ pub(crate) async fn put(
             .ok_or_else(|| rejected(*invalid(&op, evidence)))?;
         receipt
             .guard(())
-            .retain(evidence)
+            .and_then(|guarded| guarded.retain(evidence))
             .map_err(|error| rejected(evidence.screen_error(*error)))?;
     }
     if let Some(count) = rejection_count {
