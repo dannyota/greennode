@@ -13,7 +13,7 @@ use super::{
 };
 use crate::billing_resources::{self, RenewPeriod, Resource};
 use crate::go_text::go_equal_fold;
-use crate::quote::catalog::storage::storage_region_name;
+use crate::quote::catalog::StorageRegion;
 use crate::wire::product::{evidence::Evidence, guard::Guarded, operation::RefusedGuard};
 use crate::{Error, ErrorClass, Failure, RecoveryAdvice, RequestContext, WriteDispatch};
 
@@ -84,7 +84,10 @@ impl Client {
     ) -> Result<Observation, Box<Error>> {
         let checkpoint = evidence.guard_checkpoint();
         let selected = self.resolve_region(ctx, op, region, evidence).await?;
-        let region_id = selected.region_id;
+        let StorageRegion {
+            region_id,
+            region_name,
+        } = selected;
         let read = Read {
             list_guard: Some(ListGuard::Renewal(op)),
             ..Read::get(PROJECTS, "internal/v1/projects")
@@ -131,8 +134,7 @@ impl Client {
         if matches.next().is_some() {
             return Err(invalid("duplicate billing resource identity"));
         }
-        let expected = storage_region_name(&self.configured_region, region).unwrap_or_default();
-        let state = join_renewal(op, &project, &expected, resource, period, evidence)?;
+        let state = join_renewal(op, &project, &region_name, resource, period, evidence)?;
         Ok(Observation {
             state,
             project,
