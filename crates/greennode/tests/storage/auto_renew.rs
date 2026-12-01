@@ -506,3 +506,94 @@ fn renewal_failed_reconciliation_reports_both_causes() {
     );
     assert_eq!(server.requests(), count);
 }
+
+#[test]
+fn renewal_region_uuid_or_name_matches_go_output() {
+    let [get_json, ..] = expected!("get-project-auto-renew");
+    let [put_json, ..] = expected!("put-project-auto-renew");
+    for region in ["region-hcm", "HCM04"] {
+        let input = format!(r#"{{"ProjectID":"new-1","Region":"{region}"}}"#);
+        for (op, flags, expected) in [
+            (
+                "get-project-auto-renew",
+                &["--period-months", "3"][..],
+                get_json,
+            ),
+            (
+                "put-project-auto-renew",
+                &["--enabled=true", "--max-price", "30000"][..],
+                put_json,
+            ),
+        ] {
+            let mut replies = price_replies(GOLD_QUOTE);
+            if op.starts_with("put-") {
+                let project = PROJECT.replace(
+                    r#""enableAutoRenew":false,"autoRenewPeriod":0"#,
+                    r#""enableAutoRenew":true,"autoRenewPeriod":1"#,
+                );
+                let resource = RESOURCE.replace(
+                    r#""renewType":"MANUAL","renewPeriod":null"#,
+                    r#""renewType":"AUTO-RENEW","renewPeriod":1"#,
+                );
+                let account = ACCOUNT.replace("12580", "123");
+                replies.extend(
+                    [&account, ACCEPTED, &project, &resource]
+                        .into_iter()
+                        .map(response),
+                );
+            }
+            let count = replies.len();
+            let server = Server::start(replies);
+            let mut args = vec![
+                "--output",
+                "json",
+                "storage",
+                op,
+                "--cli-input-json",
+                &input,
+            ];
+            args.extend(flags);
+            let (exit, stdout, stderr) = run_renewal(&args, &server);
+            assert_eq!(exit, ExitCode::SUCCESS, "{op}/{region}");
+            assert!(stderr.is_empty(), "{op}/{region} emitted an error");
+            assert!(
+                stdout == expected.as_bytes(),
+                "{op}/{region} differs from Go"
+            );
+            assert_eq!(server.requests(), count);
+        }
+    }
+}
+
+#[test]
+fn renewal_region_conflict_is_refused_before_the_put() {
+    let regions = REGIONS.replace("region-id-1", "region-han");
+    let project = PROJECT.replace("region-hcm", "region-han");
+    for region in ["region-han", "HAN02"] {
+        let server = Server::start(vec![
+            response(&regions),
+            response(&project),
+            response(RESOURCE),
+        ]);
+        let input = format!(r#"{{"ProjectID":"new-1","Region":"{region}"}}"#);
+        let (exit, stdout, stderr) = run_renewal(
+            &[
+                "storage",
+                "put-project-auto-renew",
+                "--cli-input-json",
+                &input,
+                "--enabled=true",
+                "--max-price",
+                "30000",
+            ],
+            &server,
+        );
+        assert_eq!(exit, ExitCode::from(1));
+        assert!(stdout.is_empty());
+        assert!(
+            String::from_utf8_lossy(&stderr).contains("project region identity conflicts"),
+            "{region} conflict was not reported"
+        );
+        assert_eq!(server.requests(), 3);
+    }
+}

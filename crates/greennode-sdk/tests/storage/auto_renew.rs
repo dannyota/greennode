@@ -673,5 +673,7 @@ async fn known_http_refusals_return_without_reconciliation_or_resending() {
     }
 }
 
+#[path = "auto_renew/region.rs"]
+mod region;
 #[path = "auto_renew/settlement.rs"]
 mod settlement;

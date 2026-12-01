@@ -481,15 +481,6 @@
     },
     {
       "commands": [
-        "greennode storage get-project-auto-renew",
-        "greennode storage put-project-auto-renew"
-      ],
-      "reason": "Renewal verification in greennode joins the reported region name, so give the region name.",
-      "baseline": "vStorage region name or UUID from `storage list-regions`",
-      "greennode": "vStorage region name from `storage list-regions`"
-    },
-    {
-      "commands": [
         "greennode containerregistry delete-repository"
       ],
       "reason": "Resource or authorization guard reads may precede refusal; the mutation has not been sent.",
