@@ -12,9 +12,14 @@ use super::render::decode_string;
 pub type FlagSetter<T> = fn(&mut T, &ArgMatches) -> Result<(), ()>;
 pub type ProjectSetter<T> = fn(&mut T, &str);
 pub type InputGuard<T> = fn(&T, &ArgMatches) -> Result<(), InputError>;
-pub(crate) type JsonNormalization = fn(&[u8]) -> Result<Vec<u8>, InputError>;
+#[derive(Clone, Copy)]
+pub(crate) struct JsonNormalization {
+    pub(crate) normalize: fn(&[u8]) -> Result<Vec<u8>, InputError>,
+    pub(crate) field_shape: fn(&str) -> JsonShape,
+}
 #[derive(Clone, Copy)]
 pub(crate) struct JsonChecks {
+    pub(crate) custom_keys: bool,
     pub(crate) validate: fn(&[u8]) -> Result<(), InputError>,
     pub(crate) read_error: fn(InputError) -> InputError,
     pub(crate) normalize: Option<JsonNormalization>,
@@ -51,6 +56,7 @@ impl<T> InputField<T> {
 pub enum JsonSetter<T> {
     Value(fn(&mut T, Value) -> Result<(), ()>),
     Raw(fn(&mut T, &RawValue) -> Result<(), ()>),
+    Structured(JsonShape, fn(&mut T, &RawValue) -> Result<(), ()>),
 }
 
 impl<T> JsonSetter<T> {
@@ -58,7 +64,7 @@ impl<T> JsonSetter<T> {
         const INVALID: InputError = InputError("--cli-input-json: invalid field");
         match self {
             Self::Value(set) => set(target, raw_value(raw).map_err(|_| INVALID)?),
-            Self::Raw(set) => set(target, raw),
+            Self::Raw(set) | Self::Structured(_, set) => set(target, raw),
         }
         .map_err(|_| INVALID)
     }
@@ -145,25 +151,45 @@ pub(crate) fn merge_checked<T>(
         if !descriptor.allow_json {
             return Err(InputError("--cli-input-json is disabled"));
         }
-        let bytes = match checks {
-            Some(checks) => {
-                let bytes = read_input(raw).map_err(checks.read_error)?;
-                let text = document_text(&bytes);
-                let typed = match typed_document_text(&text) {
-                    Ok(typed) => typed,
-                    Err(()) => {
-                        (checks.validate)(text.as_bytes())?;
-                        return Err(InputError("--cli-input-json: invalid JSON object"));
-                    }
+        let bytes = read_input(raw).map_err(|error| match checks {
+            Some(checks) => (checks.read_error)(error),
+            None => error,
+        })?;
+        let text = document_text(&bytes);
+        if !checks.is_some_and(|checks| checks.custom_keys)
+            && let Ok(raw) = serde_json::from_str::<&RawValue>(&text)
+        {
+            validate_unique_keys(raw, |key| {
+                let field = matching_field(descriptor.fields, key, |field| field.json_name)?;
+                let shape = match field.set_json {
+                    JsonSetter::Structured(shape, _) => shape,
+                    _ => checks
+                        .and_then(|checks| checks.normalize)
+                        .map_or(JsonShape::Any, |codec| (codec.field_shape)(field.json_name)),
                 };
-                (checks.validate)(typed.as_bytes())?;
-                if let Some(normalize) = checks.normalize {
-                    normalize(text.as_bytes())?
-                } else {
-                    text.into_bytes()
+                Some((field.json_name, shape))
+            })
+            .map_err(|error| match error {
+                DuplicateKey::Key => InputError("--cli-input-json: duplicate or invalid JSON key"),
+                DuplicateKey::Field => InputError("--cli-input-json: duplicate JSON field"),
+            })?;
+        }
+        let bytes = if let Some(checks) = checks {
+            let typed = match typed_document_text(&text) {
+                Ok(typed) => typed,
+                Err(()) => {
+                    (checks.validate)(text.as_bytes())?;
+                    return Err(InputError("--cli-input-json: invalid JSON object"));
                 }
+            };
+            (checks.validate)(typed.as_bytes())?;
+            if let Some(normalize) = checks.normalize {
+                (normalize.normalize)(text.as_bytes())?
+            } else {
+                text.into_bytes()
             }
-            None => document_text(&read_input(raw)?).into_bytes(),
+        } else {
+            text.into_bytes()
         };
         let input = document_fields(&bytes)
             .map_err(|_| InputError("--cli-input-json: invalid JSON object"))?;
@@ -193,7 +219,9 @@ pub(crate) fn merge_checked<T>(
         {
             let setter = field.set_flag.ok_or(InputError("invalid flag binding"))?;
             setter(&mut value, matches).map_err(|_| InputError("invalid flag value"))?;
-            present.insert(field.json_name);
+            if !field.json_name.is_empty() {
+                present.insert(field.json_name);
+            }
         }
     }
     let mut input = ParsedOperationInput { value, present };
@@ -324,19 +352,145 @@ pub(crate) fn document_fields(
     Ok(document.map(|RawMembers(members)| members.into_iter().collect()))
 }
 
+pub(crate) enum DuplicateKey {
+    Key,
+    Field,
+}
+
+#[derive(Clone, Copy)]
+pub enum JsonShape {
+    Any,
+    Object(&'static dyn JsonObject),
+    ObjectArray(&'static dyn JsonObject),
+}
+
+pub trait JsonObject: Sync {
+    fn member(&self, key: &str) -> Option<(&'static str, JsonShape)>;
+}
+
+struct ObjectKeys {
+    schema: Option<&'static dyn JsonObject>,
+    exact: HashSet<String>,
+    assigned: HashSet<&'static str>,
+    child: JsonShape,
+}
+
+impl ObjectKeys {
+    fn check(
+        &mut self,
+        key: String,
+        field: Option<(&'static str, JsonShape)>,
+    ) -> Result<(), DuplicateKey> {
+        if !self.exact.insert(key) {
+            return Err(DuplicateKey::Key);
+        }
+        self.child = JsonShape::Any;
+        if let Some((name, shape)) = field {
+            if !self.assigned.insert(name) {
+                return Err(DuplicateKey::Field);
+            }
+            self.child = shape;
+        }
+        Ok(())
+    }
+}
+
+enum KeyScope {
+    Object(ObjectKeys),
+    Array(JsonShape),
+}
+
+impl KeyScope {
+    fn child(&self) -> JsonShape {
+        match self {
+            Self::Object(keys) => keys.child,
+            Self::Array(shape) => *shape,
+        }
+    }
+}
+
+pub(crate) fn validate_unique_keys(
+    raw: &RawValue,
+    root_field: impl Fn(&str) -> Option<(&'static str, JsonShape)>,
+) -> Result<(), DuplicateKey> {
+    let text = raw.get();
+    let mut containers: Vec<KeyScope> = Vec::new();
+    let mut quoted = None;
+    let mut escaped = false;
+    for (index, character) in text.char_indices() {
+        if let Some(start) = quoted {
+            if escaped {
+                escaped = false;
+            } else if character == '\\' {
+                escaped = true;
+            } else if character == '"' {
+                quoted = None;
+                let root = containers.len() == 1;
+                if let Some(KeyScope::Object(keys)) = containers.last_mut()
+                    && text.as_bytes()[index + 1..]
+                        .trim_ascii_start()
+                        .starts_with(b":")
+                {
+                    let key = input_string(&text[start..=index]).map_err(|_| DuplicateKey::Key)?;
+                    let field = if root {
+                        root_field(&key)
+                    } else {
+                        keys.schema.and_then(|schema| schema.member(&key))
+                    };
+                    keys.check(key, field)?;
+                }
+            }
+            continue;
+        }
+        match character {
+            '"' => quoted = Some(index),
+            '{' => {
+                let schema = match containers.last().map(KeyScope::child) {
+                    Some(JsonShape::Object(schema)) => Some(schema),
+                    _ => None,
+                };
+                containers.push(KeyScope::Object(ObjectKeys {
+                    schema,
+                    exact: HashSet::new(),
+                    assigned: HashSet::new(),
+                    child: JsonShape::Any,
+                }));
+            }
+            '[' => {
+                let element = match containers.last().map(KeyScope::child) {
+                    Some(JsonShape::ObjectArray(schema)) => JsonShape::Object(schema),
+                    _ => JsonShape::Any,
+                };
+                containers.push(KeyScope::Array(element));
+            }
+            '}' | ']' => {
+                containers.pop();
+            }
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
+fn matching_field<'a, T>(
+    fields: &'a [T],
+    key: &str,
+    name: impl Fn(&T) -> &'static str,
+) -> Option<&'a T> {
+    let mut fields = fields.iter().filter(|field| !name(field).is_empty());
+    fields
+        .clone()
+        .find(|field| name(field) == key)
+        .or_else(|| fields.find(|field| greennode_sdk::go_case::go_equal_fold(key, name(field))))
+}
+
 type NestedSetter<T> = fn(&mut T, &RawValue) -> Result<(), ()>;
 
 pub(crate) struct NestedField<T> {
     name: &'static str,
     set: NestedSetter<T>,
-    kind: NestedKind,
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum NestedKind {
-    Scalar,
-    Pointer,
-    Collection,
+    skip_null: bool,
+    shape: JsonShape,
 }
 
 impl<T> NestedField<T> {
@@ -344,24 +498,29 @@ impl<T> NestedField<T> {
         Self {
             name,
             set,
-            kind: NestedKind::Scalar,
+            skip_null: true,
+            shape: JsonShape::Any,
         }
     }
 
-    pub(crate) const fn pointer(name: &'static str, set: NestedSetter<T>) -> Self {
+    pub(crate) const fn nullable(name: &'static str, set: NestedSetter<T>) -> Self {
         Self {
             name,
             set,
-            kind: NestedKind::Pointer,
+            skip_null: false,
+            shape: JsonShape::Any,
         }
     }
 
-    pub(crate) const fn collection(name: &'static str, set: NestedSetter<T>) -> Self {
-        Self {
-            name,
-            set,
-            kind: NestedKind::Collection,
-        }
+    pub(crate) const fn with_shape(mut self, shape: JsonShape) -> Self {
+        self.shape = shape;
+        self
+    }
+}
+
+impl<T, const N: usize> JsonObject for [NestedField<T>; N] {
+    fn member(&self, key: &str) -> Option<(&'static str, JsonShape)> {
+        matching_field(self, key, |field| field.name).map(|field| (field.name, field.shape))
     }
 }
 
@@ -374,22 +533,15 @@ pub(crate) fn decode_struct<T>(
         return Ok(target);
     }
     let mut first_error = Ok(());
-    let mut collections = HashSet::new();
     for (key, raw) in raw_members(raw)? {
-        let matched = fields.iter().find(|field| field.name == key).or_else(|| {
-            fields
-                .iter()
-                .find(|field| greennode_sdk::go_case::go_equal_fold(&key, field.name))
-        });
-        let result = matched.ok_or(()).and_then(|field| {
-            if field.kind == NestedKind::Collection && !collections.insert(field.name) {
-                return Err(());
-            }
-            if field.kind == NestedKind::Scalar && raw.get() == "null" {
-                return Ok(());
-            }
-            (field.set)(&mut target, raw)
-        });
+        let result = matching_field(fields, &key, |field| field.name)
+            .ok_or(())
+            .and_then(|field| {
+                if field.skip_null && raw.get() == "null" {
+                    return Ok(());
+                }
+                (field.set)(&mut target, raw)
+            });
         first_error = first_error.and(result);
     }
     first_error.map(|()| target)
@@ -440,16 +592,9 @@ fn raw_value_at(
     match raw.get().as_bytes().first() {
         Some(b'{') => {
             let RawMembers(members) = serde_json::from_str(raw.get())?;
-            let mut last = HashMap::new();
-            for (position, (name, _)) in members.iter().enumerate() {
-                last.insert(name.as_str(), position);
-            }
-            let mut object = serde_json::Map::with_capacity(last.len());
-            for (position, (name, raw)) in members.iter().enumerate() {
-                let value = raw_value_at(raw, depth - 1)?;
-                if last.get(name.as_str()) == Some(&position) {
-                    object.insert(name.clone(), value);
-                }
+            let mut object = serde_json::Map::with_capacity(members.len());
+            for (name, raw) in members {
+                object.insert(name, raw_value_at(raw, depth - 1)?);
             }
             Ok(Value::Object(object))
         }
@@ -604,47 +749,22 @@ mod tests {
             .unwrap()
     }
     #[test]
-    fn nested_folded_fields_keep_the_last_source_member() {
-        for (json, expected) in [
-            (r#"{"RepoſitoryID":"a","RepositoryID":"b"}"#, "b"),
-            (r#"{"RepositoryID":"a","RepoſitoryID":"b"}"#, "b"),
-            (
-                r#"{"RepositoryID":"a","RepoſitoryID":"b","RepositoryID":"c"}"#,
-                "c",
+    fn file_json_rejects_a_repeated_key_before_applying_flags() {
+        let dir = TempDir::new();
+        let path = dir.0.join("input.json");
+        std::fs::write(&path, r#"{"Name":"first","Name":"second"}"#).unwrap();
+        let raw = format!("file://{}", path.display());
+        assert!(matches!(
+            parse(
+                &descriptor(),
+                &matches(&["toy", "--name", "flag"]),
+                Some(&raw),
+                None
             ),
-        ] {
-            let raw: &serde_json::value::RawValue = serde_json::from_str(json).unwrap();
-            let value = raw_value(raw).unwrap();
-            let actual = value
-                .as_object()
-                .unwrap()
-                .iter()
-                .rfind(|(key, _)| greennode_sdk::go_case::go_equal_fold(key, "RepositoryID"))
-                .and_then(|(_, value)| value.as_str());
-            assert_eq!(actual, Some(expected));
-        }
-    }
-
-    #[test]
-    fn many_grouped_duplicates_keep_their_last_source_positions() {
-        use std::fmt::Write;
-
-        const MEMBERS: usize = 20_000;
-        let mut json = String::from("{");
-        for (position, key) in (0..MEMBERS).chain((0..MEMBERS).rev()).enumerate() {
-            if position != 0 {
-                json.push(',');
-            }
-            write!(json, "\"k{key}\":{position}").unwrap();
-        }
-        json.push('}');
-        let raw = serde_json::from_str(&json).unwrap();
-        let value = raw_value(raw).unwrap();
-        let keys = value.as_object().unwrap().iter();
-        assert!(keys.zip((0..MEMBERS).rev()).all(|((name, value), key)| {
-            name == &format!("k{key}") && value.as_u64() == Some((2 * MEMBERS - 1 - key) as u64)
-        }));
-        assert_eq!(value.as_object().unwrap().len(), MEMBERS);
+            Err(InputError(
+                "--cli-input-json: duplicate or invalid JSON key"
+            ))
+        ));
     }
 
     #[test]
@@ -718,6 +838,7 @@ mod tests {
                 .map_err(|_| InputError("invalid toy input"))
         }
         let checks = JsonChecks {
+            custom_keys: false,
             validate,
             read_error: |error| error,
             normalize: None,

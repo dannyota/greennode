@@ -189,17 +189,31 @@ pub(crate) fn error_message_matches(
     credentials: &SentCredentials,
     predicate: impl FnOnce(&str) -> bool,
 ) -> bool {
+    restricted_error_message(body).is_some_and(|message| {
+        decision_text(&message, credentials).is_some_and(|text| predicate(text.as_str()))
+    })
+}
+
+pub(super) fn complete_error_message_matches(
+    body: &[u8],
+    credentials: &SentCredentials,
+    predicate: impl FnOnce(&str) -> bool,
+) -> bool {
+    restricted_error_message(body).is_some_and(|message| {
+        !unsafe_with(&message, &BodyMatcher::new(credentials, message.len()))
+            && predicate(message.trim())
+    })
+}
+
+fn restricted_error_message(body: &[u8]) -> Option<Zeroizing<String>> {
     let fields = [crate::wire::strict_json::Field {
         name: "message",
         children: &[],
     }];
     let text = crate::model::wire::go_json(body);
-    if crate::wire::strict_json::validate(text.as_bytes(), &fields, text.len()).is_err() {
-        return false;
-    }
+    crate::wire::strict_json::validate(text.as_bytes(), &fields, text.len()).ok()?;
     let (_, message) = decode_text(&text, true);
-    decision_text(&Zeroizing::new(message), credentials)
-        .is_some_and(|text| predicate(text.as_str()))
+    Some(Zeroizing::new(message))
 }
 
 pub(crate) fn inspect_error_message<T>(

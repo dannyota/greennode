@@ -53,27 +53,27 @@ required input, not a required occurrence of a flag that JSON can satisfy.
 
 ## Input JSON
 
-The baseline's input merge is unchanged. An absent or empty argument is a no-op.
-Otherwise `--cli-input-json` takes an inline JSON object or a literal `file://`
-prefix followed by a local path, not a URL. No decoding, remote fetch or stdin
-expansion. Follow input symlinks but check the opened handle is a regular file;
-on Unix open nonblocking so a FIFO cannot hang the CLI. Read at most 1 MiB plus
-one byte before rejecting oversized files. Inline input has the process argument
-limit, not the file limit. The baseline `pricing estimate` codec caps both at 1
-MiB and needs exact, unique keys within 16 container levels.
+Input merge follows the baseline, but a repeated key at any depth or two
+spellings of one typed field is `InvalidUsage`, as in vngcloud `v1.8.3`. An
+empty argument is a no-op. Otherwise `--cli-input-json` takes an inline JSON
+object or a literal `file://` local path, not a URL, with no decoding or stdin
+expansion. Follow input symlinks but require a regular file; on Unix open
+nonblocking so a FIFO cannot hang the CLI. Read at most 1 MiB plus one byte
+before rejecting oversized files; inline input has the process argument limit.
+The `pricing estimate` codec caps both at 1 MiB within 16 container levels.
 
 Start with operation defaults, overlay JSON, then overlay only explicit flags.
 Apply the nonempty global `--project-id` last when the operation binds it to an
 input field; JSON can still supply that field. Ordinary JSON matches
-case-sensitive top-level Go names and lets the last duplicate top-level key win.
-Reject trailing data and unknown nested struct fields. Nested codecs keep the
-baseline's JSON tags and decode as `encoding/json` does: source order, Go case
-folding, first type error kept, last match wins, except that a repeated array or
-object field is refused. Map keys are data. Top-level `null` is a no-op for the
-ordinary decoder; field `null` clears nullable fields and does not replace
-nonnullable scalar defaults. It does not count for presence. Reject secret
-fields, nested ones included, even if null, inline or from a file. Parse
-integers at their declared width, without a float round trip.
+case-sensitive top-level Go names. Reject trailing data and unknown nested
+struct fields. Nested codecs keep the baseline's JSON tags and decode as
+`encoding/json` does: source order, Go case folding, first type error kept. In
+one source-order pass, an exact repeated key at any depth is
+`duplicate or invalid JSON key` and a second spelling of an assigned typed field
+is `duplicate JSON field`; map keys compare exactly. Top-level `null` is a
+no-op; field `null` clears nullable fields, keeps nonnullable defaults and is
+not presence. Reject secret fields at any depth, even null, inline or from a
+file. Parse integers at declared width.
 
 Invalid type, unknown field, malformed or trailing JSON, inaccessible or
 oversized file, missing required input, and wrong flag form are `InvalidUsage`.

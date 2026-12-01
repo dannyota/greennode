@@ -8,8 +8,8 @@ use serde_json::value::RawValue;
 use super::{HOSTED_ZONE_ID, RECORD_ID, check_input_source};
 use crate::cli::dispatch::{self, ExecutionResult, FutureResult};
 use crate::cli::input::{
-    InputDescriptor, InputField, JsonSetter, NestedField, Requirement, decode_integer, decode_list,
-    decode_member, decode_struct,
+    InputDescriptor, InputField, JsonSetter, JsonShape, NestedField, Requirement, decode_integer,
+    decode_list, decode_member, decode_struct,
 };
 use crate::cli::op::{Field, Handler, Kind, Operation};
 
@@ -175,10 +175,13 @@ const CREATE_RECORD_INPUT: InputDescriptor<CreateRecordInput> = descriptor(
             flag: None,
             secret: false,
             nullable: false,
-            set_json: JsonSetter::Raw(|input, raw| {
-                input.values = decode_list(raw, record_value)?;
-                Ok(())
-            }),
+            set_json: JsonSetter::Structured(
+                JsonShape::ObjectArray(&RECORD_VALUE_FIELDS),
+                |input, raw| {
+                    input.values = decode_list(raw, record_value)?;
+                    Ok(())
+                },
+            ),
             set_flag: None,
             requirement: Requirement::Presence,
         },
@@ -240,10 +243,13 @@ const UPDATE_RECORD_INPUT: InputDescriptor<UpdateRecordInput> = descriptor(
             flag: None,
             secret: false,
             nullable: false,
-            set_json: JsonSetter::Raw(|input, raw| {
-                input.values = Some(decode_list(raw, record_value)?);
-                Ok(())
-            }),
+            set_json: JsonSetter::Structured(
+                JsonShape::ObjectArray(&RECORD_VALUE_FIELDS),
+                |input, raw| {
+                    input.values = Some(decode_list(raw, record_value)?);
+                    Ok(())
+                },
+            ),
             set_flag: None,
             requirement: Requirement::Optional,
         },
@@ -263,29 +269,27 @@ const DELETE_RECORD_INPUT: InputDescriptor<DeleteRecordInput> = descriptor(
     &[zone_id!(), record_id!(), no_wait!()],
 );
 
+const RECORD_VALUE_FIELDS: [NestedField<RecordValue>; 3] = [
+    NestedField::scalar("value", |record, raw| {
+        record.value = decode_member(raw)?;
+        Ok(())
+    }),
+    NestedField::nullable("location", |record, raw| {
+        record.location = decode_member(raw)?;
+        Ok(())
+    }),
+    NestedField::nullable("weight", |record, raw| {
+        record.weight = if raw.get() == "null" {
+            None
+        } else {
+            Some(DnsField::Value(decode_integer(raw)?))
+        };
+        Ok(())
+    }),
+];
+
 fn record_value(raw: &RawValue) -> Result<RecordValue, ()> {
-    decode_struct(
-        raw,
-        RecordValue::default(),
-        &[
-            NestedField::scalar("value", |record, raw| {
-                record.value = decode_member(raw)?;
-                Ok(())
-            }),
-            NestedField::pointer("location", |record, raw| {
-                record.location = decode_member(raw)?;
-                Ok(())
-            }),
-            NestedField::pointer("weight", |record, raw| {
-                record.weight = if raw.get() == "null" {
-                    None
-                } else {
-                    Some(DnsField::Value(decode_integer(raw)?))
-                };
-                Ok(())
-            }),
-        ],
-    )
+    decode_struct(raw, RecordValue::default(), &RECORD_VALUE_FIELDS)
 }
 
 macro_rules! write {

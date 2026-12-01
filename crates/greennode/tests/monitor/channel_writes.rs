@@ -115,6 +115,53 @@ fn channel_writes_match_go_and_mask_file_credentials_before_queries_and_renderin
     std::fs::remove_file(path).unwrap();
 }
 #[test]
+fn delete_channel_requires_the_complete_message_and_exact_id() {
+    for (case, message, exit, stderr) in [
+        (
+            "wrong-suffix",
+            "Notification with id channel-A is disabled",
+            1,
+            include_str!("../fixtures/monitor/delete-channel-wrong-suffix.stderr.golden"),
+        ),
+        (
+            "wrong-case",
+            "Notification with id channel-a is not found",
+            1,
+            include_str!("../fixtures/monitor/delete-channel-wrong-case.stderr.golden"),
+        ),
+        (
+            "complete",
+            "NOTIFICATION with id channel-A IS not FOUND",
+            4,
+            include_str!("../fixtures/monitor/delete-channel-complete.stderr.golden"),
+        ),
+        (
+            "outer-space",
+            "  NOTIFICATION with id channel-A IS not FOUND  ",
+            4,
+            include_str!("../fixtures/monitor/delete-channel-outer-space.stderr.golden"),
+        ),
+    ] {
+        let server = Server::start(vec![super::response_with_status(
+            "400 Bad Request",
+            &serde_json::json!({"message": message}).to_string(),
+        )]);
+        let (status, stdout, actual) = invoke(
+            &["delete-channel", "--channel-id", "channel-A", "--yes"],
+            &server,
+        );
+        assert_eq!(status, ExitCode::from(exit), "{case}");
+        assert!(stdout.is_empty());
+        assert_eq!(actual, stderr.as_bytes(), "{case}");
+        assert_eq!(server.heads().len(), 1);
+        assert!(
+            server.heads()[0]
+                .starts_with(b"DELETE /notification-gateway/api/v1/notification/channel-A ")
+        );
+    }
+}
+
+#[test]
 fn literal_channel_secrets_and_destructive_or_read_only_guard_failures_send_nothing() {
     for args in [
         &[
@@ -153,10 +200,8 @@ fn literal_channel_secrets_and_destructive_or_read_only_guard_failures_send_noth
 }
 
 #[test]
-fn channel_input_validates_only_the_surviving_top_level_value() {
-    let server = Server::start(vec![response(
-        r#"{"id":"channel-1","name":"Fixture","address":"fixture@example.test"}"#,
-    )]);
+fn channel_refuses_duplicate_top_level_fields_before_requests() {
+    let server = Server::start(vec![]);
     let (status, _, _) = invoke(
         &[
             "create-channel",
@@ -169,8 +214,8 @@ fn channel_input_validates_only_the_surviving_top_level_value() {
         ],
         &server,
     );
-    assert_eq!(status, ExitCode::SUCCESS);
-    assert_eq!(server.requests(), 1);
+    assert_eq!(status, ExitCode::from(2));
+    assert_eq!(server.requests(), 0);
 }
 
 #[test]

@@ -60,7 +60,7 @@ struct Input {
 
 const SECRET_FILE: Field = secret_file::FLAG;
 const SECRET_PATH: InputField<Input> = InputField {
-    json_name: "SecretFile",
+    json_name: "",
     flag: Some(SECRET_FILE),
     secret: false,
     nullable: false,

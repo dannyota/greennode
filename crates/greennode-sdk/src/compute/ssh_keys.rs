@@ -129,13 +129,9 @@ impl CreateSshKeyOutput {
                 || result.is_err_and(|failure| {
                     let error = failure.error();
                     failure.write_dispatch() == WriteDispatch::MayHaveBeenSent
-                        && (error
-                            .receipt_detail::<KeyAlreadyGone>()
-                            .is_some_and(|gone| {
-                                evidence
-                                    .use_answer(&gone.0, DELETE_ABSENCE, &[id])
-                                    .unwrap_or(false)
-                            })
+                        && (evidence
+                            .use_bad_request_absence(error, DELETE_ABSENCE, id)
+                            .unwrap_or(false)
                             || evidence
                                 .use_absence(error, DELETE_ABSENCE, &[id])
                                 .unwrap_or(false))
@@ -367,10 +363,8 @@ impl Client {
                         "read get-ssh-key to confirm the deletion",
                         evidence,
                     )
-                } else if already_gone(&error) {
-                    Error::new(ErrorClass::NotFound).with_cause(error)
                 } else {
-                    error
+                    error.classify_bad_request_absence("ssh key", id, evidence)
                 };
                 Failure::new(error, None, dispatch)
             })?;
@@ -389,50 +383,21 @@ fn valid_key_output(key: &mut SshKey, evidence: &Evidence) -> bool {
         && !evidence.text_reflects("SSHKey")
 }
 
-struct KeyAlreadyGone(crate::wire::product::guard::Guarded<()>);
-
-impl crate::error::ReceiptDetail for KeyAlreadyGone {}
-
-fn already_gone(error: &Error) -> bool {
-    error.receipt_detail::<KeyAlreadyGone>().is_some()
-}
-
 pub(super) fn key_already_gone(
     receipt: &crate::wire::product::sender::Response,
     requested: &[&str],
-    mut error: Error,
+    error: Error,
 ) -> Error {
-    if let [id] = requested
-        && receipt.status == StatusCode::BAD_REQUEST
-        && let Some(request) = receipt.clean_request()
-        && let Some(body) = receipt.clean_receipt()
-        && request.matches(DELETE.id, "DELETE", DELETE.template)
-        && crate::wire::product::response::error_message_matches(
-            body.body(),
-            &receipt.credentials,
-            |message| provider_key_absent(message, id),
+    if let [id] = requested {
+        receipt.with_bad_request_absence(
+            DELETE_ABSENCE,
+            ("cannot get ssh key with id ", ""),
+            id,
+            error,
         )
-    {
-        error = match body.guard(()) {
-            Ok(proof) => error.with_receipt_detail(KeyAlreadyGone(proof)),
-            Err(refusal) => refusal.with_cause(error),
-        };
+    } else {
+        error
     }
-    error
-}
-
-fn provider_key_absent(message: &str, id: &str) -> bool {
-    let id = crate::go_text::go_lower(id);
-    crate::go_text::go_lower(message)
-        .split_once("cannot get ssh key with id")
-        .is_some_and(|(_, tail)| {
-            tail.trim_start_matches(|c: char| {
-                c.is_ascii_whitespace() || matches!(c, ':' | '"' | '\'')
-            })
-            .split(|c: char| !(c.is_ascii_alphanumeric() || matches!(c, '_' | '-')))
-            .next()
-            .is_some_and(|value| value == id)
-        })
 }
 
 fn acknowledgement_error(
@@ -652,29 +617,5 @@ fn matches_raw_tokens(
             Ok(value_matches(&value))
         }
         _ => Ok(value_matches(text)),
-    }
-}
-
-#[cfg(test)]
-mod case_tests {
-    use super::*;
-
-    #[test]
-    fn absent_key_id_uses_lowercase_comparison() {
-        let message = "Cannot get SSH key with ID key-s";
-        assert!(provider_key_absent(message, "KEY-S"));
-        assert!(!provider_key_absent(message, "key-ſ"));
-    }
-
-    #[test]
-    fn absent_key_message_uses_go_lowercase() {
-        assert!(provider_key_absent(
-            "cannot get ssh Key with id key-1",
-            "key-1"
-        ));
-        assert!(!provider_key_absent(
-            "cannot get ssh ßey with id key-1",
-            "key-1"
-        ));
     }
 }

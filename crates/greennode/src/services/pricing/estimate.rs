@@ -210,6 +210,7 @@ fn execute<'a>(
             ..OutputView::default()
         },
         Some(JsonChecks {
+            custom_keys: true,
             validate: check_json,
             read_error,
             normalize: None,

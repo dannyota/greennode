@@ -276,6 +276,23 @@ pub(super) fn is_not_found_status(status: StatusCode) -> bool {
     status == StatusCode::NOT_FOUND
 }
 
+struct BadRequestAbsence(Guarded<()>);
+
+impl crate::error::ReceiptDetail for BadRequestAbsence {}
+
+fn matches_message_id(message: &str, prefix: &str, suffix: &str, id: &str) -> bool {
+    let id_end = prefix.len() + id.len();
+    message.len() == id_end + suffix.len()
+        && super::options::PathIds::Strict.allows(id)
+        && message.get(prefix.len()..id_end) == Some(id)
+        && message
+            .get(..prefix.len())
+            .is_some_and(|head| crate::go_text::go_equal_fold(head, prefix))
+        && message
+            .get(id_end..)
+            .is_some_and(|tail| crate::go_text::go_equal_fold(tail, suffix))
+}
+
 impl Response {
     pub(crate) fn clean_request(&self) -> Option<CleanRequest> {
         if !self.approval_current() || !self.work.charge(0) {
@@ -283,6 +300,34 @@ impl Response {
         }
         self.reflection.clean()?;
         self.request.as_ref()?.direct()
+    }
+
+    pub(crate) fn with_bad_request_absence(
+        &self,
+        target: AbsenceRoute,
+        phrase: (&str, &str),
+        id: &str,
+        error: Error,
+    ) -> Error {
+        if self.status == StatusCode::BAD_REQUEST
+            && self.clean_request().is_some()
+            && self
+                .request
+                .as_ref()
+                .is_some_and(|request| request.decides(target, &[id]))
+            && let Some(receipt) = self.clean_receipt()
+            && super::response::complete_error_message_matches(
+                receipt.body(),
+                &self.credentials,
+                |message| matches_message_id(message, phrase.0, phrase.1, id),
+            )
+        {
+            return match receipt.guard(()) {
+                Ok(proof) => error.with_receipt_detail(BadRequestAbsence(proof)),
+                Err(refusal) => refusal.with_cause(error),
+            };
+        }
+        error
     }
 
     pub(crate) fn clean_absence(&self) -> Result<Option<CleanAbsence>, Box<Error>> {
@@ -311,6 +356,29 @@ impl Response {
 }
 
 impl Error {
+    pub(crate) fn classify_bad_request_absence(
+        self,
+        resource: &str,
+        id: &str,
+        evidence: &Evidence,
+    ) -> Self {
+        if self.receipt_detail::<BadRequestAbsence>().is_none() {
+            return self;
+        }
+        let advice = self.api_error().and_then(|api| {
+            let message = format!(
+                "vngcloud: resource not found: {}: {resource} {id}: {api}",
+                api.operation()
+            );
+            crate::RecoveryAdvice::screened(&[&message], |text| evidence.text_reflects(text))
+        });
+        let error = Error::new(crate::ErrorClass::NotFound).with_cause(self);
+        match advice {
+            Some(advice) => error.with_outer_detail(advice),
+            None => error,
+        }
+    }
+
     pub(crate) fn retaining_response_proof(self, classified: &Error) -> Self {
         let remapped = self
             .retain_status_visibility(classified.api_error())
@@ -451,6 +519,18 @@ impl super::evidence::Evidence {
             AbsenceReceipt::Legacy(pending) => Guarded::<()>::retain_receipt(pending, self)?,
         }
         Ok(true)
+    }
+
+    pub(crate) fn use_bad_request_absence(
+        &mut self,
+        error: &Error,
+        target: AbsenceRoute,
+        id: &str,
+    ) -> Result<bool, Box<Error>> {
+        match error.receipt_detail::<BadRequestAbsence>() {
+            Some(proof) => self.use_answer(&proof.0, target, &[id]),
+            None => Ok(false),
+        }
     }
 
     pub(crate) fn use_answer(

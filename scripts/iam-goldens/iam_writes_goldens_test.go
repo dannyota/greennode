@@ -3,6 +3,7 @@ package cli
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -104,5 +105,57 @@ func writeIAMGoldens(t *testing.T, subdir string) {
 				}
 			})
 		}
+	}
+}
+
+func TestIAMPolicyDuplicateErrorGoldens(t *testing.T) {
+	for _, tc := range []struct {
+		name, document, source string
+	}{
+		{"escaped", `{"Name":"earlier","N\u0061me":"later","Statements":[]}`, "inline"},
+		{"folded", `{"Name":"reader","name":"reader","Statements":[]}`, "inline"},
+		{"flag-only", `{"DocumentFile":null,"documentFile":null,"Name":"a","Name":"b"}`, "inline"},
+		{"condition-array", `{"Name":"reader","Statements":[{"effect":"allow","actions":["iam:ListActions"],"resources":["*"],"condition":{"equals":{"values":[{"region":"first","region":"last"}]}}}]}`, "file"},
+		{"document", `{"statements":[{"effect":"allow","actions":["iam:ListActions"],"resources":["*"],"condition":{"equals":{"region":"first","regi\u006fn":"last"}}}]}`, "document"},
+		{"folded-statement", `{"Name":"reader","Statements":[{"Effect":"deny","effect":"allow","actions":["iam:ListActions"],"resources":["*"]}]}`, "inline"},
+		{"folded-statement-first", `{"Name":"reader","Statements":[{"Effect":"deny","effect":"allow","actions":["iam:ListActions"],"actions":["iam:ListActions"],"resources":["*"]}]}`, "inline"},
+		{"folded-document", `{"statements":[{"Effect":"deny","effect":"allow","actions":["iam:ListActions"],"actions":["iam:ListActions"],"resources":["*"]}]}`, "document"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			args := []string{"--region", "hcm-3", "iam", "create-policy", "--name", "reader"}
+			var path string
+			if tc.source != "inline" {
+				path = filepath.Join(t.TempDir(), "policy.json")
+				if err := os.WriteFile(path, []byte(tc.document), 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			switch tc.source {
+			case "inline":
+				args = append(args, "--cli-input-json", tc.document)
+			case "file":
+				args = append(args, "--cli-input-json", "file://"+path)
+			case "document":
+				args = append(args, "--document-file", path)
+			}
+			server := newSvcFixture(nil)
+			root, stdout, stderr := newSvcRoot(t, server)
+			root.SetArgs(args)
+			err := root.ExecuteContext(context.Background())
+			if exitCode(err) != 2 || stdout.Len() != 0 || server.requestCount() != 0 {
+				t.Fatalf("exit = %d, requests = %d", exitCode(err), server.requestCount())
+			}
+			if tc.source == "document" {
+				before := fmt.Sprintf("--document-file %q:", path)
+				if !strings.HasPrefix(err.Error(), before) {
+					t.Fatal("missing document path in the Go diagnostic")
+				}
+				err = newUsageError("--document-file:%s", strings.TrimPrefix(err.Error(), before))
+			}
+			printError(stderr, err)
+			if err := os.WriteFile(filepath.Join(os.Getenv("IAM_GOLDEN_DIR"), "policy-writes", "policy-duplicate-"+tc.name+".stderr.golden"), stderr.Bytes(), 0600); err != nil {
+				t.Fatal(err)
+			}
+		})
 	}
 }

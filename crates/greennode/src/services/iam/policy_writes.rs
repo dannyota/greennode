@@ -7,7 +7,8 @@ use serde_json::{Value, value::RawValue};
 use super::*;
 use crate::cli::dispatch::LocalError;
 use crate::cli::input::{
-    JsonChecks, JsonSetter, NestedField, decode_list, decode_struct, document_text, raw_members,
+    DuplicateKey, JsonChecks, JsonObject, JsonSetter, JsonShape, NestedField, decode_list,
+    decode_struct, document_text, raw_members, validate_unique_keys,
 };
 use crate::cli::render::decode_string;
 
@@ -31,7 +32,7 @@ impl<T> PolicyInput<T> {
 
 const fn document_file<T>() -> InputField<PolicyInput<T>> {
     InputField {
-        json_name: "DocumentFile",
+        json_name: "",
         flag: Some(DOCUMENT_FILE),
         secret: false,
         nullable: false,
@@ -77,10 +78,13 @@ macro_rules! statements_field {
             flag: None,
             secret: false,
             nullable: false,
-            set_json: JsonSetter::Raw(|input: &mut PolicyInput<sdk::$input>, raw| {
-                input.sdk.statements = $wrap(statements(raw)?);
-                Ok(())
-            }),
+            set_json: JsonSetter::Structured(
+                JsonShape::ObjectArray(&STATEMENT_FIELDS),
+                |input: &mut PolicyInput<sdk::$input>, raw| {
+                    input.sdk.statements = $wrap(statements(raw)?);
+                    Ok(())
+                },
+            ),
             set_flag: None,
             requirement: Requirement::Optional,
         }
@@ -159,6 +163,7 @@ const UPDATE_INPUT: InputDescriptor<PolicyInput<sdk::UpdatePolicyInput>> = Input
 };
 
 const JSON_CHECKS: Option<JsonChecks> = Some(JsonChecks {
+    custom_keys: false,
     validate: check_input_json,
     read_error: std::convert::identity,
     normalize: None,
@@ -284,19 +289,27 @@ fn read_document(path: &str) -> Result<Vec<sdk::Statement>, LocalError> {
     let raw: Option<&RawValue> = serde_json::from_str(&text).map_err(|_| invalid(()))?;
     raw.map_or_else(
         || Ok(Vec::new()),
-        |raw| policy_document(raw).map_err(invalid),
+        |raw| {
+            validate_unique_keys(raw, |key| DOCUMENT_FIELDS.member(key)).map_err(|error| {
+                LocalError::usage(match error {
+                    DuplicateKey::Key => "--document-file: duplicate or invalid JSON key",
+                    DuplicateKey::Field => "--document-file: duplicate JSON field",
+                })
+            })?;
+            policy_document(raw).map_err(invalid)
+        },
     )
 }
 
+const DOCUMENT_FIELDS: [NestedField<Vec<sdk::Statement>>; 1] =
+    [NestedField::nullable("statements", |target, raw| {
+        *target = statements(raw)?;
+        Ok(())
+    })
+    .with_shape(JsonShape::ObjectArray(&STATEMENT_FIELDS))];
+
 fn policy_document(raw: &RawValue) -> Result<Vec<sdk::Statement>, ()> {
-    decode_struct(
-        raw,
-        Vec::new(),
-        &[NestedField::collection("statements", |target, raw| {
-            *target = statements(raw)?;
-            Ok(())
-        })],
-    )
+    decode_struct(raw, Vec::new(), &DOCUMENT_FIELDS)
 }
 
 #[cfg(unix)]
@@ -329,33 +342,31 @@ fn statements(raw: &RawValue) -> Result<Vec<sdk::Statement>, ()> {
     decode_list(raw, statement)
 }
 
+const STATEMENT_FIELDS: [NestedField<sdk::Statement>; 4] = [
+    NestedField::scalar("effect", |statement, raw| {
+        statement.effect = string(raw)?;
+        Ok(())
+    }),
+    NestedField::nullable("actions", |statement, raw| {
+        statement.actions = strings(raw)?;
+        Ok(())
+    }),
+    NestedField::nullable("resources", |statement, raw| {
+        statement.resources = strings(raw)?;
+        Ok(())
+    }),
+    NestedField::nullable("condition", |statement, raw| {
+        statement.condition = if raw.get() == "null" {
+            None
+        } else {
+            Some(condition(raw)?)
+        };
+        Ok(())
+    }),
+];
+
 fn statement(raw: &RawValue) -> Result<sdk::Statement, ()> {
-    decode_struct(
-        raw,
-        sdk::Statement::default(),
-        &[
-            NestedField::scalar("effect", |statement, raw| {
-                statement.effect = string(raw)?;
-                Ok(())
-            }),
-            NestedField::collection("actions", |statement, raw| {
-                statement.actions = strings(raw)?;
-                Ok(())
-            }),
-            NestedField::collection("resources", |statement, raw| {
-                statement.resources = strings(raw)?;
-                Ok(())
-            }),
-            NestedField::collection("condition", |statement, raw| {
-                statement.condition = if raw.get() == "null" {
-                    None
-                } else {
-                    Some(condition(raw)?)
-                };
-                Ok(())
-            }),
-        ],
-    )
+    decode_struct(raw, sdk::Statement::default(), &STATEMENT_FIELDS)
 }
 
 fn condition(raw: &RawValue) -> Result<BTreeMap<String, Value>, ()> {

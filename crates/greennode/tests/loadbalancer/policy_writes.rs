@@ -94,21 +94,15 @@ async fn policy_create_and_update_use_the_merged_action_and_go_projection() {
 }
 
 #[tokio::test]
-async fn policy_json_uses_the_last_folded_rule_value() {
-    let server = Server::start(vec![
-        response("200 OK", PARENT),
-        response("202 Accepted", r#"{"uuid":"policy-1"}"#),
-    ]);
-    let args = [CREATE, &["--name", "routing", "--action", "REDIRECT_TO_POOL", "--redirect-pool-id", "pool-1", "--cli-input-json", r#"{"Rules":[{"Type":"PATH","CompareType":"STARTS_WITH","Value":"/old","value":"/api","Value":null}]}"#][..]].concat();
-    let expected = serde_json::json!({"name":"routing","action":"REDIRECT_TO_POOL","redirectPoolId":"pool-1","rules":[{"ruleType":"PATH","compareType":"STARTS_WITH","ruleValue":"/api"}]});
-    assert_write(
-        &server,
-        &args,
-        "json",
-        &[("GET", LB), ("POST", COLLECTION)],
-        expected,
-    )
-    .await;
+async fn policy_json_refuses_duplicate_folded_rule_fields() {
+    let server = Server::start(vec![]);
+    let args = [CREATE, &["--name", "routing", "--action", "REDIRECT_TO_POOL", "--redirect-pool-id", "pool-1", "--cli-input-json", r#"{"Rules":[{"Type":"PATH","CompareType":"STARTS_WITH","Value":"/old","value":"/api"}]}"#][..]].concat();
+    let (status, stdout, stderr) = invoke(&server, &args, false).await;
+    assert_eq!(status, ExitCode::from(2));
+    assert!(stdout.is_empty());
+    let error: serde_json::Value = serde_json::from_slice(&stderr).unwrap();
+    assert_eq!(error["error"]["code"], "InvalidUsage");
+    assert_eq!(server.requests(), 0);
 }
 
 #[tokio::test]

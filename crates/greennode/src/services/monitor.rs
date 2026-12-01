@@ -195,12 +195,14 @@ const RENEW_QUOTE: InputDescriptor<Input> = descriptor(&[
     ignored(NO_WAIT.name),
 ]);
 const QUOTE_INPUT_CHECKS: JsonChecks = JsonChecks {
+    custom_keys: false,
     validate: check_quote_json,
     read_error: |error| error,
     normalize: None,
 };
 
 const LOG_QUOTE_INPUT_CHECKS: JsonChecks = JsonChecks {
+    custom_keys: false,
     validate: check_log_quote_json,
     read_error: |error| error,
     normalize: None,

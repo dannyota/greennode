@@ -41,7 +41,7 @@ async fn listener_writes_match_go_bodies_and_goldens() {
         ]);
         let args = [CREATE, &[
             "--allowed-cidrs", "10.0.0.0/24, 100.64.0.0/10", "--cli-input-json",
-            r#"{"AllowedCIDRs":["0.0.0.0/0"],"CertificateIDs":["cert-1"],"InsertHeaders":[{"headerName":"X-To","headerValue":"web","HeaderValue":null}]}"#,
+            r#"{"AllowedCIDRs":["0.0.0.0/0"],"CertificateIDs":["cert-1"],"InsertHeaders":[{"headerName":"X-To","HeaderValue":"web"}]}"#,
             "--output", format,
         ]].concat();
         let expected = serde_json::json!({"listenerName":"web","listenerProtocol":"HTTPS","listenerProtocolPort":443,"allowedCidrs":"10.0.0.0/24,100.64.0.0/10","timeoutClient":50,"timeoutMember":50,"timeoutConnection":5,"defaultCertificateAuthority":"cert-1","certificateAuthorities":["cert-1"],"insertHeaders":[{"headerName":"X-To","headerValue":"web"}]});

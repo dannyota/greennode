@@ -1,0 +1,1 @@
+{"error":{"code":"NotFound","message":"vngcloud: resource not found: monitor.DeleteChannel: channel channel-A: monitor.DeleteChannel: NOTIFICATION with id channel-A IS not FOUND (status 400)","status":400,"operation":"monitor.DeleteChannel"}}

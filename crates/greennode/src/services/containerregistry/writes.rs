@@ -2,8 +2,8 @@ use super::check_input_source;
 use crate::cli::dispatch::{self, ExecutionResult, FutureResult, OperationFailure};
 use crate::cli::errors::{Rule, RuleExit, RuleName, RuleOperation};
 use crate::cli::input::{
-    InputDescriptor, InputError, InputField, JsonSetter, NestedField, Requirement, decode_list,
-    decode_member, decode_strings, decode_struct,
+    InputDescriptor, InputError, InputField, JsonSetter, JsonShape, NestedField, Requirement,
+    decode_list, decode_member, decode_strings, decode_struct,
 };
 use crate::cli::op::{Field, Handler, Kind, Operation};
 use crate::cli::{render, secret_file};
@@ -221,15 +221,18 @@ const CREATE_USER_INPUT: InputDescriptor<Input> = InputDescriptor {
             flag: None,
             secret: false,
             nullable: false,
-            set_json: JsonSetter::Raw(|input, raw| {
-                input.permissions = decode_list(raw, permission)?;
-                Ok(())
-            }),
+            set_json: JsonSetter::Structured(
+                JsonShape::ObjectArray(&PERMISSION_FIELDS),
+                |input, raw| {
+                    input.permissions = decode_list(raw, permission)?;
+                    Ok(())
+                },
+            ),
             set_flag: None,
             requirement: Requirement::Nonzero(|input| !input.permissions.is_empty()),
         },
         InputField {
-            json_name: "SecretFile",
+            json_name: "",
             flag: Some(SECRET_FILE),
             secret: false,
             nullable: true,
@@ -245,21 +248,19 @@ const CREATE_USER_INPUT: InputDescriptor<Input> = InputDescriptor {
     ..CREATE_REPOSITORY_INPUT
 };
 
+const PERMISSION_FIELDS: [NestedField<UserPermission>; 2] = [
+    NestedField::scalar("RepositoryID", |permission, raw| {
+        permission.repository_id = decode_member(raw)?;
+        Ok(())
+    }),
+    NestedField::nullable("Actions", |permission, raw| {
+        permission.actions = decode_strings(raw)?;
+        Ok(())
+    }),
+];
+
 fn permission(raw: &RawValue) -> Result<UserPermission, ()> {
-    decode_struct(
-        raw,
-        UserPermission::new("", Vec::new()),
-        &[
-            NestedField::scalar("RepositoryID", |permission, raw| {
-                permission.repository_id = decode_member(raw)?;
-                Ok(())
-            }),
-            NestedField::collection("Actions", |permission, raw| {
-                permission.actions = decode_strings(raw)?;
-                Ok(())
-            }),
-        ],
-    )
+    decode_struct(raw, UserPermission::new("", Vec::new()), &PERMISSION_FIELDS)
 }
 
 fn check_secret_file(input: &Input, _: &ArgMatches) -> Result<(), InputError> {
