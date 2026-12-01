@@ -5,7 +5,7 @@ use zeroize::Zeroizing;
 use crate::model::wire::go_json;
 use crate::wire::product::options::PathIds;
 use crate::wire::strict_json;
-use crate::{Failure, RequestContext, Secret, WriteDispatch};
+use crate::{Error, Failure, RequestContext, Secret, WriteDispatch};
 
 use super::wire::{DecodeError, Envelope, Read, invalid_input, screen_input};
 use super::write::{Write, advise, api, reject};
@@ -149,9 +149,11 @@ impl Client {
                     )));
                 }
             }
-            check_certificate("Certificate", body.certificate).map_err(invalid)?;
+            check_certificate("Certificate", body.certificate)
+                .map_err(|error| super::write::not_sent(*error))?;
             if !body.certificate_chain.is_empty() {
-                check_certificate("CertificateChain", body.certificate_chain).map_err(invalid)?;
+                check_certificate("CertificateChain", body.certificate_chain)
+                    .map_err(|error| super::write::not_sent(*error))?;
             }
             if input.r#type == CERTIFICATE_TYPE_TLS && body.private_key.is_empty() {
                 return Err(super::write::not_sent(*invalid_input(&format!(
@@ -165,9 +167,9 @@ impl Client {
                     return Err(invalid("PrivateKey must hold exactly one PEM block"));
                 }
                 if !kind.ends_with("PRIVATE KEY") {
-                    return Err(invalid(
-                        "PrivateKey must be a PEM block whose type ends in PRIVATE KEY",
-                    ));
+                    return Err(super::write::not_sent(*invalid_input(&format!(
+                        "{OP} requires PrivateKey a PEM block whose type ends in PRIVATE KEY"
+                    ))));
                 }
             }
             if !body.passphrase.is_empty() && body.private_key.is_empty() {
@@ -266,16 +268,14 @@ impl Client {
     }
 }
 
-fn check_certificate(field: &str, text: &str) -> Result<(), &'static str> {
+fn check_certificate(field: &str, text: &str) -> Result<(), Box<Error>> {
     let mut block_found = false;
     let mut rest = text;
     while let Some((kind, remaining)) = pem_block(rest) {
         if kind != "CERTIFICATE" {
-            return Err(if field == "Certificate" {
-                "Certificate must hold only PEM CERTIFICATE blocks"
-            } else {
-                "CertificateChain must hold only PEM CERTIFICATE blocks"
-            });
+            return Err(invalid_input(&format!(
+                "{OP} requires {field} PEM CERTIFICATE blocks"
+            )));
         }
         block_found = true;
         rest = remaining;
@@ -283,11 +283,9 @@ fn check_certificate(field: &str, text: &str) -> Result<(), &'static str> {
     if block_found {
         Ok(())
     } else {
-        Err(if field == "Certificate" {
-            "Certificate must hold a PEM CERTIFICATE block"
-        } else {
-            "CertificateChain must hold a PEM CERTIFICATE block"
-        })
+        Err(invalid_input(&format!(
+            "{OP}: {field} must hold a PEM CERTIFICATE block"
+        )))
     }
 }
 

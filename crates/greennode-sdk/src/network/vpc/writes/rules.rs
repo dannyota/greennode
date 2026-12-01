@@ -207,7 +207,7 @@ impl Client {
                         },
                     );
                 }
-                return Err(not_sent(write.local(ErrorClass::InvalidInput, &format!("vngcloud: invalid input: {op}: network ACL {id} already has a {} rule at priority {} with different fields; remove it first", rule.direction, rule.priority))));
+                return Err(not_sent(write.local(ErrorClass::InvalidInput, &format!("vngcloud: invalid input: {op} requires Priority and Direction a pair without a conflicting rule; remove the existing rule first"))));
             }
             let mut rules = acl.rules.clone();
             rules.push(rule);
@@ -242,10 +242,10 @@ impl Client {
             let Some((index, row)) = acl.rules.iter().enumerate().find(|(_, row)| {
                 crate::go_text::go_equal_fold(&row.direction, direction) && row.priority == priority
             }) else {
-                return Err(not_sent(write.local(ErrorClass::NotFound, &format!("vngcloud: resource not found: {op}: network ACL {id} has no {direction} rule at priority {priority}"))));
+                return Err(not_sent(write.local(ErrorClass::NotFound, &format!("vngcloud: resource not found: {op}: network ACL has no rule matching Direction and Priority"))));
             };
             if row.system || row.priority >= 2000 {
-                return Err(not_sent(write.guard_error(NetworkWriteError::DefaultResource, &format!("{op}: network ACL {id}'s {direction} rule at priority {priority} is a default rule and cannot be removed"))));
+                return Err(not_sent(write.guard_error(NetworkWriteError::DefaultResource, &format!("{op}: the matching network ACL rule is a default rule and cannot be removed"))));
             }
             let rules = acl
                 .rules

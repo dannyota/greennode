@@ -113,8 +113,7 @@ impl Client {
             }
             if !matches!(input.scheme.as_str(), "Internet" | "Internal") {
                 return Err(not_sent(*invalid_input(&format!(
-                    "{CREATE}: Scheme must be \"Internet\" or \"Internal\", got {:?}",
-                    input.scheme
+                    "{CREATE} requires Scheme Internet or Internal"
                 ))));
             }
             validate_ids(
@@ -126,8 +125,7 @@ impl Client {
                 PathIds::Strict,
             )
             .map_err(|error| not_sent(*error))?;
-            check_max_price(CREATE, input.max_price, &evidence)
-                .map_err(|error| not_sent(*error))?;
+            check_max_price(CREATE, input.max_price).map_err(|error| not_sent(*error))?;
             let price = self
                 .guard_price(
                     ctx,
@@ -275,8 +273,7 @@ impl Client {
                 .map_err(|error| not_sent(*error))?;
             validate_ids(RESIZE, &[("PackageID", package)], PathIds::Strict)
                 .map_err(|error| not_sent(*error))?;
-            check_max_price(RESIZE, input.max_price, &evidence)
-                .map_err(|error| not_sent(*error))?;
+            check_max_price(RESIZE, input.max_price).map_err(|error| not_sent(*error))?;
             let _lock = self.lock_load_balancer(ctx, id).await.map_err(not_sent)?;
             let mut current = self
                 .read_state(ctx, id, &mut evidence, PackageRequirement::Required)
@@ -594,18 +591,12 @@ fn check_resize_acknowledgement(
     Ok(())
 }
 
-fn check_max_price(op: &str, price: f64, evidence: &Evidence) -> Result<(), Box<Error>> {
+fn check_max_price(op: &str, price: f64) -> Result<(), Box<Error>> {
     if price.is_finite() && price >= 0.0 {
         return Ok(());
     }
-    let value = format!("{price}");
-    let value = if evidence.text_reflects(&value) {
-        "<redacted>"
-    } else {
-        &value
-    };
     Err(invalid_input(&format!(
-        "{op}: MaxPrice must be a non-negative, finite number, got {value}"
+        "{op} requires MaxPrice a non-negative, finite number"
     )))
 }
 

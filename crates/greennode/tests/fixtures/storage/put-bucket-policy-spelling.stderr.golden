@@ -1,1 +1,1 @@
-{"error":{"code":"InvalidUsage","message":"vngcloud: invalid input: storage.PolicyHasPublicPrincipal requires Policy to be a JSON object with a non-empty Statement array (it has the member \"statement\", which must be spelled \"Statement\")"}}
+{"error":{"code":"InvalidUsage","message":"vngcloud: invalid input: storage.PolicyHasPublicPrincipal requires Policy to be a JSON object with a non-empty Statement array (it has a member that must be spelled \"Statement\")"}}

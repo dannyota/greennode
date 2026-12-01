@@ -304,6 +304,23 @@ pub(super) fn refuse_configure_write(stderr: &mut dyn Write) -> ExitCode {
     ExitCode::from(2)
 }
 
+fn unknown_flag(error: &clap::Error) -> Option<&str> {
+    use clap::error::{ContextKind, ContextValue, ErrorKind};
+    if error.kind() != ErrorKind::UnknownArgument {
+        return None;
+    }
+    let ContextValue::String(arg) = error.get(ContextKind::InvalidArg)? else {
+        return None;
+    };
+    let name = arg.split('=').next()?;
+    if let Some(long) = name.strip_prefix("--") {
+        return (!long.is_empty() && !long.contains(char::REPLACEMENT_CHARACTER)).then_some(name);
+    }
+    let mut short = name.strip_prefix('-')?.chars();
+    let flag = short.next()?;
+    (flag != char::REPLACEMENT_CHARACTER && short.next().is_none()).then_some(name)
+}
+
 pub(super) fn parse(
     args: Vec<OsString>,
     stdout: &mut dyn Write,
@@ -318,19 +335,36 @@ pub(super) fn parse(
         }
         Err(error) => {
             use clap::error::{ContextKind, ContextValue, ErrorKind};
-            let message = match error.kind() {
+            let error = match error.kind() {
                 ErrorKind::ValueValidation | ErrorKind::InvalidValue
                     if matches!(error.get(ContextKind::InvalidArg), Some(ContextValue::String(arg))
                         if arg.split_ascii_whitespace().next() == Some("--transfer-timeout")) =>
                 {
-                    "invalid duration for --transfer-timeout"
+                    super::dispatch::LocalError::usage("invalid duration for --transfer-timeout")
                 }
-                clap::error::ErrorKind::InvalidSubcommand => "unknown command",
-                clap::error::ErrorKind::UnknownArgument => "unknown argument or flag",
-                clap::error::ErrorKind::InvalidValue => "invalid flag value",
-                _ => "invalid command usage",
+                ErrorKind::InvalidSubcommand => {
+                    super::dispatch::LocalError::usage("unknown command")
+                }
+                ErrorKind::UnknownArgument => {
+                    let flag = unknown_flag(&error).filter(|name| {
+                        args.iter()
+                            .enumerate()
+                            .skip(1)
+                            .find(|(_, arg)| *arg == "--")
+                            .is_none_or(|(separator, _)| {
+                                command_with_registry(registry)
+                                    .try_get_matches_from(args[..separator].iter().cloned())
+                                    .is_err_and(|prefix| unknown_flag(&prefix) == Some(name))
+                            })
+                    });
+                    flag.map_or_else(
+                        || super::dispatch::LocalError::usage("unknown argument or flag"),
+                        |name| super::dispatch::LocalError::usage(format!("unknown flag: {name}")),
+                    )
+                }
+                ErrorKind::InvalidValue => super::dispatch::LocalError::usage("invalid flag value"),
+                _ => super::dispatch::LocalError::usage("invalid command usage"),
             };
-            let error = super::dispatch::LocalError::usage(message);
             if let Ok(diagnostic) = command_with_registry(registry)
                 .ignore_errors(true)
                 .try_get_matches_from(args)

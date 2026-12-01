@@ -587,7 +587,7 @@ fn monitor_composite_decode_envelopes_follow_every_request_leg() {
             args,
             &[raw],
             2,
-            serde_json::json!({"code":"InvalidUsage","message":"vngcloud: invalid input: monitor.QuoteCreateLogProject class \"Basic\" is not an orderable class"}),
+            serde_json::json!({"code":"InvalidUsage","message":"vngcloud: invalid input: monitor.QuoteCreateLogProject requires Class an orderable class"}),
             "empty or null class config",
         );
     }
@@ -602,4 +602,50 @@ fn monitor_composite_decode_envelopes_follow_every_request_leg() {
         serde_json::json!({"code":"RequestFailed","message":"quote response had no price","status":200,"operation":"monitor.QuoteCreateLogProject"}),
         "price nested null",
     );
+}
+
+#[test]
+fn log_order_options_diagnostics_omit_the_rejected_values() {
+    let multiple = fixture!("remaining_log_classes").replace(
+        r#""packageId": "retention-1""#,
+        r#""packageId": "retention-1"}, {"amount":30,"minSize":1,"packageId":"retention-2""#,
+    );
+    for (flags, class_fixture, expected, canary) in [
+        (
+            &["--class", "toy-rejected-class"][..],
+            fixture!("remaining_log_classes"),
+            "Class an orderable class",
+            "toy-rejected-class",
+        ),
+        (
+            &["--class", "Basic", "--retention-days", "123456"][..],
+            fixture!("remaining_log_classes"),
+            "RetentionDays an available retention option",
+            "123456",
+        ),
+        (
+            &["--class", "toy-multiple-class"][..],
+            &*multiple.replace("Basic", "toy-multiple-class"),
+            "RetentionDays an available retention option",
+            "toy-multiple-class",
+        ),
+    ] {
+        let server = Server::start(vec![response(class_fixture)]);
+        let args = [
+            &["quote-create-log-project", "--name", "toy-log"][..],
+            flags,
+        ]
+        .concat();
+        let (exit, stdout, stderr) = invoke(&args, &server);
+        assert_eq!(exit, ExitCode::from(2));
+        assert!(stdout.is_empty());
+        assert!(!String::from_utf8_lossy(&stderr).contains(canary));
+        let error: serde_json::Value = serde_json::from_slice(&stderr).unwrap();
+        assert_eq!(error["error"]["code"], "InvalidUsage");
+        assert_eq!(
+            error["error"]["message"],
+            format!("vngcloud: invalid input: monitor.QuoteCreateLogProject requires {expected}")
+        );
+        assert_eq!(server.requests(), 1);
+    }
 }

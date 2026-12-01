@@ -281,13 +281,7 @@ async fn run_with_clock<I: ParsedInput, A: Adapter<I>>(
             Some(value) => match query::compile(value) {
                 Ok(query) => Some(query),
                 Err(_) => {
-                    return refuse(
-                        input,
-                        adapter,
-                        LocalError::usage("invalid query"),
-                        stdout,
-                        stderr,
-                    );
+                    return refuse(input, adapter, LocalError::invalid_query(), stdout, stderr);
                 }
             },
             None => None,

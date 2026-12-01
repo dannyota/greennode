@@ -59,21 +59,12 @@ fn safe_partial(evidence: &Evidence, mut value: Value) -> Value {
     value
 }
 
-fn system_tag_error(evidence: &Evidence, op: &str, resource: Option<&str>, key: &str) -> Error {
-    const FIXED: &str = "tagging: key is a system tag";
-    let text =
-        if evidence.text_reflects(key) || resource.is_some_and(|id| evidence.text_reflects(id)) {
-            FIXED.to_owned()
-        } else {
-            let key = crate::go_text::go_quote(key);
-            match resource {
-                Some(id) => format!("{FIXED}: {op}: resource {id}: key {key}"),
-                None => format!("{FIXED}: {op}: key {key}"),
-            }
-        };
+fn system_tag_error(op: &str) -> Error {
     Error::new(ErrorClass::Api)
         .with_detail(ErrorDetail::SystemTag)
-        .with_outer_detail(SystemTagText(text))
+        .with_outer_detail(SystemTagText(format!(
+            "tagging: key is a system tag: {op}: Key must not be a system tag"
+        )))
 }
 
 fn operation(id: &'static str, write: bool) -> Operation {
@@ -174,8 +165,7 @@ impl Client {
             "tagging.UntagResource"
         };
         if key.starts_with("vng.") {
-            let known = Evidence::from_credentials(self.session.configured_credentials());
-            return Err(fail(system_tag_error(&known, op_id, None, key)));
+            return Err(fail(system_tag_error(op_id)));
         }
         let mut evidence = Evidence::for_write();
         let project = self
@@ -216,7 +206,7 @@ impl Client {
             .map_err(|error| fail(*error))?
             .0;
         if current.iter().any(|tag| tag.system_tag && tag.key == key) {
-            return Err(fail(system_tag_error(&evidence, op_id, Some(id), key)));
+            return Err(fail(system_tag_error(op_id)));
         }
         let mut next: Vec<Tag> = current.iter().filter(|t| !t.system_tag).cloned().collect();
         let index = next.iter().position(|tag| tag.key == key);

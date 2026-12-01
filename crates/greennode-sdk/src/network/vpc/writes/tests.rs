@@ -317,6 +317,12 @@ async fn subnet_delete_refuses_an_acl_attachment_found_on_the_second_page() {
         error.error().detail::<crate::network::ResourceInUse>(),
         Some(&crate::network::ResourceInUse)
     );
+    let display = error.error().to_string();
+    let debug = format!("{error:?}");
+    for canary in ["subnet-1", "acl-2"] {
+        assert!(!display.contains(canary));
+        assert!(!debug.contains(canary));
+    }
     assert_eq!(server.requests(), 7);
 }
 
@@ -392,6 +398,8 @@ async fn route_replacement_refuses_a_concurrent_edit() {
         error.error().detail::<NetworkWriteError>(),
         Some(&NetworkWriteError::Busy)
     );
+    assert!(!error.error().to_string().contains("rt-1"));
+    assert!(!format!("{error:?}").contains("rt-1"));
     assert_eq!(server.requests(), 2);
 }
 

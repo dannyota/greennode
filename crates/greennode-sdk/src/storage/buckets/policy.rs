@@ -155,12 +155,7 @@ fn parse_members(raw: &str) -> Result<HashMap<String, &RawValue>, Cow<'static, s
             .iter()
             .find(|&&known| known != name && go_equal_fold(known, &name))
         {
-            return Err(format!(
-                "has the member {}, which must be spelled {}",
-                go_quote(&name),
-                go_quote(spelling)
-            )
-            .into());
+            return Err(format!("has a member that must be spelled {}", go_quote(spelling)).into());
         }
         members.insert(name, value);
     }

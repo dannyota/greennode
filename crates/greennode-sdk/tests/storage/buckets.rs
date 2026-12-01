@@ -616,10 +616,13 @@ async fn bucket_policy_accepts_unpaired_surrogates_and_sends_original_policy() {
 }
 
 #[test]
-fn bucket_policy_spelling_names_the_member_and_required_spelling() {
-    let error = policy_has_public_principal(r#"{"statement":[]}"#).unwrap_err();
+fn bucket_policy_diagnostic_names_only_the_required_spelling() {
+    let error = policy_has_public_principal(r#"{"ſtatement":[]}"#).unwrap_err();
+    assert_eq!(error.class(), ErrorClass::InvalidInput);
+    assert!(!format!("{error}").contains("ſtatement"));
+    assert!(!format!("{error:?}").contains("ſtatement"));
     assert!(error.api_error().is_some_and(|api| {
         api.message()
-            .contains(r#"it has the member "statement", which must be spelled "Statement""#)
+            .contains(r#"it has a member that must be spelled "Statement""#)
     }));
 }

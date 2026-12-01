@@ -155,3 +155,48 @@ fn options(server: &Server) -> ConfigOptions {
         server,
     )
 }
+
+#[tokio::test]
+async fn paid_create_diagnostics_omit_scheme_and_max_price() {
+    for (scheme, max_price, field) in [
+        ("toy-scheme", "0", "Scheme Internet or Internal"),
+        (
+            "Internal",
+            "-987654",
+            "MaxPrice a non-negative, finite number",
+        ),
+    ] {
+        let server = Server::start(vec![]);
+        let result = invoke(
+            &server,
+            &[
+                "create-load-balancer",
+                "--project-id",
+                "proj-1",
+                "--name",
+                "toy-lb",
+                "--type",
+                "Layer 4",
+                "--subnet-id",
+                "subnet-1",
+                "--zone-id",
+                "zone-1",
+                "--package-id",
+                "package-1",
+                "--yes",
+                "--scheme",
+                scheme,
+                "--max-price",
+                max_price,
+            ],
+            false,
+        )
+        .await;
+        assert_value_free_usage(
+            result,
+            &format!("CreateLoadBalancer requires {field}"),
+            &["toy-scheme", "987654"],
+        );
+        assert_eq!(server.requests(), 0);
+    }
+}

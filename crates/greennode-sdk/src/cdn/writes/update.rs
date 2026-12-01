@@ -141,9 +141,14 @@ impl UpdateWebAcceleratorInput {
             .map(|action| &action.name)
             .chain(&self.remove_rule_actions)
         {
-            if name.is_empty() || !names.insert(name) {
+            if name.is_empty() {
                 return Err(invalid(
-                    "cdn.UpdateWebAccelerator requires unique nonempty rule action names",
+                    "vngcloud: invalid input: cdn.UpdateWebAccelerator requires every rule action name to be non-empty",
+                ));
+            }
+            if !names.insert(name) {
+                return Err(invalid(
+                    "vngcloud: invalid input: cdn.UpdateWebAccelerator requires RuleActions distinct action names",
                 ));
             }
         }

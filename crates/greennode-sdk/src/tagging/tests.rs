@@ -455,55 +455,62 @@ fn refusal_text(failure: &Failure<serde_json::Value>) -> String {
         .unwrap_or_default()
 }
 
+const TAG_SYSTEM_MESSAGE: &str =
+    "tagging: key is a system tag: tagging.TagResource: Key must not be a system tag";
+const UNTAG_SYSTEM_MESSAGE: &str =
+    "tagging: key is a system tag: tagging.UntagResource: Key must not be a system tag";
+
+fn assert_system_tag_safety(failure: &Failure<serde_json::Value>, text: &str, canary: &str) {
+    let error = failure.error();
+    assert_eq!(error.class(), ErrorClass::Api);
+    assert_eq!(error.detail::<ErrorDetail>(), Some(&ErrorDetail::SystemTag));
+    assert_eq!(failure.write_dispatch(), WriteDispatch::NotSent);
+    assert!(!format!("{error}").contains(canary));
+    assert!(!format!("{failure:?}").contains(canary));
+    assert_eq!(refusal_text(failure), text);
+}
+
 #[tokio::test]
-async fn system_tag_refusal_names_operation_resource_and_quoted_key() {
-    let system = r#"[{"key":"zone","value":"a","systemTag":true}]"#;
+async fn system_tag_refusal_omits_resource_and_key() {
+    let system = r#"[{"key":"toy-system-key","value":"a","systemTag":true}]"#;
     let (ctx, _) = RequestContext::new();
     let server = Server::start(vec![]);
     let client = test_client(&server, "toy-token");
     let failure = client
-        .tag_resource(&ctx, write_input("vng.a\"b\u{85}"))
+        .tag_resource(&ctx, write_input("vng.toy-system-key\"\u{85}"))
         .await
         .unwrap_err();
-    assert_eq!(
-        refusal_text(&failure),
-        "tagging: key is a system tag: tagging.TagResource: key \"vng.a\\\"b\\u0085\""
-    );
+    assert_system_tag_safety(&failure, TAG_SYSTEM_MESSAGE, "toy-system-key");
     let failure = client
         .untag_resource(
             &ctx,
             UntagResourceInput {
-                resource_id: "res-1".into(),
+                resource_id: "toy-resource-id".into(),
                 resource_type: "SERVER".into(),
-                key: "vng.zone".into(),
+                key: "vng.toy-system-key".into(),
             },
         )
         .await
         .unwrap_err();
-    assert_eq!(
-        refusal_text(&failure),
-        "tagging: key is a system tag: tagging.UntagResource: key \"vng.zone\""
-    );
+    assert_system_tag_safety(&failure, UNTAG_SYSTEM_MESSAGE, "toy-system-key");
     let server = Server::start(vec![http_response(system)]);
     let failure = test_client(&server, "toy-token")
-        .tag_resource(&ctx, write_input("zone"))
+        .tag_resource(&ctx, write_input("toy-system-key"))
         .await
         .unwrap_err();
-    assert_eq!(
-        refusal_text(&failure),
-        "tagging: key is a system tag: tagging.TagResource: resource res-1: key \"zone\""
-    );
+    assert_system_tag_safety(&failure, TAG_SYSTEM_MESSAGE, "toy-system-key");
+    assert!(!refusal_text(&failure).contains("res-1"));
 }
 
 #[tokio::test]
-async fn system_tag_refusal_falls_back_to_fixed_text_for_a_reflected_credential() {
+async fn system_tag_refusal_uses_fixed_text_for_a_reflected_credential() {
     let (ctx, _) = RequestContext::new();
     let server = Server::start(vec![]);
     let failure = test_client(&server, "toy-token")
         .tag_resource(&ctx, write_input("vng.toy-token"))
         .await
         .unwrap_err();
-    assert_eq!(refusal_text(&failure), "tagging: key is a system tag");
+    assert_system_tag_safety(&failure, TAG_SYSTEM_MESSAGE, "toy-token");
     let server = Server::start(vec![http_response(
         r#"[{"key":"toy-token","value":"a","systemTag":true}]"#,
     )]);
@@ -517,7 +524,7 @@ async fn system_tag_refusal_falls_back_to_fixed_text_for_a_reflected_credential(
 }
 
 #[tokio::test]
-async fn system_tag_refusal_keeps_a_long_key_whole() {
+async fn system_tag_refusal_omits_a_long_key() {
     let key = format!("vng.{}", "k".repeat(900));
     let (ctx, _) = RequestContext::new();
     let server = Server::start(vec![]);
@@ -525,10 +532,7 @@ async fn system_tag_refusal_keeps_a_long_key_whole() {
         .tag_resource(&ctx, write_input(&key))
         .await
         .unwrap_err();
-    assert_eq!(
-        refusal_text(&failure),
-        format!("tagging: key is a system tag: tagging.TagResource: key \"{key}\"")
-    );
+    assert_system_tag_safety(&failure, TAG_SYSTEM_MESSAGE, "kkkkkkkk");
 }
 
 #[tokio::test]
@@ -540,7 +544,7 @@ async fn system_tag_prefix_screen_survives_a_cancelled_context() {
         .tag_resource(&ctx, write_input("vng.toy-token"))
         .await
         .unwrap_err();
-    assert_eq!(refusal_text(&failure), "tagging: key is a system tag");
+    assert_system_tag_safety(&failure, TAG_SYSTEM_MESSAGE, "toy-token");
 }
 
 #[tokio::test]

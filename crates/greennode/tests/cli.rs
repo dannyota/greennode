@@ -66,7 +66,6 @@ fn version_command_prints_the_crate_version() {
 fn unknown_command_exits_2_and_keeps_stdout_empty() {
     for args in [
         &["no-such-command"][..],
-        &["version", "--nope"],
         &["version", "extra"],
         &["--read-only=private-canary", "version"],
     ] {
@@ -83,11 +82,122 @@ fn unknown_command_exits_2_and_keeps_stdout_empty() {
         );
         assert_eq!(output.stderr.iter().filter(|&&c| c == b'\n').count(), 1);
         let stderr = String::from_utf8(output.stderr).unwrap();
-        for secret in ["no-such-command", "--nope", "extra", "private-canary"] {
+        for secret in ["no-such-command", "extra", "private-canary"] {
             assert!(!stderr.contains(secret));
         }
         assert!(stderr.starts_with("{\"error\":{\"code\":\"InvalidUsage\",\"message\":"));
     }
+}
+
+#[test]
+fn unknown_flags_report_the_name_without_the_value() {
+    for (args, message) in [
+        (
+            &["version", "--nope=private-canary"][..],
+            "unknown flag: --nope",
+        ),
+        (&["version", "-xprivate-canary"], "unknown flag: -x"),
+        (
+            &["version", "--nope=private-canary", "--", "--private-canary"],
+            "unknown flag: --nope",
+        ),
+        (
+            &["version", "--", "--private-canary"],
+            "unknown argument or flag",
+        ),
+    ] {
+        let output = greennode(args);
+        assert_eq!(output.status.code(), Some(2));
+        assert!(output.stdout.is_empty());
+        assert!(!String::from_utf8_lossy(&output.stderr).contains("private-canary"));
+        let error: serde_json::Value = serde_json::from_slice(&output.stderr).unwrap();
+        assert_eq!(error["error"]["code"], "InvalidUsage");
+        assert_eq!(error["error"]["message"], message);
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn malformed_short_flag_omits_the_unparseable_token() {
+    use std::ffi::OsStr;
+    use std::os::unix::ffi::OsStrExt;
+
+    let output = greennode(&[OsStr::new("version"), OsStr::from_bytes(b"-\xfftoy-tail")]);
+    assert_eq!(output.status.code(), Some(2));
+    assert!(output.stdout.is_empty());
+    assert!(!String::from_utf8_lossy(&output.stderr).contains("toy-tail"));
+    let error: serde_json::Value = serde_json::from_slice(&output.stderr).unwrap();
+    assert_eq!(error["error"]["code"], "InvalidUsage");
+    assert_eq!(error["error"]["message"], "unknown argument or flag");
+}
+
+#[test]
+fn object_query_failure_omits_the_expression() {
+    let output = greennode(&[
+        "storage",
+        "list-objects",
+        "--bucket",
+        "bucket",
+        "--s3-region",
+        "HCM04",
+        "--s3-credentials-file",
+        "unused",
+        "--query",
+        "['toy-query'] x",
+    ]);
+    assert_eq!(output.status.code(), Some(2));
+    assert!(output.stdout.is_empty());
+    assert!(!String::from_utf8_lossy(&output.stderr).contains("toy-query"));
+    let error: serde_json::Value = serde_json::from_slice(&output.stderr).unwrap();
+    assert_eq!(error["error"]["code"], "InvalidUsage");
+    assert_eq!(
+        error["error"]["message"],
+        "--query is not a valid JMESPath expression"
+    );
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
+fn object_write_read_only_refusal_omits_the_profile() {
+    let home = Home::new();
+    let directory = home.0.join(".greennode");
+    std::fs::create_dir(&directory).unwrap();
+    std::fs::write(
+        directory.join("config"),
+        "[profile toy-object-profile]
+read_only = true
+",
+    )
+    .unwrap();
+    let output = home
+        .command()
+        .args([
+            "--profile",
+            "toy-object-profile",
+            "storage",
+            "delete-object",
+            "--yes",
+            "--bucket",
+            "bucket",
+            "--key",
+            "toy-object-key",
+            "--s3-region",
+            "HCM04",
+            "--s3-credentials-file",
+            "unused",
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(2));
+    assert!(output.stdout.is_empty());
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    assert!(!stderr.contains("toy-object-profile") && !stderr.contains("toy-object-key"));
+    let error: serde_json::Value = serde_json::from_str(&stderr).unwrap();
+    assert_eq!(error["error"]["code"], "ReadOnly");
+    assert_eq!(
+        error["error"]["message"],
+        "read-only: refused by read_only in profile"
+    );
 }
 
 #[test]

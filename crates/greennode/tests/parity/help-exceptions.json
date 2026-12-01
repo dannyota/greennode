@@ -383,6 +383,14 @@
   "notes": [
     {
       "commands": [
+        "greennode network add-route"
+      ],
+      "reason": "The conflict diagnostic withholds the existing route target along with the submitted operands.",
+      "baseline": ", naming the current target",
+      "greennode": ""
+    },
+    {
+      "commands": [
         "greennode compute get-server",
         "greennode compute list-servers",
         "greennode network list-servers-by-security-group"

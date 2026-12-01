@@ -195,13 +195,19 @@ fn object_admission_rejects_management_flags_json_and_bad_query() {
     for (argument, diagnostic) in [
         ("--region=hcm-3", "--region"),
         ("--project-id=project-1", "--project-id"),
-        ("--cli-input-json={}", "unknown argument"),
+        (
+            r#"--cli-input-json={"Name":"toy-input"}"#,
+            "unknown flag: --cli-input-json",
+        ),
         ("--query=[", "--query"),
     ] {
         let (status, stdout, stderr) = invoke(&fixture, Action::Head, &server, &[argument], true);
         assert_eq!(status, 2);
         assert!(stdout.is_empty());
         assert!(stderr.contains(diagnostic));
+        assert!(!stderr.contains("toy-input"));
+        let error: serde_json::Value = serde_json::from_str(&stderr).unwrap();
+        assert_eq!(error["error"]["code"], "InvalidUsage");
     }
     assert_eq!(server.requests(), 0);
 }

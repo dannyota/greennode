@@ -93,12 +93,12 @@ impl Client {
             if acl.default_acl {
                 return Err(not_sent(write.guard_error(
                     NetworkWriteError::DefaultResource,
-                    &format!("{op}: network ACL {id} is a default ACL"),
+                    &format!("{op}: network ACL is a default ACL"),
                 )));
             }
             if !acl.subnet_ids.is_empty() {
                 return Err(not_sent(write.in_use(&format!(
-                    "{op}: network ACL {id} has {} associated subnet(s); disassociate them first",
+                    "{op}: network ACL has {} associated subnet(s); disassociate them first",
                     acl.subnet_ids.len()
                 ))));
             }
@@ -177,7 +177,7 @@ impl Write<'_> {
     ) -> Result<NetworkAcl, Error> {
         self.active(
             op,
-            &format!("network ACL {id}"),
+            "network ACL",
             async |write, ctx| write.acl(ctx, id).await,
             |row| &row.status,
         )

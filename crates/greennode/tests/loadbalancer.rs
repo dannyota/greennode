@@ -73,6 +73,51 @@ async fn paid_load_balancer_writes_apply_confirmation_and_read_only() {
     }
 }
 
+fn assert_value_free_usage(
+    result: (ExitCode, Vec<u8>, Vec<u8>),
+    diagnostic: &str,
+    canaries: &[&str],
+) {
+    let (exit, stdout, stderr) = result;
+    assert_eq!(exit, ExitCode::from(2));
+    assert!(stdout.is_empty());
+    let stderr = String::from_utf8(stderr).unwrap();
+    assert!(canaries.iter().all(|canary| !stderr.contains(canary)));
+    let error: serde_json::Value = serde_json::from_str(&stderr).unwrap();
+    assert_eq!(error["error"]["code"], "InvalidUsage");
+    assert_eq!(
+        error["error"]["message"],
+        format!("vngcloud: invalid input: loadbalancer.{diagnostic}")
+    );
+}
+
+#[tokio::test]
+async fn certificate_block_type_diagnostic_omits_the_type() {
+    let server = Server::start(vec![]);
+    let result = invoke(
+        &server,
+        &[
+            "import-certificate",
+            "--project-id",
+            "proj-1",
+            "--name",
+            "test",
+            "--type",
+            "CA",
+            "--cli-input-json",
+            r#"{"Certificate":"-----BEGIN TOY-PEM-----\nYQ==\n-----END TOY-PEM-----\n"}"#,
+        ],
+        false,
+    )
+    .await;
+    assert_value_free_usage(
+        result,
+        "ImportCertificate requires Certificate PEM CERTIFICATE blocks",
+        &["TOY-PEM"],
+    );
+    assert_eq!(server.requests(), 0);
+}
+
 struct Source;
 impl ConfigSource for Source {
     fn var_os(&self, _: &OsStr) -> Option<OsString> {

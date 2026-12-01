@@ -283,7 +283,7 @@ async fn execute(
     let query = if query.is_empty() {
         None
     } else {
-        Some(query::compile(query).map_err(|_| LocalError::usage("invalid --query"))?)
+        Some(query::compile(query).map_err(|_| LocalError::invalid_query())?)
     };
     let format = flags::output(flags::text(matches, "output"))?;
     if !action.transfer() {
@@ -313,7 +313,7 @@ async fn execute(
         "read_only in object profile",
     )? && action.write()
     {
-        return Err(flags::read_only(format!("read_only in profile {:?}", profile.name())).into());
+        return Err(LocalError::read_only("read_only in profile").into());
     }
     let format = match format {
         Some(format) => format,

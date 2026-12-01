@@ -121,7 +121,7 @@ impl Client {
             )?;
             let mut subnet = write.subnet(ctx, vpc, id).await.map_err(not_sent)?;
             if !subnet.secondary_subnets.is_empty() {
-                return Err(not_sent(write.local(ErrorClass::InvalidInput, &format!("vngcloud: invalid input: {op}: subnet {id} has {} secondary subnet(s); rename is refused until the rename body's effect on them is confirmed live", subnet.secondary_subnets.len()))));
+                return Err(not_sent(write.local(ErrorClass::InvalidInput, &format!("vngcloud: invalid input: {op}: subnet has {} secondary subnet(s); rename is refused until the rename body's effect on them is confirmed live", subnet.secondary_subnets.len()))));
             }
             let _ = write
                 .send(UPDATE, &[vpc, id], Some(json!({"name": input.name})))
@@ -158,15 +158,14 @@ impl Client {
             if current.status == "DELETED" {
                 return Err(not_sent(write.local(
                     ErrorClass::NotFound,
-                    &format!("vngcloud: resource not found: {op}: subnet {id} is already DELETED"),
+                    &format!("vngcloud: resource not found: {op}: subnet is already DELETED"),
                 )));
             }
             if !current.network_id.is_empty() && current.network_id != *vpc {
                 return Err(not_sent(write.local(
                     ErrorClass::InvalidInput,
                     &format!(
-                        "vngcloud: invalid input: {op}: subnet {id} belongs to VPC {}, not {vpc}",
-                        current.network_id
+                        "vngcloud: invalid input: {op} requires VPCID the VPC containing the subnet"
                     ),
                 )));
             }
@@ -221,28 +220,24 @@ impl Write<'_> {
         let op = DELETE.id;
         let servers = self.servers(id).await?;
         if servers > 0 {
-            return Err(self.in_use(&format!(
-                "{op}: subnet {id} has {servers} server(s) attached"
-            )));
+            return Err(self.in_use(&format!("{op}: subnet has {servers} server(s) attached")));
         }
         let interfaces = self.interfaces(id).await?;
         if interfaces > 0 {
             return Err(self.in_use(&format!(
-                "{op}: subnet {id} has {interfaces} network interface(s) attached"
+                "{op}: subnet has {interfaces} network interface(s) attached"
             )));
         }
         let vips = self.virtual_ips(id).await?;
         if vips > 0 {
-            return Err(self.in_use(&format!(
-                "{op}: subnet {id} has {vips} virtual IP(s) attached"
-            )));
+            return Err(self.in_use(&format!("{op}: subnet has {vips} virtual IP(s) attached")));
         }
         let ctx = self.scoped(super::super::wire::walk_deadline());
         let acls = self.all_acls(&ctx).await.map_err(|error| {
             self.local(
                 ErrorClass::Api,
                 &format!(
-                    "{op}: could not confirm no network ACL in VPC {vpc} still holds subnet {id}"
+                    "{op}: could not confirm no network ACL in the VPC still holds the subnet"
                 ),
             )
             .with_cause(error)
@@ -251,32 +246,27 @@ impl Write<'_> {
             .into_iter()
             .filter(|acl| acl.network_id.is_empty() || acl.network_id == vpc)
         {
-            let detail =
-                match self.acl(self.ctx, &acl.uuid).await {
-                    Ok(detail) => detail,
-                    Err(error)
-                        if self.use_absence(&error, super::wire::ACL_ABSENCE, &[&acl.uuid])? =>
-                    {
-                        continue;
-                    }
-                    Err(error) => return Err(self
+            let detail = match self.acl(self.ctx, &acl.uuid).await {
+                Ok(detail) => detail,
+                Err(error)
+                    if self.use_absence(&error, super::wire::ACL_ABSENCE, &[&acl.uuid])? =>
+                {
+                    continue;
+                }
+                Err(error) => {
+                    return Err(self
                         .local(
                             ErrorClass::Api,
                             &format!(
-                                "{op}: could not confirm network ACL {} does not hold subnet {id}",
-                                acl.uuid
+                                "{op}: could not confirm a network ACL does not hold the subnet"
                             ),
                         )
-                        .with_cause(error)),
-                };
+                        .with_cause(error));
+                }
+            };
             if detail.vpc_id == vpc && detail.subnet_ids.iter().any(|held| held == id) {
-                let name = if detail.name.is_empty() {
-                    &acl.uuid
-                } else {
-                    &detail.name
-                };
                 return Err(self.in_use(&format!(
-                    "{op}: subnet {id} is associated with network ACL {name}; disassociate it first"
+                    "{op}: subnet is associated with a network ACL; disassociate it first"
                 )));
             }
         }

@@ -269,11 +269,12 @@ fn set_help_does_not_require_key_or_value() {
 #[test]
 fn set_rejects_unknown_flag_in_value_position() {
     let home = Home::new();
-    let output = home.run(&["configure", "set", "project_id", "--typo"]);
+    let output = home.run(&["configure", "set", "project_id", "--typo=private-canary"]);
     assert_eq!(output.status.code(), Some(2));
     assert!(output.stdout.is_empty());
     let error = String::from_utf8_lossy(&output.stderr);
-    assert!(error.contains("InvalidUsage") && error.contains("unknown argument or flag"));
+    assert!(!error.contains("private-canary"));
+    assert!(error.contains("InvalidUsage") && error.contains("unknown flag: --typo"));
     assert_eq!(std::fs::read_dir(&home.0).unwrap().count(), 0);
 }
 
@@ -310,11 +311,43 @@ fn windows_configure_writes_refuse_before_reading_or_creating_files() {
     }
 }
 
+#[cfg(unix)]
+#[test]
+fn configure_read_only_refusal_omits_profile_and_value() {
+    let home = Home::new();
+    let directory = home.0.join(".greennode");
+    std::fs::create_dir(&directory).unwrap();
+    std::fs::write(
+        directory.join("config"),
+        "[profile toy-profile]
+read_only = true
+",
+    )
+    .unwrap();
+    let output = home.run(&[
+        "--profile",
+        "toy-profile",
+        "configure",
+        "set",
+        "region",
+        "toy-region",
+    ]);
+    assert_eq!(output.status.code(), Some(2));
+    assert!(output.stdout.is_empty());
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    assert!(!stderr.contains("toy-profile") && !stderr.contains("toy-region"));
+    let error: serde_json::Value = serde_json::from_str(&stderr).unwrap();
+    assert_eq!(error["error"]["code"], "ReadOnly");
+    assert!(stderr.contains("read_only in profile"));
+}
+
 #[test]
 fn invalid_profile_reports_usage_and_syntax() {
-    let output = Home::new().run(&["--profile", "bad[name", "configure", "get", "region"]);
+    let output = Home::new().run(&["--profile", "toy[profile", "configure", "get", "region"]);
     assert_eq!(output.status.code(), Some(2));
+    assert!(output.stdout.is_empty());
     let error = String::from_utf8(output.stderr).unwrap();
+    assert!(!error.contains("toy[profile"));
     assert!(error.contains("InvalidUsage"));
     assert!(error.contains("leading or trailing whitespace"));
 }
@@ -324,10 +357,13 @@ fn malformed_config_diagnostic_includes_line() {
     let home = Home::new();
     let directory = home.0.join(".greennode");
     std::fs::create_dir(&directory).unwrap();
-    std::fs::write(directory.join("config"), "[default]\ninvalid\n").unwrap();
+    std::fs::write(directory.join("config"), "[default]\ntoy-config-content\n").unwrap();
     let output = home.run(&["configure", "get", "region"]);
     assert_eq!(output.status.code(), Some(2));
     let error = String::from_utf8(output.stderr).unwrap();
+    assert!(output.stdout.is_empty());
+    assert!(!error.contains("toy-config-content"));
+    assert!(error.contains("InvalidConfig"));
     assert!(error.contains("config (~/.greennode):2"));
     assert!(error.contains("line has no '='"));
 }

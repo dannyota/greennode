@@ -106,3 +106,88 @@ async fn member_remove_requires_yes_and_read_only_refuses_all_three_writes() {
     }
     assert_eq!(server.requests(), 0);
 }
+
+#[tokio::test]
+async fn member_diagnostics_omit_address_port_and_pool() {
+    for (address, port, monitor_port, replies, fields) in [
+        (
+            "toy-member-address",
+            "80",
+            "0",
+            &[][..],
+            "Address an IPv4 address",
+        ),
+        ("192.0.2.10", "987654", "0", &[][..], "Port 1 to 65535"),
+        (
+            "192.0.2.10",
+            "80",
+            "987654",
+            &[][..],
+            "MonitorPort 1 to 65535",
+        ),
+        (
+            "192.0.2.10",
+            "80",
+            "0",
+            &[PARENT, POOL, MEMBERS][..],
+            "Address and Port a member not already in the pool; use update-pool-member to change it",
+        ),
+    ] {
+        let server = Server::start(
+            replies
+                .iter()
+                .map(|body| response("200 OK", body))
+                .collect(),
+        );
+        let mut required = REQUIRED.to_vec();
+        required[7] = port;
+        let args = [
+            &["add-pool-member"][..],
+            &required,
+            &[
+                "--address",
+                address,
+                "--monitor-port",
+                monitor_port,
+                "--weight",
+                "2",
+            ],
+        ]
+        .concat();
+        let result = invoke(&server, &args, false).await;
+        assert_value_free_usage(
+            result,
+            &format!("AddPoolMember requires {fields}"),
+            &["toy-member-address", "987654", "pool-1", "192.0.2.10"],
+        );
+        assert_eq!(server.requests(), replies.len());
+    }
+}
+
+#[tokio::test]
+async fn missing_member_refusal_omits_address_port_and_pool() {
+    let server = Server::start(vec![
+        response("200 OK", PARENT),
+        response("200 OK", POOL),
+        response("200 OK", MEMBERS),
+    ]);
+    let mut required = REQUIRED.to_vec();
+    required[7] = "12345";
+    let args = [
+        &["remove-pool-member"][..],
+        &required,
+        &["--address", "192.0.2.123", "--yes"],
+    ]
+    .concat();
+    let (status, stdout, stderr) = invoke(&server, &args, false).await;
+    assert_eq!(status, ExitCode::from(4));
+    assert!(stdout.is_empty());
+    let stderr = String::from_utf8(stderr).unwrap();
+    assert!(
+        !stderr.contains("192.0.2.123") && !stderr.contains("12345") && !stderr.contains("pool-1")
+    );
+    let error: serde_json::Value = serde_json::from_str(&stderr).unwrap();
+    assert_eq!(error["error"]["code"], "NotFound");
+    assert!(stderr.contains("pool has no member matching Address and Port"));
+    assert_eq!(server.requests(), 3);
+}
