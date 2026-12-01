@@ -537,48 +537,28 @@ async fn delete_repository_accepts_only_complete_clean_inventory_after_500() {
 
 #[tokio::test]
 async fn redirected_registry_inventory_cannot_confirm_absence() {
-    for (route, user) in [
-        ("/v1/user?name=someone", true),
-        ("/v1/repository?name=other", false),
-    ] {
-        let server = Server::start(vec![
-            response("500 Internal Server Error", "{}"),
-            Response::Http {
-                status: "307 Temporary Redirect".into(),
-                headers: vec![
-                    ("Location".into(), route.into()),
-                    ("Content-Length".into(), "0".into()),
-                ],
-                body: Vec::new(),
-            },
-            response("200 OK", r#"{"data":[],"totalPage":0,"totalItem":0}"#),
-        ]);
-        let ctx = RequestContext::new().0;
-        let client = client(&server);
-        let (error, dispatch) = if user {
-            let failure = client
-                .delete_user(&ctx, DeleteUserInput::new("user-1"))
-                .await
-                .unwrap_err();
-            (failure.error().class(), failure.write_dispatch())
-        } else {
-            let failure = client
-                .get_repository(&ctx, GetRepositoryInput::new("repo-1"))
-                .await
-                .unwrap_err();
-            (failure.error().class(), failure.write_dispatch())
-        };
-        assert_ne!(error, ErrorClass::NotFound);
-        assert_eq!(
-            dispatch,
-            if user {
-                WriteDispatch::MayHaveBeenSent
-            } else {
-                WriteDispatch::NotAWrite
-            }
-        );
-        assert_eq!(server.requests(), 3);
-    }
+    let server = Server::start(vec![
+        response("500 Internal Server Error", "{}"),
+        Response::Raw(
+            b"HTTP/1.1 307 Temporary Redirect\r\nLocation: /v1/user?name=someone\r\nContent-Length: 0\r\n\r\n"
+                .to_vec(),
+        ),
+        response("200 OK", r#"{"data":[],"totalPage":0,"totalItem":0}"#),
+    ]);
+    let failure = client(&server)
+        .delete_user(&RequestContext::new().0, DeleteUserInput::new("user-1"))
+        .await
+        .unwrap_err();
+    assert_eq!(
+        failure.error().api_error().and_then(|api| api.status()),
+        Some(500)
+    );
+    assert!(!failure.error().has_identity(ErrorClass::NotFound));
+    assert_eq!(failure.write_dispatch(), WriteDispatch::MayHaveBeenSent);
+    assert_eq!(server.requests(), 2);
+    let heads = server.heads();
+    assert!(heads[0].starts_with(b"DELETE /v1/user/user-1 "));
+    assert!(heads[1].starts_with(b"GET /v1/user?name=&size=10000 "));
 }
 
 #[tokio::test]

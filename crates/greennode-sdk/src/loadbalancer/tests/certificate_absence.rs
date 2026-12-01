@@ -84,7 +84,7 @@ async fn certificate_unclean_404_with_present_or_incomplete_inventory_stays_unce
 }
 
 #[tokio::test]
-async fn certificate_inventory_retries_the_original_query_after_redirect() {
+async fn certificate_inventory_redirect_preserves_unconfirmed_delete() {
     let server = Server::start(vec![
         response("200 OK", r#"{"uuid":"cert-1","inUse":false}"#),
         Server::oversized("404 Not Found"),
@@ -119,11 +119,16 @@ async fn certificate_inventory_retries_the_original_query_after_redirect() {
     .unwrap_err();
     assert_eq!(failure.write_dispatch(), WriteDispatch::MayHaveBeenSent);
     assert!(failure.error().has_identity(ErrorClass::NotSettled));
-    let heads = server.heads();
-    assert_eq!(heads.len(), 4);
-    for head in &heads[2..] {
-        assert!(head.starts_with(b"GET /regional/v2/proj-1/cas?name=&page=1&size=10000 "));
-    }
+    assert!(!failure.error().has_identity(ErrorClass::NotFound));
+    assert_eq!(
+        failure
+            .error()
+            .detail::<crate::HttpStatus>()
+            .map(|status| status.as_u16()),
+        Some(404)
+    );
+    assert_eq!(server.requests(), 3);
+    assert!(server.heads()[2].starts_with(b"GET /regional/v2/proj-1/cas?name=&page=1&size=10000 "));
 }
 
 #[tokio::test]

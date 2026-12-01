@@ -46,6 +46,12 @@ impl Response {
         } else {
             (inputs.receipt_policy, reflection)
         };
+        let receipt_screen = if inputs.terminal_redirect(op) && redirect::is_redirect(reply.status)
+        {
+            response::Screen::Indeterminate
+        } else {
+            receipt_screen
+        };
         let approval = super::super::exit::current_index().and_then(|index| {
             let generation = index.generation()?;
             Some((index, generation))

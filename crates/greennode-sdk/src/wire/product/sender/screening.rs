@@ -1,5 +1,5 @@
 use super::{Auth, Error, Request, SentCredentials, uri};
-use crate::wire::product::request_roles;
+use crate::wire::product::{guard, request_roles};
 
 #[derive(Clone, Copy, Default)]
 pub(in crate::wire::product) struct RouteInputs<'a> {
@@ -18,9 +18,15 @@ pub(in crate::wire::product) struct RouteInputs<'a> {
         Option<super::super::options::DispatchObservation<'a>>,
     pub(in crate::wire::product) receipt_policy: super::super::guard::ReceiptPolicy,
     pub(in crate::wire::product) discovery_rechecked: bool,
+    pub(in crate::wire::product) sources: Option<&'a guard::SourceSet>,
+    pub(in crate::wire::product) catalogue_guard: bool,
 }
 
 impl RouteInputs<'_> {
+    pub(super) fn terminal_redirect(&self, op: &super::Operation<'_>) -> bool {
+        op.guard.is_some() || op.catalogue_stream || self.catalogue_guard
+    }
+
     pub(super) fn input_bytes(&self) -> usize {
         self.path
             .iter()
@@ -123,6 +129,9 @@ pub(super) fn validate_attempt(
             credentials,
             &work,
         )?;
+        if let Some(sources) = route_inputs.sources {
+            guard::check_attempt_sources(sources, credentials).map_err(Error::Provider)?;
+        }
         if let Some(check) = op.attempt_check
             && let Some(error) = (check.0)(credentials)
         {

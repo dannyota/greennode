@@ -5,7 +5,7 @@ pub(crate) use failure::{
 use failure::{FailureText, classify_failure, invalid_response, request_failure};
 
 use super::evidence::Evidence;
-use super::options::{Options, PasswordSlot};
+use super::options::{AttemptCheck, Options, PasswordSlot, Sources};
 use super::{lossy, redirect, retry, sender};
 use crate::wire::send;
 use crate::wire::strict_json::Shape;
@@ -270,7 +270,10 @@ async fn send_route<T>(
     } else {
         crate::WriteDispatch::NotAWrite
     };
-    if dispatch == crate::WriteDispatch::NotSent && evidence.has_unproved_read() {
+    if dispatch == crate::WriteDispatch::NotSent
+        && matches!(options.sources, Sources::Legacy)
+        && evidence.has_unproved_read()
+    {
         return Err(crate::Failure::new(
             crate::Error::new(crate::ErrorClass::InvalidInput)
                 .with_cause(unsafe_guard_response(operation.id)),
@@ -405,18 +408,20 @@ async fn send_route<T>(
         credentials,
         body,
     };
-    let attempt_check = |credentials: &sender::SentCredentials| {
+    let recheck_legacy_reads =
+        options.recheck_guards || matches!(operation.class, redirect::Classification::Write);
+    let legacy_attempt_check = |credentials: &sender::SentCredentials| {
         evidence
-            .check_attempt_proofs(
-                credentials,
-                options.recheck_guards
-                    || matches!(operation.class, redirect::Classification::Write),
-            )
+            .check_attempt_proofs(credentials, recheck_legacy_reads)
             .or_else(|| {
                 options
                     .attempt_check
                     .and_then(|check| (check.0)(credentials))
             })
+    };
+    let (attempt_check, sources) = match options.sources {
+        Sources::Legacy => (Some(AttemptCheck(&legacy_attempt_check)), None),
+        Sources::Declared(sources) => (options.attempt_check, Some(sources)),
     };
     let policy = sender::Operation {
         guard: (operation.reflection == Reflection::Guard).then_some(operation.id),
@@ -429,13 +434,11 @@ async fn send_route<T>(
             }),
         catalogue_stream: options.catalogue_stream,
         response_guard: options.response_guard.map(|guard| (operation.id, guard)),
-        attempt_check: Some(super::options::AttemptCheck(&attempt_check)),
+        attempt_check,
         method: operation.method.clone(),
         class: operation.class,
         retry: operation.retry,
-        no_redirect: operation.no_redirect
-            || (operation.reflection == Reflection::Guard
-                && operation.id.starts_with("loadbalancer.")),
+        no_redirect: operation.no_redirect,
         report_redirect: operation.report_redirect,
         keep_status: operation.keep_status,
         allow_recovery: operation.allow_recovery,
@@ -446,8 +449,8 @@ async fn send_route<T>(
             interval: operation.retry_config.interval,
         },
     };
-    let discovery_rechecked = (matches!(operation.class, redirect::Classification::Write)
-        || options.recheck_guards)
+    let discovery_rechecked = sources.is_none()
+        && recheck_legacy_reads
         && runtime
             .discovery
             .is_some_and(|discovery| discovery.proof_retained(evidence));
@@ -476,6 +479,8 @@ async fn send_route<T>(
                 _ => options.receipt_policy,
             },
             discovery_rechecked,
+            sources,
+            catalogue_guard: options.keep_catalogue_receipt,
         },
     )
     .await;
@@ -520,7 +525,10 @@ async fn send_route<T>(
     response.receipt.classified = !response.status.is_success();
     let guard = operation.reflection == Reflection::Guard
         || (catalogue_guard && operation.success.contains(&response.status));
-    if guard && !(options.project_discovery && !operation.success.contains(&response.status)) {
+    if guard
+        && !redirect::is_redirect(response.status)
+        && !(options.project_discovery && !operation.success.contains(&response.status))
+    {
         let refused = |error| crate::Failure::new(error, None, dispatch);
         let receipt = response
             .clean_receipt()

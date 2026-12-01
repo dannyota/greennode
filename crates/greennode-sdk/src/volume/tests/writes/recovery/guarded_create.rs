@@ -268,7 +268,19 @@ async fn redirected_volume_inventory_cannot_authorize_a_create() {
     .await
     .unwrap_err();
     assert_eq!(failure.write_dispatch(), WriteDispatch::NotSent);
-    assert_eq!(server.requests(), 2);
+    assert_eq!(failure.error().class(), ErrorClass::Api);
+    let api = failure.error().api_error().unwrap();
+    assert_eq!(
+        (api.operation(), api.status()),
+        ("volume.ListVolumes", None)
+    );
+    assert!(api.to_string().ends_with(": network request failed"));
+    assert!(failure.partial().is_none());
+    assert_eq!(server.requests(), 1);
+    assert!(
+        server.heads()[0]
+            .starts_with(b"GET /server/v2/project-1/volumes?name=toy-volume&page=1&size=10000 ")
+    );
 }
 
 #[tokio::test]

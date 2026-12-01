@@ -416,6 +416,7 @@ async fn run_inner(
         Auth::Bearer(source) => Some(acquire_bearer(&ctx, clock, source, reflection).await?),
         _ => None,
     };
+    let terminal_redirect = route_inputs.terminal_redirect(op);
     let mut recovered = false;
     let mut attempt = 0usize;
     'attempt: loop {
@@ -472,29 +473,18 @@ async fn run_inner(
                 observed.attempt_counter = Some(sleeper);
             }
             let mut redirect = None;
-            let read_body = |status: http::StatusCode, headers: &HeaderMap| {
-                if !matches!(status.as_u16(), 301 | 302 | 303 | 307 | 308) {
-                    return true;
-                }
-                if matches!(status.as_u16(), 307 | 308)
-                    && matches!(op.retry, redirect::Retry::Once)
-                    && op.report_redirect
-                {
-                    return true;
-                }
-                let Some(location) = headers
-                    .get(http::header::LOCATION)
-                    .filter(|value| !value.is_empty())
-                else {
-                    return true;
-                };
-                let decision =
-                    redirect_target(&url, op, hops, &visited, location, auth, &credentials);
-                if op.report_redirect && matches!(decision, Err(redirect::Refusal::Operation)) {
-                    return true;
-                }
-                redirect = Some(decision);
-                false
+            let read_body = |status, headers: &HeaderMap| {
+                redirect = redirect::response_target(
+                    status,
+                    headers,
+                    terminal_redirect,
+                    op.retry,
+                    op.report_redirect,
+                    |location| {
+                        redirect_target(&url, op, hops, &visited, location, auth, &credentials)
+                    },
+                );
+                redirect.is_none()
             };
             let attempt_request = send::admit(outgoing, &credentials, &outgoing_credentials, false)
                 .map_err(|_| Error::InvalidRequest)?;
@@ -552,7 +542,8 @@ async fn run_inner(
                         continue;
                     }
                     Err(refusal) => {
-                        if op.method == Method::GET
+                        if !terminal_redirect
+                            && op.method == Method::GET
                             && matches!(op.retry, redirect::Retry::Repeatable)
                             && let Some(delay) = retry::decide(
                                 op.retry,
@@ -665,6 +656,7 @@ async fn run_inner(
                 return Err(Error::Provider(error));
             }
             let outcome = match &result {
+                Ok(reply) if terminal_redirect && redirect::is_redirect(reply.status) => None,
                 Ok(reply) => {
                     let hint = reply
                         .headers
