@@ -132,6 +132,44 @@ fn unknown_flags_report_the_name_without_the_value() {
     }
 }
 
+#[test]
+fn malformed_attached_flag_keeps_the_command_path_without_echoing_its_value() {
+    for (args, path) in [
+        (&["---bad=toy-canary", "version"][..], "greennode version"),
+        (
+            &[
+                "---bad=toy-canary",
+                "--profile",
+                "version",
+                "configure",
+                "get",
+                "region",
+            ],
+            "greennode configure get",
+        ),
+        (
+            &["configure", "---bad=toy-canary", "get", "region"],
+            "greennode configure get",
+        ),
+        (
+            &["---bad=toy-canary", "--read-only", "version"],
+            "greennode version",
+        ),
+        (&["---bad=toy-canary", "--", "version"], "greennode"),
+    ] {
+        let output = greennode(args);
+        assert_eq!(output.status.code(), Some(2));
+        assert!(output.stdout.is_empty());
+        assert!(!String::from_utf8_lossy(&output.stderr).contains("toy-canary"));
+        let error: serde_json::Value = serde_json::from_slice(&output.stderr).unwrap();
+        assert_eq!(error["error"]["code"], "InvalidUsage");
+        assert_eq!(
+            error["error"]["message"],
+            format!("{path}: invalid flag or flag value")
+        );
+    }
+}
+
 #[cfg(unix)]
 #[test]
 fn malformed_short_flag_omits_the_unparseable_token() {

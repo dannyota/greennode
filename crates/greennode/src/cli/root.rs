@@ -315,13 +315,72 @@ fn unknown_flag(error: &clap::Error) -> Option<&str> {
     (arg.starts_with('-') && arg != "-").then_some(arg)
 }
 
-fn flag_error(matches: Option<&clap::ArgMatches>) -> super::dispatch::LocalError {
+fn command_operand(command: &Command, args: &[&OsString]) -> Option<usize> {
+    let mut tokens = args.iter().enumerate();
+    while let Some((index, token)) = tokens.next() {
+        let bytes = token.as_encoded_bytes();
+        if bytes == b"--" {
+            break;
+        }
+        if bytes.is_empty() {
+            continue;
+        }
+        if !bytes.starts_with(b"-") {
+            return Some(index);
+        }
+        if !bytes.contains(&b'=') && (bytes.starts_with(b"--") || bytes.len() == 2) {
+            let flag = command.get_arguments().find(|arg| match bytes {
+                [b'-', b'-', name @ ..] => {
+                    arg.get_long().is_some_and(|long| long.as_bytes() == name)
+                }
+                [b'-', short] => arg.get_short() == Some(char::from(*short)),
+                _ => false,
+            });
+            if flag.is_none_or(|arg| {
+                arg.get_action().takes_values()
+                    && arg
+                        .get_num_args()
+                        .is_none_or(|range| range.min_values() > 0)
+            }) {
+                tokens.next();
+            }
+        }
+    }
+    None
+}
+
+fn flag_error(
+    name: &str,
+    args: &[OsString],
+    registry: &crate::services::Registry,
+    matches: Option<&clap::ArgMatches>,
+) -> super::dispatch::LocalError {
     let mut path = String::from("greennode");
-    let mut current = matches;
-    while let Some((name, child)) = current.and_then(clap::ArgMatches::subcommand) {
-        path.push(' ');
-        path.push_str(name);
-        current = Some(child);
+    if args.iter().skip(1).any(|arg| {
+        arg.to_string_lossy()
+            .split_once('=')
+            .is_some_and(|(flag, _)| flag == name)
+    }) {
+        let mut root = command_with_registry(registry);
+        root.build();
+        let mut command = &root;
+        let mut operands: Vec<_> = args.iter().skip(1).collect();
+        while let Some(index) = command_operand(command, &operands)
+            && let Some(name) = operands[index].to_str()
+            && let Some(child) = command.find_subcommand(name)
+        {
+            path.push(' ');
+            path.push_str(child.get_name());
+            operands.remove(index);
+            command = child;
+        }
+    } else {
+        let mut current = matches;
+        while let Some((name, child)) = current.and_then(clap::ArgMatches::subcommand) {
+            path.push(' ');
+            path.push_str(name);
+            current = Some(child);
+        }
     }
     super::dispatch::LocalError::usage(format!("{path}: invalid flag or flag value"))
 }
@@ -375,7 +434,7 @@ pub(super) fn parse(
                             {
                                 super::dispatch::LocalError::usage(format!("unknown flag: {name}"))
                             } else {
-                                flag_error(diagnostic.as_ref())
+                                flag_error(name, &args, registry, diagnostic.as_ref())
                             }
                         }
                         None => super::dispatch::LocalError::usage("unknown argument or flag"),
