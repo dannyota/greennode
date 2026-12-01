@@ -312,12 +312,18 @@ fn unknown_flag(error: &clap::Error) -> Option<&str> {
     let ContextValue::String(arg) = error.get(ContextKind::InvalidArg)? else {
         return None;
     };
-    let name = arg.split('=').next()?;
-    if let Some(long) = name.strip_prefix("--") {
-        return crate::services::valid_name(long).then_some(name);
+    (arg.starts_with('-') && arg != "-").then_some(arg)
+}
+
+fn flag_error(matches: Option<&clap::ArgMatches>) -> super::dispatch::LocalError {
+    let mut path = String::from("greennode");
+    let mut current = matches;
+    while let Some((name, child)) = current.and_then(clap::ArgMatches::subcommand) {
+        path.push(' ');
+        path.push_str(name);
+        current = Some(child);
     }
-    let short = name.strip_prefix('-')?.as_bytes();
-    matches!(short, [flag] if flag.is_ascii_alphanumeric()).then_some(name)
+    super::dispatch::LocalError::usage(format!("{path}: invalid flag or flag value"))
 }
 
 pub(super) fn parse(
@@ -334,6 +340,10 @@ pub(super) fn parse(
         }
         Err(error) => {
             use clap::error::{ContextKind, ContextValue, ErrorKind};
+            let diagnostic = command_with_registry(registry)
+                .ignore_errors(true)
+                .try_get_matches_from(args.iter().cloned())
+                .ok();
             let error = match error.kind() {
                 ErrorKind::ValueValidation | ErrorKind::InvalidValue
                     if matches!(error.get(ContextKind::InvalidArg), Some(ContextValue::String(arg))
@@ -357,19 +367,24 @@ pub(super) fn parse(
                             })
                     });
                     match flag {
-                        Some(name) if name.starts_with("--") => {
-                            super::dispatch::LocalError::usage(format!("unknown flag: {name}"))
+                        Some(token) => {
+                            let name = token.split_once('=').map_or(token, |(name, _)| name);
+                            if name
+                                .strip_prefix("--")
+                                .is_some_and(crate::services::valid_name)
+                            {
+                                super::dispatch::LocalError::usage(format!("unknown flag: {name}"))
+                            } else {
+                                flag_error(diagnostic.as_ref())
+                            }
                         }
-                        Some(_) => super::dispatch::LocalError::usage("invalid flag or flag value"),
                         None => super::dispatch::LocalError::usage("unknown argument or flag"),
                     }
                 }
                 ErrorKind::InvalidValue => super::dispatch::LocalError::usage("invalid flag value"),
                 _ => super::dispatch::LocalError::usage("invalid command usage"),
             };
-            if let Ok(diagnostic) = command_with_registry(registry)
-                .ignore_errors(true)
-                .try_get_matches_from(args)
+            if let Some(diagnostic) = diagnostic
                 && let Some((_, handler, matches)) = registry.select(&diagnostic)
                 && let Some(preflight) = handler.parse_preflight
             {

@@ -98,9 +98,21 @@ fn unknown_flags_report_the_name_without_the_value() {
         ),
         (
             &["version", "-xprivate-canary"],
-            "invalid flag or flag value",
+            "greennode version: invalid flag or flag value",
         ),
-        (&["version", "-x"], "invalid flag or flag value"),
+        (
+            &["version", "-x"],
+            "greennode version: invalid flag or flag value",
+        ),
+        (
+            &["version", "-!"],
+            "greennode version: invalid flag or flag value",
+        ),
+        (&["-!"], "greennode: invalid flag or flag value"),
+        (
+            &["version", "-!", "--", "--private-canary"],
+            "greennode version: invalid flag or flag value",
+        ),
         (
             &["version", "--nope=private-canary", "--", "--private-canary"],
             "unknown flag: --nope",
@@ -132,7 +144,10 @@ fn malformed_short_flag_omits_the_unparseable_token() {
     assert!(!String::from_utf8_lossy(&output.stderr).contains("toy-tail"));
     let error: serde_json::Value = serde_json::from_slice(&output.stderr).unwrap();
     assert_eq!(error["error"]["code"], "InvalidUsage");
-    assert_eq!(error["error"]["message"], "unknown argument or flag");
+    assert_eq!(
+        error["error"]["message"],
+        "greennode version: invalid flag or flag value"
+    );
 }
 
 #[test]

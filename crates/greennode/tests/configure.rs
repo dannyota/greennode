@@ -296,7 +296,10 @@ fn set_rejects_malformed_flags_without_echoing_secret_values() {
         assert!(!stderr.contains(value));
         let error: serde_json::Value = serde_json::from_str(&stderr).unwrap();
         assert_eq!(error["error"]["code"], "InvalidUsage");
-        assert_eq!(error["error"]["message"], "unknown argument or flag");
+        assert_eq!(
+            error["error"]["message"],
+            "greennode configure set: invalid flag or flag value"
+        );
     }
     assert_eq!(std::fs::read_dir(&home.0).unwrap().count(), 0);
 }

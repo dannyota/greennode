@@ -632,6 +632,41 @@ async fn disruptive_server_actions_require_confirmation_and_refuse_read_only() {
 }
 
 #[tokio::test]
+async fn resize_to_current_flavor_omits_server_and_flavor_ids() {
+    let server = Server::start(vec![response(
+        "200 OK",
+        r#"{"data":{"uuid":"toy-server-id","status":"ACTIVE","flavor":{"flavorId":"toy-current-flavor"}}}"#,
+    )]);
+    let (exit, stdout, stderr) = invoke(
+        &server,
+        &[
+            "resize-server",
+            "--project-id",
+            "proj-1",
+            "--server-id",
+            "toy-server-id",
+            "--flavor-id",
+            "toy-current-flavor",
+            "--yes",
+        ],
+        false,
+    )
+    .await;
+    assert_eq!(exit, ExitCode::from(2));
+    assert!(stdout.is_empty());
+    let stderr = String::from_utf8(stderr).unwrap();
+    assert!(!stderr.contains("toy-server-id") && !stderr.contains("toy-current-flavor"));
+    let error: serde_json::Value = serde_json::from_str(&stderr).unwrap();
+    assert_eq!(error["error"]["code"], "InvalidUsage");
+    assert_eq!(
+        error["error"]["message"],
+        "vngcloud: invalid input: compute.ResizeServer requires FlavorID a flavor different from the server current flavor"
+    );
+    assert_eq!(server.requests(), 1);
+    assert!(server.heads()[0].starts_with(b"GET "));
+}
+
+#[tokio::test]
 async fn start_server_oversized_not_found_returns_exit_four_without_partial() {
     let server = Server::start(vec![
         response(
