@@ -382,18 +382,19 @@ async fn secret_file_cleanup_distinguishes_attachment_404_from_delete_404() {
         let server = Server::start(replies);
         let options = ConfigOptions::default()
             .with_credentials_provider(Arc::new(RaceDestination(file.clone(), false.into())));
-        let (status, stdout, stderr) = super::invoke_with_options(
-            &[
-                "iam",
-                "create-service-account",
-                "--name",
-                "new",
-                "--secret-file",
-                file.to_str().unwrap(),
-            ],
-            &server,
-            BEARER,
-            options,
+        let args = [
+            "iam",
+            "create-service-account",
+            "--name",
+            "new",
+            "--secret-file",
+            file.to_str().unwrap(),
+        ];
+        let (status, stdout, stderr) = greennode_sdk::testing::flow_check_scope(
+            "IAM CLI secret-file cleanup",
+            &[],
+            None,
+            super::invoke_with_options(&args, &server, BEARER, options),
         )
         .await;
         assert_eq!(status, ExitCode::FAILURE);

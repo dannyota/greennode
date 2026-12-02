@@ -170,7 +170,7 @@ impl CredentialsProvider for Tokens {
     }
 }
 
-fn provider_client(server: &Server, tokens: Vec<&'static str>) -> Client {
+pub(super) fn provider_client(server: &Server, tokens: Vec<&'static str>) -> Client {
     let config = Config::new(
         ConfigOptions::default()
             .with_region("han-1".into())

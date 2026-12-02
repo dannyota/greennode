@@ -2,6 +2,7 @@ mod cache;
 mod groups;
 mod policy_writes;
 mod service_accounts;
+mod sources;
 mod users;
 
 use super::*;

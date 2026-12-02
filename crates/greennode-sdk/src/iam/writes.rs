@@ -6,12 +6,15 @@ use serde_json::Value;
 use tokio::sync::{Mutex, MutexGuard};
 
 use super::wire::{Body, ObservedResponse, Wire};
-use super::{Api, Client, DEFAULT_CAP, OBJECT_CAP, read_operation, require_identity, screen_error};
+use super::{
+    Api, Client, DEFAULT_CAP, OBJECT_CAP, read_operation, request_error, require_identity,
+};
 use crate::error::RecoveryAdvice;
 use crate::wire::product::{
     evidence::Evidence,
+    guard::{CachedValue, Guarded, SourceSet, decide_with_sources},
     operation::{self, Operation},
-    options::{Options, PasswordSlot},
+    options::{Options, PasswordSlot, Sources},
     redirect::{Classification, Retry},
 };
 use crate::{Error, ErrorClass, Failure, RequestContext, Secret, WriteDispatch};
@@ -78,6 +81,19 @@ impl Client {
         body: Option<Value>,
         evidence: &mut Evidence,
     ) -> Result<T, Failure<O>> {
+        self.write_with_sources(ctx, api, operation, path, (body, Sources::Legacy), evidence)
+            .await
+    }
+
+    pub(super) async fn write_with_sources<T: Wire, O>(
+        &self,
+        ctx: &RequestContext,
+        api: Api,
+        operation: &Operation,
+        path: &[&str],
+        (body, sources): (Option<Value>, Sources<'_>),
+        evidence: &mut Evidence,
+    ) -> Result<T, Failure<O>> {
         let body = match body {
             Some(body) => {
                 if evidence.output_reflects(&body) {
@@ -94,7 +110,13 @@ impl Client {
             api,
             operation,
             path,
-            (body, Options::DEFAULT),
+            (
+                body,
+                Options {
+                    sources,
+                    ..Options::DEFAULT
+                },
+            ),
             evidence,
         )
         .await
@@ -173,8 +195,7 @@ impl Client {
         .map_err(|failed| {
             let (error, _, dispatch) = failed.into_parts();
             let observed = ObservedResponse::status(&error).map(ObservedResponse::from_status);
-            let error = super::wire::private_status_error(operation, error, evidence);
-            let error = screen_error(error, evidence);
+            let error = request_error(operation, options.sources, error, evidence);
             let error = match observed {
                 Some(outcome) => error.with_outer_detail(outcome),
                 None => error,
@@ -189,14 +210,44 @@ impl Client {
         op: &str,
         evidence: &mut Evidence,
     ) -> Result<super::GetCallerIdentityOutput, Failure<O>> {
+        self.load_caller(ctx, op, true, evidence)
+            .await
+            .map(|(caller, _)| caller)
+    }
+
+    pub(super) async fn classified_caller_source<O>(
+        &self,
+        ctx: &RequestContext,
+        op: &str,
+        evidence: &mut Evidence,
+    ) -> Result<(super::GetCallerIdentityOutput, SourceSet), Failure<O>> {
+        self.load_caller(ctx, op, false, evidence).await
+    }
+
+    async fn load_caller<O>(
+        &self,
+        ctx: &RequestContext,
+        op: &str,
+        legacy: bool,
+        evidence: &mut Evidence,
+    ) -> Result<(super::GetCallerIdentityOutput, SourceSet), Failure<O>> {
         let mut slot = self.lock_bounded(&self.guard.caller, ctx).await?;
-        if let Some(caller) = slot.as_ref() {
+        if let Some(cached) = slot.as_ref() {
+            let (caller, proof) = cached.get();
             check_cached_caller(caller, evidence)?;
-            keep_caller_check(caller, evidence).map_err(|error| not_sent(*error))?;
-            return self.classified(caller.clone(), op, evidence);
+            let sources = if legacy {
+                keep_caller_check(caller, evidence).map_err(|error| not_sent(*error))?;
+                SourceSet::default()
+            } else {
+                proof
+                    .recheck(evidence)
+                    .map_err(|_| unsafe_cached("iam.GetCallerIdentity"))?;
+                proof.sources(evidence).map_err(|error| not_sent(*error))?
+            };
+            return Ok((caller.clone(), sources));
         }
-        let fetched: super::GetCallerIdentityOutput = self
-            .fetch::<_, O>(
+        let fetched: Guarded<super::GetCallerIdentityOutput> = self
+            .fetch_source(
                 ctx,
                 Api::Accounts,
                 &Operation {
@@ -217,23 +268,49 @@ impl Client {
                         false,
                     )
                 },
-                &[],
-                &[],
+                (&[], &[]),
+                &SourceSet::default(),
                 evidence,
             )
             .await
             .map_err(guard_failed)?;
-        if caller_reflected(&fetched, evidence) {
+        let sources = fetched.sources().map_err(|error| not_sent(*error))?.clone();
+        let caller = fetched
+            .recheck(evidence)
+            .map_err(|error| not_sent(*error))?
+            .clone();
+        if caller_reflected(&caller, evidence) {
             return Err(guard_refusal(
                 "iam: iam.GetCallerIdentity: unsafe caller identity",
                 None,
             ));
         }
-        let fetched = self.classified(fetched, op, evidence)?;
-        keep_caller_check(&fetched, evidence).map_err(|error| not_sent(*error))?;
-        *slot = Some(fetched.clone());
-        drop(slot);
-        Ok(fetched)
+        if !matches!(
+            caller.user_type.as_str(),
+            "iam-user" | "user-sa" | "service-sa"
+        ) {
+            let refused = decide_with_sources(evidence, &sources, |decision| {
+                decided_refusal(
+                    decision,
+                    ProofRefusal::Privileged,
+                    &format!(
+                        "iam: refused: target is protected: {op}: the caller's user type is not recognized"
+                    ),
+                )
+            });
+            return Err(refused.unwrap_or_else(|error| not_sent(*error)));
+        }
+        let cached: CachedValue<_> = fetched.into_cached().map_err(|error| not_sent(*error))?;
+        if legacy {
+            cached
+                .get()
+                .1
+                .retain(evidence)
+                .map_err(|error| not_sent(*error))?;
+            keep_caller_check(&caller, evidence).map_err(|error| not_sent(*error))?;
+        }
+        *slot = Some(cached);
+        Ok((caller, sources))
     }
 
     pub(super) async fn lock_bounded<'a, T, O>(
@@ -254,27 +331,6 @@ impl Client {
             lock.as_mut().poll(cx).map(Ok)
         })
         .await
-    }
-
-    fn classified<O>(
-        &self,
-        caller: super::GetCallerIdentityOutput,
-        op: &str,
-        evidence: &Evidence,
-    ) -> Result<super::GetCallerIdentityOutput, Failure<O>> {
-        if !matches!(
-            caller.user_type.as_str(),
-            "iam-user" | "user-sa" | "service-sa"
-        ) {
-            return Err(proved_refusal(
-                evidence,
-                ProofRefusal::Privileged,
-                &format!(
-                    "iam: refused: target is protected: {op}: the caller's user type is not recognized"
-                ),
-            ));
-        }
-        Ok(caller)
     }
 }
 
@@ -302,6 +358,18 @@ pub(super) fn write_operation(
         ),
         ..read_operation(id, template, DEFAULT_CAP, true)
     }
+}
+
+#[expect(clippy::result_large_err, reason = "The SDK returns Failure by value")]
+pub(super) fn take_source<T, O>(
+    guarded: Guarded<T>,
+    evidence: &Evidence,
+) -> Result<(T, SourceSet), Failure<O>> {
+    let sources = guarded.sources().map_err(|error| not_sent(*error))?.clone();
+    let value = guarded
+        .into_checked(evidence)
+        .map_err(|error| not_sent(*error))?;
+    Ok((value, sources))
 }
 
 pub(super) fn guard_failed<O>(failed: Failure<O>) -> Failure<O> {
@@ -431,13 +499,13 @@ fn caller_reflected(caller: &super::GetCallerIdentityOutput, evidence: &Evidence
         || evidence.output_reflects(&Value::from(caller.account_id))
 }
 
-fn unsafe_cached_error(op: &str) -> Error {
+pub(super) fn unsafe_cached_error(op: &str) -> Error {
     Error::new(ErrorClass::Api).with_outer_detail(RecoveryAdvice::new(&format!(
         "iam: {op}: unsafe cached guard response"
     )))
 }
 
-fn unsafe_cached<O>(op: &str) -> Failure<O> {
+pub(super) fn unsafe_cached<O>(op: &str) -> Failure<O> {
     not_sent(unsafe_cached_error(op))
 }
 

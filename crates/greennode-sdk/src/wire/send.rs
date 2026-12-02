@@ -283,27 +283,39 @@ pub(crate) struct Evidence<'a> {
     pub(crate) status: Option<StatusCode>,
 }
 
-pub(crate) struct Attempt {
+pub(crate) struct Attempt<'a> {
     request: Request<Full<Bytes>>,
     admission: Option<(crate::wire::product::evidence::SharedIndex, u64)>,
+    sources: Option<&'a crate::wire::product::guard::SourceSet>,
+}
+
+impl<'a> Attempt<'a> {
+    pub(crate) fn with_sources(
+        mut self,
+        sources: Option<&'a crate::wire::product::guard::SourceSet>,
+    ) -> Self {
+        self.sources = sources;
+        self
+    }
 }
 
 #[cfg(test)]
-impl From<Request<Full<Bytes>>> for Attempt {
+impl From<Request<Full<Bytes>>> for Attempt<'_> {
     fn from(request: Request<Full<Bytes>>) -> Self {
         Self {
             request,
             admission: None,
+            sources: None,
         }
     }
 }
 
-pub(crate) fn admit(
+pub(crate) fn admit<'a>(
     request: Request<Full<Bytes>>,
     screened: &crate::wire::product::evidence::SentCredentials,
     sent: &crate::wire::product::evidence::SentCredentials,
     received: bool,
-) -> Result<Attempt, Error> {
+) -> Result<Attempt<'a>, Error> {
     let shared = crate::wire::product::exit::current_index().unwrap_or_default();
     let Some(approval) = shared.admit(screened, received) else {
         crate::wire::product::exit::observe_refused(screened);
@@ -313,12 +325,13 @@ pub(crate) fn admit(
     Ok(Attempt {
         request,
         admission: Some((shared, approval)),
+        sources: None,
     })
 }
 
-pub(crate) async fn once(
+pub(crate) async fn once<'a>(
     client: &Client,
-    request: impl Into<Attempt>,
+    request: impl Into<Attempt<'a>>,
     cap: usize,
     encoding: Encoding,
     clock: &dyn Clock,
@@ -336,9 +349,9 @@ pub(crate) async fn once(
     .await
 }
 
-pub(crate) async fn once_with_evidence(
+pub(crate) async fn once_with_evidence<'a>(
     client: &Client,
-    request: impl Into<Attempt>,
+    request: impl Into<Attempt<'a>>,
     cap: usize,
     encoding: Encoding,
     clock: &dyn Clock,
@@ -360,9 +373,9 @@ pub(crate) async fn once_with_evidence(
     .await
 }
 
-pub(crate) async fn once_with_expected(
+pub(crate) async fn once_with_expected<'a>(
     client: &Client,
-    request: impl Into<Attempt>,
+    request: impl Into<Attempt<'a>>,
     cap: usize,
     encoding: Encoding,
     clock: &dyn Clock,
@@ -390,7 +403,8 @@ async fn once_inner(
     Attempt {
         mut request,
         admission,
-    }: Attempt,
+        sources,
+    }: Attempt<'_>,
     cap: usize,
     encoding: Encoding,
     clock: &dyn Clock,
@@ -434,7 +448,12 @@ async fn once_inner(
     let is_head = request.method() == Method::HEAD;
     let mut request = Box::pin(match admission {
         Some((shared, approval)) => shared
-            .handoff(approval, || client.request(request))
+            .handoff(approval, || {
+                sources
+                    .is_none_or(crate::wire::product::guard::SourceSet::acknowledgements_current)
+                    .then(|| client.request(request))
+            })
+            .flatten()
             .ok_or(Error::CredentialAdmission)?,
         None => client.request(request),
     });
