@@ -1,7 +1,6 @@
-use crate::wire::product::guard::guarded_poll;
+use crate::wire::product::guard::{AcknowledgedId, guarded_poll};
 use serde_json::json;
 
-use super::model::Acceptance;
 use super::*;
 
 const CREATE_POOL: &str = "globalloadbalancer.CreatePool";
@@ -75,8 +74,12 @@ impl Client {
                 .project(ctx, &input.backend_project_id)
                 .await
                 .map_err(preflight)?;
-            let parent = run.parent(ctx, glb).await.map_err(preflight)?;
+            let parent = run
+                .parent(ctx, glb, &SourceSet::default())
+                .await
+                .map_err(preflight)?;
             let region = run.region(ctx, &parent).await.map_err(preflight)?;
+            let mut sources = region.sources().map_err(preflight)?.clone();
             let address = run
                 .placement(
                     ctx,
@@ -84,10 +87,13 @@ impl Client {
                     &input.backend_server_id,
                     &input.backend_vpc_id,
                     &input.backend_subnet_id,
+                    &sources,
                 )
                 .await
                 .map_err(preflight)?;
-            let pools = run.pools(ctx, glb).await.map_err(preflight)?;
+            sources.extend(address.sources().map_err(preflight)?);
+            let proof = sources.clone();
+            let pools = run.pools(ctx, glb, &sources).await.map_err(preflight)?;
             if !pools
                 .recheck(&run.0.evidence)
                 .map_err(preflight)?
@@ -95,10 +101,9 @@ impl Client {
             {
                 return Err(preflight(refuse("the load balancer already has a pool")));
             }
-            if !run
-                .listeners(ctx, glb)
-                .await
-                .map_err(preflight)?
+            sources.extend(pools.sources().map_err(preflight)?);
+            let listeners = run.listeners(ctx, glb, &sources).await.map_err(preflight)?;
+            if !listeners
                 .recheck(&run.0.evidence)
                 .map_err(preflight)?
                 .is_empty()
@@ -118,8 +123,16 @@ impl Client {
                     "members": [{"name": input.member_name, "address": verified_address, "subnetId": input.backend_subnet_id, "port": input.backend_port,
                     "monitorPort": input.backend_port, "weight": WEIGHT, "backupRole": false}]}]
             });
+            sources.extend(listeners.sources().map_err(preflight)?);
             let reply = run
-                .send(ctx, POOLS, Method::POST, &[glb], Some(&body), |_| None)
+                .send(
+                    ctx,
+                    POOLS,
+                    Method::POST,
+                    (&[glb], Some(&body)),
+                    &sources,
+                    |_| None,
+                )
                 .await?;
             let Some(acceptance) = run
                 .acceptance(&reply, POOLS, |row| {
@@ -187,15 +200,28 @@ impl Client {
             }) {
                 return Err(run.fail("create response has an invalid backend", partial(&run, "")));
             }
+            let pool_id = acceptance
+                .acknowledged_id(|row| Some(&row.id))
+                .map_err(|error| Failure::new(*error, None, WriteDispatch::MayHaveBeenSent))?
+                .ok_or_else(|| run.fail("create response lacks a valid pool", partial(&run, "")))?;
+            let mut confirmation = proof;
+            confirmation.extend(&pool_id.sources());
+            confirmation.extend(&group_id.sources());
+            if let Some(member_id) = &member_id {
+                confirmation.extend(&member_id.sources());
+            }
             let wait = run.0.wait_context(ctx, CREATE_WAIT);
+            let mut continuation = SourceSet::default();
             let reason = guarded_poll!(run.0.evidence, {
                 if run.0.interrupted(&wait) {
                     break Settlement::Unknown("create confirmation interrupted");
                 }
+                let mut sources = confirmation.clone();
+                sources.extend(&continuation);
                 let confirmed = run
-                    .confirm_pool(&wait, &input, &acceptance, &group_id)
+                    .confirm_pool(&wait, &input, &pool_id, &group_id, &sources)
                     .await;
-                let Ok((parent_state, chain)) = confirmed else {
+                let Ok((parent_state, chain, proof)) = confirmed else {
                     break Settlement::Unknown("create confirmation could not be proven");
                 };
                 if run.0.interrupted(&wait) {
@@ -226,19 +252,31 @@ impl Client {
                 {
                     break Settlement::Unknown("create confirmation could not be proven");
                 }
-                match chain.state().max(parent_state) {
+                sources = confirmation.clone();
+                sources.extend(&proof);
+                let Ok(verdict) =
+                    decide_with_sources(evidence, &sources, |_| chain.state().max(parent_state))
+                else {
+                    break Settlement::Unknown("create confirmation could not be proven");
+                };
+                match verdict {
                     State::Active => {
                         let output = CreatePoolOutput::new(
                             chain.pool.into(),
                             chain.group.into(),
                             &run.0.evidence,
                         );
-                        if run.0.safe_output(&output) {
-                            return Ok(output);
+                        match decide_with_sources(evidence, &sources, |_| {
+                            run.0.safe_output(&output).then_some(output)
+                        }) {
+                            Ok(Some(output)) => return Ok(output),
+                            _ => break Settlement::Unknown("output withheld"),
                         }
-                        break Settlement::Unknown("output withheld");
                     }
-                    State::Transitioning => run.0.pause(&wait).await,
+                    State::Transitioning => {
+                        continuation = proof;
+                        run.0.pause(&wait).await;
+                    }
                     State::Failed => break Settlement::Failed,
                     State::Unknown => break Settlement::Unknown("create status unrecognized"),
                 }
@@ -308,11 +346,19 @@ impl Client {
                 .project(ctx, &input.backend_project_id)
                 .await
                 .map_err(preflight)?;
-            let parent = run.parent(ctx, glb).await.map_err(preflight)?;
+            let parent = run
+                .parent(ctx, glb, &SourceSet::default())
+                .await
+                .map_err(preflight)?;
             let region = run.region(ctx, &parent).await.map_err(preflight)?;
-            run.no_listeners(ctx, glb).await.map_err(preflight)?;
+            let mut sources = region.sources().map_err(preflight)?.clone();
+            let listeners = run
+                .no_listeners(ctx, glb, &sources)
+                .await
+                .map_err(preflight)?;
+            sources.extend(listeners.sources().map_err(preflight)?);
             let chain = run
-                .chain(ctx, glb, pool, None, "")
+                .chain(ctx, glb, &sources, pool, None, "")
                 .await
                 .map_err(preflight)?;
             let verified = chain.recheck(&run.0.evidence).map_err(preflight)?;
@@ -329,6 +375,7 @@ impl Client {
                     "the member group does not match the supported private backend",
                 ))
             })?;
+            sources.extend(chain.sources().map_err(preflight)?);
             let address = run
                 .placement(
                     ctx,
@@ -336,6 +383,7 @@ impl Client {
                     &input.backend_server_id,
                     &before.vpc,
                     &row.subnet,
+                    &sources,
                 )
                 .await
                 .map_err(preflight)?;
@@ -347,11 +395,22 @@ impl Client {
                     "the pool backend address does not match the server",
                 )));
             }
+            let mut confirmation = region.sources().map_err(preflight)?.clone();
+            confirmation.extend(chain.sources().map_err(preflight)?);
+            confirmation.extend(address.sources().map_err(preflight)?);
             let body = json!({"name": input.name, "protocol": TCP, "port": input.port,
                 "globalPoolId": pool, "allowedCidrs": cidr, "timeoutClient": CLIENT_TIMEOUT,
                 "timeoutConnection": CONNECTION_TIMEOUT, "timeoutMember": MEMBER_TIMEOUT});
+            sources.extend(address.sources().map_err(preflight)?);
             let reply = run
-                .send(ctx, LISTENERS, Method::POST, &[glb], Some(&body), |_| None)
+                .send(
+                    ctx,
+                    LISTENERS,
+                    Method::POST,
+                    (&[glb], Some(&body)),
+                    &sources,
+                    |_| None,
+                )
                 .await?;
             let Some(acceptance) = run
                 .acceptance(&reply, LISTENERS, |row| {
@@ -364,13 +423,26 @@ impl Client {
                     None,
                 ));
             };
+            let listener_id = acceptance
+                .acknowledged_id(|row| Some(&row.id))
+                .map_err(|error| Failure::new(*error, None, WriteDispatch::MayHaveBeenSent))?
+                .ok_or_else(|| {
+                    run.0.finish(
+                        Settlement::Unknown("create response lacks a listener ID"),
+                        None,
+                    )
+                })?;
+            confirmation.extend(&listener_id.sources());
             let wait = run.0.wait_context(ctx, CREATE_WAIT);
+            let mut continuation = SourceSet::default();
             let reason = guarded_poll!(run.0.evidence, {
                 if run.0.interrupted(&wait) {
                     break Settlement::Unknown("create confirmation interrupted");
                 }
-                let Ok(listener) = run
-                    .confirm_listener(&wait, &input, &acceptance, &chain)
+                let mut sources = confirmation.clone();
+                sources.extend(&continuation);
+                let Ok((listener, proof)) = run
+                    .confirm_listener(&wait, &input, &listener_id, &chain, &sources)
                     .await
                 else {
                     break Settlement::Unknown("create confirmation could not be proven");
@@ -378,15 +450,28 @@ impl Client {
                 if run.0.interrupted(&wait) {
                     break Settlement::Unknown("create confirmation interrupted");
                 }
-                match state(&listener.status) {
+                sources = confirmation.clone();
+                sources.extend(&proof);
+                let evidence = &run.0.evidence;
+                let Ok(verdict) =
+                    decide_with_sources(evidence, &sources, |_| state(&listener.status))
+                else {
+                    break Settlement::Unknown("create confirmation could not be proven");
+                };
+                match verdict {
                     State::Active => {
                         let output = CreateListenerOutput::new(listener.into(), &run.0.evidence);
-                        if run.0.safe_output(&output) {
-                            return Ok(output);
+                        match decide_with_sources(evidence, &sources, |_| {
+                            run.0.safe_output(&output).then_some(output)
+                        }) {
+                            Ok(Some(output)) => return Ok(output),
+                            _ => break Settlement::Unknown("output withheld"),
                         }
-                        break Settlement::Unknown("output withheld");
                     }
-                    State::Transitioning => run.0.pause(&wait).await,
+                    State::Transitioning => {
+                        continuation = proof;
+                        run.0.pause(&wait).await;
+                    }
                     State::Failed => break Settlement::Failed,
                     State::Unknown => break Settlement::Unknown("create status unrecognized"),
                 }
@@ -410,59 +495,64 @@ impl Child<'_> {
         &mut self,
         ctx: &RequestContext,
         input: &CreatePoolInput,
-        acceptance: &Guarded<Acceptance>,
-        group: &crate::wire::product::guard::AcknowledgedId,
-    ) -> Result<(State, Chain), Box<Error>> {
+        pool: &AcknowledgedId,
+        group: &AcknowledgedId,
+        sources: &SourceSet,
+    ) -> Result<(State, Chain, SourceSet), Box<Error>> {
         let glb = input.load_balancer_id.as_str();
         let parent = self
-            .read_guard::<Parent>(ctx, PARENT, &[glb], false)
+            .read_guard::<Parent>(ctx, PARENT, &[glb], false, sources)
             .await?;
         confirm_parent(glb, parent.recheck(&self.0.evidence)?)?;
-        let accepted = acceptance.recheck(&self.0.evidence)?;
+        let id = pool.recheck(&self.0.evidence)?;
         let group_id = group.recheck(&self.0.evidence)?;
+        let mut sources = sources.clone();
+        sources.extend(parent.sources()?);
         let chain = self
-            .chain(ctx, glb, &accepted.id, Some(group_id), &input.name)
+            .chain(ctx, glb, &sources, id, Some(group_id), &input.name)
             .await?;
-        let listeners = self.read_guard(ctx, LISTENERS, &[glb], false).await?;
-        acceptance.recheck(&self.0.evidence)?;
-        group.recheck(&self.0.evidence)?;
-        self.pool_decision(glb, parent, chain, listeners)
-    }
-
-    fn pool_decision(
-        &self,
-        glb: &str,
-        parent: Guarded<Parent>,
-        chain: Guarded<Chain>,
-        listeners: Guarded<Vec<ListenerWire>>,
-    ) -> Result<(State, Chain), Box<Error>> {
-        let parent_state = confirm_parent(glb, parent.recheck(&self.0.evidence)?)?;
-        if !listeners.recheck(&self.0.evidence)?.is_empty() {
-            return Err(refuse("the load balancer has a listener"));
-        }
-        Ok((parent_state, chain.into_checked(&self.0.evidence)?))
+        sources.extend(chain.sources()?);
+        let listeners = self.no_listeners(ctx, glb, &sources).await?;
+        let evidence = &self.0.evidence;
+        pool.recheck(evidence)?;
+        group.recheck(evidence)?;
+        let parent_state = confirm_parent(glb, parent.recheck(evidence)?)?;
+        let mut proof = parent.sources()?.clone();
+        proof.extend(chain.sources()?);
+        proof.extend(listeners.sources()?);
+        Ok((parent_state, chain.into_checked(evidence)?, proof))
     }
 
     async fn confirm_listener(
         &mut self,
         ctx: &RequestContext,
         input: &CreateListenerInput,
-        acceptance: &Guarded<Acceptance>,
+        listener_id: &AcknowledgedId,
         before: &Guarded<Chain>,
-    ) -> Result<ListenerWire, Box<Error>> {
+        sources: &SourceSet,
+    ) -> Result<(ListenerWire, SourceSet), Box<Error>> {
         let glb = input.load_balancer_id.as_str();
         let pool = input.pool_id.as_str();
-        let listener_id = acceptance
-            .acknowledged_id(|row| Some(&row.id))?
-            .ok_or_else(|| refuse("create response lacks a listener ID"))?;
         let id = listener_id.recheck(&self.0.evidence)?;
-        let listener = self.read_guard(ctx, LISTENER, &[glb, id], false).await?;
-        acceptance.recheck(&self.0.evidence)?;
-        let listeners = self.read_guard(ctx, LISTENERS, &[glb], false).await?;
+        let listener = self
+            .read_guard(ctx, LISTENER, &[glb, id], false, sources)
+            .await?;
+        let listeners = self
+            .read_guard(ctx, LISTENERS, &[glb], false, sources)
+            .await?;
         let group = &before.recheck(&self.0.evidence)?.group.id;
-        let chain = self.chain(ctx, glb, pool, Some(group), "").await?;
-        acceptance.recheck(&self.0.evidence)?;
-        self.listener_decision(input, id, before, listener, listeners, chain)
+        let mut sources = sources.clone();
+        sources.extend(listener.sources()?);
+        sources.extend(listeners.sources()?);
+        let chain = self
+            .chain(ctx, glb, &sources, pool, Some(group), "")
+            .await?;
+        listener_id.recheck(&self.0.evidence)?;
+        let mut proof = listener.sources()?.clone();
+        proof.extend(listeners.sources()?);
+        proof.extend(chain.sources()?);
+        let listener = self.listener_decision(input, id, before, listener, listeners, chain)?;
+        Ok((listener, proof))
     }
 
     fn listener_decision(

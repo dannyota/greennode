@@ -113,6 +113,17 @@ impl Write<'_> {
         path: &[&str],
         body: Option<&Value>,
     ) -> Result<Response, Failure<()>> {
+        self.request_on_with_options(ctx, op, (base, path, body), &Options::DEFAULT)
+            .await
+    }
+
+    pub(super) async fn request_on_with_options(
+        &mut self,
+        ctx: &RequestContext,
+        op: &Operation,
+        (base, path, body): (Option<&Base>, &[&str], Option<&Value>),
+        options: &Options<'_>,
+    ) -> Result<Response, Failure<()>> {
         let session = &self.client.session;
         let base = base.ok_or_else(|| not_sent(Error::new(ErrorClass::InvalidConfig)))?;
         let mut jitter = || session.retry_jitter();
@@ -139,7 +150,7 @@ impl Write<'_> {
             runtime,
             base,
             op,
-            &Options::DEFAULT,
+            options,
             path,
             &[],
             RouteAuth::Bearer(&guarded),

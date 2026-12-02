@@ -1,6 +1,6 @@
 use super::super::tests::{TOKEN, child::*, response};
 use super::{Child, Write};
-use crate::wire::product::evidence::Evidence;
+use crate::wire::product::{evidence::Evidence, guard::SourceSet};
 use crate::{ConfigOptions, RequestContext, Secret, WriteDispatch};
 use serde_json::{Value, json};
 use std::{
@@ -103,6 +103,84 @@ pub(super) fn child(client: &super::Client) -> Child<'_> {
 }
 
 #[tokio::test]
+async fn child_reads_recheck_each_authorizing_parent() {
+    const BEARER: &str = "toy-dependent-read-bearer";
+    let fixture = child_fixture();
+    let mut unexpected = Vec::new();
+    for (label, listener, reflected, stop) in [
+        ("listener detail", true, Some((3, false, "listener")), 5),
+        ("listener inventory", true, Some((4, true, "listener")), 5),
+        ("pool state", false, Some((4, false, "pool")), 7),
+        ("group inventory", false, Some((6, true, "group")), 7),
+        ("clean listener", true, None, 5),
+        ("clean pool", false, None, 7),
+    ] {
+        let mut replies = catalog(&fixture);
+        if listener {
+            replies.extend([ok(&fixture["listener"]), ok(&json!([fixture["listener"]]))]);
+            replies.extend(chain(&fixture));
+        } else {
+            let mut pool_chain = chain(&fixture);
+            pool_chain.insert(2, empty());
+            replies.extend(pool_chain);
+        }
+        replies.extend([
+            response("202 Accepted", ""),
+            empty(),
+            response("404 Not Found", "{}"),
+            ok(&fixture["parent"]),
+        ]);
+        if listener {
+            replies.extend([
+                ok(&json!([fixture["pool"]])),
+                ok(&fixture["pool"]),
+                ok(&json!([fixture["group"]])),
+            ]);
+        } else {
+            replies.push(empty());
+        }
+        if let Some((index, listed, key)) = reflected {
+            let mut row = fixture[key].clone();
+            row["note"] = json!(BEARER);
+            replies[index] = ok(&if listed { json!([row]) } else { row });
+        }
+        let expected_requests = if reflected.is_some() {
+            stop
+        } else {
+            replies.len()
+        };
+        let (client, glb, _) =
+            servers_with_auth(replies, vec![], true, rotating_at(stop + 1, BEARER));
+        let ctx = RequestContext::new().0;
+        let result = if listener {
+            client
+                .delete_listener(&ctx, super::DeleteListenerInput::new("glb-1", "listener-1"))
+                .await
+                .map(|output| output.deleted)
+                .map_err(|failure| failure.write_dispatch())
+        } else {
+            client
+                .delete_pool(&ctx, super::DeletePoolInput::new("glb-1", "pool-1"))
+                .await
+                .map(|output| output.deleted)
+                .map_err(|failure| failure.write_dispatch())
+        };
+        let expected = if reflected.is_some() {
+            Err(WriteDispatch::NotSent)
+        } else {
+            Ok(true)
+        };
+        if result != expected || glb.requests() != expected_requests {
+            unexpected.push((label, result, glb.requests(), expected_requests));
+        }
+    }
+    assert!(
+        unexpected.is_empty(),
+        "unexpected peer traffic or outcome: {unexpected:?}"
+    );
+}
+
+#[tokio::test]
 async fn glb_guard_refusal_does_not_invent_an_ok_status() {
     let mut fixture = child_fixture();
     fixture["parent"]["note"] = json!(TOKEN);
@@ -127,6 +205,53 @@ async fn glb_guard_refusal_does_not_invent_an_ok_status() {
             .is_some()
     );
     assert_eq!(glb.requests(), 1);
+}
+
+#[tokio::test]
+async fn listener_confirmation_rechecks_preflight_backend_eligibility() {
+    const BEARER: &str = "toy-listener-confirmation-bearer";
+    let mut unexpected = Vec::new();
+    for (source, success, expected_requests) in [
+        ("region", false, 9),
+        ("server", false, 9),
+        ("clean", true, 15),
+    ] {
+        let mut fixture = child_fixture();
+        if source == "region" {
+            fixture["regions"][0]["note"] = json!(BEARER);
+        }
+        if source == "server" {
+            fixture["server"]["note"] = json!(BEARER);
+        }
+        let mut replies = catalog(&fixture);
+        replies.push(empty());
+        replies.extend(chain(&fixture));
+        replies.extend([
+            accepted(&fixture["listener_accept"]),
+            ok(&fixture["listener"]),
+            ok(&json!([fixture["listener"]])),
+        ]);
+        replies.extend(chain(&fixture));
+        let (client, glb, regional) =
+            servers_with_auth(replies, placement(&fixture), true, rotating_at(13, BEARER));
+        let result = client
+            .create_listener(&RequestContext::new().0, listener_input())
+            .await
+            .map(|output| output.listener.id == "listener-1")
+            .map_err(|failure| failure.write_dispatch());
+        let expected = if success {
+            Ok(true)
+        } else {
+            Err(WriteDispatch::MayHaveBeenSent)
+        };
+        if result != expected || glb.requests() != expected_requests || regional.requests() != 3 {
+            unexpected.push((source, result, glb.requests(), regional.requests()));
+        }
+    }
+    assert!(
+        unexpected.is_empty(),
+        "unexpected peer traffic or outcome: {unexpected:?}"
+    );
 }
 
 #[tokio::test]
@@ -178,7 +303,10 @@ async fn glb_final_catalog_read_rechecks_the_region() {
     );
     let mut run = child(&client);
     let ctx = RequestContext::new().0;
-    let parent = run.parent(&ctx, "glb-1").await.unwrap();
+    let parent = run
+        .parent(&ctx, "glb-1", &SourceSet::default())
+        .await
+        .unwrap();
     assert!(run.region(&ctx, &parent).await.is_err());
     assert_eq!(glb.requests(), 3);
 }
@@ -196,9 +324,16 @@ async fn glb_final_placement_read_rechecks_the_server() {
     let mut run = child(&client);
     let ctx = RequestContext::new().0;
     assert!(
-        run.placement(&ctx, "project-1", "server-1", "vpc-1", "sub-1")
-            .await
-            .is_err()
+        run.placement(
+            &ctx,
+            "project-1",
+            "server-1",
+            "vpc-1",
+            "sub-1",
+            &SourceSet::default()
+        )
+        .await
+        .is_err()
     );
     assert_eq!(regional.requests(), 3);
 }
@@ -213,11 +348,18 @@ async fn glb_final_chain_read_rechecks_the_pool_listing() {
         servers_with_auth(replies, vec![], true, rotating_at(4, "toy-final-bearer"));
     assert!(
         child(&client)
-            .chain(&RequestContext::new().0, "glb-1", "pool-1", None, "")
+            .chain(
+                &RequestContext::new().0,
+                "glb-1",
+                &SourceSet::default(),
+                "pool-1",
+                None,
+                ""
+            )
             .await
             .is_err()
     );
-    assert_eq!(glb.requests(), 4);
+    assert_eq!(glb.requests(), 3);
 }
 
 #[tokio::test]
