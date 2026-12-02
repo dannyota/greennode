@@ -309,3 +309,34 @@ pub(crate) fn estimate(op: &'static str, raw: &Value, storage: bool) -> Result<Q
         breakdown_mismatch,
     })
 }
+
+pub(in crate::quote) fn catalogue_source<T: crate::wire::product::output::PublicOutput>(
+    reply: &crate::wire::product::sender::Response,
+    evidence: &crate::wire::product::evidence::Evidence,
+    validation_op: &'static str,
+    decode: impl FnOnce(&serde_json::value::RawValue, usize) -> Result<T, Box<Error>>,
+) -> Result<crate::wire::product::guard::Guarded<T>, Box<Error>> {
+    use crate::wire::product::guard::ReceiptClass;
+    use serde_json::value::RawValue;
+
+    let invalid = || super::invalid(validation_op, reply.status.as_u16());
+    reply.decode_projection(|body| {
+        let raw = crate::go_json::stream_values(body)
+            .next()
+            .transpose()
+            .map_err(|()| invalid())?
+            .ok_or_else(invalid)?;
+        let text = crate::model::wire::go_json(raw);
+        crate::wire::strict_json::validate(text.as_bytes(), &[], text.len())
+            .map_err(|_| invalid())?;
+        let raw_value: &RawValue = serde_json::from_str(&text).map_err(|_| invalid())?;
+        let value = decode(raw_value, raw.len())?;
+        let proof = reply.clean_receipt().ok_or_else(invalid)?.guard_source(
+            value,
+            ReceiptClass::Page,
+            evidence,
+        )?;
+        proof.recheck(evidence)?;
+        Ok(proof)
+    })
+}

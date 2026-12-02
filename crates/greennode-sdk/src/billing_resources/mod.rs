@@ -14,6 +14,7 @@ use crate::wire::product::{
     lossy,
     operation::{self, Operation, Reflection, RouteAuth},
     options::{AttemptCheck, Options},
+    output::{FieldScan, PublicOutput},
     redirect::{Classification, Retry},
     response, retry,
     sender::Response,
@@ -128,7 +129,34 @@ async fn list_with_options(
 }
 
 #[allow(dead_code, reason = "Used by the storage and NAT auto-renew ports")]
-pub(crate) struct AccountId(Secret);
+pub(crate) struct AccountId {
+    id: Secret,
+    receipt: Option<Guarded<()>>,
+}
+
+impl AccountId {
+    #[cfg(test)]
+    fn fixture(id: &str) -> Self {
+        Self {
+            id: Secret::new(id),
+            receipt: None,
+        }
+    }
+}
+
+struct AccountOperand<'a>(&'a str);
+
+impl std::fmt::Debug for AccountOperand<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("AccountOperand([redacted])")
+    }
+}
+
+impl PublicOutput for AccountOperand<'_> {
+    fn public_reflects(&self, scan: &FieldScan<'_>, _: bool) -> bool {
+        scan.field(self.0, true, "accountId", "portal-user-id")
+    }
+}
 
 #[allow(dead_code, reason = "Used by the storage and NAT auto-renew ports")]
 pub(crate) async fn account(
@@ -158,7 +186,10 @@ async fn account_with_options(
     let reply = exchange(session, ctx, &op, options, Bytes::new(), evidence)
         .await
         .map_err(|failure| Box::new(failure.into_parts().0))?;
-    reply.decode_projection(|body| {
+    let receipt = reply
+        .clean_receipt()
+        .ok_or_else(|| invalid(&op, evidence))?;
+    let id = receipt.decode(|body| {
         let id = lossy::with_normalized(body, |text| {
             let data = decode_data(&op, text, evidence)?;
             decode::account(data).map_err(|()| invalid(&op, evidence))
@@ -166,7 +197,15 @@ async fn account_with_options(
         if evidence.id_reflects(&id) {
             return Err(invalid(&op, evidence));
         }
-        Ok(AccountId(Secret::new(id)))
+        Ok(id)
+    })?;
+    evidence.keep_decoded_operands(op.id, &AccountOperand(&id))?;
+    let receipt = receipt.guard(())?;
+    receipt.recheck(evidence)?;
+    reply.accept_read();
+    Ok(AccountId {
+        id: Secret::new(id),
+        receipt: Some(receipt),
     })
 }
 
@@ -206,11 +245,16 @@ pub(crate) async fn put(
         "gateway/api/v1/resources/autoRenew",
         Method::PUT,
     );
+    if let Some(receipt) = &account.receipt {
+        receipt.retain(evidence).map_err(|error| {
+            Failure::new(evidence.screen_error(*error), None, WriteDispatch::NotSent)
+        })?;
+    }
     let artifact_id = setting.artifact_id;
     let check = |credentials: &crate::wire::product::evidence::SentCredentials| {
         let mut current = Evidence::new();
         current.absorb(credentials);
-        (current.id_reflects(account.0.expose_secret()) || current.id_reflects(artifact_id))
+        (current.id_reflects(account.id.expose_secret()) || current.id_reflects(artifact_id))
             .then(|| Box::new(Error::new(ErrorClass::InvalidInput)))
     };
     let body = serde_json::to_vec(&[setting])
@@ -223,12 +267,12 @@ pub(crate) async fn put(
             )
         })?;
     let options = Options {
-        headers: &[("portal-user-id", account.0.expose_secret())],
+        headers: &[("portal-user-id", account.id.expose_secret())],
         attempt_check: Some(AttemptCheck(&check)),
         ..Options::DEFAULT
     };
     let mut account_redaction = Evidence::new();
-    account_redaction.add_diagnostic_redaction(&account.0, true);
+    account_redaction.add_diagnostic_redaction(&account.id, true);
     let reply = exchange(session, ctx, &op, &options, body, evidence)
         .await
         .map_err(|failure| {

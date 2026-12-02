@@ -107,6 +107,96 @@ async fn project_cache_is_shared_and_cached_access_respects_cancellation() {
     assert_eq!(server.requests(), 2);
 }
 
+#[tokio::test]
+async fn fresh_project_metadata_refuses_lone_case_fields_after_id_is_cached() {
+    let server = crate::wire::test_server::Server::start(vec![
+        project_response(br#"{"projects":[{"projectId":"selected","userId":7}]}"#),
+        project_response(br#"{"projects":[{"projectId":"selected","UserId":9}]}"#),
+        project_response(br#"{"projects":[{"projectId":"selected","userId":9}]}"#),
+    ]);
+    let config = project_config(&server, None);
+    let session = config.session();
+    let (ctx, _) = RequestContext::new();
+    assert_eq!(session.require_project_id(&ctx).await.unwrap(), "selected");
+    let mut evidence = crate::wire::product::evidence::Evidence::new();
+    assert!(
+        session
+            .require_project_with_evidence(&ctx, &mut evidence)
+            .await
+            .is_err()
+    );
+    assert_eq!(server.requests(), 2);
+    let fresh = session
+        .require_project_with_evidence(&ctx, &mut evidence)
+        .await
+        .unwrap();
+    assert_eq!(fresh.user_id, 9);
+    assert_eq!(
+        session.project_id_context(&ctx).await.unwrap().as_deref(),
+        Some("selected")
+    );
+    assert_eq!(server.requests(), 3);
+}
+
+#[tokio::test]
+async fn cached_project_access_registers_the_producer_in_a_fresh_scope() {
+    use crate::quote::{
+        catalog::Catalog,
+        request::{Product, Request},
+    };
+
+    const USE_NAME: &str = "test.UseProjectName";
+    const USE_ID: &str = "test.UseProjectId";
+    let server = crate::wire::test_server::Server::start(vec![
+        project_response(
+            br#"{"projects":[{"projectId":"selected","name":"cached-project-name"}]}"#,
+        ),
+        project_response(b"{}"),
+    ]);
+    let config = project_config(&server, None);
+    let session = config.session();
+    let (ctx, _) = RequestContext::new();
+    let first = session.require_project(&ctx).await.unwrap();
+    let result = crate::testing::flow_check_scope(
+        "cached project registration",
+        &[USE_NAME, USE_ID],
+        None,
+        RequestContext::with_response_screening(async {
+            assert_eq!(
+                session.project_id_context(&ctx).await.unwrap().as_deref(),
+                Some("selected")
+            );
+            let mut catalog = Catalog::new(session, &ctx, 2);
+            let result = catalog
+                .exchange(Request {
+                    operation: USE_NAME,
+                    template: "test/project",
+                    product: Product::Regional,
+                    path: &[],
+                    query: &[("name", &first.name)],
+                    body: None,
+                })
+                .await;
+            assert_eq!(server.requests(), 1);
+            let error = result.unwrap_err();
+            assert_eq!(error.api_error().unwrap().code(), "ResponseSourceCheck");
+            catalog
+                .exchange(Request {
+                    operation: USE_ID,
+                    template: "test/project/{}",
+                    product: Product::Regional,
+                    path: &[&first.id],
+                    query: &[],
+                    body: None,
+                })
+                .await
+        }),
+    )
+    .await;
+    assert_eq!(server.requests(), 2);
+    assert!(result.is_ok());
+}
+
 #[test]
 fn session_reports_auth_provenance_and_default_endpoints_offline() {
     let provider = Arc::new(Provider(AtomicUsize::new(0)));

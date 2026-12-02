@@ -2,7 +2,7 @@
 mod tests;
 
 use super::{EndpointOverrides, IamUserAuth, credentials};
-use crate::discovery::{Discovery, ProjectRead};
+use crate::discovery::{Discovery, ProjectMetadata, ProjectRead};
 use crate::endpoint::{self, Base, EndpointSet};
 use crate::wire::connection::{HeadLimit, OneSendClient, PooledClient, Trust};
 use crate::wire::product::sender::{
@@ -221,7 +221,7 @@ impl Session {
                 Some(limits),
             )
             .await
-            .map(|project| project.id)
+            .map(|(project, _)| project.id)
     }
 
     pub(crate) async fn require_project(
@@ -235,7 +235,7 @@ impl Session {
         &self,
         ctx: &RequestContext,
         evidence: &mut crate::wire::product::evidence::Evidence,
-    ) -> Result<Project, Box<Error>> {
+    ) -> Result<ProjectMetadata, Box<Error>> {
         let mut jitter = || self.retry_jitter();
         let runtime = self.runtime(ctx, &mut jitter)?;
         let base = self
@@ -244,15 +244,17 @@ impl Session {
             .as_ref()
             .ok_or_else(|| Box::new(Error::new(ErrorClass::InvalidConfig)))?;
         self.discovery
-            .require_with_evidence(
+            .require_with_limits(
                 runtime,
                 base,
                 self.bearer_source(),
                 &self.region,
-                ProjectRead::Metadata,
+                ProjectRead::GuardedMetadata,
                 evidence,
+                None,
             )
             .await
+            .and_then(ProjectMetadata::from_selection)
     }
 
     async fn resolve_project(

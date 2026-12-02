@@ -78,12 +78,12 @@ pub(super) fn validate_discovery(
     route_inputs: RouteInputs<'_>,
     credentials: &SentCredentials,
     budget: &crate::wire::product::response::ScanBudget,
-) -> Result<(), Error> {
+) -> Result<Option<(std::sync::Arc<str>, guard::CachedProof)>, Error> {
     if route_inputs.discovery_rechecked {
-        return Ok(());
+        return Ok(None);
     }
     let Some(discovery) = discovery else {
-        return Ok(());
+        return Ok(None);
     };
     let mut inputs = vec![url.path().as_bytes(), request.body.as_ref()];
     if let Some(query) = url.query() {
@@ -99,8 +99,14 @@ pub(super) fn validate_discovery(
         inputs.push(value.as_bytes());
     }
     discovery
-        .project_guard(&inputs, url, &request.body, credentials, budget)
-        .map_or(Ok(()), |error| Err(Error::Provider(error)))
+        .project_guard(
+            &inputs,
+            url,
+            &request.body,
+            (credentials, route_inputs.sources),
+            budget,
+        )
+        .map_err(Error::Provider)
 }
 
 pub(super) fn validate_attempt(
@@ -125,7 +131,7 @@ pub(super) fn validate_attempt(
         redirected,
     ));
     crate::wire::product::response::with_budget(&work, || {
-        validate_discovery(
+        let _implicit_project = validate_discovery(
             discovery,
             url,
             headers,
@@ -142,6 +148,11 @@ pub(super) fn validate_attempt(
             crate::wire::product::exit::flow::validate(
                 occurrence,
                 route_inputs.sources,
+                _implicit_project.as_ref().and_then(|(id, proof)| {
+                    proof
+                        .flow_producer()
+                        .map(|producer| (id.as_ref(), producer))
+                }),
                 route_inputs.path,
                 request,
                 url,
