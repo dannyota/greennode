@@ -20,6 +20,7 @@ pub(super) struct Reader<'a> {
     ctx: &'a RequestContext,
     budget: BodyBudget,
     pub(super) sources: Option<SourceSet>,
+    pub(super) upstream: SourceSet,
     pub(super) read: Read,
     pub(super) observe: Option<CredentialObserver<'a>>,
     pub(super) evidence: Evidence,
@@ -32,6 +33,7 @@ impl<'a> Reader<'a> {
             ctx,
             budget: BodyBudget::default(),
             sources: None,
+            upstream: SourceSet::default(),
             read: Read {
                 id,
                 route: "",
@@ -99,6 +101,10 @@ impl<'a> Reader<'a> {
     ) -> Result<(T, SourceSet), Error> {
         self.check_budget(segments)?;
         let read = Read { route, ..self.read };
+        let mut sources = self.upstream.clone();
+        if let Some(current) = &self.sources {
+            sources.extend(current);
+        }
         let budget = &mut self.budget;
         let cdn = self.client.session.cdn_key();
         self.client
@@ -109,7 +115,7 @@ impl<'a> Reader<'a> {
                 &mut self.evidence,
                 ReadGuards {
                     accept_not_found: expected_absence.is_some(),
-                    sources: self.sources.as_ref(),
+                    sources: Some(&sources),
                     observe: self.observe,
                     ..ReadGuards::default()
                 },

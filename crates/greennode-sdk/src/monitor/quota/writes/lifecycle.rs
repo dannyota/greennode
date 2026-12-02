@@ -12,8 +12,8 @@ use crate::{Error, ErrorClass, Failure, RequestContext, WriteDispatch};
 use super::super::Screen;
 use super::super::notification::notification_kind;
 use super::state::{
-    Attempt, Goal, Kind, Observation, SendState, Snapshot, field, invalid, mutation, price_guard,
-    quota_error, result, screen_quota, unsettled, validate_cap, validate_profile,
+    Attempt, Goal, Kind, SendState, Snapshot, field, invalid, mutation, price_guard, quota_error,
+    result, screen_quota, unsettled, validate_cap, validate_profile,
 };
 
 const DELETE_NOTIFY: &str = "monitor.DeleteNotificationQuota";
@@ -318,7 +318,7 @@ impl Client {
         };
         evidence.absorb(initial_evidence.credentials());
         let mut sources = SourceSet::default();
-        let before = match self
+        let (before, goal_sources) = match self
             .observe_quota_sources(
                 ctx,
                 input.kind,
@@ -327,8 +327,9 @@ impl Client {
                 (true, false, &mut sources),
             )
             .await
-            .and_then(Observation::present)
-        {
+            .and_then(|(observation, proof)| {
+                observation.present().map(|snapshot| (snapshot, proof))
+            }) {
             Ok(value) => value,
             Err(error) => return initial(error),
         };
@@ -408,7 +409,7 @@ impl Client {
                 (true, false, &mut sources),
             )
             .await
-            .and_then(Observation::present);
+            .and_then(|(observation, _)| observation.present());
         let fresh = match refreshed {
             Ok(fresh) => fresh,
             Err(error) => return prepared_error(&input, project, out, error, &evidence),
@@ -451,7 +452,12 @@ impl Client {
                 Goal::RenewSetting { before, enabled },
             ),
         };
+        let goal_sources = match goal_sources.into_cached() {
+            Ok(cached) => cached,
+            Err(error) => return prepared_error(&input, project, out, *error, &evidence),
+        };
         let mut attempt = Attempt::new(input.op, input.kind, goal, evidence);
+        attempt.goal_sources = goal_sources;
         attempt.sources = sources;
         let parts = if body.is_some() {
             std::slice::from_ref(&id)

@@ -42,6 +42,28 @@ async fn guarded_log_project_lookup_passes_the_ordinary_receipt_limit() {
 }
 
 #[tokio::test]
+async fn log_order_releases_preflight_page_slots_before_confirmation() {
+    let mut responses: Vec<_> = (0..1000).map(|page| {
+        let body = serde_json::json!({"content":[{"id":format!("other-{page}"),"name":"Different"}],
+            "currentPage":page,"pageSize":100,"totalPages":1000,"totalElements":1000});
+        response("200 OK", &body.to_string())
+    }).collect();
+    responses.extend([
+        response("200 OK", CLASSES),
+        response("200 OK", QUOTE),
+        response("201 Created", r#"{"orderId":4001}"#),
+        response("200 OK", r#"{"content":[{"id":"project-1","name":"Logs","status":"ACTIVE"}],"currentPage":0,"pageSize":100,"totalPages":1,"totalElements":1}"#),
+    ]);
+    let server = Server::start(responses);
+    let (ctx, _) = RequestContext::new();
+    let mut input = CreateLogProjectInput::new("Logs");
+    input.max_price = 5.0;
+    let result = client(&server).create_log_project(&ctx, input).await;
+    assert_eq!(server.requests(), 1004);
+    assert_eq!(result.unwrap().log_project.id, "project-1");
+}
+
+#[tokio::test]
 async fn log_order_uses_the_exact_body_that_was_priced() {
     let server = Server::start(vec![
         response("200 OK", EMPTY),

@@ -422,7 +422,7 @@ async fn synthetic_row(
     now: OffsetDateTime,
     reader: &mut Reader<'_>,
 ) -> Result<(), Error> {
-    let detail = read_synthetic_detail(quota, reader).await?;
+    let detail = read_synthetic_detail(quota, reader, DetailRead::Source).await?;
     let fields = &quota.id_fields;
     if [&fields.id, &fields.package_id, &detail.class_id]
         .into_iter()
@@ -466,9 +466,16 @@ async fn synthetic_row(
     Ok(())
 }
 
+#[derive(Clone, Copy)]
+pub(super) enum DetailRead {
+    Source,
+    Output,
+}
+
 pub(super) async fn read_synthetic_detail(
     quota: &DecodedQuota,
     reader: &mut Reader<'_>,
+    usage: DetailRead,
 ) -> Result<Detail, Error> {
     let fields = &quota.id_fields;
     if [&fields.id, &fields.package_id]
@@ -478,13 +485,16 @@ pub(super) async fn read_synthetic_detail(
         return Err(reader.invalid());
     }
     const ROUTE: &str = "billing-api/v2/synthetic/{}/quota-detail";
-    let detail = if reader.sources.is_some() {
-        reader
-            .source(ROUTE, &[&fields.id], |raw| synthetic_detail(raw, fields))
-            .await?
-    } else {
-        let raw = reader.get(ROUTE, &[&fields.id]).await?;
-        reader.decode(synthetic_detail(&raw, fields))?
+    let detail = match usage {
+        DetailRead::Source => {
+            reader
+                .source(ROUTE, &[&fields.id], |raw| synthetic_detail(raw, fields))
+                .await?
+        }
+        DetailRead::Output => {
+            let raw = reader.get(ROUTE, &[&fields.id]).await?;
+            reader.decode(synthetic_detail(&raw, fields))?
+        }
     };
     if [&fields.id, &fields.package_id, &detail.class_id]
         .into_iter()

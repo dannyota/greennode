@@ -146,6 +146,7 @@ impl Client {
                 .mutate_guarded(ctx, &ORDER, &[], Some(&body), &mut evidence, SendGuard { sources: Some(&terms.sources), ..SendGuard::default() })
                 .await
                 .map_err(order_advice)?;
+            drop(terms);
             #[derive(Deserialize)]
             struct Acknowledgement {
                 #[serde(rename = "orderId")]

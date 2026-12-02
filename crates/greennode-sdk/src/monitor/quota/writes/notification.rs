@@ -75,7 +75,7 @@ impl Client {
             self.require_absent_quota(ctx, kind, CREATE, &mut evidence, &mut sources)
                 .await
                 .map_err(not_sent)?;
-            let (package, listed) = self
+            let (package, listed, goal_sources) = self
                 .notification_package(ctx, kind, &input.package_id, &mut evidence, &mut sources)
                 .await
                 .map_err(not_sent)?;
@@ -99,6 +99,7 @@ impl Client {
                 evidence,
             );
             attempt.sources = sources;
+            attempt.goal_sources = goal_sources.into_cached().map_err(|error| not_sent(*error))?;
             let send = self
                 .send_quota(ctx, &request, &[], Some(&order), &[&package], &mut attempt)
                 .await
@@ -178,8 +179,8 @@ impl Client {
             .observe_quota_sources(ctx, kind, op, evidence, (false, true, sources))
             .await?
         {
-            Observation::Absent(_) => Ok(()),
-            Observation::Present(_) => Err(invalid(
+            (Observation::Absent(_), _) => Ok(()),
+            (Observation::Present(_), _) => Err(invalid(
                 op,
                 if kind == Kind::Synthetic {
                     "synthetic quota already exists"
@@ -196,14 +197,14 @@ impl Client {
         requested: &str,
         evidence: &mut Evidence,
         sources: &mut SourceSet,
-    ) -> Result<(String, f64), Error> {
+    ) -> Result<(String, f64, SourceSet), Error> {
         let mut reader = Reader::new(self, ctx, CREATE);
         reader.read.family = crate::monitor::wire::Family::Quota { no_redirect: false };
         reader.evidence = std::mem::replace(evidence, Evidence::for_write());
-        reader.sources = Some(sources.clone());
+        reader.upstream = sources.clone();
         let answer = async {
-            let list = reader
-                .source(kind.packages(), &[], notification_packages)
+            let (list, receipt) = reader
+                .source_or_absence(kind.packages(), &[], None, notification_packages)
                 .await?;
             let mut seen = HashSet::new();
             let mut selected = None;
@@ -227,12 +228,13 @@ impl Client {
             if package.id.contains(crate::monitor::GO_REDACTED) {
                 return Err(reader.invalid());
             }
-            Ok((package.id.clone(), reader.decode(package.price)?))
+            Ok((package.id.clone(), reader.decode(package.price)?, receipt))
         }
         .await;
-        *sources = reader.sources.unwrap_or_default();
         *evidence = reader.evidence;
-        answer
+        let (package, price, receipt) = answer?;
+        sources.extend(&receipt);
+        Ok((package, price, receipt))
     }
     pub(super) async fn quota_offer_price(
         &self,

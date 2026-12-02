@@ -6,7 +6,9 @@ use super::super::{
 use super::notification::{
     NotificationKind, QuotaUsageDetail, notification_kind, notification_reader, usage_descriptions,
 };
-use super::status::{Detail, Quota, decode_quota, notification_packages, read_synthetic_detail};
+use super::status::{
+    Detail, DetailRead, Quota, decode_quota, notification_packages, read_synthetic_detail,
+};
 use super::wire::{Object, Reader, array, token};
 use super::{Screen, output};
 use crate::{Error, Failure, List, RequestContext};
@@ -206,7 +208,7 @@ impl Client {
         crate::wire::product::exit::finish!("monitor.GetSyntheticQuota", async {
             let mut reader = redirecting(self, ctx, "monitor.GetSyntheticQuota");
             let quota = reader.source("billing-api/v1/synthetic/quota", &[], decode_quota).await.map_err(failure)?;
-            let detail = read_synthetic_detail(&quota, &mut reader)
+            let detail = read_synthetic_detail(&quota, &mut reader, DetailRead::Output)
                 .await
                 .map_err(failure)?;
             let output = screened(

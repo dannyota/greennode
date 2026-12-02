@@ -41,6 +41,148 @@ async fn no_wait_notification_order_reconciles_without_resending_when_called_aga
 }
 
 #[tokio::test]
+async fn pending_notification_order_rechecks_its_selected_package_on_confirmation() {
+    const LATE: &str = "fixture-late-package-bearer";
+    let packages = PACKAGES.replacen('{', &format!(r#"{{"ignored":"{LATE}","#), 1);
+    let (ctx, _) = RequestContext::new();
+    for no_wait in [false, true] {
+        let server = Server::start(vec![
+            response("404 Not Found", ABSENT),
+            response("200 OK", &packages),
+            response("200 OK", FREE),
+            response("404 Not Found", ABSENT),
+            response("200 OK", r#"{"orderId":"order-1","paymentUrl":null}"#),
+            response("200 OK", EMAIL),
+        ]);
+        let client = with_dispatch_bearer(
+            &server,
+            std::sync::Arc::new(DispatchBearer::changing_at(5, LATE)),
+        );
+        let mut input = CreateNotificationQuotaInput::new("Email");
+        input.no_wait = no_wait;
+        if no_wait {
+            assert!(
+                client
+                    .create_notification_quota(&ctx, input.clone())
+                    .await
+                    .unwrap()
+                    .quota
+                    .is_none()
+            );
+        }
+        let result = client.create_notification_quota(&ctx, input.clone()).await;
+        assert_eq!(server.requests(), 5);
+        let failure = result.unwrap_err();
+        assert_eq!(failure.write_dispatch(), WriteDispatch::MayHaveBeenSent);
+        assert!(failure.error().has_class(ErrorClass::NotSettled));
+        let confirmed = client.create_notification_quota(&ctx, input).await.unwrap();
+        assert!(confirmed.quota.is_some());
+        assert_eq!(server.requests(), 6);
+    }
+}
+
+#[tokio::test]
+async fn resumed_notification_order_rechecks_the_previous_poll() {
+    const LATE: &str = "fixture-late-poll-bearer";
+    let pending =
+        EMAIL
+            .replace("ACTIVE", "CREATING")
+            .replacen('{', &format!(r#"{{"ignored":"{LATE}","#), 1);
+    let server = Server::start(vec![
+        response("404 Not Found", ABSENT),
+        response("200 OK", PACKAGES),
+        response("200 OK", FREE),
+        response("404 Not Found", ABSENT),
+        response("200 OK", r#"{"orderId":"order-1","paymentUrl":null}"#),
+        response("200 OK", &pending),
+        response("200 OK", EMAIL),
+    ]);
+    let client = with_dispatch_bearer(
+        &server,
+        std::sync::Arc::new(DispatchBearer::changing_at(6, LATE)),
+    );
+    let (ctx, _) = RequestContext::new();
+    let mut input = CreateNotificationQuotaInput::new("Email");
+    input.no_wait = true;
+    assert!(
+        client
+            .create_notification_quota(&ctx, input.clone())
+            .await
+            .unwrap()
+            .quota
+            .is_none()
+    );
+    for _ in 0..2 {
+        let failure = client
+            .create_notification_quota(&ctx, input.clone())
+            .await
+            .unwrap_err();
+        assert!(failure.error().has_class(ErrorClass::NotSettled));
+        assert_eq!(failure.write_dispatch(), WriteDispatch::MayHaveBeenSent);
+        assert_eq!(server.requests(), 6);
+    }
+    assert!(
+        client
+            .create_notification_quota(&ctx, input)
+            .await
+            .unwrap()
+            .quota
+            .is_some()
+    );
+    assert_eq!(server.requests(), 7);
+}
+
+#[tokio::test]
+async fn synthetic_delete_rechecks_initial_detail_before_refreshed_detail() {
+    const LATE: &str = "fixture-late-initial-detail-bearer";
+    let initial = DETAIL.replacen('{', &format!(r#"{{"ignored":"{LATE}","#), 1);
+    let server = Server::start(vec![
+        response("200 OK", SYNTH),
+        response("200 OK", &initial),
+        response("200 OK", SYNTH),
+        response("200 OK", DETAIL),
+        response("204 No Content", ""),
+        response("404 Not Found", SYNTH_ABSENT),
+    ]);
+    let client = with_dispatch_bearer(
+        &server,
+        std::sync::Arc::new(DispatchBearer::changing_at(3, LATE)),
+    );
+    let (ctx, _) = RequestContext::new();
+    let result = client
+        .delete_synthetic_quota(&ctx, DeleteSyntheticQuotaInput::new("quota-1"))
+        .await;
+    assert_eq!(server.requests(), 3);
+    assert_eq!(result.unwrap_err().write_dispatch(), WriteDispatch::NotSent);
+}
+
+#[tokio::test]
+async fn get_synthetic_quota_follows_a_same_origin_detail_redirect() {
+    use greennode_sdk::monitor::GetSyntheticQuotaInput;
+    let server = Server::start(vec![
+        response("200 OK", SYNTH),
+        Response::Http {
+            status: "307 Temporary Redirect".into(),
+            headers: vec![
+                (
+                    "Location".into(),
+                    "/billing-api/v2/synthetic/quota-1/detail".into(),
+                ),
+                ("Content-Length".into(), "0".into()),
+            ],
+            body: vec![],
+        },
+        response("200 OK", DETAIL),
+    ]);
+    let (ctx, _) = RequestContext::new();
+    let result = super::client(&server)
+        .get_synthetic_quota(&ctx, GetSyntheticQuotaInput)
+        .await;
+    assert_eq!(server.requests(), 3);
+    assert_eq!(result.unwrap().quota.id, "quota-1");
+}
+
+#[tokio::test]
 async fn notification_delete_refuses_changed_terms_and_confirms_through_the_source_404() {
     let (ctx, _) = RequestContext::new();
     let changed = EMAIL.replace("emailfree", "emailplus");

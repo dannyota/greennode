@@ -324,3 +324,99 @@ mod remaining {
         assert_eq!(failure.write_dispatch(), WriteDispatch::NotAWrite);
     }
 }
+
+#[tokio::test]
+async fn resumed_monitor_read_must_declare_the_attached_cached_sources() {
+    use super::{Family, Read, ReadGuards};
+    use crate::monitor::Client;
+    use crate::testing::{Product, Response, flow_check_scope, with_product_loopback};
+    use crate::wire::product::{evidence::Evidence, exit, guard::SourceSet};
+
+    let response = |body: &str| Response::Http {
+        status: "200 OK".into(),
+        headers: vec![("Content-Length".into(), body.len().to_string())],
+        body: body.as_bytes().to_vec(),
+    };
+    let server = Server::start(vec![
+        response(r#"{"id":"fixture-cached-id"}"#),
+        response("{}"),
+    ]);
+    let config = Config::new(with_product_loopback(
+        Product::Monitor,
+        ConfigOptions::default()
+            .with_region("hcm-3".into())
+            .with_static_token(Secret::new("fixture-cache-bearer")),
+        &server,
+    ))
+    .unwrap();
+    let client = Client::new(&config);
+    let (ctx, _) = RequestContext::new();
+    let read = Read {
+        id: "monitor.TestCachedProducer",
+        route: "fixture/source",
+        limit: 1024,
+        family: Family::Plain { strict: true },
+    };
+    let (producer, cached) = flow_check_scope(
+        "monitor_cached_source_producer",
+        &[],
+        None,
+        exit::scope(async {
+            let (producer, sources) = client
+                .read_source(
+                    &ctx,
+                    &read,
+                    (&[], &[]),
+                    &mut Evidence::new(),
+                    ReadGuards::default(),
+                    |raw, _| Ok(serde_json::from_str::<serde_json::Value>(raw.get()).unwrap()),
+                )
+                .await
+                .unwrap();
+            (producer, sources.into_cached().unwrap())
+        }),
+    )
+    .await;
+    let id = producer["id"].as_str().unwrap();
+    let consumer = Read {
+        id: "monitor.TestCachedConsumer",
+        route: "fixture/{}",
+        ..read
+    };
+    for declared in [false, true] {
+        let result = flow_check_scope(
+            "monitor_cached_source_consumer",
+            &[],
+            None,
+            exit::scope(async {
+                let mut evidence = Evidence::new();
+                let attached = cached.sources(&evidence).unwrap();
+                let empty = SourceSet::default();
+                let sources = if declared { &attached } else { &empty };
+                client
+                    .read_status_guarded(
+                        &ctx,
+                        &consumer,
+                        &[id],
+                        &[],
+                        &mut evidence,
+                        ReadGuards {
+                            sources: Some(sources),
+                            ..ReadGuards::default()
+                        },
+                    )
+                    .await
+            }),
+        )
+        .await;
+        assert_eq!(server.requests(), 1 + usize::from(declared));
+        if declared {
+            assert!(result.is_ok());
+        } else {
+            let Err(error) = result else {
+                panic!("read with undeclared cached source reached the peer")
+            };
+            assert_eq!(error.api_error().unwrap().code(), "ResponseSourceCheck");
+        }
+    }
+}

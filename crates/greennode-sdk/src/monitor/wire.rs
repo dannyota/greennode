@@ -11,7 +11,7 @@ use crate::wire::product::{
     evidence::Evidence,
     guard::{ReceiptClass, SourceSet},
     operation::{self, Operation, RouteAuth, execute_raw},
-    options::{Options, Sources},
+    options::{AttemptCheck, DispatchObservation, Options, Sources},
     output::PublicOutput,
     redirect::{Classification, Retry},
     retry,
@@ -187,9 +187,14 @@ impl Read {
     }
 }
 
-pub(super) type CredentialObserver<'a> = &'a (
-        dyn Fn(&crate::wire::product::evidence::SentCredentials, bool) -> Result<(), Error> + Sync
-    );
+#[derive(Clone, Copy)]
+pub(super) struct CredentialObserver<'a> {
+    pub(super) eligibility: &'a (
+            dyn Fn(&crate::wire::product::evidence::SentCredentials, bool) -> Result<(), Error>
+                + Sync
+        ),
+    pub(super) dispatched: &'a (dyn Fn(&crate::wire::product::evidence::SentCredentials) + Sync),
+}
 
 #[derive(Default)]
 pub(super) struct ReadGuards<'a> {
@@ -466,11 +471,16 @@ impl Client {
             report_redirect: read.no_redirect(),
             retry_config: retry::Config::default(),
         };
-        let observe = |credentials: &crate::wire::product::evidence::SentCredentials| {
+        let eligible = |credentials: &crate::wire::product::evidence::SentCredentials| {
             guards
                 .observe
-                .and_then(|observe| observe(credentials, !path.is_empty()).err())
+                .and_then(|observe| (observe.eligibility)(credentials, !path.is_empty()).err())
                 .map(Box::new)
+        };
+        let observe = |credentials: &crate::wire::product::evidence::SentCredentials, _| {
+            if let Some(observe) = guards.observe {
+                (observe.dispatched)(credentials);
+            }
         };
         let result = execute_raw(
             runtime,
@@ -479,9 +489,8 @@ impl Client {
             &Options {
                 sources: guards.sources.map_or(Sources::Legacy, Sources::Declared),
                 receipt_class: guards.receipt_class,
-                attempt_check: guards
-                    .observe
-                    .map(|_| crate::wire::product::options::AttemptCheck(&observe)),
+                attempt_check: guards.observe.map(|_| AttemptCheck(&eligible)),
+                dispatch_observer: guards.observe.map(|_| DispatchObservation(&observe)),
                 identifier_query_keys: if read.route == "vmonitor-api/api/v1/statistics/synthetics"
                 {
                     &["alarm", "dimensions"]

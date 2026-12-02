@@ -1,7 +1,7 @@
 use std::time::Duration;
 
 use super::super::{
-    status::{decode_quota, read_synthetic_detail},
+    status::{DetailRead, decode_quota, read_synthetic_detail},
     wire::Reader,
 };
 use super::state::{
@@ -27,16 +27,27 @@ impl Client {
         op: &'static str,
         bound: Duration,
     ) -> Result<Option<Quota>, Error> {
-        let result = if bound.is_zero() {
-            self.observe_attempt(ctx, attempt).await
-        } else {
+        let result = async {
+            let goal = attempt
+                .goal_sources
+                .sources(&attempt.evidence)
+                .map_err(|error| *error)?;
+            let mut poll = attempt
+                .poll_sources
+                .sources(&attempt.evidence)
+                .map_err(|error| *error)?;
+            if bound.is_zero() {
+                return self.observe_attempt(ctx, attempt, (&goal, &mut poll)).await;
+            }
             let mut wait = Wait::new(ctx, self.session.clock(), POLL, bound);
             crate::wire::product::guard::guarded_poll!(attempt.evidence, {
                 let turn = match wait.next().await {
                     Ok(turn) => turn,
                     Err(error) => break Err(error),
                 };
-                let outcome = self.observe_attempt(turn, attempt).await;
+                let outcome = self
+                    .observe_attempt(turn, attempt, (&goal, &mut poll))
+                    .await;
                 if let Err(error) = wait.check() {
                     break Err(error);
                 }
@@ -45,7 +56,8 @@ impl Client {
                     other => break other,
                 }
             })
-        };
+        }
+        .await;
         if crate::wire::product::exit::admission_exhausted() {
             if let Some(mut retained) = self.quota_ledger.get(attempt.kind)? {
                 retained.order_id = OrderReference::Missing;
@@ -59,14 +71,8 @@ impl Client {
                 self.quota_ledger.clear(attempt.kind)?;
                 Ok(attempt.evidence.can_retain_partial().then_some(quota))
             }
-            Ok(None) => {
-                self.quota_ledger.put(attempt)?;
-                Err(unsettled(op, None))
-            }
-            Err(error) => {
-                self.quota_ledger.put(attempt)?;
-                Err(unsettled(op, Some(error)))
-            }
+            Ok(None) => Err(unsettled(op, None)),
+            Err(error) => Err(unsettled(op, Some(error))),
         };
         outcome.map_err(|error| {
             if attempt.evidence.can_retain_partial() {
@@ -81,6 +87,7 @@ impl Client {
         &self,
         ctx: &RequestContext,
         attempt: &mut Attempt,
+        (goal_sources, poll_sources): (&SourceSet, &mut SourceSet),
     ) -> Result<Option<Quota>, Error> {
         let kind = attempt.kind;
         let strict_absence = kind == Kind::Synthetic
@@ -92,10 +99,20 @@ impl Client {
             Goal::RenewSetting { .. } => true,
             goal => goal.synthetic_candidate(snapshot),
         };
-        let observe = |credentials: &crate::wire::product::evidence::SentCredentials, uses_id| {
-            self.quota_ledger.observe(kind, credentials, uses_id)
+        let eligibility = |credentials: &crate::wire::product::evidence::SentCredentials,
+                           uses_id| {
+            self.quota_ledger
+                .check_observation(kind, credentials, uses_id)
         };
-        let sources = attempt.poll_sources.clone();
+        let dispatched = |credentials: &crate::wire::product::evidence::SentCredentials| {
+            self.quota_ledger.observe(kind, credentials);
+        };
+        let observe = CredentialObserver {
+            eligibility: &eligibility,
+            dispatched: &dispatched,
+        };
+        let mut sources = goal_sources.clone();
+        sources.extend(poll_sources);
         let observed = self
             .observe_quota_matching(
                 ctx,
@@ -103,30 +120,35 @@ impl Client {
                 attempt.op,
                 &mut attempt.evidence,
                 detail,
-                (strict_absence, Some(&observe), &sources),
+                (strict_absence, Some(observe), &sources),
             )
             .await;
         if let Some(retained) = self.quota_ledger.get(kind)? {
             attempt.merge_retained(&retained);
         }
         let (observed, current) = observed?;
-        attempt.poll_sources = current;
-        let Observation::Present(fresh) = observed else {
-            if let Goal::Delete { before } = &attempt.goal {
-                return Ok(Some(before.quota.clone()));
+        let mut confirmation = goal_sources.clone();
+        confirmation.extend(&current);
+        attempt.poll_sources = current.clone().into_cached().map_err(|error| *error)?;
+        self.quota_ledger.retain_poll_sources(attempt)?;
+        *poll_sources = current;
+        decide_with_sources(&attempt.evidence, &confirmation, |_| {
+            if !attempt.evidence.can_retain_partial() {
+                return Err(without_quota_evidence(Error::new(ErrorClass::Api)));
             }
-            return Ok(None);
-        };
-        if !attempt.evidence.can_retain_partial() {
-            return Err(without_quota_evidence(Error::new(ErrorClass::Api)));
-        }
-        if !ready(&attempt.goal, &fresh) {
-            return Ok(None);
-        }
-        if let Goal::RenewSetting { before, .. } = &attempt.goal {
-            return Ok(Some(before.quota.clone()));
-        }
-        Ok(Some(fresh.quota))
+            match (observed, &attempt.goal) {
+                (Observation::Absent(_), Goal::Delete { before }) => Ok(Some(before.quota.clone())),
+                (Observation::Present(fresh), goal) if ready(goal, &fresh) => {
+                    if let Goal::RenewSetting { before, .. } = goal {
+                        Ok(Some(before.quota.clone()))
+                    } else {
+                        Ok(Some(fresh.quota))
+                    }
+                }
+                _ => Ok(None),
+            }
+        })
+        .map_err(|error| *error)?
     }
 
     pub(super) async fn observe_quota_sources(
@@ -136,7 +158,7 @@ impl Client {
         op: &'static str,
         evidence: &mut Evidence,
         (detail, strict_absence, sources): (bool, bool, &mut SourceSet),
-    ) -> Result<Observation, Error> {
+    ) -> Result<(Observation, SourceSet), Error> {
         let (observation, current) = self
             .observe_quota_matching(
                 ctx,
@@ -148,7 +170,7 @@ impl Client {
             )
             .await?;
         sources.extend(&current);
-        Ok(observation)
+        Ok((observation, current))
     }
 
     async fn observe_quota_matching(
@@ -162,7 +184,7 @@ impl Client {
     ) -> Result<(Observation, SourceSet), Error> {
         let mut reader = Reader::new(self, ctx, op);
         reader.observe = observe;
-        reader.sources = Some(upstream.clone());
+        reader.upstream = upstream.clone();
         reader.read.family = Family::Quota {
             no_redirect: strict_absence && kind == Kind::Synthetic,
         };
@@ -193,7 +215,11 @@ impl Client {
             };
             snapshot.screen_decisions(&reader)?;
             if kind == Kind::Synthetic && detail(&snapshot) {
-                snapshot.details = Some(read_synthetic_detail(&quota, &mut reader).await?.into());
+                snapshot.details = Some(
+                    read_synthetic_detail(&quota, &mut reader, DetailRead::Source)
+                        .await?
+                        .into(),
+                );
                 snapshot.screen_decisions(&reader)?;
             }
             let current = reader.sources.take().unwrap_or_default();

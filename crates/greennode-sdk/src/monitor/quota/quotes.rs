@@ -10,7 +10,8 @@ use super::super::{
 use super::catalog::{ACTIVE, OfferIssue, QuoteOffer, quote_offer};
 use super::notification::{NotificationKind, notification_kind, notification_reader};
 use super::status::{
-    ErrorDetail, QuotaTimestamp, decode_quota, notification_packages, read_synthetic_detail,
+    DetailRead, ErrorDetail, QuotaTimestamp, decode_quota, notification_packages,
+    read_synthetic_detail,
 };
 use super::wire::Reader;
 use super::{Screen, output};
@@ -341,7 +342,7 @@ impl Client {
         reader.read.family = Family::Quota { no_redirect: false };
         self.validate_quote_inputs(ctx, &mut reader.evidence, &[&input.expected_end_time])?;
         let quota = reader.source(SOURCE_QUOTA, &[], decode_quota).await?;
-        let detail = read_synthetic_detail(&quota, &mut reader).await?;
+        let detail = read_synthetic_detail(&quota, &mut reader, DetailRead::Source).await?;
         if [
             &quota.id_fields.id,
             &quota.id_fields.package_id,

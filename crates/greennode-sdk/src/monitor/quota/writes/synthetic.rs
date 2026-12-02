@@ -268,7 +268,7 @@ impl Client {
             &mut state.sources,
         )
         .await?;
-        let offer = self
+        let (offer, goal_sources) = self
             .synthetic_offer(
                 ctx,
                 spec.op,
@@ -291,7 +291,7 @@ impl Client {
             )
             .await?;
         free_price(spec, &state.evidence, offer.list_price, quote)?;
-        let fresh = final_guard(
+        let (fresh, _) = final_guard(
             self.synthetic_offer(
                 ctx,
                 spec.op,
@@ -323,6 +323,7 @@ impl Client {
         let sent_at = QuotaTimestamp(self.session.clock().utc_now().to_offset(UtcOffset::UTC));
         state.draft.sent_at = Some(sent_at);
         Ok(Prepared {
+            goal_sources,
             goal: Goal::SyntheticCreate {
                 class_id: class.into(),
                 package: package.into(),
@@ -342,7 +343,7 @@ impl Client {
         spec: &Spec<'_>,
         state: &mut Run,
     ) -> Result<Option<Prepared>, Error> {
-        let before = self
+        let (before, goal_sources) = self
             .observe_quota_sources(
                 ctx,
                 Kind::Synthetic,
@@ -350,14 +351,14 @@ impl Client {
                 &mut state.evidence,
                 (true, false, &mut state.sources),
             )
-            .await?
-            .present()?;
+            .await?;
+        let before = before.present()?;
         let now = self.session.clock().utc_now();
         let action = spec.action(&before, now)?;
         state.draft.previous = before.end().map(QuotaTimestamp);
         spec.eligible(&before, state.expected_end, action, now)?;
         let detail = details(spec.op, &before, &state.evidence)?;
-        let offer = self
+        let (offer, _) = self
             .synthetic_offer(
                 ctx,
                 spec.op,
@@ -405,7 +406,7 @@ impl Client {
             )
             .await?;
         free_price(spec, &state.evidence, listed, quote)?;
-        let fresh_catalog = final_guard(
+        let (fresh_catalog, _) = final_guard(
             self.synthetic_offer(
                 ctx,
                 spec.op,
@@ -426,6 +427,7 @@ impl Client {
                 (true, false, &mut state.sources),
             )
             .await?
+            .0
             .present()?;
         let checked = spec.eligible(
             &fresh,
@@ -456,6 +458,7 @@ impl Client {
             "billing-api/v2/synthetic/quota/extend-time"
         };
         Ok(Some(Prepared {
+            goal_sources,
             goal: Goal::SyntheticChange { before, action },
             path,
             ids,
@@ -471,14 +474,14 @@ impl Client {
         package: &str,
         quantity: i64,
         (evidence, sources): (&mut Evidence, &mut SourceSet),
-    ) -> Result<QuoteOffer, Error> {
+    ) -> Result<(QuoteOffer, SourceSet), Error> {
         let mut reader = Reader::new(self, ctx, op);
         reader.evidence = std::mem::replace(evidence, Evidence::for_write());
-        reader.sources = Some(sources.clone());
+        reader.upstream = sources.clone();
         let result = quote_offer(&mut reader, class, package, quantity).await;
-        *sources = reader.sources.unwrap_or_default();
+        let receipt = reader.sources.unwrap_or_default();
         *evidence = reader.evidence;
-        result?.map_err(|issue| {
+        let offer = result?.map_err(|issue| {
             invalid(
                 op,
                 match issue {
@@ -488,7 +491,9 @@ impl Client {
                     OfferIssue::Period => "synthetic month period is unsupported",
                 },
             )
-        })
+        })?;
+        sources.extend(&receipt);
+        Ok((offer, receipt))
     }
 
     async fn send_synthetic(
@@ -513,6 +518,10 @@ impl Client {
             std::mem::take(&mut state.evidence),
         );
         attempt.sources = std::mem::take(&mut state.sources);
+        attempt.goal_sources = prepared
+            .goal_sources
+            .into_cached()
+            .map_err(|error| *error)?;
         let sent = self
             .send_quota(ctx, &request, &[], Some(&prepared.body), &ids, &mut attempt)
             .await;
@@ -627,6 +636,7 @@ impl Run {
     }
 }
 struct Prepared {
+    goal_sources: SourceSet,
     goal: Goal,
     path: &'static str,
     ids: Vec<String>,
