@@ -38,7 +38,7 @@ const DELETE_GROUP: Mutation = Mutation::new(
     &[StatusCode::NO_CONTENT],
 )
 .repeatable();
-const CREATE_RULE: Mutation = Mutation::new(
+pub(super) const CREATE_RULE: Mutation = Mutation::new(
     "network.CreateSecurityGroupRule",
     "v2/{}/secgroups/{}/secgroupRules",
     Method::POST,

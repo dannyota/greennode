@@ -366,7 +366,13 @@ impl Client {
         let ctx =
             ctx.child_with_deadline(self.session.clock().monotonic_now() + Duration::from_secs(30));
         let body = self
-            .inventory(&ctx, base, REGIONS, Selection::path(&[]), evidence)
+            .inventory(
+                &ctx,
+                base,
+                REGIONS,
+                Selection::path(&[]).with_sources(&SourceSet::default()),
+                evidence,
+            )
             .await?;
         let text = go_json(&body);
         decode_regions(&text, evidence, false)

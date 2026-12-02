@@ -9,7 +9,9 @@ use crate::wire::product::{
 };
 use crate::{Error, ErrorClass, Failure, List, RequestContext};
 
-use super::inventory::{InventoryRead, InventoryStyle, Selection, bind_response, screen};
+use super::inventory::{
+    InventoryRead, InventoryStyle, Selection, bind_response, screen, source_options,
+};
 use super::wire::Fields;
 use super::{Client, failure};
 
@@ -170,22 +172,6 @@ impl Client {
         )
     }
 
-    #[allow(dead_code)]
-    pub(super) async fn guard_servers_by_subnet(
-        &self,
-        ctx: &RequestContext,
-        id: &str,
-        evidence: &mut Evidence,
-    ) -> Result<ListServersBySubnetOutput, Error> {
-        let body = self.server_inventory(ctx, BY_SUBNET, id, evidence).await?;
-        let text = go_json(&body);
-        let items: Field<Vec<Server>> =
-            BY_SUBNET.decode(if text.is_empty() { "null" } else { &text }, evidence)?;
-        let output =
-            finish(BY_SUBNET, items.0, evidence).map_err(|failure| failure.into_parts().0)?;
-        super::mutations::guard_operands(BY_SUBNET.id, output, evidence)
-    }
-
     pub(super) async fn guard_servers_by_subnet_with_sources(
         &self,
         ctx: &RequestContext,
@@ -218,10 +204,16 @@ impl Client {
         id: &str,
         evidence: &mut Evidence,
     ) -> Result<Vec<u8>, Error> {
-        self.server_response(ctx, read, id, Options::DEFAULT, evidence)
-            .await?
-            .decode_projection(|body| Ok(body.to_vec()))
-            .map_err(|error| screen(*error, evidence))
+        self.server_response(
+            ctx,
+            read,
+            id,
+            source_options(&SourceSet::default()),
+            evidence,
+        )
+        .await?
+        .decode_projection(|body| Ok(body.to_vec()))
+        .map_err(|error| screen(*error, evidence))
     }
 
     async fn server_response(

@@ -15,10 +15,13 @@ use crate::{
     ApiError, DEFAULT_PAGE, DEFAULT_PAGE_SIZE, Error, ErrorClass, PagedList, RequestContext,
 };
 
-use super::super::{Client, inventory::bind_response};
+use super::super::{
+    Client,
+    inventory::{bind_response, source_options},
+};
 
 mod raw;
-pub(super) use raw::{RawRead, attach_fallback_source, fallback_sources};
+pub(super) use raw::{RawRead, attach_fallback_source, fallback_sources, text as read_text};
 
 const CAP: usize = 8 << 20;
 const MAX_PAGES: i64 = 50;
@@ -290,7 +293,7 @@ impl<'a> Reads<'a> {
             ctx,
             evidence: &mut self.evidence,
         }
-        .request(read, ids, query, &Options::DEFAULT)
+        .request(read, ids, query, &source_options(&SourceSet::default()))
         .await
     }
 

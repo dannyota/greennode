@@ -208,7 +208,11 @@ async fn subnet_create_refuses_poll_when_the_acknowledgement_becomes_unsafe() {
 #[expect(clippy::result_large_err, reason = "SDK errors are returned by value")]
 async fn inventory_source_decode_shares_the_response_budget() {
     use crate::network::inventory::{InventoryRead, InventoryStyle, Selection, bind_response};
-    use crate::wire::product::{exit, guard::ReceiptClass, response::ScanBudget};
+    use crate::wire::product::{
+        exit,
+        guard::{ReceiptClass, SourceSet},
+        response::ScanBudget,
+    };
 
     let server = Server::start(vec![reply("200 OK", "{}"), reply("200 OK", "{}")]);
     let client = client(&server);
@@ -227,7 +231,7 @@ async fn inventory_source_decode_shares_the_response_budget() {
                     &ctx,
                     base,
                     read,
-                    Selection::path(&["proj-1"]),
+                    Selection::path(&["proj-1"]).with_sources(&SourceSet::default()),
                     &mut evidence,
                 )
                 .await

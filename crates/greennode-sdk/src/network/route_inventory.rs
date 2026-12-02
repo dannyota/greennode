@@ -18,7 +18,7 @@ use crate::wire::strict_json;
 use crate::{ApiError, Error, ErrorClass, PagedList, RequestContext, model};
 
 use super::Client;
-use super::inventory::{Selection, bind_response};
+use super::inventory::{Selection, bind_response, source_options};
 use super::wire::Fields;
 
 #[cfg(test)]
@@ -253,7 +253,7 @@ impl Client {
             Selection {
                 path,
                 query,
-                options: Options::DEFAULT,
+                options: source_options(&SourceSet::default()),
             },
             evidence,
         )
