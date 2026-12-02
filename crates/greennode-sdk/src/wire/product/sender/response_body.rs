@@ -302,13 +302,6 @@ impl Response {
         self.classify_body(operation, success, rules, &self.body, classify)
     }
 
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "classified producers migrate under docs/design/sdk-sources.md"
-        )
-    )]
     pub(crate) fn classify_with_source(
         &self,
         operation: &'static str,

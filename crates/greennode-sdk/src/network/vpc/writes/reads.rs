@@ -1,25 +1,34 @@
 use std::collections::HashSet;
-use std::time::Duration;
 
 use serde::Serialize;
 use serde_json::value::RawValue;
 
 use crate::model::wire::{Field, WireField, go_json};
-use crate::wire::product::{guard::guarded_poll, options::PathIds, output::PublicOutput};
-use crate::{DEFAULT_PAGE, DEFAULT_PAGE_SIZE, Error, ErrorClass, RequestContext};
+use crate::wire::product::{
+    evidence::SentCredentials,
+    guard::{ReceiptClass, SourceSet, decide_with_sources},
+    options::{AttemptCheck, Options, PathIds, Sources},
+    output::PublicOutput,
+};
+use crate::{DEFAULT_PAGE, DEFAULT_PAGE_SIZE, Error, ErrorClass, PagedList, RequestContext};
 
 use super::super::super::{
-    Client, ElasticNetworkInterface, RouteTable, VirtualIpAddress, connectivity::INTERFACES,
-    route_inventory::InventoryRead, routes::ROUTE_TABLE, virtual_ip::VIRTUAL_IPS, wire::Fields,
+    ElasticNetworkInterface, RouteTable, VirtualIpAddress,
+    connectivity::INTERFACES,
+    inventory::{Selection, acknowledgement_refusal, bind_response},
+    route_inventory::InventoryRead,
+    routes::ROUTE_TABLE,
+    virtual_ip::VIRTUAL_IPS,
+    wire::Fields,
 };
 use super::super::{
     GET_DHCP,
     models::{DhcpOptions, NetworkAcl, Subnet, Vpc},
     policy::{GET_ACL, LIST_ACLS},
     subnets::{BY_VPC, GET_SUBNET, GET_VPC, SubnetWire},
-    wire::Read,
+    wire::{Read, Walk, fallback_sources},
 };
-use super::wire::{BOUND, INTERVAL, NetworkWriteError, Write, is_5xx};
+use super::wire::{Write, screen_value};
 
 const VPC: &[&str] = &[
     "id",
@@ -205,12 +214,32 @@ impl<'a> Write<'a> {
         ids: &[&str],
         parse: impl FnOnce(&str) -> Result<T, ()>,
     ) -> Result<T, Error> {
-        let raw = self.reads.request_in(ctx, read, ids, &[]).await;
+        let sources = self.request_sources();
+        let acknowledged = self.acknowledged.as_ref();
+        let attempt =
+            |credentials: &SentCredentials| acknowledgement_refusal(acknowledged, credentials);
+        let (value, proof) = self
+            .reads
+            .guard_in(
+                ctx,
+                read,
+                (ids, &[]),
+                &Options {
+                    sources: Sources::Declared(&sources),
+                    attempt_check: Some(AttemptCheck(&attempt)),
+                    ..Options::DEFAULT
+                },
+                |raw, evidence| {
+                    let row = parse(raw).map_err(|()| super::wire::invalid(op, evidence))?;
+                    screen_value(&row, evidence)
+                        .map_err(|()| super::wire::invalid(op, evidence))?;
+                    Ok(row)
+                },
+            )
+            .await?;
+        self.keep_sources(&proof);
         self.check_proofs()?;
-        let raw = raw?;
-        let row = parse(&raw).map_err(|()| self.invalid(op))?;
-        self.safe(op, &row)?;
-        crate::network::mutations::guard_operands(read.id, row, self.reads.evidence_mut())
+        Ok(value)
     }
 
     pub(super) async fn vpc(&mut self, ctx: &RequestContext, id: &str) -> Result<Vpc, Error> {
@@ -240,13 +269,8 @@ impl<'a> Write<'a> {
         ids: &[&str],
         parse: impl FnOnce(&str) -> Result<T, ()>,
     ) -> Result<T, Error> {
-        let raw = self.reads.request_in(self.ctx, read, ids, &[]).await;
-        self.check_proofs()?;
-        let raw = raw?;
-        let row = parse(&raw).map_err(|()| self.invalid(op))?;
-        let row = self.reads.sanitize(read, row)?;
-        self.safe(op, &row)?;
-        crate::network::mutations::guard_operands(read.id, row, self.reads.evidence_mut())
+        let row = self.guard(self.ctx, op, read, ids, parse).await?;
+        self.reads.sanitize(read, row)
     }
 
     pub(super) async fn dhcp(&mut self, id: &str) -> Result<DhcpOptions, Error> {
@@ -295,19 +319,39 @@ impl<'a> Write<'a> {
         &mut self,
         ctx: &RequestContext,
     ) -> Result<Vec<NetworkAcl>, Error> {
-        let rows = self
+        let (rows, proof) = self.acl_inventory(ctx, &SourceSet::default()).await?;
+        self.keep_sources(&proof);
+        self.check_proofs()?;
+        Ok(rows)
+    }
+
+    async fn acl_inventory(
+        &mut self,
+        ctx: &RequestContext,
+        trigger: &SourceSet,
+    ) -> Result<(Vec<NetworkAcl>, SourceSet), Error> {
+        let mut sources = self.request_sources();
+        sources.extend(trigger);
+        let acknowledged = self.acknowledged.as_ref();
+        let attempt =
+            |credentials: &SentCredentials| acknowledgement_refusal(acknowledged, credentials);
+        let (rows, proof) = self
             .reads
             .complete_in(
                 ctx,
-                LIST_ACLS,
-                LIST_ACLS,
-                PathIds::WithUnderscore,
-                |row: &NetworkAcl| &row.uuid,
-                acl_list_shape,
+                Walk {
+                    read: LIST_ACLS,
+                    invalid_read: LIST_ACLS,
+                    path_ids: PathIds::WithUnderscore,
+                    identity: |row: &NetworkAcl| &row.uuid,
+                    validate: acl_list_shape,
+                },
+                sources,
+                Some(AttemptCheck(&attempt)),
             )
             .await?;
         self.safe("network.ListNetworkACLs", &rows)?;
-        crate::network::mutations::guard_operands(LIST_ACLS.id, rows, self.reads.evidence_mut())
+        Ok((rows, proof))
     }
 
     pub(super) async fn acl(
@@ -346,23 +390,30 @@ impl<'a> Write<'a> {
                 Ok(acl)
             })
             .await;
-        match result {
-            Err(error) if is_5xx(&error) => {
-                if self
-                    .all_acls(ctx)
-                    .await
-                    .is_ok_and(|rows| rows.iter().all(|row| row.uuid != id && row.id != id))
-                {
-                    Err(self.local(
-                        ErrorClass::NotFound,
-                        &format!("vngcloud: resource not found: {op}: network ACL"),
-                    ))
-                } else {
-                    Err(self.screen(error))
-                }
+        let Err(error) = result else {
+            return result;
+        };
+        if let Some(trigger) = fallback_sources(&error)
+            && let Ok((rows, pages)) = self.acl_inventory(ctx, trigger).await
+        {
+            let mut sources = self.request_sources();
+            sources.extend(trigger);
+            sources.extend(&pages);
+            let absent = decide_with_sources(self.evidence(), &sources, |_| {
+                rows.iter()
+                    .all(|row| row.uuid != id && row.id != id)
+                    .then(|| {
+                        self.local(
+                            ErrorClass::NotFound,
+                            &format!("vngcloud: resource not found: {op}: network ACL"),
+                        )
+                    })
+            });
+            if let Ok(Some(absent)) = absent {
+                return Err(absent);
             }
-            other => other,
         }
+        Err(self.screen(error))
     }
 
     pub(super) async fn table(
@@ -370,32 +421,55 @@ impl<'a> Write<'a> {
         ctx: &RequestContext,
         id: &str,
     ) -> Result<RouteTable, Error> {
+        let sources = self.request_sources();
+        let acknowledged = self.acknowledged.as_ref();
+        let attempt =
+            |credentials: &SentCredentials| acknowledgement_refusal(acknowledged, credentials);
         let (client, evidence) = (self.client, self.reads.evidence_mut());
         let project = client.inventory_project(ctx, &[id], evidence).await?;
         let response = client
-            .read_route_inventory(
+            .route_inventory_response(
                 ctx,
                 client.vserver_inventory_base()?,
                 ROUTE_TABLE,
-                &[&project, id],
-                &[],
+                Selection {
+                    path: &[&project, id],
+                    query: &[],
+                    options: Options {
+                        sources: Sources::Declared(&sources),
+                        attempt_check: Some(AttemptCheck(&attempt)),
+                        ..Options::DEFAULT
+                    },
+                },
                 evidence,
             )
             .await?;
-        let text = go_json(&response);
-        ROUTE_TABLE.fields(&text, evidence)?;
-        let parse = || {
-            let (data, fields) = nested(&text, &["routes"], TABLE)?;
-            nested_items(&fields, "routes", |raw| exact(raw, ROUTE).map(drop))?;
-            let table: RouteTable = decode(data)?;
-            if table.uuid != id || table.status.is_empty() {
-                return Err(());
-            }
-            Ok(table)
-        };
-        let row = parse().map_err(|()| ROUTE_TABLE.incomplete(evidence))?;
-        self.safe("network.GetRouteTable", &row)?;
-        crate::network::mutations::guard_operands(ROUTE_TABLE.id, row, self.reads.evidence_mut())
+        let (row, proof) = bind_response(
+            &response,
+            ROUTE_TABLE.id,
+            ReceiptClass::Ordinary,
+            evidence,
+            |body| {
+                let text = go_json(body);
+                ROUTE_TABLE.fields(&text, evidence)?;
+                let parse = || {
+                    let (data, fields) = nested(&text, &["routes"], TABLE)?;
+                    nested_items(&fields, "routes", |raw| exact(raw, ROUTE).map(drop))?;
+                    let table: RouteTable = decode(data)?;
+                    if table.uuid != id || table.status.is_empty() {
+                        return Err(());
+                    }
+                    Ok(table)
+                };
+                let row = crate::model::wire::decode_guarded(parse)
+                    .map_err(|()| ROUTE_TABLE.incomplete(evidence))?;
+                screen_value(&row, evidence).map_err(|()| ROUTE_TABLE.incomplete(evidence))?;
+                Ok(row)
+            },
+        )?;
+        self.keep_sources(&proof);
+        self.check_proofs()?;
+        Ok(row)
     }
 
     pub(super) async fn interfaces(&mut self, subnet: &str) -> Result<usize, Error> {
@@ -459,6 +533,11 @@ impl<'a> Write<'a> {
         attached: impl Fn(&T) -> bool,
     ) -> Result<usize, Error> {
         let ctx = self.scoped(super::super::wire::walk_deadline());
+        let mut sources = self.request_sources();
+        let mut pages_proof = SourceSet::default();
+        let acknowledged = self.acknowledged.as_ref();
+        let attempt =
+            |credentials: &SentCredentials| acknowledgement_refusal(acknowledged, credentials);
         let (client, evidence) = (self.client, self.reads.evidence_mut());
         let project = client.inventory_project(&ctx, &[], evidence).await?;
         let base = client.vserver_inventory_base()?;
@@ -474,49 +553,78 @@ impl<'a> Write<'a> {
                 ("size", size.as_str()),
             ];
             let response = client
-                .read_route_inventory(&ctx, base, read, &[&project], &query, evidence)
+                .route_inventory_response(
+                    &ctx,
+                    base,
+                    read,
+                    Selection {
+                        path: &[&project],
+                        query: &query,
+                        options: Options {
+                            sources: Sources::Declared(&sources),
+                            receipt_class: ReceiptClass::Page,
+                            attempt_check: Some(AttemptCheck(&attempt)),
+                            ..Options::DEFAULT
+                        },
+                    },
+                    evidence,
+                )
                 .await?;
-            let text = go_json(&response);
-            let fields = read.fields(&text, evidence)?;
-            let incomplete = || read.incomplete(evidence);
-            let reported = |field| {
-                fields
-                    .required::<Field<Option<i64>>>(field)
-                    .ok()
-                    .and_then(|Field(value)| value)
-                    .ok_or_else(incomplete)
-            };
-            let page_size = reported("pageSize")?;
-            let pages = reported("totalPage")?;
-            let total = reported("totalItem")?;
-            let current = (page_size, pages, total);
-            if reported("page")? != page
-                || !(1..=DEFAULT_PAGE_SIZE).contains(&page_size)
-                || !(0..=MAX_DEPENDENT_PAGES).contains(&pages)
-                || !(0..=MAX_DEPENDENT_PAGES * DEFAULT_PAGE_SIZE).contains(&total)
-                || (total > 0 && pages != 1 + (total - 1) / page_size)
-                || (total == 0 && pages > 1)
-                || *metadata.get_or_insert(current) != current
-            {
-                return Err(incomplete());
-            }
-            let raw = fields
-                .raw("listData")
-                .map_err(|()| read.invalid(evidence))?
-                .ok_or_else(incomplete)?
-                .get();
-            let items: Vec<&RawValue> = serde_json::from_str(raw).map_err(|_| incomplete())?;
-            let count = i64::try_from(items.len()).map_err(|_| incomplete())?;
-            let expected = (total - (page - 1) * page_size).min(page_size);
-            if count != expected {
-                return Err(incomplete());
-            }
-            for item in items {
-                exact(item.get(), keys).map_err(|()| read.invalid(evidence))?;
-            }
-            let rows: Vec<T> = decode(raw).map_err(|()| read.invalid(evidence))?;
-            super::wire::screen_value(&rows, evidence).map_err(|()| read.invalid(evidence))?;
-            let rows = crate::network::mutations::guard_operands(read.id, rows, evidence)?;
+            let (out, proof) =
+                bind_response(&response, read.id, ReceiptClass::Page, evidence, |body| {
+                    let text = go_json(body);
+                    let fields = read.fields(&text, evidence)?;
+                    let incomplete = || read.incomplete(evidence);
+                    let reported = |field| {
+                        fields
+                            .required::<Field<Option<i64>>>(field)
+                            .ok()
+                            .and_then(|Field(value)| value)
+                            .ok_or_else(incomplete)
+                    };
+                    let page_size = reported("pageSize")?;
+                    let pages = reported("totalPage")?;
+                    let total = reported("totalItem")?;
+                    let current = (page_size, pages, total);
+                    if reported("page")? != page
+                        || !(1..=DEFAULT_PAGE_SIZE).contains(&page_size)
+                        || !(0..=MAX_DEPENDENT_PAGES).contains(&pages)
+                        || !(0..=MAX_DEPENDENT_PAGES * DEFAULT_PAGE_SIZE).contains(&total)
+                        || (total > 0 && pages != 1 + (total - 1) / page_size)
+                        || (total == 0 && pages > 1)
+                        || *metadata.get_or_insert(current) != current
+                    {
+                        return Err(incomplete());
+                    }
+                    let raw = fields
+                        .raw("listData")
+                        .map_err(|()| read.invalid(evidence))?
+                        .ok_or_else(incomplete)?
+                        .get();
+                    let items: Vec<&RawValue> =
+                        serde_json::from_str(raw).map_err(|_| incomplete())?;
+                    let count = i64::try_from(items.len()).map_err(|_| incomplete())?;
+                    let expected = (total - (page - 1) * page_size).min(page_size);
+                    if count != expected {
+                        return Err(incomplete());
+                    }
+                    for item in items {
+                        exact(item.get(), keys).map_err(|()| read.invalid(evidence))?;
+                    }
+                    let rows: Vec<T> = decode(raw).map_err(|()| read.invalid(evidence))?;
+                    super::wire::screen_value(&rows, evidence)
+                        .map_err(|()| read.invalid(evidence))?;
+                    Ok(PagedList {
+                        items: rows,
+                        page,
+                        page_size,
+                        total_page: pages,
+                        total_item: total,
+                    })
+                })?;
+            let rows = out.items;
+            sources.extend(&proof);
+            pages_proof.extend(&proof);
             for row in &rows {
                 let (uuid, alternate) = identities(row);
                 let distinct_alias = (alternate != uuid).then_some(alternate);
@@ -534,7 +642,9 @@ impl<'a> Write<'a> {
                 }
             }
             found += rows.iter().filter(|row| attached(row)).count();
-            if page >= pages {
+            if page >= out.total_page {
+                self.keep_sources(&pages_proof);
+                self.check_proofs()?;
                 return Ok(found);
             }
         }
@@ -542,85 +652,17 @@ impl<'a> Write<'a> {
     }
 
     pub(super) async fn servers(&mut self, id: &str) -> Result<usize, Error> {
-        let client: &Client = self.client;
-        let rows = client
-            .guard_servers_by_subnet(self.ctx, id, self.reads.evidence_mut())
-            .await?;
-        Ok(rows.items.len())
-    }
-
-    pub(super) async fn active<T>(
-        &mut self,
-        op: &'static str,
-        resource: &str,
-        mut read: impl for<'b> AsyncFnMut(&'b mut Write<'a>, &'b RequestContext) -> Result<T, Error>,
-        status: fn(&T) -> &str,
-    ) -> Result<T, Error> {
-        let ctx = self.scoped(BOUND);
-        guarded_poll!(self.reads.evidence_mut(), {
-            if self.ended(&ctx) {
-                break;
-            }
-            let row = read(self, &ctx).await;
-            self.check_proofs()?;
-            if self.ended(&ctx) {
-                break;
-            }
-            let row = row?;
-            if status(&row) == "ACTIVE" {
-                return Ok(row);
-            }
-            self.tick(&ctx, INTERVAL).await;
-        });
-        if let Some(end) = self.ctx.check(self.client.session.clock()) {
-            return Err(end.into());
-        }
-        Err(self.guard_error(
-            NetworkWriteError::Busy,
-            &format!("{op}: {resource} is not ACTIVE within 1m0s; nothing sent"),
-        ))
-    }
-
-    pub(super) async fn settle<T>(
-        &mut self,
-        bound: Duration,
-        interval: Duration,
-        timeout: &str,
-        mut step: impl for<'b> AsyncFnMut(
-            &'b mut Write<'a>,
-            &'b RequestContext,
-        ) -> Result<Option<T>, Error>,
-    ) -> Result<T, Error> {
-        let ctx = self.scoped(bound);
-        guarded_poll!(self.reads.evidence_mut(), {
-            if self.ended(&ctx) {
-                break;
-            }
-            let result = step(self, &ctx).await;
-            self.check_proofs()?;
-            if self.ended(&ctx) {
-                break;
-            }
-            if let Some(result) = result? {
-                return Ok(result);
-            }
-            self.tick(&ctx, interval).await;
-        });
-        let error = if let Some(end) = self.ctx.check(self.client.session.clock()) {
-            self.settled_error(timeout.split(';').next().unwrap_or(timeout), end.into())
-        } else {
-            self.local(
-                ErrorClass::NotSettled,
-                &format!("vngcloud: write outcome not confirmed: {timeout}"),
-            )
+        let sources = self.request_sources();
+        let options = Options {
+            sources: Sources::Declared(&sources),
+            ..Options::DEFAULT
         };
-        Err(error)
-    }
-
-    pub(super) fn status_error(&self, op: &'static str, resource: &str) -> Error {
-        self.local(
-            ErrorClass::Failed,
-            &format!("vngcloud: write failed: {op}: {resource} is ERROR"),
-        )
+        let (rows, proof) = self
+            .client
+            .guard_servers_by_subnet_with_sources(self.ctx, id, options, self.reads.evidence_mut())
+            .await?;
+        self.keep_sources(&proof);
+        self.check_proofs()?;
+        Ok(rows.items.len())
     }
 }

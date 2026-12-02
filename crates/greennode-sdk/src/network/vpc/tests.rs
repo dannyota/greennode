@@ -1,3 +1,5 @@
+mod sources;
+
 use super::models::*;
 use crate::network::Client;
 use crate::testing::{Product, Response, Server, with_product_loopback};
@@ -105,49 +107,6 @@ async fn aggregate_rejects_missing_child_inventory_and_path_credentials() {
         assert_eq!(api.code(), "InvalidResponse");
         assert_eq!(api.status(), None);
         assert_eq!(server.heads().len(), calls);
-    }
-}
-
-#[tokio::test]
-async fn acl_server_error_requires_complete_absence_before_not_found() {
-    for (inventory, class) in [
-        (
-            r#"{"listData":[],"page":1,"pageSize":1,"totalPage":0,"totalItem":0}"#,
-            ErrorClass::NotFound,
-        ),
-        (
-            r#"{"listData":[{"uuid":"acl_1","id":"other"}],"page":1,"pageSize":1,"totalPage":1,"totalItem":1}"#,
-            ErrorClass::Api,
-        ),
-        (
-            r#"{"listData":[],"page":1,"pageSize":1,"totalPage":1,"totalItem":1}"#,
-            ErrorClass::Api,
-        ),
-    ] {
-        let server = Server::start(vec![
-            reply(
-                "500 Internal Server Error",
-                r#"{"code":"E500","message":"toy%2Dcredential"}"#,
-            ),
-            reply("200 OK", inventory),
-        ]);
-        let (ctx, _) = RequestContext::new();
-        let error = client(&server)
-            .get_network_acl(&ctx, GetNetworkAclInput::new("acl-1"))
-            .await
-            .unwrap_err();
-        assert_eq!(error.error().class(), class);
-        if class == ErrorClass::Api {
-            let api = error.error().api_error().unwrap();
-            assert_eq!(
-                (api.status(), api.code(), api.message()),
-                (Some(500), "E500", "security group response withheld")
-            );
-        }
-        let heads = server.heads();
-        assert_eq!(heads.len(), 2);
-        assert!(heads[0].starts_with(b"GET /v2/proj-1/network-acl/acl-1 "));
-        assert!(heads[1].starts_with(b"GET /v2/proj-1/network-acl/list?name=&page=1&size=10000 "));
     }
 }
 

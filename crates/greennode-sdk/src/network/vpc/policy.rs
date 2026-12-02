@@ -1,21 +1,21 @@
 use std::collections::{BTreeMap, HashSet};
 
-use super::super::{
-    mutations::{guard_operands, strict_field},
-    wire::Fields,
-};
+use super::super::{mutations::strict_field, wire::Fields};
 use crate::config::Session;
 use crate::error::SafeText;
 use crate::model::wire::decode_lenient;
-use crate::wire::product::evidence::Evidence;
 use crate::wire::product::options::{AttemptCheck, Options, PathIds};
+use crate::wire::product::{
+    evidence::Evidence,
+    guard::{SourceSet, decide_with_sources},
+};
 use crate::wire::strict_json;
 use crate::{ApiError, Error, ErrorClass, Failure, List, RequestContext};
 use serde_json::value::RawValue;
 
 use super::super::{Client, failure};
 use super::models::*;
-use super::wire::{RawRead, Read, Reads, Style, field, objects};
+use super::wire::{RawRead, Read, Reads, Style, Walk, fallback_sources, field, objects};
 
 pub(super) const LIST_ACLS: Read = Read::new(
     "network.ListNetworkACLs",
@@ -26,7 +26,8 @@ pub(super) const GET_ACL: Read = Read::new(
     "network.GetNetworkACL",
     "v2/{}/network-acl/{}",
     Style::Protected,
-);
+)
+.with_fallback();
 const ACL_STATE: Read = Read::new("network.GetNetworkACL", "", Style::Inventory);
 const LIST_GROUPS: Read = Read::new(
     "network.ListSecurityGroups",
@@ -81,32 +82,39 @@ impl Client {
                 Ok(Some(acl)) => reads.sanitize(GET_ACL, acl).map_err(failure)?,
                 Ok(None) => return Err(failure(reads.invalid(ACL_STATE))),
                 Err(error) => {
-                    if error
-                        .api_error()
-                        .and_then(ApiError::observed_status)
-                        .is_some_and(|status| (500..600).contains(&status))
+                    if let Some(trigger) = fallback_sources(&error)
+                        && let Ok((acls, mut sources)) = reads
+                            .complete_in(
+                                ctx,
+                                Walk {
+                                    read: LIST_ACLS,
+                                    invalid_read: LIST_ACLS,
+                                    path_ids: PathIds::Strict,
+                                    identity: |acl: &NetworkAcl| &acl.uuid,
+                                    validate: |_| Ok(()),
+                                },
+                                trigger.clone(),
+                                None,
+                            )
+                            .await
                     {
-                        let result = reads
-                            .complete::<NetworkAcl>(LIST_ACLS, LIST_ACLS, PathIds::Strict, |acl| {
-                                &acl.uuid
+                        sources.extend(trigger);
+                        let absent = decide_with_sources(reads.evidence(), &sources, |_| {
+                            acls.iter().all(|acl| acl.uuid != *id && acl.id != *id).then(|| {
+                                let message = format!(
+                                    "vngcloud: resource not found: network.GetNetworkACL: network ACL {id}"
+                                );
+                                let not_found = Error::new(ErrorClass::NotFound).with_cause(
+                                    Error::from_api(ApiError::without_fallback(
+                                        "", None, SafeText::new("NotFound", &[]),
+                                        SafeText::new(&message, &[]), false,
+                                    )),
+                                );
+                                reads.screen(not_found)
                             })
-                            .await;
-                        if result.is_ok_and(|acls| {
-                            acls.iter().all(|acl| acl.uuid != *id && acl.id != *id)
-                        }) {
-                            let message = format!(
-                                "vngcloud: resource not found: network.GetNetworkACL: network ACL {id}"
-                            );
-                            let not_found = Error::new(ErrorClass::NotFound).with_cause(
-                                Error::from_api(ApiError::without_fallback(
-                                    "",
-                                    None,
-                                    SafeText::new("NotFound", &[]),
-                                    SafeText::new(&message, &[]),
-                                    false,
-                                )),
-                            );
-                            return Err(failure(reads.screen(not_found)));
+                        });
+                        if let Ok(Some(absent)) = absent {
+                            return Err(failure(absent));
                         }
                     }
                     return Err(failure(reads.screen(error)));
@@ -179,45 +187,57 @@ impl Client {
         &self,
         ctx: &RequestContext,
         id: &str,
+        options: Options<'_>,
         evidence: &mut Evidence,
-    ) -> Result<SecurityGroup, Error> {
+    ) -> Result<(SecurityGroup, SourceSet), Error> {
         let mut reads = Reads::with_evidence(self, ctx, std::mem::take(evidence));
         let result = reads
-            .decode(GET_GROUP, &[id], |raw| {
-                let group: SecurityGroup = strict_field(&Fields::decode(raw)?, "data")?;
-                if group.id != id {
-                    return Err(());
-                }
-                Ok(group)
+            .guard_in(ctx, GET_GROUP, (&[id], &[]), &options, |raw, evidence| {
+                let parsed = || {
+                    let group: SecurityGroup = strict_field(&Fields::decode(raw)?, "data")?;
+                    if group.id != id {
+                        return Err(());
+                    }
+                    Ok(group)
+                };
+                let group = parsed().map_err(|()| evidence.screen_error(GET_GROUP.invalid()))?;
+                super::wire::sanitize_output(GET_GROUP, group, evidence)
             })
-            .await
-            .and_then(|group| reads.sanitize(GET_GROUP, group));
+            .await;
         *evidence = reads.into_evidence();
-        guard_operands(GET_GROUP.id, result?, evidence)
+        result
     }
 
     pub(in crate::network) async fn guard_security_group_rules(
         &self,
         ctx: &RequestContext,
         id: &str,
+        sources: &SourceSet,
         evidence: &mut Evidence,
-    ) -> Result<Vec<SecurityGroupRule>, Error> {
+    ) -> Result<(Vec<SecurityGroupRule>, SourceSet), Error> {
         let mut reads = Reads::with_evidence(self, ctx, std::mem::take(evidence));
+        let options = Options {
+            sources: crate::wire::product::options::Sources::Declared(sources),
+            ..Options::DEFAULT
+        };
         let result = reads
-            .decode(LIST_RULES, &[id], |raw| {
-                let rows: Vec<SecurityGroupRule> = strict_field(&Fields::decode(raw)?, "data")?;
-                if !unique_ids(
-                    rows.iter().map(|rule| rule.id.as_str()),
-                    PathIds::WithUnderscore,
-                ) {
-                    return Err(());
-                }
-                Ok(rows)
+            .guard_in(ctx, LIST_RULES, (&[id], &[]), &options, |raw, evidence| {
+                let parsed = || {
+                    let rows: Vec<SecurityGroupRule> = strict_field(&Fields::decode(raw)?, "data")?;
+                    if !unique_ids(
+                        rows.iter().map(|rule| rule.id.as_str()),
+                        PathIds::WithUnderscore,
+                    ) {
+                        return Err(());
+                    }
+                    Ok(rows)
+                };
+                let rows = parsed().map_err(|()| evidence.screen_error(LIST_RULES.invalid()))?;
+                super::wire::sanitize_output(LIST_RULES, rows, evidence)
             })
-            .await
-            .and_then(|rows| reads.sanitize(LIST_RULES, rows));
+            .await;
         *evidence = reads.into_evidence();
-        guard_operands(LIST_RULES.id, result?, evidence)
+        result
     }
 
     /// Lists rules across the project's complete security group inventory.
@@ -231,10 +251,19 @@ impl Client {
                 self.session.clock().monotonic_now() + super::wire::walk_deadline(),
             );
             let mut reads = Reads::new(self, &ctx).map_err(failure)?;
-            let groups = reads
-                .complete::<SecurityGroup>(LIST_GROUPS, ALL_RULES, PathIds::Strict, |group| {
-                    &group.id
-                })
+            let (groups, sources) = reads
+                .complete_in(
+                    &ctx,
+                    Walk {
+                        read: LIST_GROUPS,
+                        invalid_read: ALL_RULES,
+                        path_ids: PathIds::Strict,
+                        identity: |group: &SecurityGroup| &group.id,
+                        validate: |_| Ok(()),
+                    },
+                    SourceSet::default(),
+                    None,
+                )
                 .await
                 .map_err(failure)?;
             let mut items = Vec::new();
@@ -243,7 +272,12 @@ impl Client {
                 if !reads.safe_identity(&group.id, PathIds::Strict) {
                     return Err(failure(reads.invalid(ALL_RULES)));
                 }
-                let rows = read_rules(&mut reads, &group.id).await.map_err(failure)?;
+                let rows = reads
+                    .decode_with_sources(LIST_RULES, &[&group.id], &sources, |raw| {
+                        parse_rules(raw, &group.id)
+                    })
+                    .await
+                    .map_err(failure)?;
                 let rows = rows
                     .filter(|rows| {
                         unique_ids(rows.iter().map(|rule| rule.id.as_str()), PathIds::Strict)
@@ -271,17 +305,19 @@ async fn read_rules(
     id: &str,
 ) -> Result<Option<Vec<SecurityGroupRule>>, Error> {
     reads
-        .decode(LIST_RULES, &[id], |raw| {
-            let mut rows: Option<Vec<SecurityGroupRule>> =
-                decode_lenient(|| field(&objects(raw)?, "data"))?;
-            if let Some(rows) = &mut rows {
-                for rule in rows {
-                    rule.security_group_id = id.to_owned();
-                }
-            }
-            Ok(rows)
-        })
+        .decode(LIST_RULES, &[id], |raw| parse_rules(raw, id))
         .await
+}
+
+fn parse_rules(raw: &str, id: &str) -> Result<Option<Vec<SecurityGroupRule>>, ()> {
+    let mut rows: Option<Vec<SecurityGroupRule>> =
+        decode_lenient(|| field(&objects(raw)?, "data"))?;
+    if let Some(rows) = &mut rows {
+        for rule in rows {
+            rule.security_group_id = id.to_owned();
+        }
+    }
+    Ok(rows)
 }
 
 pub(super) fn parse_acl(raw: &str, id: &str) -> Result<Option<NetworkAcl>, ()> {
