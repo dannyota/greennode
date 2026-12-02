@@ -430,3 +430,72 @@ async fn declared_delete_rechecks_revocation_at_handoff() {
         .await;
     }
 }
+
+#[tokio::test]
+async fn policy_identity_mismatch_reports_write_not_sent() {
+    use super::client;
+    use crate::iam::DeletePolicyInput;
+
+    let policy = br#"{"id":"other-policy","name":"reader","description":"old","manager":"user","statements":[{"effect":"deny","actions":["iam:CreatePolicy"],"resources":["*"]}]}"#;
+    let mut dispatches = Vec::new();
+    for update in [false, true] {
+        let server = Server::start(vec![
+            response(
+                "200 OK",
+                br#"{"userId":"test-caller","userType":"iam-user"}"#,
+            ),
+            response("200 OK", policy),
+            response("204 No Content", b""),
+        ]);
+        let client = client(&server, EARLY);
+        let (ctx, _) = RequestContext::new();
+        let dispatch = if update {
+            client
+                .update_policy(&ctx, UpdatePolicyInput::new("target-policy"))
+                .await
+                .unwrap_err()
+                .write_dispatch()
+        } else {
+            client
+                .delete_policy(&ctx, DeletePolicyInput::new("target-policy"))
+                .await
+                .unwrap_err()
+                .write_dispatch()
+        };
+        let requests = server.heads();
+        assert_eq!(requests.len(), 2);
+        assert!(requests.iter().all(|request| request.starts_with(b"GET ")));
+        dispatches.push(dispatch);
+    }
+    assert_eq!(dispatches, [WriteDispatch::NotSent; 2]);
+}
+
+#[tokio::test]
+async fn warm_policy_update_reports_cached_caller_refusal_at_read_admission() {
+    let server = Server::start(vec![
+        response(
+            "200 OK",
+            br#"{"userId":"test-caller","userType":"iam-user"}"#,
+        ),
+        catalog(),
+        response("201 Created", br#"{"id":"created-policy"}"#),
+        response("200 OK", br#"{"id":"created-policy"}"#),
+        response("200 OK", br#"{"id":"target-policy"}"#),
+    ]);
+    let client = provider_client(&server, vec![EARLY, EARLY, EARLY, EARLY, "test-caller"]);
+    let (ctx, _) = RequestContext::new();
+    assert!(client.create_policy(&ctx, input()).await.is_ok());
+    let failure = client
+        .update_policy(&ctx, UpdatePolicyInput::new("target-policy"))
+        .await
+        .unwrap_err();
+    assert_eq!(server.requests(), 4);
+    assert_eq!(failure.write_dispatch(), WriteDispatch::NotSent);
+    assert_eq!(
+        failure
+            .error()
+            .detail::<crate::RecoveryAdvice>()
+            .map(|advice| advice.message()),
+        Some("iam: iam.GetCallerIdentity: unsafe cached guard response")
+    );
+}

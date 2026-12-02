@@ -6,12 +6,14 @@ use serde_json::Value;
 use tokio::sync::{Mutex, MutexGuard};
 
 use super::wire::{Body, ObservedResponse, Wire};
-use super::{Api, Client, DEFAULT_CAP, OBJECT_CAP, read_operation, require_identity, screen_error};
+use super::{
+    Api, Client, DEFAULT_CAP, OBJECT_CAP, read_operation, request_error, require_identity,
+};
 use crate::error::RecoveryAdvice;
 use crate::wire::product::{
     evidence::Evidence,
     guard::{CachedValue, Guarded, SourceSet, decide_with_sources},
-    operation::{self, Operation, RefusedGuard},
+    operation::{self, Operation},
     options::{Options, PasswordSlot, Sources},
     redirect::{Classification, Retry},
 };
@@ -192,13 +194,8 @@ impl Client {
         .map(|(_, Body(value))| value)
         .map_err(|failed| {
             let (error, _, dispatch) = failed.into_parts();
-            let error = match options.sources {
-                Sources::Declared(_) => cached_guard_attempt_error(error),
-                Sources::Legacy => error,
-            };
             let observed = ObservedResponse::status(&error).map(ObservedResponse::from_status);
-            let error = super::wire::private_status_error(operation, error, evidence);
-            let error = screen_error(error, evidence);
+            let error = request_error(operation, options.sources, error, evidence);
             let error = match observed {
                 Some(outcome) => error.with_outer_detail(outcome),
                 None => error,
@@ -502,22 +499,7 @@ fn caller_reflected(caller: &super::GetCallerIdentityOutput, evidence: &Evidence
         || evidence.output_reflects(&Value::from(caller.account_id))
 }
 
-fn cached_guard_attempt_error(error: Error) -> Error {
-    if error.detail::<RefusedGuard>().is_some()
-        && let Some(op) = ["iam.GetCallerIdentity", "iam.ListActions"]
-            .into_iter()
-            .find(|op| {
-                error
-                    .api_error()
-                    .is_some_and(|api| api.is_for_operation(op))
-            })
-    {
-        return unsafe_cached_error(op);
-    }
-    error
-}
-
-fn unsafe_cached_error(op: &str) -> Error {
+pub(super) fn unsafe_cached_error(op: &str) -> Error {
     Error::new(ErrorClass::Api).with_outer_detail(RecoveryAdvice::new(&format!(
         "iam: {op}: unsafe cached guard response"
     )))

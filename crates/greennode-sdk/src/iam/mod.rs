@@ -30,7 +30,7 @@ use crate::error::SafeText;
 use crate::wire::product::{
     evidence::Evidence,
     guard::{CachedValue, Guarded, SourceSet},
-    operation::{self, Operation},
+    operation::{self, Operation, RefusedGuard},
     options::{Options, Sources},
     redirect::{Classification, Retry},
     retry,
@@ -129,7 +129,9 @@ impl Client {
             evidence,
         )
         .await
-        .map_err(|error| read_failure(operation, error.into_parts().0, evidence))?;
+        .map_err(|error| {
+            read_failure(operation, Sources::Legacy, error.into_parts().0, evidence)
+        })?;
         if matches!(
             evidence.field_names(),
             crate::wire::strict_json::FieldNames::Canonical
@@ -162,12 +164,13 @@ impl Client {
         }
         check_read_operands(&path, query, evidence)?;
         let guarded = operation::GuardOperation::new(operation.clone());
+        let sources = Sources::Declared(sources);
         let raw = operation::execute_raw(
             runtime,
             base,
             &guarded,
             &Options {
-                sources: Sources::Declared(sources),
+                sources,
                 ..Options::DEFAULT
             },
             &path,
@@ -177,9 +180,9 @@ impl Client {
             evidence,
         )
         .await
-        .map_err(|error| read_failure(operation, error.into_parts().0, evidence))?;
+        .map_err(|error| read_failure(operation, sources, error.into_parts().0, evidence))?;
         wire::decode_source(operation, &raw, evidence)
-            .map_err(|error| read_failure(operation, raw.with_absence(*error), evidence))
+            .map_err(|error| read_failure(operation, sources, raw.with_absence(*error), evidence))
     }
 
     fn read_base<O>(&self, api: Api) -> Result<&crate::endpoint::Base, Failure<O>> {
@@ -226,11 +229,15 @@ fn check_read_operands<O>(
     Ok(())
 }
 
-fn read_failure<O>(operation: &Operation, error: Error, evidence: &Evidence) -> Failure<O> {
+fn read_failure<O>(
+    operation: &Operation,
+    sources: Sources<'_>,
+    error: Error,
+    evidence: &Evidence,
+) -> Failure<O> {
     let error = wire::guarded_decode_error(operation, error);
     let error = wire::account_error(operation.id, error);
-    let error = wire::private_status_error(operation, error, evidence);
-    failure(screen_error(error, evidence))
+    failure(request_error(operation, sources, error, evidence))
 }
 
 fn screened_output<T: serde::Serialize>(output: T, evidence: &Evidence) -> Result<T, Box<Error>> {
@@ -238,6 +245,31 @@ fn screened_output<T: serde::Serialize>(output: T, evidence: &Evidence) -> Resul
         return Err(Box::new(evidence.screen_error(Error::new(ErrorClass::Api))));
     }
     Ok(output)
+}
+
+fn request_error(
+    operation: &Operation,
+    sources: Sources<'_>,
+    error: Error,
+    evidence: &Evidence,
+) -> Error {
+    if matches!(sources, Sources::Declared(_))
+        && error.detail::<RefusedGuard>().is_some()
+        && let Some(op) = ["iam.GetCallerIdentity", "iam.ListActions"]
+            .into_iter()
+            .find(|op| {
+                operation.id != *op
+                    && error
+                        .api_error()
+                        .is_some_and(|api| api.is_for_operation(op))
+            })
+    {
+        return writes::unsafe_cached_error(op);
+    }
+    screen_error(
+        wire::private_status_error(operation, error, evidence),
+        evidence,
+    )
 }
 
 fn screen_error(mut error: Error, evidence: &Evidence) -> Error {

@@ -117,7 +117,7 @@ impl<'a> Guard<'a> {
             .fetch_policy(self.ctx, id, &self.sources, self.evidence)
             .await
             .map_err(guard_failed)?;
-        check_policy_identity(&snapshot.policy, id, self.evidence)?;
+        check_policy_identity(&snapshot.policy, id, self.evidence).map_err(guard_failed)?;
         self.check_response(GET_POLICY, &snapshot.policy)?;
         let statements = snapshot.statements.ok_or_else(|| {
             guard_refusal(
@@ -135,7 +135,7 @@ impl<'a> Guard<'a> {
             .fetch_policy(self.ctx, id, &self.sources, self.evidence)
             .await
             .map_err(guard_failed)?;
-        check_policy_identity(&policy, id, self.evidence)?;
+        check_policy_identity(&policy, id, self.evidence).map_err(guard_failed)?;
         self.check_response(GET_POLICY, &policy)?;
         self.sources.extend(&source);
         Ok((policy, source))
