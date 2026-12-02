@@ -203,7 +203,7 @@ impl Client {
                     CREATE,
                     Some(status),
                     "",
-                    "create response had no id; the resource may exist, check with list-load-balancers --name and match the name exactly before creating it again",
+                    "create response had no id; the resource may exist, check with list-load-balancers --name and match the name exactly",
                     &evidence,
                 );
                 return Err(Failure::new(error, None, WriteDispatch::MayHaveBeenSent));

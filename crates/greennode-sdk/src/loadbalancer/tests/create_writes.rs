@@ -586,6 +586,26 @@ async fn load_balancer_creation_polls_again_after_a_complete_404() {
 }
 
 #[tokio::test]
+async fn paid_create_with_empty_uuid_keeps_the_go_diagnostic() {
+    let server = Server::start(vec![
+        response("200 OK", r#"{"optimumPrice":9}"#),
+        response("202 Accepted", r#"{"uuid":""}"#),
+    ]);
+    let failure = client(&server, CANARY)
+        .create_load_balancer(&RequestContext::new().0, create())
+        .await
+        .unwrap_err();
+    assert_eq!(failure.write_dispatch(), WriteDispatch::MayHaveBeenSent);
+    assert_eq!(server.requests(), 2);
+    let api = failure.error().api_error().unwrap();
+    assert_eq!(api.status(), Some(202));
+    assert_eq!(
+        api.message(),
+        "create response had no id; the resource may exist, check with list-load-balancers --name and match the name exactly"
+    );
+}
+
+#[tokio::test]
 async fn paid_create_checks_the_whole_acknowledgement_before_using_uuid() {
     let server = Server::start(vec![
         response("200 OK", r#"{"optimumPrice":9}"#),
