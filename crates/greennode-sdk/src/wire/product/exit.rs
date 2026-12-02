@@ -13,6 +13,8 @@ struct Observed {
     write: Option<WriteDispatch>,
 }
 
+#[cfg(any(test, feature = "test-support"))]
+pub(crate) mod flow;
 mod receipts;
 pub(in crate::wire::product) use receipts::{
     CachedReceipt, ReceiptCharge, ReceiptPool, RetainedReceipt, SourceApproval,
@@ -52,9 +54,10 @@ pub(super) async fn scope_with<T>(
     if OBSERVED.try_with(|_| ()).is_ok() {
         future.await
     } else {
-        INDEX
-            .scope(index, OBSERVED.scope(RefCell::default(), future))
-            .await
+        let scope = INDEX.scope(index, OBSERVED.scope(RefCell::default(), future));
+        #[cfg(any(test, feature = "test-support"))]
+        let scope = flow::screening_scope(Box::pin(scope));
+        scope.await
     }
 }
 

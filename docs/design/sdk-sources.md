@@ -186,7 +186,10 @@ have a producer entry in the current scope; a classified error source, such as a
 starts another task propagates it explicitly. Cached values sit behind a private
 accessor that registers the cached producer and operands in the current scope
 before returning the value with its proof, even when a request declares no
-sources. Production builds compile all of this out.
+sources. Production builds compile all of this out. While producers remain on
+`Legacy`, a fixture opts into the scope; a legacy raw projection registers its
+accepted JSON at the shared boundary, and service-specific schema filtering
+moves to the final decode as each producer migrates.
 
 The ledger records declared operand fields at any length, identifier-role values
 in nested fields, array members and nonstandard ID names, and other strings of

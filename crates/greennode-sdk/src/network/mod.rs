@@ -74,6 +74,7 @@ pub(crate) use vpc::{exposure_invalid, read_security_group_exposure};
 use std::sync::{Arc, OnceLock};
 
 use crate::config::Session;
+use crate::wire::product::guard::CachedValue;
 use crate::{Config, Error, Failure, WriteDispatch};
 
 /// Client for network operations.
@@ -81,8 +82,8 @@ use crate::{Config, Error, Failure, WriteDispatch};
 pub struct Client {
     session: Arc<Session>,
     region: String,
-    endpoint_zone: Arc<OnceLock<String>>,
-    endpoint_verified_zone: Arc<OnceLock<String>>,
+    endpoint_zone: Arc<OnceLock<CachedValue<String>>>,
+    endpoint_verified_zone: Arc<OnceLock<CachedValue<String>>>,
 }
 
 impl Client {

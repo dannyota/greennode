@@ -7,6 +7,7 @@ use crate::endpoint::{Base, vnetwork_regional_gateway};
 use crate::model::wire::{Field, go_json};
 use crate::wire::product::{
     evidence::Evidence,
+    guard::{CachedValue, Guarded},
     options::{Options, PathIds},
 };
 use crate::{Error, ErrorClass, RequestContext};
@@ -169,15 +170,25 @@ impl<'a> EndpointQuote<'a> {
             let zone_body = client.read(ctx, &base, regions, &[], evidence).await?;
             let zone = region(&go_json(&zone_body), evidence)?;
             super::mutations::guard_operands(regions.id, zone, evidence)?
-        } else if let Some(zone) = client.endpoint_verified_zone.get() {
-            zone.clone()
+        } else if let Some(cached) = client.endpoint_verified_zone.get() {
+            cached.get().0.clone()
         } else {
+            let guard = evidence.guard_reads();
             let zone_body = client.read(ctx, &base, regions, &[], evidence).await?;
+            drop(guard);
             let zone = region(&go_json(&zone_body), evidence)?;
-            if client.endpoint_verified_zone.get_or_init(|| zone.clone()) != &zone {
+            let proof = Guarded::latest_direct((), evidence, regions.id)
+                .and_then(Guarded::into_cached_legacy)
+                .map_err(|error| evidence.screen_error(*error))?;
+            let cached = client
+                .endpoint_verified_zone
+                .get_or_init(|| CachedValue::new(zone.clone(), proof.clone()));
+            if cached.get().0 != &zone {
                 return Err(REGIONS.invalid(evidence));
             }
-            let _ = client.endpoint_zone.set(zone.clone());
+            let _ = client
+                .endpoint_zone
+                .set(CachedValue::new(zone.clone(), proof));
             zone
         };
         if evidence.id_reflects(&project) || evidence.id_reflects(&zone) {

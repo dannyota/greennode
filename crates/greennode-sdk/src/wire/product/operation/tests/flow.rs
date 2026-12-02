@@ -1,0 +1,316 @@
+use super::*;
+use crate::testing::{FlowExemption, flow_check_scope};
+use crate::wire::product::guard::{Guarded, ReceiptClass, SourceSet};
+use crate::wire::strict_json::ShapeField;
+
+struct Fixture {
+    server: Server,
+    base: crate::endpoint::Base,
+    clients: sender::Clients,
+    clock: TestClock,
+    ctx: crate::RequestContext,
+}
+
+impl Fixture {
+    fn new(replies: &[&[u8]]) -> Self {
+        let server = Server::start(
+            replies
+                .iter()
+                .map(|body| response("200 OK", body))
+                .collect(),
+        );
+        let trust = || Trust::test(server.root_der.clone());
+        Self {
+            base: crate::endpoint::Base::parse(&server.origin).unwrap(),
+            clients: sender::Clients {
+                pooled: PooledClient::new(HeadLimit::Api, trust()).unwrap(),
+                one_send: OneSendClient::new(HeadLimit::Api, trust()).unwrap(),
+            },
+            server,
+            clock: TestClock::new(time::OffsetDateTime::UNIX_EPOCH),
+            ctx: crate::RequestContext::new().0,
+        }
+    }
+
+    fn runtime<'a>(&'a self, jitter: &'a mut (dyn FnMut() -> u64 + Send)) -> sender::Runtime<'a> {
+        sender::Runtime {
+            configured_credentials: None,
+            client: &self.clients,
+            clock: &self.clock,
+            ctx: &self.ctx,
+            deadline: self.clock.monotonic_now() + Duration::from_secs(5),
+            sleeper: &Immediate,
+            discovery: None,
+            jitter,
+        }
+    }
+
+    async fn producer(&self, evidence: &mut Evidence) -> sender::Response {
+        let producer = Operation {
+            id: "database.ListDatabaseEngineVersions",
+            cap: 512,
+            ..declaration()
+        };
+        execute_raw(
+            self.runtime(&mut || 0),
+            &self.base,
+            &GuardOperation::new(producer),
+            &Options::DEFAULT,
+            &["producer"],
+            &[],
+            RouteAuth::Bearer(&Source(false, "toy-bearer")),
+            bytes::Bytes::new(),
+            evidence,
+        )
+        .await
+        .unwrap()
+    }
+
+    #[allow(clippy::result_large_err)]
+    async fn consumer(
+        &self,
+        operand: Operand<'_>,
+        sources: &SourceSet,
+        evidence: &mut Evidence,
+    ) -> Result<(StatusCode, Example), crate::Failure<Example>> {
+        let mut op = declaration();
+        op.id = "test.consumer";
+        op.template = "consumer/{}";
+        let path = [match operand {
+            Operand::Path(value) => value,
+            _ => "independent",
+        }];
+        let query = match operand {
+            Operand::Query(value) => vec![("filter", value)],
+            _ => vec![],
+        };
+        let options = Options {
+            sources: Sources::Declared(sources),
+            headers: match operand {
+                Operand::Header(value) => &[("region", value)],
+                _ => &[],
+            },
+            ..Options::DEFAULT
+        };
+        let body = match operand {
+            Operand::Body(value) => bytes::Bytes::copy_from_slice(value.as_bytes()),
+            _ => bytes::Bytes::new(),
+        };
+        execute_with_evidence(
+            self.runtime(&mut || 0),
+            &self.base,
+            &op,
+            &options,
+            &path,
+            &query,
+            &Source(false, "toy-bearer"),
+            body,
+            evidence,
+        )
+        .await
+    }
+}
+
+#[derive(Clone, Copy)]
+enum Operand<'a> {
+    Path(&'a str),
+    Query(&'a str),
+    Header(&'a str),
+    Body(&'a str),
+}
+
+fn producer_proof(reply: &sender::Response, evidence: &Evidence) -> Guarded<String> {
+    let id = reply
+        .decode_projection(|body| {
+            let value: serde_json::Value = serde_json::from_slice(body).unwrap();
+            Ok(value["id"].as_str().unwrap().to_owned())
+        })
+        .unwrap();
+    reply
+        .clean_receipt()
+        .unwrap()
+        .guard_source(id, ReceiptClass::Ordinary, evidence)
+        .unwrap()
+}
+
+#[tokio::test]
+async fn flow_check_names_producing_response() {
+    let cases = [
+        Operand::Path("zone-493"),
+        Operand::Query("zone space+é"),
+        Operand::Query(r#"{"filters":[{"selected":"zone space+é"}]}"#),
+        Operand::Query("MySQL"),
+        Operand::Header("zone-493"),
+        Operand::Body(r#"{"renamed":"zone-493"}"#),
+        Operand::Body(r#"{"renamed":"n-1"}"#),
+        Operand::Body(r#"{"renamed":"9007199254740993"}"#),
+    ];
+    let mut actual = Vec::new();
+    for operand in cases {
+        let peer = Fixture::new(&[
+            r#"{"id":"zone-493","values":[{"uuid":"zone space+é","type":"MySQL","resourceId":9007199254740993,"associatedNetworks":["n-1"]}]}"#.as_bytes(),
+            br#"{"id":"different","resourceId":9007199254740992}"#,
+            br#"{"id":"final"}"#,
+            br#"{"id":"final"}"#,
+            br#"{"id":"final"}"#,
+        ]);
+        let result = flow_check_scope("flow_check_names_producing_response", &[], None, async {
+            crate::RequestContext::with_response_screening(async {
+                let mut evidence = Evidence::new();
+                let reply = peer.producer(&mut evidence).await;
+                let right = producer_proof(&reply, &evidence);
+                let reply = peer.producer(&mut evidence).await;
+                let wrong = producer_proof(&reply, &evidence);
+                let mut result = Vec::new();
+                for sources in [
+                    &SourceSet::default(),
+                    wrong.sources().unwrap(),
+                    right.sources().unwrap(),
+                ] {
+                    let attempted = peer.consumer(operand, sources, &mut evidence).await;
+                    let names_source = attempted.as_ref().err().is_some_and(|failure| {
+                        failure.error().api_error().is_some_and(|api| {
+                            api.operation() == "database.ListDatabaseEngineVersions"
+                                && api.code() == "ResponseSourceCheck"
+                        })
+                    });
+                    result.push((attempted.is_ok(), names_source, peer.server.requests()));
+                }
+                result
+            })
+            .await
+        })
+        .await;
+        actual.push(result);
+    }
+    assert_eq!(
+        actual,
+        vec![vec![(false, true, 2), (false, true, 2), (true, false, 3)]; cases.len()]
+    );
+}
+
+#[tokio::test]
+async fn flow_check_rejects_skipped_raw_decode_record() {
+    let peer = Fixture::new(&[br#"{"id":"zone-493"}"#]);
+    let task = tokio::spawn(flow_check_scope(
+        "skipped_raw_decode",
+        &[],
+        None,
+        async move {
+            crate::RequestContext::with_response_screening(async {
+                let mut evidence = Evidence::new();
+                let reply = peer.producer(&mut evidence).await;
+                let body = reply.clean_receipt().unwrap();
+                let decoded: Example = serde_json::from_slice(body.body()).unwrap();
+                assert!(decoded.id == "zone-493");
+                assert_eq!(peer.server.requests(), 1);
+            })
+            .await;
+        },
+    ));
+    let failure = task
+        .await
+        .expect_err("the unrecorded raw response must fail the scope");
+    let panic = failure.into_panic();
+    let diagnostic = panic.downcast_ref::<String>().unwrap();
+    assert!(diagnostic.contains("database.ListDatabaseEngineVersions has no response disposition"));
+}
+
+#[derive(Default, serde::Deserialize)]
+struct Typed {
+    id: String,
+    format: String,
+}
+
+impl Output for Typed {
+    const SCHEMA: Shape<'static> = Shape::Object(&[
+        ShapeField {
+            name: "id",
+            shape: Shape::Any,
+        },
+        ShapeField {
+            name: "format",
+            shape: Shape::Any,
+        },
+    ]);
+}
+
+#[tokio::test]
+async fn flow_check_exempts_one_independent_operand() {
+    let mut observed = Vec::new();
+    for reply in [
+        br#"{"id":"zone-493","format":"application/json","unknown":"ignored-field-value"}"#
+            .as_slice(),
+        br#"{"id":"zone-719","format":"application/json"}"#,
+    ] {
+        let peer = Fixture::new(&[
+            reply,
+            br#"{"id":"final"}"#,
+            br#"{"id":"final"}"#,
+            br#"{"id":"final"}"#,
+        ]);
+        observed.push(
+            flow_check_scope(
+                "coincidental_value",
+                &[],
+                Some(FlowExemption {
+                    operation: "test.consumer",
+                    occurrence: 1,
+                    slot: "path[0]",
+                    value: "zone-493",
+                }),
+                async {
+                    crate::RequestContext::with_response_screening(async {
+                        let mut evidence = Evidence::new();
+                        let (_, producer) = execute_with_evidence::<Typed>(
+                            peer.runtime(&mut || 0),
+                            &peer.base,
+                            &declaration(),
+                            &Options::DEFAULT,
+                            &["producer"],
+                            &[],
+                            &Source(false, "toy-bearer"),
+                            bytes::Bytes::new(),
+                            &mut evidence,
+                        )
+                        .await
+                        .unwrap_or_else(|_| panic!("typed producer failed"));
+                        assert!(producer.id == "zone-493" || producer.id == "zone-719");
+                        assert!(producer.format == "application/json");
+                        let result = peer
+                            .consumer(
+                                Operand::Path("zone-493"),
+                                &SourceSet::default(),
+                                &mut evidence,
+                            )
+                            .await;
+                        assert!(peer.server.heads()[1].starts_with(b"GET /consumer/zone-493 "));
+                        let ignored = peer
+                            .consumer(
+                                Operand::Path("ignored-field-value"),
+                                &SourceSet::default(),
+                                &mut evidence,
+                            )
+                            .await;
+                        let repeated = peer
+                            .consumer(
+                                Operand::Path("zone-493"),
+                                &SourceSet::default(),
+                                &mut evidence,
+                            )
+                            .await;
+                        (
+                            result.is_ok(),
+                            ignored.is_ok(),
+                            repeated.is_ok(),
+                            peer.server.requests(),
+                        )
+                    })
+                    .await
+                },
+            )
+            .await,
+        );
+    }
+    assert_eq!(observed, [(true, true, false, 3), (true, true, true, 4)]);
+}

@@ -1,7 +1,7 @@
 mod acknowledgement;
 pub(crate) use acknowledgement::DetachedAcknowledgement;
 mod cached;
-pub(crate) use cached::CachedProof;
+pub(crate) use cached::{CachedProof, CachedValue};
 mod proof;
 pub(super) use proof::{BoundId, Proof};
 mod receipt;
@@ -268,6 +268,8 @@ impl AcknowledgedId {
         let id = proof
             .keep_acknowledged_id(id)
             .ok_or_else(|| proof.refusal())?;
+        #[cfg(any(test, feature = "test-support"))]
+        super::exit::flow::record_acknowledgement(proof.request(), &id.value);
         Ok(Self { id, proof })
     }
 

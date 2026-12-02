@@ -85,3 +85,116 @@ fn selected(value: &RawValue, path: &[&str], matcher: &BodyMatcher<'_>) -> bool 
             .is_none_or(|member| selected(member, tail, matcher))
     })
 }
+
+pub(super) fn encode_query(input: &str, output: &mut String) {
+    fn digit(value: u8) -> char {
+        char::from(if value < 10 {
+            b'0' + value
+        } else {
+            b'A' + value - 10
+        })
+    }
+    for byte in input.bytes() {
+        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b'~') {
+            output.push(char::from(byte));
+        } else if byte == b' ' {
+            output.push('+');
+        } else {
+            output.push('%');
+            output.push(digit(byte >> 4));
+            output.push(digit(byte & 15));
+        }
+    }
+}
+
+#[cfg(any(test, feature = "test-support"))]
+#[derive(Clone, Copy)]
+pub(super) struct FlowRole {
+    pub(super) label: &'static str,
+    pub(super) declared: bool,
+    pub(super) identifier: bool,
+}
+
+#[cfg(any(test, feature = "test-support"))]
+impl FlowRole {
+    pub(super) fn ordinary(label: &'static str) -> Self {
+        Self {
+            label,
+            declared: false,
+            identifier: false,
+        }
+    }
+
+    pub(super) fn identifier(label: &'static str) -> Self {
+        Self {
+            label,
+            declared: true,
+            identifier: true,
+        }
+    }
+
+    pub(super) fn field(
+        self,
+        operation: &str,
+        name: &str,
+        label: Option<&'static str>,
+    ) -> Option<Self> {
+        if [
+            "authorization",
+            "password",
+            "privateKey",
+            "secret",
+            "secretKey",
+            "accessToken",
+            "refreshToken",
+            "token",
+            "status",
+            "statusCode",
+            "errorCode",
+            "code",
+            "success",
+            "message",
+            "contentType",
+        ]
+        .iter()
+        .any(|protocol| crate::wire::strict_json::field_matches(protocol, name))
+        {
+            return None;
+        }
+        if self.identifier
+            || super::identifier::declared_wire(name)
+            || (operation.starts_with("iam.") && matches!(name, "root" | "policies" | "iamUsers"))
+        {
+            return Some(Self::identifier(label.unwrap_or("identifier")));
+        }
+        if operation.ends_with("ListDatabaseEngineVersions") {
+            let label = match name {
+                "type" => Some("type"),
+                "version" => Some("version"),
+                _ => None,
+            };
+            if let Some(label) = label {
+                return Some(Self {
+                    label,
+                    declared: true,
+                    identifier: false,
+                });
+            }
+        }
+        Some(Self::ordinary(label.unwrap_or("value")))
+    }
+}
+
+#[cfg(any(test, feature = "test-support"))]
+pub(super) fn flow_ignored_header(name: &http::HeaderName) -> bool {
+    matches!(
+        name.as_str(),
+        "accept"
+            | "content-type"
+            | "authorization"
+            | "proxy-authorization"
+            | "cookie"
+            | "set-cookie"
+            | "x-auth-token"
+    )
+}

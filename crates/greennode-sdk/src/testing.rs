@@ -305,3 +305,21 @@ pub fn incomplete_monitor_quota_evidence() -> crate::Error {
     crate::Error::new(crate::ErrorClass::NotSettled)
         .with_outer_detail(crate::monitor::ErrorDetail::QuotaEvidenceIncomplete)
 }
+
+#[derive(Clone, Copy)]
+pub struct FlowExemption<'a> {
+    pub operation: &'static str,
+    pub occurrence: usize,
+    pub slot: &'static str,
+    pub value: &'a str,
+}
+
+pub async fn flow_check_scope<T>(
+    fixture: &'static str,
+    declared_empty: &'static [&'static str],
+    exemption: Option<FlowExemption<'_>>,
+    future: impl std::future::Future<Output = T>,
+) -> T {
+    crate::wire::product::exit::flow::fixture_scope(fixture, declared_empty, exemption, future)
+        .await
+}

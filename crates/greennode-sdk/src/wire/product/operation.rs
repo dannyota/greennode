@@ -158,6 +158,8 @@ pub(crate) async fn execute_with_evidence<T: Output>(
         crate::WriteDispatch::NotAWrite
     };
     if let Some(error) = T::credential_error(operation, &response.credentials) {
+        #[cfg(any(test, feature = "test-support"))]
+        response.discard_flow();
         evidence.discard_guards_after(checkpoint);
         return Err(crate::Failure::new(
             error.screen_diagnostic_fallback(|text| evidence.text_reflects(text)),
@@ -170,6 +172,8 @@ pub(crate) async fn execute_with_evidence<T: Output>(
         && response.reflection.clean().is_none()
     {
         let error = T::reflected_response(operation, &response);
+        #[cfg(any(test, feature = "test-support"))]
+        response.discard_flow();
         evidence.discard_guards_after(checkpoint);
         return Err(crate::Failure::new(
             evidence.screen_error(*error),
@@ -186,6 +190,8 @@ pub(crate) async fn execute_with_evidence<T: Output>(
                 .has_case_variant(body.as_bytes(), &T::SCHEMA)
         })
     {
+        #[cfg(any(test, feature = "test-support"))]
+        response.discard_flow();
         evidence.discard_guards_after(checkpoint);
         return Err(crate::Failure::new(
             evidence.screen_error(unsafe_guard_response(operation.id)),
@@ -193,11 +199,21 @@ pub(crate) async fn execute_with_evidence<T: Output>(
             dispatch,
         ));
     }
+    #[cfg(any(test, feature = "test-support"))]
+    let response = {
+        let mut response = response;
+        response.flow_typed = true;
+        response
+    };
     let output = T::decode_response(operation, &response).map_err(|error| {
+        #[cfg(any(test, feature = "test-support"))]
+        response.discard_flow();
         evidence.discard_guards_after(checkpoint);
         let error = response.with_absence(*error);
         crate::Failure::new(evidence.screen_error(error), None, dispatch)
     })?;
+    #[cfg(any(test, feature = "test-support"))]
+    response.record_flow(&T::SCHEMA);
     response.accept_read();
     Ok((status, output))
 }
@@ -243,6 +259,8 @@ pub(crate) async fn execute_raw(
         } else {
             crate::WriteDispatch::NotAWrite
         };
+        #[cfg(any(test, feature = "test-support"))]
+        response.discard_flow();
         return Err(crate::Failure::new(
             evidence.screen_error(invalid_response(operation, response.status)),
             None,
@@ -360,9 +378,9 @@ async fn send_route<T>(
             if !encoded.is_empty() {
                 encoded.push('&');
             }
-            encode_query(name, &mut encoded);
+            super::request_roles::encode_query(name, &mut encoded);
             encoded.push('=');
-            encode_query(value, &mut encoded);
+            super::request_roles::encode_query(value, &mut encoded);
         }
         url.set_query(Some(&encoded));
     }
@@ -505,6 +523,8 @@ async fn send_route<T>(
             discovery_rechecked,
             sources,
             catalogue_guard: options.keep_catalogue_receipt,
+            #[cfg(any(test, feature = "test-support"))]
+            flow_request: super::exit::flow::request(operation.id, sources.is_some()),
         },
     )
     .await;
@@ -539,6 +559,14 @@ async fn send_route<T>(
                 crate::WriteDispatch::MayHaveBeenSent,
             )
         })?;
+    #[cfg(any(test, feature = "test-support"))]
+    if let Some(request) = response.request.as_mut() {
+        if !response.status.is_success() || !operation.success.contains(&response.status) {
+            request.start_flow(true);
+        } else if !operation.no_output {
+            request.start_flow(false);
+        }
+    }
     response.receipt.pool = evidence.receipt_pool();
     response.receipt.class = if catalogue_guard || options.catalogue_stream {
         super::guard::ReceiptClass::Page
@@ -554,7 +582,11 @@ async fn send_route<T>(
         && !redirect::is_redirect(response.status)
         && !(options.project_discovery && !operation.success.contains(&response.status))
     {
-        let refused = |error| crate::Failure::new(error, None, dispatch);
+        let refused = |error| {
+            #[cfg(any(test, feature = "test-support"))]
+            response.discard_flow();
+            crate::Failure::new(error, None, dispatch)
+        };
         let receipt = response
             .clean_receipt()
             .ok_or_else(|| refused(unsafe_guard_response(operation.id)))?;
@@ -607,7 +639,7 @@ pub(crate) fn decode_response<T: Output>(
         response.check_discarded_acknowledgement(operation.id)?;
         return Ok(T::default());
     }
-    response.decode_projection(|body| {
+    response.decode_typed_projection::<T>(|body| {
         decode(body, operation.allow_empty, operation.cap).map_err(|_| invalid())
     })
 }
@@ -622,27 +654,6 @@ pub(crate) fn go_decode_failure(id: &'static str, sensitive: bool) -> crate::Err
         FailureText::Cause("response failed to decode")
     };
     request_failure(id, None, diagnostic, false, None).with_outer_detail(DecodeFailure)
-}
-
-fn encode_query(input: &str, output: &mut String) {
-    fn digit(value: u8) -> char {
-        char::from(if value < 10 {
-            b'0' + value
-        } else {
-            b'A' + value - 10
-        })
-    }
-    for byte in input.bytes() {
-        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b'~') {
-            output.push(char::from(byte));
-        } else if byte == b' ' {
-            output.push('+');
-        } else {
-            output.push('%');
-            output.push(digit(byte >> 4));
-            output.push(digit(byte & 15));
-        }
-    }
 }
 
 pub(crate) trait Output: DeserializeOwned + Default {
@@ -687,6 +698,8 @@ pub(crate) use tests::status_flags::assert_nat_region_matches_go;
 
 #[cfg(test)]
 mod tests {
+    mod flow;
+
     use super::*;
     use crate::wire::{
         connection::{HeadLimit, OneSendClient, PooledClient, Trust},

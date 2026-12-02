@@ -8,6 +8,33 @@ use crate::wire::product::{
 #[derive(Clone)]
 pub(crate) struct CachedProof(CachedReceipt);
 
+pub(crate) struct CachedValue<T> {
+    value: T,
+    proof: CachedProof,
+}
+
+impl<T> CachedValue<T> {
+    pub(crate) fn new(value: T, proof: CachedProof) -> Self {
+        #[cfg(any(test, feature = "test-support"))]
+        proof.0.proof().record_cached_flow();
+        Self { value, proof }
+    }
+
+    pub(crate) fn get(&self) -> (&T, &CachedProof) {
+        #[cfg(any(test, feature = "test-support"))]
+        if let Some(producer) = self
+            .proof
+            .0
+            .proof()
+            .request()
+            .and_then(crate::wire::product::absence::RequestIdentity::flow_producer)
+        {
+            producer.register_cached();
+        }
+        (&self.value, &self.proof)
+    }
+}
+
 impl Guarded<()> {
     pub(crate) fn into_cached_legacy(self) -> Result<CachedProof, Box<Error>> {
         let [proof] = self.proofs.as_slice() else {
@@ -31,6 +58,11 @@ impl CachedProof {
 
     pub(crate) fn input_bytes(&self) -> usize {
         self.0.proof().input_bytes()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn sources(&self, evidence: &Evidence) -> Result<super::SourceSet, Box<Error>> {
+        super::SourceSet::import(std::slice::from_ref(&self.0), evidence)
     }
 
     #[cfg(test)]

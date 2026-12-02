@@ -31,6 +31,10 @@ struct RequestDescriptor {
     operation: &'static str,
     method: Method,
     route: &'static str,
+    #[cfg(any(test, feature = "test-support"))]
+    flow_producer: std::sync::OnceLock<Arc<super::exit::flow::Producer>>,
+    #[cfg(any(test, feature = "test-support"))]
+    flow_shape: std::sync::OnceLock<&'static crate::wire::strict_json::Shape<'static>>,
 }
 
 impl RequestDescriptor {
@@ -47,6 +51,8 @@ pub(super) struct RequestIdentity {
     session_project: bool,
     direct: bool,
     classified_mode: ClassifiedMode,
+    #[cfg(any(test, feature = "test-support"))]
+    flow_classified: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -108,6 +114,68 @@ impl RequestIdentity {
         Arc::downgrade(&self.target)
     }
 
+    #[cfg(any(test, feature = "test-support"))]
+    pub(in crate::wire::product) fn flow_producer(
+        &self,
+    ) -> Option<&Arc<super::exit::flow::Producer>> {
+        self.descriptor.flow_producer.get()
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    pub(super) fn start_flow(&mut self, classified: bool) {
+        self.flow_classified = classified;
+        if !classified && let Some(producer) = super::exit::flow::Producer::begin(self.operation())
+        {
+            let _ = self.descriptor.flow_producer.set(producer);
+        }
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    pub(in crate::wire::product) fn record_flow(
+        &self,
+        body: &[u8],
+        shape: &'static crate::wire::strict_json::Shape<'static>,
+    ) {
+        let _ = self.descriptor.flow_shape.set(shape);
+        if let Some(producer) = self.flow_producer() {
+            self.record_producer(producer, body, shape);
+        }
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    pub(in crate::wire::product) fn record_cached_flow(&self, body: &[u8]) {
+        let producer = self
+            .descriptor
+            .flow_producer
+            .get_or_init(|| Arc::new(super::exit::flow::Producer::new(self.operation())));
+        let shape = self
+            .descriptor
+            .flow_shape
+            .get()
+            .copied()
+            .unwrap_or(&crate::wire::strict_json::Shape::Any);
+        self.record_producer(producer, body, shape);
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    fn record_producer(
+        &self,
+        producer: &Arc<super::exit::flow::Producer>,
+        body: &[u8],
+        shape: &crate::wire::strict_json::Shape<'static>,
+    ) {
+        producer.decoded(
+            body,
+            shape,
+            matches!(self.classified_mode, ClassifiedMode::Stream(_)),
+        );
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    pub(super) fn is_classified_source(&self) -> bool {
+        self.flow_classified
+    }
+
     pub(super) fn operation(&self) -> &'static str {
         self.descriptor.operation
     }
@@ -163,6 +231,10 @@ impl RequestIdentity {
                 operation,
                 method: method.clone(),
                 route,
+                #[cfg(any(test, feature = "test-support"))]
+                flow_producer: std::sync::OnceLock::new(),
+                #[cfg(any(test, feature = "test-support"))]
+                flow_shape: std::sync::OnceLock::new(),
             }),
             target: Arc::new(Zeroizing::new(requested.as_str().to_owned())),
             path: path
@@ -172,6 +244,8 @@ impl RequestIdentity {
             session_project,
             direct: requested.as_str() == answered.as_str(),
             classified_mode,
+            #[cfg(any(test, feature = "test-support"))]
+            flow_classified: false,
         }
     }
 }

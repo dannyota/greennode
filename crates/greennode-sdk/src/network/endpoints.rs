@@ -6,6 +6,7 @@ use crate::endpoint::{Base, vnetwork_regional_gateway};
 use crate::model::wire::{Field, go_json};
 use crate::wire::product::{
     evidence::Evidence,
+    guard::{CachedValue, Guarded},
     options::{Options, PathIds},
 };
 use crate::{Error, ErrorClass, Failure, List, PagedList, RequestContext};
@@ -382,7 +383,8 @@ impl Client {
         read: InventoryRead,
         evidence: &mut Evidence,
     ) -> Result<(String, bool), Error> {
-        if let Some(zone) = self.endpoint_zone.get() {
+        if let Some(cached) = self.endpoint_zone.get() {
+            let (zone, _) = cached.get();
             if evidence.id_reflects(zone) {
                 return Err(read.refused(evidence));
             }
@@ -403,7 +405,12 @@ impl Client {
                 && PathIds::Strict.allows(&region.uuid)
                 && !evidence.id_reflects(&region.uuid)
             {
-                let _ = self.endpoint_zone.set(region.uuid.clone());
+                let proof = Guarded::latest_direct((), evidence, REGIONS.id)
+                    .and_then(Guarded::into_cached_legacy)
+                    .map_err(|error| screen(*error, evidence))?;
+                let _ = self
+                    .endpoint_zone
+                    .set(CachedValue::new(region.uuid.clone(), proof));
                 return Ok((region.uuid, true));
             }
         }
