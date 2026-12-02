@@ -424,12 +424,14 @@ impl Wire for GroupRead {
     }
 }
 
-#[derive(Default)]
+#[derive(Default, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub(super) struct GroupAttachments {
     id: String,
     mode: String,
     iam_users: Option<Vec<String>>,
     policies: Option<Vec<String>>,
+    #[serde(skip)]
     unrecognized: bool,
 }
 

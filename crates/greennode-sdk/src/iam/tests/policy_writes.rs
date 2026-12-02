@@ -407,14 +407,14 @@ fn caller() -> Response {
     response("200 OK", br#"{"userId":"usr-1","userType":"iam-user"}"#)
 }
 
-fn catalog() -> Response {
+pub(super) fn catalog() -> Response {
     response(
         "200 OK",
         br#"[{"action":"CreatePolicy","label":"Write","resources":[]}]"#,
     )
 }
 
-fn input() -> CreatePolicyInput {
+pub(super) fn input() -> CreatePolicyInput {
     let mut statement = Statement::default();
     statement.effect = "allow".into();
     statement.actions = vec!["iam:ListActions".into()];

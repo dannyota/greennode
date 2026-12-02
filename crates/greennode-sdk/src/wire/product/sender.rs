@@ -511,7 +511,7 @@ async fn run_inner(
                 }
                 send::once_with_evidence(
                     client,
-                    attempt_request,
+                    attempt_request.with_sources(route_inputs.sources),
                     op.cap,
                     op.encoding,
                     clock,

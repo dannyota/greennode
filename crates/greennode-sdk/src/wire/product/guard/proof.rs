@@ -131,10 +131,20 @@ impl Proof {
         self.checks.load(std::sync::atomic::Ordering::SeqCst)
     }
 
+    pub(in crate::wire::product) fn acknowledgement_revoked(&self) -> bool {
+        self.acknowledged_ids().is_none_or(|ids| {
+            ids.iter()
+                .any(|id| id.revoked.load(std::sync::atomic::Ordering::Relaxed))
+        })
+    }
+
     pub(in crate::wire::product) fn check(
         &self,
         matcher: &ReceiptMatcher<'_>,
     ) -> Option<Box<Error>> {
+        if self.acknowledgement_revoked() {
+            return Some(self.refusal());
+        }
         #[cfg(test)]
         self.checks
             .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
