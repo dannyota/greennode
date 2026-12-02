@@ -1,5 +1,5 @@
 use super::evidence::Evidence;
-use super::guard::Guarded;
+use super::guard::{Guarded, SourceSet};
 use super::response::{BodyMatcher, Screen};
 use super::sender::Response;
 use crate::Error;
@@ -316,13 +316,6 @@ impl ClassifiedSource {
         }
     }
 
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "classified consumers migrate under docs/design/sdk-sources.md"
-        )
-    )]
     pub(crate) fn for_target(
         &self,
         status: StatusCode,
@@ -547,6 +540,32 @@ impl Error {
         None
     }
 
+    pub(crate) fn absence_sources(&self, target: AbsenceRoute, ids: &[&str]) -> Option<SourceSet> {
+        match self.absence_receipt(target, ids)? {
+            AbsenceReceipt::Classified(source) => source.proof.sources().ok().cloned(),
+            AbsenceReceipt::Legacy(proof) => Some(SourceSet::one(proof.clone())),
+        }
+    }
+
+    fn absence_receipt(&self, target: AbsenceRoute, ids: &[&str]) -> Option<&AbsenceReceipt> {
+        if target.resource_ids() != Some(ids.len()) {
+            return None;
+        }
+        self.chain()
+            .filter_map(Error::own_receipt_detail::<CleanAbsence>)
+            .filter(|absence| {
+                absence
+                    .witness
+                    .matches(target.operation, target.method, target.route)
+            })
+            .find_map(|absence| {
+                absence
+                    .proof
+                    .as_ref()
+                    .filter(|proof| proof.decides(target, ids))
+            })
+    }
+
     pub(crate) fn without_response_sources(mut self) -> Self {
         self.remove_private_details();
         self
@@ -574,21 +593,7 @@ impl super::evidence::Evidence {
         if !target.complete(ids) {
             return Ok(false);
         }
-        let Some(proof) = error
-            .chain()
-            .filter_map(Error::own_receipt_detail::<CleanAbsence>)
-            .filter(|absence| {
-                absence
-                    .witness
-                    .matches(target.operation, target.method, target.route)
-            })
-            .find_map(|absence| {
-                absence
-                    .proof
-                    .as_ref()
-                    .filter(|proof| proof.decides(target, ids))
-            })
-        else {
+        let Some(proof) = error.absence_receipt(target, ids) else {
             return Ok(false);
         };
         match proof {

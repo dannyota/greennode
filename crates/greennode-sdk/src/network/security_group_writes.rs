@@ -1,4 +1,4 @@
-use std::{net::IpAddr, time::Duration};
+use std::net::IpAddr;
 
 use http::{Method, StatusCode};
 use serde::Serialize;
@@ -6,16 +6,17 @@ use serde_json::json;
 
 use crate::model::wire::model;
 use crate::wire::product::{
+    absence::AbsenceRoute,
     evidence::Evidence,
-    guard::{AcknowledgedId, guarded_poll},
+    guard::{SourceSet, decide_with_sources},
 };
 use crate::{Error, ErrorClass, Failure, RequestContext};
 
 use super::mutations::{
-    Mutation, advise, check_active_wait, check_input, create_id, error_description, input_error,
-    not_sent, path_id, retain, screen, sent, settlement, tick_active_wait, typed_error,
+    Mutation, advise, check_input, create_id, error_description, input_error, not_sent, path_id,
+    retain, screen, sent, settlement, typed_error,
 };
-use super::{Client, SecurityGroup, SecurityGroupRule};
+use super::{Client, SecurityGroup, SecurityGroupRule, inventory::source_options};
 
 const CREATE_GROUP: Mutation = Mutation::new(
     "network.CreateSecurityGroup",
@@ -244,7 +245,13 @@ impl Client {
             check_input(op.id, &evidence, &[("Name", &input.name)], &[], Some(&body))
                 .map_err(not_sent)?;
             let raw = self
-                .mutate_vserver(ctx, op, &[], Some(&body), &mut evidence)
+                .mutate_using_sources(
+                    ctx,
+                    op,
+                    (&[], Some(&body)),
+                    &SourceSet::default(),
+                    &mut evidence,
+                )
                 .await
                 .map_err(|failure| advise(failure, op.id, GROUP_RECOVERY, &evidence))?;
             let row: CreatedGroup = op
@@ -254,76 +261,56 @@ impl Client {
             let acknowledged =
                 super::mutations::bind_acknowledgement(op, &raw, &row.uuid, &mut evidence)
                     .map_err(sent)?;
-            let mut group = SecurityGroup {
+            let group = SecurityGroup {
                 id: row.uuid,
                 name: row.name,
                 description: input.description,
                 ..Default::default()
             };
+            let mut latest = (group, SourceSet::default());
             let result = if input.no_wait {
                 Ok(())
             } else {
-                self.wait_security_group(ctx, &acknowledged, &mut group, &mut evidence)
-                    .await
+                self.wait_for_active(
+                    ctx,
+                    (
+                        &acknowledged,
+                        AbsenceRoute::in_project(
+                            "network.GetSecurityGroup",
+                            "GET",
+                            "v2/{}/secgroups/{}",
+                        ),
+                    ),
+                    &mut latest,
+                    &mut evidence,
+                    async |ctx, id, options, evidence| {
+                        self.guard_security_group(ctx, id, options, evidence).await
+                    },
+                    |row| &row.status,
+                )
+                .await
             };
             let id = acknowledged
                 .recheck(&evidence)
                 .map_err(|error| sent(Error::new(ErrorClass::NotSettled).with_cause(*error)))?;
-            let output = retain(group, &evidence)
-                .map(|security_group| CreateSecurityGroupOutput { security_group });
+            let (group, proof) = latest;
+            let output = decide_with_sources(&evidence, &proof, |_| {
+                retain(group, &evidence)
+                    .map(|security_group| CreateSecurityGroupOutput { security_group })
+            });
             match result {
-                Ok(()) => output.ok_or_else(|| sent(op.invalid(&evidence))),
+                Ok(()) => output
+                    .map_err(|error| sent(*error))?
+                    .ok_or_else(|| sent(op.invalid(&evidence))),
                 Err(error) => Err(settlement(
                     op.id,
                     "security group",
                     id,
                     error,
-                    output,
+                    output.ok().flatten(),
                     &evidence,
                 )),
             }
-        })
-    }
-
-    async fn wait_security_group(
-        &self,
-        ctx: &RequestContext,
-        acknowledged: &AcknowledgedId,
-        latest: &mut SecurityGroup,
-        evidence: &mut Evidence,
-    ) -> Result<(), Error> {
-        let clock = self.session.clock();
-        let wait = ctx.child_with_deadline(clock.monotonic_now() + Duration::from_secs(60));
-        guarded_poll!(evidence, {
-            check_active_wait(&wait, ctx, clock)?;
-            let id = acknowledged.recheck(evidence).map_err(|error| *error)?;
-            let result = self.guard_security_group(&wait, id, evidence).await;
-            acknowledged.recheck(evidence).map_err(|error| *error)?;
-            evidence.recheck_read_proofs().map_err(|error| *error)?;
-            match result {
-                Ok(group) => {
-                    *latest = group;
-                    match latest.status.as_str() {
-                        "ACTIVE" => return check_active_wait(&wait, ctx, clock),
-                        "ERROR" => return Err(Error::new(ErrorClass::Failed)),
-                        _ => {}
-                    }
-                }
-                Err(error)
-                    if evidence
-                        .use_absence(
-                            &error,
-                            crate::wire::product::absence::AbsenceRoute::in_project(
-                                "network.GetSecurityGroup",
-                                "GET",
-                                "v2/{}/secgroups/{}",
-                            ),
-                            &[id],
-                        )
-                        .map_err(|error| *error)? => {}
-                Err(error) => return Err(error),
-            }
-            tick_active_wait(&wait, ctx, clock).await?;
         })
     }
 
@@ -354,22 +341,36 @@ impl Client {
                 Some(&json!([input.name, input.description])),
             )
             .map_err(not_sent)?;
-            let current = self
-                .guard_security_group(ctx, id, &mut evidence)
+            let (current, sources) = self
+                .guard_security_group(
+                    ctx,
+                    id,
+                    source_options(&SourceSet::default()),
+                    &mut evidence,
+                )
                 .await
                 .map_err(not_sent)?;
-            check_system(op.id, &current, &evidence).map_err(not_sent)?;
+            decide_with_sources(&evidence, &sources, |_| {
+                check_system(op.id, &current, &evidence)
+            })
+            .map_err(|error| not_sent(*error))?
+            .map_err(not_sent)?;
             let name = input.name.unwrap_or(current.name);
             let description = input.description.unwrap_or(current.description);
             let body = json!({"name": name, "description": description});
             let _ = self
-                .mutate_vserver(ctx, op, &[id], Some(&body), &mut evidence)
+                .mutate_using_sources(ctx, op, (&[id], Some(&body)), &sources, &mut evidence)
                 .await?;
-            let confirmed = self.guard_security_group(ctx, id, &mut evidence).await;
+            let confirmed = self
+                .guard_security_group(ctx, id, source_options(&sources), &mut evidence)
+                .await;
             match confirmed {
-                Ok(group) => retain(group, &evidence)
-                    .map(|security_group| UpdateSecurityGroupOutput { security_group })
-                    .ok_or_else(|| sent(op.invalid(&evidence))),
+                Ok((group, proof)) => {
+                    decide_with_sources(&evidence, &proof, |_| retain(group, &evidence))
+                        .map_err(|error| sent(*error))?
+                        .map(|security_group| UpdateSecurityGroupOutput { security_group })
+                        .ok_or_else(|| sent(op.invalid(&evidence)))
+                }
                 Err(error) => {
                     let fallback = SecurityGroup {
                         id: id.to_owned(),
@@ -406,20 +407,31 @@ impl Client {
                 .request_evidence_from(ctx, Evidence::for_write())
                 .map_err(not_sent)?;
             check_input(op.id, &evidence, &[], &[id], None).map_err(not_sent)?;
-            let group = self
-                .guard_security_group(ctx, id, &mut evidence)
+            let (group, mut sources) = self
+                .guard_security_group(
+                    ctx,
+                    id,
+                    source_options(&SourceSet::default()),
+                    &mut evidence,
+                )
                 .await
                 .map_err(not_sent)?;
-            check_system(op.id, &group, &evidence).map_err(not_sent)?;
-            let servers = self
-                .guard_servers_by_security_group(ctx, id, &mut evidence)
+            decide_with_sources(&evidence, &sources, |_| {
+                check_system(op.id, &group, &evidence)
+            })
+            .map_err(|error| not_sent(*error))?
+            .map_err(not_sent)?;
+            let (servers, proof) = self
+                .guard_servers_by_security_group(ctx, id, source_options(&sources), &mut evidence)
                 .await
                 .map_err(not_sent)?;
-            if !servers.items.is_empty() {
+            sources.extend(&proof);
+            let count = decide_with_sources(&evidence, &sources, |_| servers.items.len())
+                .map_err(|error| not_sent(*error))?;
+            if count != 0 {
                 let message = format!(
-                    "network: security group in use: {}: security group has {} server(s) attached",
-                    op.id,
-                    servers.items.len()
+                    "network: security group in use: {}: security group has {count} server(s) attached",
+                    op.id
                 );
                 return Err(not_sent(
                     typed_error(ErrorClass::Api, "SecurityGroupInUse", &message, &evidence)
@@ -427,7 +439,7 @@ impl Client {
                 ));
             }
             let result = self
-                .mutate_vserver(ctx, op, &[id], None, &mut evidence)
+                .mutate_using_sources(ctx, op, (&[id], None), &sources, &mut evidence)
                 .await;
             let _ = result.map_err(|failure| {
                 let (error, partial, dispatch) = failure.into_parts();
@@ -530,11 +542,15 @@ impl Client {
                 .request_evidence_from(ctx, Evidence::for_write())
                 .map_err(not_sent)?;
             check_input(op.id, &evidence, &[], &[group, rule], None).map_err(not_sent)?;
-            let rules = self
-                .guard_security_group_rules(ctx, group, &mut evidence)
+            let (rules, sources) = self
+                .guard_security_group_rules(ctx, group, &SourceSet::default(), &mut evidence)
                 .await
                 .map_err(not_sent)?;
-            if rules.iter().all(|row| row.id != rule) {
+            if decide_with_sources(&evidence, &sources, |_| {
+                rules.iter().all(|row| row.id != rule)
+            })
+            .map_err(|error| not_sent(*error))?
+            {
                 let message = format!(
                     "vngcloud: resource not found: {}: security group does not contain the requested rule",
                     op.id
@@ -547,7 +563,7 @@ impl Client {
                 )));
             }
             let _ = self
-                .mutate_vserver(ctx, op, &[group, rule], None, &mut evidence)
+                .mutate_using_sources(ctx, op, (&[group, rule], None), &sources, &mut evidence)
                 .await?;
             Ok(DeleteSecurityGroupRuleOutput {})
         })

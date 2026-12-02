@@ -85,6 +85,11 @@ impl Proof {
     }
 
     pub(in crate::wire::product) fn refusal(&self) -> Box<Error> {
+        if let Some(ids) = self.acknowledged_ids() {
+            for id in ids.iter() {
+                id.revoked.store(true, std::sync::atomic::Ordering::Relaxed);
+            }
+        }
         guard_refusal(self.id)
     }
 
