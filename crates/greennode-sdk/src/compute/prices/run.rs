@@ -127,16 +127,12 @@ impl Run<'_> {
             return Err(Box::new(Error::new(ErrorClass::InvalidInput)));
         }
         let empty = SourceSet::default();
-        let platforms = self
-            .platforms(
-                &project,
-                if selected.is_empty() {
-                    &empty
-                } else {
-                    zone_sources
-                },
-            )
-            .await?;
+        let selected_zone_sources = if selected.is_empty() {
+            &empty
+        } else {
+            zone_sources
+        };
+        let platforms = self.platforms(&project, selected_zone_sources).await?;
         for zone in &zones {
             if selected.is_empty() && zone.enabled == Some(false) {
                 self.note(
@@ -153,7 +149,9 @@ impl Run<'_> {
             }
         }
         if self.input.include_non_public
-            && let Err(error) = self.non_public(&project, &zones, zone_sources).await
+            && let Err(error) = self
+                .non_public(&project, &zones, zone_sources, selected_zone_sources)
+                .await
         {
             self.record(OP, "non-public", error)?;
         }
@@ -168,15 +166,23 @@ impl Run<'_> {
             );
         }
         let custom = &self.input.root_disk_type_id;
-        let has_rows = self
+        let eligible = self
             .output
             .items
             .iter()
-            .any(|row| row.price.status != "inapplicable");
+            .zip(&self.row_sources)
+            .find(|(row, _)| row.price.status != "inapplicable")
+            .map(|(_, sources)| sources.as_ref());
+        let has_rows = eligible.is_some();
+        let mut reference_sources = eligible.cloned().unwrap_or_default();
         if !has_rows && custom.is_empty() {
             return Ok(());
         }
-        let mut disks = match self.catalog.volume_catalog_source(&project, &empty).await {
+        let mut disks = match self
+            .catalog
+            .volume_catalog_source(&project, &reference_sources)
+            .await
+        {
             Ok(disks) => disks,
             Err(error) => {
                 self.record(catalog::TYPES, "reference-disks", error)?;
@@ -195,13 +201,15 @@ impl Run<'_> {
         if !has_rows {
             return Ok(());
         }
+        let mut image_lookup_sources = reference_sources.clone();
+        image_lookup_sources.extend(zone_sources);
         let mut image_sources = HashMap::new();
         for zone in zones {
             if selected.is_empty() && zone.enabled == Some(false) {
                 continue;
             }
             if let Some(sources) = self
-                .references(&project, zone, zone_sources, &disks)
+                .references(&project, zone, &image_lookup_sources, &disks)
                 .await?
             {
                 image_sources.insert(zone.id.as_str(), sources);
@@ -210,18 +218,19 @@ impl Run<'_> {
                 return Ok(());
             }
         }
-        self.quotes(disks.sources()?, &image_sources).await
+        reference_sources.extend(disks.sources()?);
+        self.quotes(&reference_sources, &image_sources).await
     }
 
     async fn references(
         &mut self,
         project: &str,
         zone: &Zone,
-        zone_sources: &SourceSet,
+        sources: &SourceSet,
         disk_inventory: &Guarded<Vec<VolumeType>>,
     ) -> Result<Option<SourceSet>, Box<Error>> {
         let custom = !self.input.root_disk_type_id.is_empty();
-        let mut lookup_sources = zone_sources.clone();
+        let mut lookup_sources = sources.clone();
         if custom {
             lookup_sources.extend(disk_inventory.sources()?);
         }

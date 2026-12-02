@@ -1,3 +1,5 @@
+mod pricing;
+
 use super::*;
 
 struct ReceiptBearer(std::sync::atomic::AtomicUsize, usize, &'static str);

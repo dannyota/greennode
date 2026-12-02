@@ -68,7 +68,7 @@ async fn get_source<T: PublicOutput + Serialize>(
     template: &'static str,
     (path, query): (&[&str], &[(&str, &str)]),
     sources: &SourceSet,
-    decode: impl FnOnce(&Value) -> Result<Vec<T>, Box<Error>>,
+    decode: impl FnOnce(&Value) -> Result<(Vec<T>, usize), Box<Error>>,
 ) -> Result<Guarded<Vec<T>>, Box<Error>> {
     catalog
         .guard_source(
@@ -82,13 +82,14 @@ async fn get_source<T: PublicOutput + Serialize>(
             },
             operation,
             sources,
-            |raw| {
-                let rows = decode(&catalog::value(operation, raw)?)?;
-                let count = rows.len();
-                Ok((rows, count))
-            },
+            |raw| decode(&catalog::value(operation, raw)?),
         )
         .await
+}
+
+fn counted<T>(rows: Vec<T>) -> (Vec<T>, usize) {
+    let count = rows.len();
+    (rows, count)
 }
 
 fn unique_ids<'a>(ids: impl IntoIterator<Item = &'a str>, rule: PathIds) -> bool {
@@ -114,7 +115,7 @@ impl Run<'_> {
                 if !unique_ids(rows.iter().map(|row| row.key.as_str()), PathIds::Strict) {
                     return Err(invalid(PLATFORMS, 200));
                 }
-                Ok(rows)
+                Ok(counted(rows))
             },
         )
         .await
@@ -137,7 +138,7 @@ impl Run<'_> {
             "v1/{}/flavor_zones/families",
             (&[project], &query),
             &sources,
-            |raw| decode_families(raw, platform_rows),
+            |raw| decode_families(raw, platform_rows).map(counted),
         )
         .await?;
         sources.extend(families.sources()?);
@@ -160,7 +161,7 @@ impl Run<'_> {
                     "v1/{}/flavors/families/{}/platforms/{}",
                     (&[project, &family.key, platform], &query),
                     &sources,
-                    |raw| decode_flavors(FAMILY_FLAVORS, raw, None, zone),
+                    |raw| decode_flavors(FAMILY_FLAVORS, raw, None, zone).map(|rows| (rows, 0)),
                 )
                 .await
                 .and_then(|rows| {
@@ -188,13 +189,14 @@ impl Run<'_> {
         project: &str,
         zones: &[&Zone],
         zone_sources: &SourceSet,
+        selected_zone_sources: &SourceSet,
     ) -> Result<(), Box<Error>> {
         let groups = get_source(
             &mut self.catalog,
             GROUPS,
             "v1/{}/flavor_zones/product",
             (&[project], &[]),
-            &SourceSet::default(),
+            selected_zone_sources,
             |raw| {
                 let groups: Vec<FlavorZone> = array(GROUPS, raw, Some("flavorZones"), &[])?;
                 if !unique_ids(
@@ -206,7 +208,7 @@ impl Run<'_> {
                 {
                     return Err(invalid(GROUPS, 200));
                 }
-                Ok(groups)
+                Ok(counted(groups))
             },
         )
         .await?;
@@ -254,7 +256,7 @@ impl Run<'_> {
                     "v1/{}/{}/flavors",
                     (&[project, &group.id], &[]),
                     &group_sources,
-                    |raw| decode_flavors(LEGACY, raw, Some("flavors"), zone),
+                    |raw| decode_flavors(LEGACY, raw, Some("flavors"), zone).map(|rows| (rows, 0)),
                 )
                 .await
                 .and_then(|rows| self.flavors(LEGACY, rows, zone, ("", "", ""), &group_sources));
@@ -281,6 +283,7 @@ impl Run<'_> {
         let mut sources = parents.clone();
         sources.extend(proof.sources()?);
         let entries = proof.into_checked(&self.catalog.evidence)?;
+        let input_rows = entries.len();
         let mut identities = HashMap::new();
         let mut tuples = HashMap::new();
         let mut rows = Vec::new();
@@ -323,8 +326,10 @@ impl Run<'_> {
         ]
         .into_iter()
         .fold(0usize, usize::saturating_add);
-        self.catalog
-            .rows_with_bytes(rows.len(), bytes_per_row.saturating_mul(rows.len()))?;
+        self.catalog.rows_with_bytes(
+            input_rows.saturating_add(rows.len()),
+            bytes_per_row.saturating_mul(rows.len()),
+        )?;
         self.identities.extend(identities);
         self.tuples.extend(tuples);
         let inapplicable = self.input.zone_id.is_empty() && zone.enabled == Some(false);

@@ -16,7 +16,7 @@ const QUOTE: &str = "pricing.GetQuote";
 impl Run<'_> {
     pub(super) async fn quotes(
         &mut self,
-        disks: &SourceSet,
+        reference_sources: &SourceSet,
         images: &HashMap<&str, SourceSet>,
     ) -> Result<(), Box<Error>> {
         let mut lookups = HashMap::new();
@@ -48,7 +48,7 @@ impl Run<'_> {
         }
         let custom = !self.input.root_disk_type_id.is_empty();
         for (body, indices) in groups {
-            let mut sources = disks.clone();
+            let mut sources = reference_sources.clone();
             for &index in &indices {
                 let invalid = || request::invalid(QUOTE, 200);
                 let row = self.output.items.get(index).ok_or_else(invalid)?;
