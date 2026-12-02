@@ -1,3 +1,5 @@
+mod sources;
+
 use crate::model::timestamp::{Layout, parse_timestamp};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use time::{Duration, OffsetDateTime, UtcOffset, format_description::well_known::Rfc3339};
@@ -219,14 +221,16 @@ impl Client {
             let mut reader = Reader::new(self, ctx, OPERATION);
             let mut rows = Vec::with_capacity(kinds.len());
             let mut causes = Vec::new();
-            let mut row_ids = Vec::with_capacity(kinds.len());
+            let mut row_proofs = Vec::with_capacity(kinds.len());
             for kind in kinds {
-                let retained_ids = reader.decision_ids.len();
                 match status_row(*kind, now, &mut reader).await {
-                    Ok(row) => rows.push(row),
+                    Ok(row) => {
+                        rows.push(row);
+                        row_proofs.push(reader.sources.take().unwrap_or_default());
+                    },
                     Err(error) => {
-                        reader.decision_ids.truncate(retained_ids);
                         rows.push(unavailable_row(*kind, &error));
+                        row_proofs.push(Default::default());
                         let scoped_failure = crate::wire::product::operation::is_scoped_read_failure(&error);
                         causes.push(error);
                         if !scoped_failure {
@@ -234,13 +238,14 @@ impl Client {
                         }
                     }
                 }
-                row_ids.push(reader.decision_ids[retained_ids..].to_vec());
             }
-            for (index, ids) in row_ids.iter().enumerate() {
-                if ids.iter().any(|id| reader.evidence.id_reflects(id)) {
-                    let error = reader.invalid();
+            let mut sources = crate::wire::product::guard::SourceSet::default();
+            for (index, proof) in row_proofs.iter().enumerate() {
+                if let Err(error) = crate::wire::product::guard::decide_with_sources(&reader.evidence, proof, |_| ()) {
                     rows[index] = unavailable_row(kinds[index], &error);
-                    causes.push(error);
+                    causes.push(*error);
+                } else {
+                    sources.extend(proof);
                 }
             }
             let mut output = GetQuotaStatusOutput {
@@ -264,23 +269,28 @@ impl Client {
             }
             let safe_output =
                 reader.evidence.can_retain_partial() && output.screen(&reader.evidence);
-            if !causes.is_empty() {
+            let outcome = if causes.is_empty() {
+                if !safe_output {
+                    return Err(failure(reader.invalid()));
+                }
+                Ok(output)
+            } else {
                 let mut error = Error::new(ErrorClass::Api)
                     .with_outer_detail(ErrorDetail::QuotaStatusIncomplete);
                 for cause in causes {
                     error = error.with_cause(Error::new(cause.class()).with_cause(cause));
                 }
-                let error = reader.evidence.screen_error(error);
-                return Err(Failure::new(
-                    error,
+                Err(Failure::new(
+                    reader.evidence.screen_error(error),
                     safe_output.then_some(output),
                     WriteDispatch::NotAWrite,
-                ));
-            }
+                ))
+            };
             if !safe_output {
-                return Err(failure(reader.invalid()));
+                return outcome;
             }
-            Ok(output)
+            crate::wire::product::guard::decide_with_sources(&reader.evidence, &sources, |_| outcome)
+                .map_err(|error| failure(*error))?
         }; monitor)
     }
 }
@@ -352,19 +362,23 @@ async fn status_row(
     reader: &mut Reader<'_>,
 ) -> Result<QuotaStatusRow, Error> {
     let mut row = empty_row(kind, "none", kind.next());
-    let raw = match reader.get(kind.source(), &[]).await {
-        Ok(raw) => raw,
-        Err(error) if crate::confirms_absence(&error, OPERATION, "GET", kind.source()) => {
+    reader.sources = None;
+    let mut quota = match reader.source(kind.source(), &[], decode_quota).await {
+        Ok(quota) => quota,
+        Err(error) => {
+            let target = crate::wire::product::absence::AbsenceRoute::global(
+                OPERATION,
+                "GET",
+                kind.source(),
+            );
+            let Some(proof) = error.absence_sources(target, &[]) else {
+                return Err(error);
+            };
+            reader.sources = Some(proof);
             return Ok(row);
         }
-        Err(error) => return Err(error),
     };
-    let mut quota = reader.decode(decode_quota(&raw))?;
     reader.decode(quota.normalize_utc())?;
-    reader.decision_ids.extend([
-        quota.id_fields.id.clone(),
-        quota.id_fields.package_id.clone(),
-    ]);
     match kind {
         Kind::Synthetic => synthetic_row(&mut row, &quota, now, reader).await?,
         Kind::Email | Kind::Sms => {
@@ -372,8 +386,7 @@ async fn status_row(
                 Kind::Email => "billing-api/v1/email/packages",
                 _ => "billing-api/v1/sms/packages",
             };
-            let raw = reader.get(route, &[]).await?;
-            let packages = reader.decode(notification_packages(&raw))?;
+            let packages = reader.source(route, &[], notification_packages).await?;
             if !unique(packages.iter().map(|package| &package.id)) {
                 return Err(reader.invalid());
             }
@@ -417,7 +430,6 @@ async fn synthetic_row(
     {
         return Err(reader.invalid());
     }
-    reader.decision_ids.push(detail.class_id.clone());
     row.class_name = detail.class_name;
     row.price = detail.price.map(ResponseField::Value);
     if detail.price == Some(0.0) {
@@ -465,10 +477,15 @@ pub(super) async fn read_synthetic_detail(
     {
         return Err(reader.invalid());
     }
-    let raw = reader
-        .get("billing-api/v2/synthetic/{}/quota-detail", &[&fields.id])
-        .await?;
-    let detail = reader.decode(synthetic_detail(&raw, fields))?;
+    const ROUTE: &str = "billing-api/v2/synthetic/{}/quota-detail";
+    let detail = if reader.sources.is_some() {
+        reader
+            .source(ROUTE, &[&fields.id], |raw| synthetic_detail(raw, fields))
+            .await?
+    } else {
+        let raw = reader.get(ROUTE, &[&fields.id]).await?;
+        reader.decode(synthetic_detail(&raw, fields))?
+    };
     if [&fields.id, &fields.package_id, &detail.class_id]
         .into_iter()
         .any(|id| reader.evidence.id_reflects(id))
@@ -478,14 +495,14 @@ pub(super) async fn read_synthetic_detail(
     Ok(detail)
 }
 
-#[derive(Clone)]
+#[derive(Clone, Serialize)]
 pub(super) struct QuotaIds {
     pub(super) id: String,
     pub(super) package_id: String,
     pub(super) status: String,
 }
 
-#[derive(Clone)]
+#[derive(Clone, Serialize)]
 pub(super) struct DecodedQuota {
     pub(super) id_fields: QuotaIds,
     name: String,
@@ -567,6 +584,7 @@ pub(super) fn decode_quota(raw: &serde_json::value::RawValue) -> Option<DecodedQ
     })
 }
 
+#[derive(Serialize)]
 pub(super) struct Detail {
     pub(super) class_id: String,
     pub(super) class_name: String,
@@ -612,6 +630,7 @@ fn synthetic_detail(raw: &serde_json::value::RawValue, quota: &QuotaIds) -> Opti
     })
 }
 
+#[derive(Serialize)]
 pub(super) struct NotificationPackage {
     pub(super) id: String,
     pub(super) name: String,
@@ -640,25 +659,4 @@ pub(super) fn notification_packages(
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn timestamp_serializes_with_retained_offset() {
-        let now = OffsetDateTime::UNIX_EPOCH.to_offset(UtcOffset::from_hms(7, 0, 0).unwrap());
-        assert_eq!(
-            serde_json::to_string(&QuotaTimestamp(now)).unwrap(),
-            "\"1970-01-01T07:00:00+07:00\""
-        );
-    }
-
-    #[test]
-    fn utc_view_serializes_as_utc() {
-        let now = OffsetDateTime::UNIX_EPOCH.to_offset(UtcOffset::from_hms(7, 0, 0).unwrap());
-        let utc = QuotaTimestamp(now).to_utc().unwrap();
-        assert_eq!(
-            serde_json::to_string(&utc).unwrap(),
-            "\"1970-01-01T00:00:00Z\""
-        );
-    }
-}
+mod tests;

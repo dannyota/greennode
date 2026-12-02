@@ -6,7 +6,7 @@ use serde_json::{Value, json};
 use time::{Duration, OffsetDateTime, UtcOffset};
 
 use crate::monitor::{Client, CreateSyntheticQuotaInput, QuotaTimestamp, RenewSyntheticQuotaInput};
-use crate::wire::product::evidence::Evidence;
+use crate::wire::product::{evidence::Evidence, guard::SourceSet};
 use crate::{Error, ErrorClass, Failure, RequestContext, WriteDispatch};
 
 use super::super::Screen;
@@ -260,10 +260,23 @@ impl Client {
         quantity: i64,
         state: &mut Run,
     ) -> Result<Prepared, Error> {
-        self.require_absent_quota(ctx, Kind::Synthetic, spec.op, &mut state.evidence)
-            .await?;
+        self.require_absent_quota(
+            ctx,
+            Kind::Synthetic,
+            spec.op,
+            &mut state.evidence,
+            &mut state.sources,
+        )
+        .await?;
         let offer = self
-            .synthetic_offer(ctx, spec.op, class, package, quantity, &mut state.evidence)
+            .synthetic_offer(
+                ctx,
+                spec.op,
+                class,
+                package,
+                quantity,
+                (&mut state.evidence, &mut state.sources),
+            )
             .await?;
         let quote_body =
             json!({"redirectUrl":"","packageId":package,"quantity":quantity,"buyWith":{}});
@@ -272,23 +285,36 @@ impl Client {
                 ctx,
                 spec.op,
                 Kind::Synthetic,
-                &[class, package],
-                &quote_body,
-                &mut state.evidence,
+                (&[class, package], &quote_body),
+                (&mut state.evidence, &mut state.sources),
+                (offer.list_price, spec.cap),
             )
             .await?;
-        free_price(spec, &mut state.evidence, offer.list_price, quote)?;
+        free_price(spec, &state.evidence, offer.list_price, quote)?;
         let fresh = final_guard(
-            self.synthetic_offer(ctx, spec.op, class, package, quantity, &mut state.evidence)
-                .await,
+            self.synthetic_offer(
+                ctx,
+                spec.op,
+                class,
+                package,
+                quantity,
+                (&mut state.evidence, &mut state.sources),
+            )
+            .await,
             spec.op,
         )?;
         if offer != fresh {
             return Err(changed(spec.op));
         }
         final_guard(
-            self.require_absent_quota(ctx, Kind::Synthetic, spec.op, &mut state.evidence)
-                .await,
+            self.require_absent_quota(
+                ctx,
+                Kind::Synthetic,
+                spec.op,
+                &mut state.evidence,
+                &mut state.sources,
+            )
+            .await,
             spec.op,
         )?;
         if let Some(end) = ctx.check(self.session.clock()) {
@@ -317,13 +343,12 @@ impl Client {
         state: &mut Run,
     ) -> Result<Option<Prepared>, Error> {
         let before = self
-            .observe_quota(
+            .observe_quota_sources(
                 ctx,
                 Kind::Synthetic,
                 spec.op,
                 &mut state.evidence,
-                true,
-                false,
+                (true, false, &mut state.sources),
             )
             .await?
             .present()?;
@@ -339,7 +364,7 @@ impl Client {
                 &detail.class_id,
                 before.package(),
                 detail.api,
-                &mut state.evidence,
+                (&mut state.evidence, &mut state.sources),
             )
             .await?;
         if offer.location != detail.location {
@@ -361,22 +386,25 @@ impl Client {
             return Ok(None);
         }
         state.draft.action = action;
+        let listed = detail
+            .price
+            .ok_or_else(|| quota_invalid(spec.op, &state.evidence))?
+            .max(offer.list_price);
         let quote_body = json!({"redirectUrl":"","packageId":before.package(),"quantity":detail.api,"resourceId":before.id()});
         let quote = self
             .quota_offer_price(
                 ctx,
                 spec.op,
                 Kind::Synthetic,
-                &[before.id(), before.package(), &detail.class_id],
-                &quote_body,
-                &mut state.evidence,
+                (
+                    &[before.id(), before.package(), &detail.class_id],
+                    &quote_body,
+                ),
+                (&mut state.evidence, &mut state.sources),
+                (listed, spec.cap),
             )
             .await?;
-        let listed = detail
-            .price
-            .ok_or_else(|| quota_invalid(spec.op, &state.evidence))?
-            .max(offer.list_price);
-        free_price(spec, &mut state.evidence, listed, quote)?;
+        free_price(spec, &state.evidence, listed, quote)?;
         let fresh_catalog = final_guard(
             self.synthetic_offer(
                 ctx,
@@ -384,19 +412,18 @@ impl Client {
                 &detail.class_id,
                 before.package(),
                 detail.api,
-                &mut state.evidence,
+                (&mut state.evidence, &mut state.sources),
             )
             .await,
             spec.op,
         )?;
         let fresh = self
-            .observe_quota(
+            .observe_quota_sources(
                 ctx,
                 Kind::Synthetic,
                 spec.op,
                 &mut state.evidence,
-                true,
-                false,
+                (true, false, &mut state.sources),
             )
             .await?
             .present()?;
@@ -443,12 +470,13 @@ impl Client {
         class: &str,
         package: &str,
         quantity: i64,
-        evidence: &mut Evidence,
+        (evidence, sources): (&mut Evidence, &mut SourceSet),
     ) -> Result<QuoteOffer, Error> {
         let mut reader = Reader::new(self, ctx, op);
         reader.evidence = std::mem::replace(evidence, Evidence::for_write());
-        let _guard = reader.evidence.guard_reads();
+        reader.sources = Some(sources.clone());
         let result = quote_offer(&mut reader, class, package, quantity).await;
+        *sources = reader.sources.unwrap_or_default();
         *evidence = reader.evidence;
         result?.map_err(|issue| {
             invalid(
@@ -484,6 +512,7 @@ impl Client {
             prepared.goal,
             std::mem::take(&mut state.evidence),
         );
+        attempt.sources = std::mem::take(&mut state.sources);
         let sent = self
             .send_quota(ctx, &request, &[], Some(&prepared.body), &ids, &mut attempt)
             .await;
@@ -563,6 +592,7 @@ impl Client {
 }
 
 struct Run {
+    sources: SourceSet,
     draft: Draft,
     evidence: Evidence,
     dispatch: WriteDispatch,
@@ -571,6 +601,7 @@ struct Run {
 impl Default for Run {
     fn default() -> Self {
         Self {
+            sources: SourceSet::default(),
             draft: Draft::default(),
             evidence: Evidence::for_write(),
             dispatch: WriteDispatch::NotSent,
@@ -608,12 +639,7 @@ pub(super) fn changed(op: &str) -> Error {
         .with_outer_detail(format!("{op}: quota terms changed"))
 }
 
-fn free_price(
-    spec: &Spec<'_>,
-    evidence: &mut Evidence,
-    listed: f64,
-    quoted: f64,
-) -> Result<(), Error> {
+fn free_price(spec: &Spec<'_>, evidence: &Evidence, listed: f64, quoted: f64) -> Result<(), Error> {
     price_guard(spec.op, evidence, listed, quoted, spec.cap)?;
     if listed.max(quoted) != 0.0 {
         return Err(invalid(spec.op, "paid synthetic quota is unsupported"));

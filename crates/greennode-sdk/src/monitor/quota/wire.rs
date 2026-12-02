@@ -1,11 +1,12 @@
 use std::collections::BTreeMap;
 
-use serde::de::DeserializeOwned;
+use crate::wire::product::{guard::SourceSet, output::PublicOutput};
+use serde::{Serialize, de::DeserializeOwned};
 use serde_json::value::RawValue;
 
 use super::super::{
     Client,
-    wire::{CredentialObserver, Family, Read, ReadGuards},
+    wire::{CredentialObserver, Family, Read, ReadBody, ReadGuards},
 };
 use super::charge::{ValidBody, charged_len, go_secrets};
 use crate::wire::product::evidence::Evidence;
@@ -17,9 +18,8 @@ const COMPOSITE_LIMIT: usize = 8 << 20;
 pub(super) struct Reader<'a> {
     client: &'a Client,
     ctx: &'a RequestContext,
-    retained: usize,
-    exhausted: bool,
-    pub(super) decision_ids: Vec<String>,
+    budget: BodyBudget,
+    pub(super) sources: Option<SourceSet>,
     pub(super) read: Read,
     pub(super) observe: Option<CredentialObserver<'a>>,
     pub(super) evidence: Evidence,
@@ -30,9 +30,8 @@ impl<'a> Reader<'a> {
         Self {
             client,
             ctx,
-            retained: 0,
-            exhausted: false,
-            decision_ids: Vec::new(),
+            budget: BodyBudget::default(),
+            sources: None,
             read: Read {
                 id,
                 route: "",
@@ -49,25 +48,100 @@ impl<'a> Reader<'a> {
         route: &'static str,
         segments: &[&str],
     ) -> Result<Box<RawValue>, Error> {
-        self.get_status(route, segments, false)
-            .await
-            .map(|(_, raw, _)| raw)
+        self.check_budget(segments)?;
+        let read = Read { route, ..self.read };
+        let (status, raw, absence, _) = self
+            .client
+            .read_status_guarded(
+                self.ctx,
+                &read,
+                segments,
+                &[],
+                &mut self.evidence,
+                ReadGuards {
+                    sources: self.sources.as_ref(),
+                    observe: self.observe,
+                    ..ReadGuards::default()
+                },
+            )
+            .await?;
+        self.budget.charge(
+            &read,
+            &raw,
+            absence.map_or(ReadBody::Present(status), |_| ReadBody::Absent(status)),
+            &self.evidence,
+            self.client.session.cdn_key(),
+        )?;
+        Ok(raw)
     }
 
-    pub(super) async fn get_status(
+    pub(super) async fn source<T: Serialize + PublicOutput>(
         &mut self,
         route: &'static str,
         segments: &[&str],
-        accept_not_found: bool,
-    ) -> Result<
-        (
-            http::StatusCode,
-            Box<RawValue>,
-            Option<crate::wire::product::absence::CleanAbsence>,
-        ),
-        Error,
-    > {
-        if self.exhausted {
+        decode: impl FnOnce(&RawValue) -> Option<T>,
+    ) -> Result<T, Error> {
+        let (value, proof) = self
+            .source_or_absence(route, segments, None, decode)
+            .await?;
+        self.sources
+            .get_or_insert_with(SourceSet::default)
+            .extend(&proof);
+        Ok(value)
+    }
+
+    pub(super) async fn source_or_absence<T: Serialize + PublicOutput>(
+        &mut self,
+        route: &'static str,
+        segments: &[&str],
+        expected_absence: Option<&'static str>,
+        decode: impl FnOnce(&RawValue) -> Option<T>,
+    ) -> Result<(T, SourceSet), Error> {
+        self.check_budget(segments)?;
+        let read = Read { route, ..self.read };
+        let budget = &mut self.budget;
+        let cdn = self.client.session.cdn_key();
+        self.client
+            .read_source_or_absence(
+                self.ctx,
+                &read,
+                (segments, &[]),
+                &mut self.evidence,
+                ReadGuards {
+                    accept_not_found: expected_absence.is_some(),
+                    sources: self.sources.as_ref(),
+                    observe: self.observe,
+                    ..ReadGuards::default()
+                },
+                |raw, evidence, body| {
+                    budget.charge(&read, &raw, body, evidence, cdn)?;
+                    if let ReadBody::Absent(status) = body {
+                        let matches = Object::of(&raw).is_some_and(|body| {
+                            body.len() == 1
+                                && body.text("message").is_some_and(|message| {
+                                    Some(message.as_str()) == expected_absence
+                                        && !evidence.text_reflects(&message)
+                                })
+                        });
+                        if matches {
+                            return Ok(None);
+                        }
+                        return Err(read.error(
+                            Some(status.as_u16()),
+                            "NotFound",
+                            "quota response withheld",
+                            false,
+                            evidence,
+                        ));
+                    }
+                    decode(&raw).map(Some).ok_or_else(|| read.invalid(evidence))
+                },
+            )
+            .await
+    }
+
+    fn check_budget(&self, segments: &[&str]) -> Result<(), Error> {
+        if self.budget.exhausted {
             return Err(self
                 .read
                 .error(
@@ -83,53 +157,7 @@ impl<'a> Reader<'a> {
             return Err(Error::new(crate::ErrorClass::Api)
                 .with_outer_detail(crate::monitor::ErrorDetail::QuotaEvidenceIncomplete));
         }
-        let read = Read { route, ..self.read };
-        let (status, raw, absence, _) = self
-            .client
-            .read_status_guarded(
-                self.ctx,
-                &read,
-                segments,
-                &[],
-                &mut self.evidence,
-                ReadGuards {
-                    accept_not_found,
-                    recheck_guards: true,
-                    observe: self.observe,
-                    ..ReadGuards::default()
-                },
-            )
-            .await?;
-        let body = ValidBody::check(raw.get()).map_err(|()| {
-            if absence.is_some() {
-                read.error(
-                    Some(404),
-                    "NotFound",
-                    "quota response had invalid structure",
-                    false,
-                    &self.evidence,
-                )
-                .with_clean_absence(absence.clone())
-            } else {
-                self.invalid()
-            }
-        })?;
-        let secrets = go_secrets(&self.evidence, self.client.session.cdn_key());
-        let length = charged_len(&body, &secrets).map_err(|()| self.invalid())?;
-        if length > COMPOSITE_LIMIT - self.retained {
-            self.exhausted = true;
-            return Err(read
-                .error(
-                    Some(status.as_u16()),
-                    "ResponseTooLarge",
-                    "quota retained body budget exceeded",
-                    false,
-                    &self.evidence,
-                )
-                .with_body_too_large());
-        }
-        self.retained += length;
-        Ok((status, raw, absence))
+        Ok(())
     }
 
     pub(super) fn invalid(&self) -> Error {
@@ -138,6 +166,53 @@ impl<'a> Reader<'a> {
 
     pub(super) fn decode<T>(&self, decoded: Option<T>) -> Result<T, Error> {
         decoded.ok_or_else(|| self.invalid())
+    }
+}
+
+#[derive(Default)]
+struct BodyBudget {
+    retained: usize,
+    exhausted: bool,
+}
+
+impl BodyBudget {
+    fn charge(
+        &mut self,
+        read: &Read,
+        raw: &RawValue,
+        body: ReadBody,
+        evidence: &Evidence,
+        cdn: Option<&crate::Secret>,
+    ) -> Result<(), Error> {
+        let valid = ValidBody::check(raw.get()).map_err(|()| {
+            if let ReadBody::Absent(status) = body {
+                read.error(
+                    Some(status.as_u16()),
+                    "NotFound",
+                    "quota response had invalid structure",
+                    false,
+                    evidence,
+                )
+            } else {
+                read.invalid(evidence)
+            }
+        })?;
+        let secrets = go_secrets(evidence, cdn);
+        let length = charged_len(&valid, &secrets).map_err(|()| read.invalid(evidence))?;
+        if length > COMPOSITE_LIMIT - self.retained {
+            self.exhausted = true;
+            return Err(read
+                .error(
+                    Some(body.observed_status().as_u16()),
+                    "ResponseTooLarge",
+                    "quota retained body budget exceeded",
+                    false,
+                    evidence,
+                )
+                .with_body_too_large());
+        }
+        self.retained += length;
+        Ok(())
     }
 }
 

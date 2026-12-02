@@ -3,7 +3,7 @@ use std::collections::HashSet;
 use serde::{Deserialize, Serialize, Serializer};
 use time::{Duration, OffsetDateTime, UtcOffset, format_description::well_known::Rfc3339};
 
-use super::wire::{Family, Read, check_path_id, decode_projected, failure};
+use super::wire::{Family, Read, ReadGuards, check_path_id, decode_projected, failure};
 use super::{Client, ResponseField};
 use crate::model::timestamp::{Layout, parse_timestamp};
 use crate::model::wire::WireField;
@@ -100,12 +100,33 @@ crate::wire::product::output::public_fields!(CheckResponseTimePoint {
     value_millis
 });
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Serialize)]
 struct Snapshot {
     id: String,
     subtype: String,
+    #[serde(serialize_with = "crate::wire::product::identifier::serialize")]
     history_alarm: String,
     locations: Vec<String>,
+}
+
+crate::error::debug_record!(Snapshot unit);
+
+impl crate::wire::product::output::PublicOutput for Snapshot {
+    fn public_reflects(
+        &self,
+        scan: &crate::wire::product::output::FieldScan<'_>,
+        identifier: bool,
+    ) -> bool {
+        scan.field(&self.id, identifier, "id", "id")
+            || scan.field(&self.subtype, identifier, "subtype", "subtype")
+            || scan.field(
+                &self.history_alarm,
+                identifier,
+                "history_alarm",
+                "history_alarm",
+            )
+            || scan.field(&self.locations, true, "locations", "locations")
+    }
 }
 
 #[derive(Deserialize)]
@@ -193,12 +214,10 @@ impl Client {
                 ),
             )));
             };
-            let raw = self
-                .read(ctx, &CHECK, &[&input.check_id], &[], &mut evidence)
-                .await
-                .map_err(failure)?;
-            let snapshot: Snapshot =
-                decode_projected(&raw, &SNAPSHOT, &CHECK, &evidence).map_err(failure)?;
+            let (snapshot, sources): (Snapshot, _) = self.read_source(
+                ctx, &CHECK, (&[&input.check_id], &[]), &mut evidence, ReadGuards::default(),
+                |raw, evidence| decode_projected(&raw, &SNAPSHOT, &CHECK, evidence),
+            ).await.map_err(failure)?;
             let locations = snapshot
                 .locations
                 .iter()
@@ -216,27 +235,17 @@ impl Client {
             {
                 return Err(failure(CHECK.invalid(&evidence)));
             }
-            if snapshot.subtype != "HTTP" {
-                return Err(failure(Error::new(ErrorClass::InvalidInput).with_cause(
-                    CHECK.error(
-                        None,
-                        "InvalidInput",
-                        "check subtype must be HTTP",
-                        false,
-                        &evidence,
-                    ),
-                )));
-            }
-            if snapshot.history_alarm.is_empty() {
-                return Err(failure(Error::new(ErrorClass::NotFound).with_cause(
-                    CHECK.error(
-                        None,
-                        "NotFound",
-                        "check has no alarm reference",
-                        false,
-                        &evidence,
-                    ),
-                )));
+            let invalid = if snapshot.subtype != "HTTP" {
+                Some((ErrorClass::InvalidInput, "InvalidInput", "check subtype must be HTTP"))
+            } else if snapshot.history_alarm.is_empty() {
+                Some((ErrorClass::NotFound, "NotFound", "check has no alarm reference"))
+            } else {
+                None
+            };
+            if let Some((class, code, message)) = invalid {
+                return crate::wire::product::guard::decide_with_sources(&evidence, &sources, |_| {
+                    Err(failure(Error::new(class).with_cause(CHECK.error(None, code, message, false, &evidence))))
+                }).map_err(|error| failure(*error))?;
             }
             let query = [
                 ("alarm", snapshot.history_alarm.as_str()),
@@ -247,8 +256,8 @@ impl Client {
                 ("start_time", &milliseconds(window.start).to_string()),
                 ("statistics", "avg"),
             ];
-            let raw = self
-                .read(ctx, &STATISTICS, &[], &query, &mut evidence)
+            let (_, raw, _, _) = self
+                .read_status_guarded(ctx, &STATISTICS, &[], &query, &mut evidence, ReadGuards { sources: Some(&sources), ..ReadGuards::default() })
                 .await
                 .map_err(failure)?;
             if snapshot.decision_reflects(&evidence)
@@ -261,11 +270,11 @@ impl Client {
             let groups =
                 decode_projected(&raw, &Shape::Array(&GROUP), &STATISTICS, &evidence).map_err(failure)?;
             let items = series(groups, locations, &window, &evidence).map_err(failure)?;
-            Ok(ListCheckResponseTimesOutput {
+            crate::wire::product::guard::decide_with_sources(&evidence, &sources, |_| ListCheckResponseTimesOutput {
                 items,
                 start: window.start,
                 end: window.end,
-            })
+            }).map_err(|error| failure(*error))
         }; monitor)
     }
 }

@@ -1,3 +1,4 @@
+use crate::wire::product::guard::SourceSet;
 use crate::wire::product::options::PathIds;
 use http::{Method, StatusCode};
 use serde_json::json;
@@ -316,8 +317,15 @@ impl Client {
             Err(error) => return initial(error),
         };
         evidence.absorb(initial_evidence.credentials());
+        let mut sources = SourceSet::default();
         let before = match self
-            .observe_quota(ctx, input.kind, input.op, &mut evidence, true, false)
+            .observe_quota_sources(
+                ctx,
+                input.kind,
+                input.op,
+                &mut evidence,
+                (true, false, &mut sources),
+            )
             .await
             .and_then(Observation::present)
         {
@@ -376,23 +384,29 @@ impl Client {
                         ctx,
                         input.op,
                         input.kind,
-                        &[before.id(), before.package(), &details.class_id],
-                        &body,
-                        &mut evidence,
+                        (&[before.id(), before.package(), &details.class_id], &body),
+                        (&mut evidence, &mut sources),
+                        (0.0, input.cap),
                     )
                     .await
                 {
                     Ok(quote) => quote,
                     Err(error) => return initial(error),
                 };
-                if let Err(error) = price_guard(input.op, &mut evidence, 0.0, quote, input.cap) {
+                if let Err(error) = price_guard(input.op, &evidence, 0.0, quote, input.cap) {
                     return initial(error);
                 }
             }
         }
         let mut out = LifecycleResult::prepared(before.quota.clone());
         let refreshed = self
-            .observe_quota(ctx, input.kind, input.op, &mut evidence, true, false)
+            .observe_quota_sources(
+                ctx,
+                input.kind,
+                input.op,
+                &mut evidence,
+                (true, false, &mut sources),
+            )
             .await
             .and_then(Observation::present);
         let fresh = match refreshed {
@@ -438,6 +452,7 @@ impl Client {
             ),
         };
         let mut attempt = Attempt::new(input.op, input.kind, goal, evidence);
+        attempt.sources = sources;
         let parts = if body.is_some() {
             std::slice::from_ref(&id)
         } else {

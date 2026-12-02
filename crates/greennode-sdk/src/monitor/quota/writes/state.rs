@@ -14,7 +14,7 @@ use super::synthetic_settlement::Action;
 use crate::monitor::mutation::{Mutation, Reply, SendGuard, screen_details};
 use crate::monitor::wire::{Family, Read, input_error};
 use crate::monitor::{Client, ErrorDetail, Quota, QuotaTimestamp, ResponseField};
-use crate::wire::product::evidence::Evidence;
+use crate::wire::product::{evidence::Evidence, guard::SourceSet};
 use crate::{Error, ErrorClass, Failure, RequestContext, WriteDispatch};
 
 use super::super::Screen;
@@ -276,6 +276,8 @@ pub(super) struct Attempt {
     pub(super) order_id: OrderReference,
     pub(super) payment_pending: bool,
     pub(super) observed_status: u16,
+    pub(super) sources: SourceSet,
+    pub(super) poll_sources: SourceSet,
     pub(super) evidence: Evidence,
 }
 impl Attempt {
@@ -287,6 +289,8 @@ impl Attempt {
             order_id: OrderReference::Missing,
             payment_pending: false,
             observed_status: 0,
+            sources: SourceSet::default(),
+            poll_sources: SourceSet::default(),
             evidence,
         }
     }
@@ -330,6 +334,8 @@ impl Attempt {
             order_id: self.order_id.clone(),
             payment_pending: self.payment_pending,
             observed_status: self.observed_status,
+            sources: SourceSet::default(),
+            poll_sources: SourceSet::default(),
             evidence: Evidence::from_credentials(&self.evidence.credentials().detached()),
         }
     }
@@ -374,6 +380,7 @@ impl Client {
         let data = sorted
             .as_ref()
             .map(|value| value as &dyn crate::monitor::mutation::SerializeBody);
+        let sources = std::mem::take(&mut attempt.sources);
         let sent = self
             .mutate_guarded::<()>(
                 ctx,
@@ -383,6 +390,7 @@ impl Client {
                 &mut attempt.evidence,
                 SendGuard {
                     ids,
+                    sources: Some(&sources),
                     dispatch: Some(&observe),
                     privacy: None,
                 },
@@ -539,7 +547,7 @@ pub(super) fn invalid(op: &str, description: &str) -> Error {
 }
 pub(super) fn price_guard(
     op: &'static str,
-    evidence: &mut Evidence,
+    evidence: &Evidence,
     list: f64,
     quote: f64,
     cap: f64,
@@ -553,9 +561,6 @@ pub(super) fn price_guard(
         return Err(Error::new(ErrorClass::Unpriced).with_outer_detail(format!("{op}: vngcloud: quote priced the order at 0; refusing to order an unpriced paid resource")));
     }
     let guard = list.max(quote);
-    let proof = crate::wire::product::guard::Guarded::price(evidence, guard, cap)
-        .map_err(|error| *error)?;
-    proof.recheck(evidence).map_err(|error| *error)?;
     if guard > cap {
         return Err(Error::new(ErrorClass::PriceAboveMax)
             .with_outer_detail(format!("{op}: vngcloud: quoted price is above MaxPrice")));

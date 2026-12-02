@@ -1,7 +1,9 @@
+use super::mutation::SendGuard;
 use super::mutation::{GuardedBody, Mutation, before_write, maybe_sent, not_sent, screen_details};
 use super::settlement::{NAME_PAGE_CAP, Names, Wait, name_failure, uncertain};
 use super::wire::{check_path_id, input_error, requires_failure};
 use super::{Client, CreateLogProjectInput, LogProject, ResponseField};
+use crate::wire::product::guard::{SourceSet, decide_with_sources};
 use crate::wire::product::{
     absence::AbsenceRoute, evidence::Evidence, options::PathIds, redirect::Retry,
 };
@@ -107,22 +109,19 @@ impl Client {
             let mut evidence = self
                 .write_evidence(ctx, &[&input.name, &input.description, &input.class])
                 .map_err(not_sent)?;
-            if self
-                .find_log_project(ctx, &ORDER, &input.name, &mut evidence)
-                .await
-                .map_err(not_sent)?
-                .is_some()
-            {
+            let (existing, sources) = self.find_log_project(ctx, &ORDER, &input.name, &mut evidence, &SourceSet::default())
+                .await.map_err(not_sent)?;
+            if existing.is_some() {
                 return Err(not_sent(input_error(format!(
                     "vngcloud: invalid input: {}: a log project with that name already exists",
                     ORDER.id
                 ))));
             }
-            let terms = self
-                .prepare_log_order(ctx, ORDER.id, &input, &mut evidence)
+            let mut terms = self
+                .prepare_log_order(ctx, ORDER.id, &input, &mut evidence, sources)
                 .await
                 .map_err(not_sent)?;
-            let quote = self
+            let (quote, quote_source) = self
                 .price_log_order(ctx, ORDER.id, &terms, &mut evidence)
                 .await
                 .map_err(not_sent)?;
@@ -134,8 +133,7 @@ impl Client {
             if evidence.text_reflects(&formatted_quote) || evidence.text_reflects(&formatted_cap) {
                 return Err(not_sent(ORDER.invalid(200, &evidence)));
             }
-            let proof = crate::wire::product::guard::Guarded::price(&mut evidence, quoted, input.max_price).map_err(|error| not_sent(*error))?;
-            proof.recheck(&evidence).map_err(|error| not_sent(*error))?;
+            terms.sources.extend(&quote_source);
             if quoted > input.max_price {
                 return Err(not_sent(Error::new(ErrorClass::PriceAboveMax).with_outer_detail(format!("vngcloud: quoted price is above MaxPrice: {}: quote {formatted_quote} VND exceeds MaxPrice {formatted_cap} VND",ORDER.id))));
             }
@@ -145,7 +143,7 @@ impl Client {
                 ids: &[&terms.class_id, &terms.package_id],
             };
             let reply = self
-                .mutate(ctx, &ORDER, &[], Some(&body), &mut evidence)
+                .mutate_guarded(ctx, &ORDER, &[], Some(&body), &mut evidence, SendGuard { sources: Some(&terms.sources), ..SendGuard::default() })
                 .await
                 .map_err(order_advice)?;
             #[derive(Deserialize)]
@@ -182,7 +180,7 @@ impl Client {
                 return Ok(output);
             }
             let result = self
-                .wait_project_active(ctx, &input.name, &mut output.log_project, &mut evidence)
+                .wait_project_active(ctx, &input.name, &mut output.log_project, &mut evidence, receipt.as_ref().map_or_else(SourceSet::default, |ack| ack.sources()))
                 .await;
             if let Some(receipt) = &receipt {
                 receipt.recheck(&evidence).map_err(|error| maybe_sent(*error))?;
@@ -275,12 +273,17 @@ impl Client {
         mutation: &Mutation,
         name: &str,
         evidence: &mut Evidence,
-    ) -> Result<Option<LogProject>, Error> {
+        upstream: &SourceSet,
+    ) -> Result<(Option<LogProject>, SourceSet), Error> {
+        let mut sources = upstream.clone();
+        let mut pages = SourceSet::default();
         let mut names = Names::new(0);
         for page in 0..NAME_PAGE_CAP {
-            let values = self
-                .log_project_page_guard(ctx, mutation, name, page, evidence)
+            let (values, proof) = self
+                .log_project_page_guard(ctx, mutation, name, page, evidence, &sources)
                 .await?;
+            sources.extend(&proof);
+            pages.extend(&proof);
             if let Some(end) = ctx.check(self.session.clock()) {
                 return Err(end.into());
             }
@@ -299,7 +302,8 @@ impl Client {
                 {
                     return Err(mutation.invalid(200, evidence));
                 }
-                return Ok(found);
+                return decide_with_sources(evidence, &sources, |_| (found, pages))
+                    .map_err(|error| *error);
             }
         }
         Err(name_failure(mutation, evidence))
@@ -310,11 +314,17 @@ impl Client {
         name: &str,
         output: &mut LogProject,
         evidence: &mut Evidence,
+        mut sources: SourceSet,
     ) -> Result<(), Error> {
+        let stable = sources.clone();
         let mut wait = Wait::new(parent, self.session.clock(), POLL, Duration::from_secs(120));
         crate::wire::product::guard::guarded_poll!(evidence, {
             let ctx = wait.next().await?;
-            let found = self.find_log_project(ctx, &ORDER, name, evidence).await?;
+            let (found, proof) = self
+                .find_log_project(ctx, &ORDER, name, evidence, &sources)
+                .await?;
+            sources.clone_from(&stable);
+            sources.extend(&proof);
             wait.check()?;
             if let Some(project) = found {
                 *output = project;

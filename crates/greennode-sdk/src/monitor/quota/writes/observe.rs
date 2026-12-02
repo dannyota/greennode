@@ -2,7 +2,7 @@ use std::time::Duration;
 
 use super::super::{
     status::{decode_quota, read_synthetic_detail},
-    wire::{Object, Reader},
+    wire::Reader,
 };
 use super::state::{
     Attempt, Goal, Kind, Observation, OrderReference, POLL, Snapshot, field, unsettled,
@@ -12,7 +12,11 @@ use crate::model::wire::WireField;
 use crate::monitor::settlement::Wait;
 use crate::monitor::wire::{CredentialObserver, Family};
 use crate::monitor::{Client, Quota};
-use crate::wire::product::evidence::Evidence;
+use crate::wire::product::{
+    absence::AbsenceRoute,
+    evidence::Evidence,
+    guard::{SourceSet, decide_with_sources},
+};
 use crate::{Error, ErrorClass, RequestContext};
 
 impl Client {
@@ -91,6 +95,7 @@ impl Client {
         let observe = |credentials: &crate::wire::product::evidence::SentCredentials, uses_id| {
             self.quota_ledger.observe(kind, credentials, uses_id)
         };
+        let sources = attempt.poll_sources.clone();
         let observed = self
             .observe_quota_matching(
                 ctx,
@@ -98,13 +103,14 @@ impl Client {
                 attempt.op,
                 &mut attempt.evidence,
                 detail,
-                (strict_absence, Some(&observe)),
+                (strict_absence, Some(&observe), &sources),
             )
             .await;
         if let Some(retained) = self.quota_ledger.get(kind)? {
             attempt.merge_retained(&retained);
         }
-        let observed = observed?;
+        let (observed, current) = observed?;
+        attempt.poll_sources = current;
         let Observation::Present(fresh) = observed else {
             if let Goal::Delete { before } = &attempt.goal {
                 return Ok(Some(before.quota.clone()));
@@ -123,18 +129,28 @@ impl Client {
         Ok(Some(fresh.quota))
     }
 
-    pub(super) async fn observe_quota(
+    pub(super) async fn observe_quota_sources(
         &self,
         ctx: &RequestContext,
         kind: Kind,
         op: &'static str,
         evidence: &mut Evidence,
-        detail: bool,
-        strict_absence: bool,
+        (detail, strict_absence, sources): (bool, bool, &mut SourceSet),
     ) -> Result<Observation, Error> {
-        self.observe_quota_matching(ctx, kind, op, evidence, |_| detail, (strict_absence, None))
-            .await
+        let (observation, current) = self
+            .observe_quota_matching(
+                ctx,
+                kind,
+                op,
+                evidence,
+                |_| detail,
+                (strict_absence, None, sources),
+            )
+            .await?;
+        sources.extend(&current);
+        Ok(observation)
     }
+
     async fn observe_quota_matching(
         &self,
         ctx: &RequestContext,
@@ -142,96 +158,50 @@ impl Client {
         op: &'static str,
         evidence: &mut Evidence,
         detail: impl FnOnce(&Snapshot) -> bool,
-        (strict_absence, observe): (bool, Option<CredentialObserver<'_>>),
-    ) -> Result<Observation, Error> {
+        (strict_absence, observe, upstream): (bool, Option<CredentialObserver<'_>>, &SourceSet),
+    ) -> Result<(Observation, SourceSet), Error> {
         let mut reader = Reader::new(self, ctx, op);
         reader.observe = observe;
+        reader.sources = Some(upstream.clone());
         reader.read.family = Family::Quota {
             no_redirect: strict_absence && kind == Kind::Synthetic,
         };
         reader.evidence = std::mem::replace(evidence, Evidence::for_write());
-        let _guard = reader.evidence.guard_reads();
         let result = async {
-            let response = reader.get_status(kind.current(), &[], strict_absence).await;
-            let (status, raw, absence) = match response {
-                Ok(value) => value,
-                Err(error)
-                    if !strict_absence
-                        && reader
-                            .evidence
-                            .use_absence(
-                                &error,
-                                crate::wire::product::absence::AbsenceRoute::global(
-                                    op,
-                                    "GET",
-                                    kind.current(),
-                                ),
-                                &[],
-                            )
-                            .map_err(|error| *error)? =>
-                {
-                    return Ok(Observation::Absent(error));
+            let expected = strict_absence.then(|| kind.absent());
+            let response = reader
+                .source_or_absence(kind.current(), &[], expected, decode_quota)
+                .await;
+            let (quota, current) = match response {
+                Ok(bound) => bound,
+                Err(error) => {
+                    let target = AbsenceRoute::global(op, "GET", kind.current());
+                    let Some(proof) = error.absence_sources(target, &[]) else {
+                        return Err(error);
+                    };
+                    return decide_with_sources(&reader.evidence, &proof, |_| {
+                        Observation::Absent(error)
+                    })
+                    .map(|absence| (absence, proof))
+                    .map_err(|error| *error);
                 }
-                Err(error) => return Err(error),
             };
-            if let Some(absence) = absence {
-                let absent = Object::of(&raw).is_some_and(|body| {
-                    body.len() == 1
-                        && body.text("message").is_some_and(|msg| {
-                            msg == kind.absent() && !reader.evidence.text_reflects(&msg)
-                        })
-                });
-                let error = reader
-                    .read
-                    .error(
-                        Some(status.as_u16()),
-                        "NotFound",
-                        "quota response withheld",
-                        false,
-                        &reader.evidence,
-                    )
-                    .with_clean_absence(Some(absence));
-                return if absent
-                    && reader
-                        .evidence
-                        .use_absence(
-                            &error,
-                            crate::wire::product::absence::AbsenceRoute::global(
-                                op,
-                                "GET",
-                                kind.current(),
-                            ),
-                            &[],
-                        )
-                        .map_err(|error| *error)?
-                {
-                    Ok(Observation::Absent(error))
-                } else {
-                    Err(error)
-                };
-            }
-            let quota = reader.decode(decode_quota(&raw))?;
+            reader.sources = Some(current);
             let mut snapshot = Snapshot {
                 quota: quota.to_model(),
                 details: None,
             };
             snapshot.screen_decisions(&reader)?;
-            reader
-                .evidence
-                .keep_decoded_operands(op, &snapshot.quota)
-                .map_err(|error| *error)?;
             if kind == Kind::Synthetic && detail(&snapshot) {
                 snapshot.details = Some(read_synthetic_detail(&quota, &mut reader).await?.into());
                 snapshot.screen_decisions(&reader)?;
             }
-            let checked = crate::wire::product::guard::Guarded::latest(snapshot, &reader.evidence)
-                .and_then(|snapshot| snapshot.into_checked(&reader.evidence))
-                .map_err(|error| *error)?;
-            reader
-                .evidence
-                .recheck_read_proofs()
-                .map_err(|error| *error)?;
-            Ok(Observation::Present(checked))
+            let current = reader.sources.take().unwrap_or_default();
+            decide_with_sources(&reader.evidence, &current, |_| {
+                Observation::Present(snapshot)
+            })
+            .map(|present| (present, current))
+            .map_err(|error| *error)
         }
         .await;
         *evidence = reader.evidence;

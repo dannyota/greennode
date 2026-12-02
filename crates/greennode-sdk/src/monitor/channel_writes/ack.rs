@@ -129,9 +129,9 @@ pub(super) fn challenge(
 pub(super) fn validation(
     reply: &Reply,
     mutation: &Mutation,
-    evidence: &mut Evidence,
+    evidence: &Evidence,
     privacy: &mut Evidence,
-) -> Result<Secret, Error> {
+) -> Result<(Secret, crate::wire::product::guard::SourceSet), Error> {
     #[derive(Deserialize)]
     struct Validation {
         code: Option<String>,
@@ -157,6 +157,6 @@ pub(super) fn validation(
         .ok_or_else(invalid)?
         .bind_id(code.expose_secret())
         .map_err(|error| *error)?;
-    evidence.keep_acknowledgement(&id).map_err(|error| *error)?;
-    Ok(code)
+    id.recheck(evidence).map_err(|error| *error)?;
+    Ok((code, id.sources()))
 }

@@ -205,22 +205,16 @@ impl Client {
     ) -> Result<GetSyntheticQuotaOutput, Failure<GetSyntheticQuotaOutput>> {
         crate::wire::product::exit::finish!("monitor.GetSyntheticQuota", async {
             let mut reader = redirecting(self, ctx, "monitor.GetSyntheticQuota");
-            let raw = reader
-                .get("billing-api/v1/synthetic/quota", &[])
-                .await
-                .map_err(failure)?;
-            let quota = reader.decode(decode_quota(&raw)).map_err(failure)?;
+            let quota = reader.source("billing-api/v1/synthetic/quota", &[], decode_quota).await.map_err(failure)?;
             let detail = read_synthetic_detail(&quota, &mut reader)
                 .await
                 .map_err(failure)?;
-            screened(
-                GetSyntheticQuotaOutput {
-                    quota: quota.into_model(),
-                    detail: detail.into(),
-                },
-                &reader,
-            )
-            .map_err(failure)
+            let output = screened(
+                GetSyntheticQuotaOutput { quota: quota.into_model(), detail: detail.into() }, &reader,
+            ).map_err(failure)?;
+            crate::wire::product::guard::decide_with_sources(
+                &reader.evidence, reader.sources.as_ref().unwrap_or(&Default::default()), |_| output,
+            ).map_err(|error| failure(*error))
         }; monitor)
     }
     /// Reads usage and provider descriptions for synthetic quota.

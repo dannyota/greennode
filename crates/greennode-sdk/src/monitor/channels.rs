@@ -2,7 +2,11 @@ use super::Client;
 use super::inventory::{PAGE, Page, get_input, id, list_input, output, page_values, plain};
 use super::wire::{ReadGuards, failure, requires_failure};
 use crate::model::wire::{Field, WireField, go_json, model};
-use crate::wire::product::{evidence::Evidence, identifier};
+use crate::wire::product::{
+    evidence::Evidence,
+    guard::{SourceSet, decide_with_sources},
+    identifier,
+};
 use crate::wire::strict_json::{Shape, ShapeField, validate};
 use crate::{Error, ErrorClass, Failure, List, PagedList, RequestContext};
 use serde::ser::SerializeStruct;
@@ -446,131 +450,104 @@ impl Client {
             if evidence.id_reflects(&input.channel_id) {
                 return Err(requires_failure(OP, "ChannelID"));
             }
-            let mut seen = 0_i64;
-            for page in 1..=1000 {
-                let list = self
-                    .channel_page(
-                        ctx,
-                        &ListChannelsInput {
-                            page,
-                            ..Default::default()
-                        },
-                        &mut evidence,
-                    )
-                    .await
-                    .map_err(failure)?;
-                if evidence.id_reflects(&input.channel_id) {
-                    return Err(failure(LIST.invalid(&evidence)));
-                }
-                let count = i64::try_from(list.items.len()).unwrap_or(i64::MAX);
-                for mut channel in list.items {
-                    if channel.id == input.channel_id {
-                        if !channel.redact(&evidence) {
-                            return Err(failure(LIST.invalid(&evidence)));
-                        }
-                        return Ok(GetChannelOutput { channel });
+            let (found, sources) = self.lookup_channel(ctx, &input.channel_id, &mut evidence, None)
+                .await.map_err(failure)?;
+            decide_with_sources(&evidence, &sources, |_| {
+                if let Some(mut channel) = found {
+                    if !channel.redact(&evidence) {
+                        return Err(failure(LIST.invalid(&evidence)));
                     }
+                    return Ok(GetChannelOutput { channel });
                 }
-                seen = seen.saturating_add(count);
-                if count == 0 || seen >= list.total_item {
-                    break;
-                }
-            }
-            let message = format!("vngcloud: resource not found: channel {}", input.channel_id);
-            let message = crate::wire::product::response::sanitize_error_text(
-                &message,
-                evidence.credentials(),
-            );
-            Err(failure(
-                Error::new(ErrorClass::NotFound).with_outer_detail(message.as_str().to_owned()),
-            ))
+                Err(failure(channel_not_found(
+                    format!("vngcloud: resource not found: channel {}", input.channel_id),
+                    &evidence,
+                )))
+            }).map_err(|error| failure(*error))?
         }; monitor)
     }
+
     pub(super) async fn find_channel(
         &self,
         ctx: &RequestContext,
         id: &str,
         evidence: &mut Evidence,
-        (operation, privacy): (&'static str, &mut Evidence),
-    ) -> Result<Channel, Error> {
+        privacy: (&'static str, &mut Evidence),
+    ) -> Result<(Channel, SourceSet), Error> {
+        let (found, sources) = self
+            .lookup_channel(ctx, id, evidence, Some(privacy))
+            .await?;
+        decide_with_sources(evidence, &sources, |_| {
+            found
+                .map(|channel| (channel, sources.clone()))
+                .ok_or_else(|| {
+                    channel_not_found(format!("vngcloud: not found: channel {id}"), evidence)
+                })
+        })
+        .map_err(|error| *error)?
+    }
+
+    async fn lookup_channel(
+        &self,
+        ctx: &RequestContext,
+        id: &str,
+        evidence: &mut Evidence,
+        mut privacy: Option<(&'static str, &mut Evidence)>,
+    ) -> Result<(Option<Channel>, SourceSet), Error> {
+        let mut sources = SourceSet::default();
         let mut seen = 0_i64;
         for page in 1..=1000 {
-            let list = self
-                .channel_page_guard(
+            let (page, size) = page_values(page, 0, 1, 10000);
+            let query = [
+                ("type", ""),
+                ("field", ""),
+                ("searchtext", ""),
+                ("page", page.as_str()),
+                ("size", size.as_str()),
+            ];
+            let (list, proof) = self
+                .read_source(
                     ctx,
-                    &ListChannelsInput {
-                        page,
-                        ..Default::default()
-                    },
+                    &LIST,
+                    (&[], &query),
                     evidence,
-                    (operation, privacy),
+                    ReadGuards {
+                        sources: Some(&sources),
+                        ..ReadGuards::page()
+                    },
+                    |raw, evidence| {
+                        let wire: Option<Page<Channel>> =
+                            super::wire::decode_typed(&raw, &GUARD_PAGE, &LIST, evidence)?;
+                        let wire = wire.unwrap_or_default();
+                        if let Some((operation, privacy)) = &mut privacy {
+                            for Field(channel) in wire.items.iter().flatten() {
+                                super::channel_writes::admit_channel_response(
+                                    channel, operation, evidence, privacy,
+                                )?;
+                            }
+                        }
+                        wire.into_page(false, &LIST, evidence)
+                    },
                 )
                 .await?;
+            sources.extend(&proof);
             if evidence.id_reflects(id) {
                 return Err(LIST.invalid(evidence));
             }
             let count = i64::try_from(list.items.len()).unwrap_or(i64::MAX);
             if let Some(channel) = list.items.into_iter().find(|channel| channel.id == id) {
-                return Ok(channel);
+                return Ok((Some(channel), sources));
             }
             seen = seen.saturating_add(count);
             if count == 0 || seen >= list.total_item {
-                break;
+                return Ok((None, sources));
             }
         }
-        let message = format!("vngcloud: not found: channel {id}");
-        let message =
-            crate::wire::product::response::sanitize_error_text(&message, evidence.credentials());
-        Err(Error::new(ErrorClass::NotFound).with_outer_detail(message.as_str().to_owned()))
-    }
-
-    async fn channel_page_guard(
-        &self,
-        ctx: &RequestContext,
-        input: &ListChannelsInput,
-        evidence: &mut Evidence,
-        (operation, privacy): (&'static str, &mut Evidence),
-    ) -> Result<ListChannelsOutput, Error> {
-        let (page, size) = page_values(input.page, input.size, 1, 10000);
-        let query = [
-            ("type", input.r#type.as_str()),
-            ("field", ""),
-            ("searchtext", ""),
-            ("page", page.as_str()),
-            ("size", size.as_str()),
-        ];
-        let result = crate::wire::product::guard::Guarded::read_preflight(
-            evidence,
-            async |evidence| {
-                self.read_status_projected(
-                    ctx,
-                    &LIST,
-                    (&[], &query),
-                    evidence,
-                    ReadGuards::page(),
-                    |raw, evidence| {
-                        let wire: Option<Page<Channel>> =
-                            super::wire::decode_typed(&raw, &GUARD_PAGE, &LIST, evidence)?;
-                        let wire = wire.unwrap_or_default();
-                        for Field(channel) in wire.items.iter().flatten() {
-                            super::channel_writes::admit_channel_response(
-                                channel, operation, evidence, privacy,
-                            )?;
-                        }
-                        wire.into_page(false, &LIST, evidence)
-                    },
-                )
-                .await
-                .map(|(_, page, _, _)| page)
-            },
-            |error| *error,
+        Err(
+            evidence.screen_error(crate::wire::product::operation::unsafe_guard_response(
+                LIST.id,
+            )),
         )
-        .await?;
-        let page = result.into_checked(evidence).map_err(|error| *error)?;
-        evidence
-            .keep_decoded_operands(LIST.id, &page)
-            .map_err(|error| *error)?;
-        Ok(page)
     }
 
     async fn channel_page(
@@ -593,76 +570,11 @@ impl Client {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::{Channel, mask_address};
-
-    #[test]
-    fn masks_whole_webhook_with_ascii_controls_before_fragment() {
-        for control in ['\t', '\n', '\u{7f}'] {
-            for template in [
-                "htt{}ps://example.test/path",
-                "https://user{}@example.test/path",
-                "https://exam{}ple.test/path",
-                "https://example.test/control{}/path",
-                "https://example.test/path?q={}value",
-            ] {
-                let address = template.replace("{}", &control.to_string());
-                assert!(
-                    mask_address(&address).is_none(),
-                    "ASCII control U+{:04x}",
-                    control as u32
-                );
-            }
-        }
-    }
-
-    #[test]
-    fn masks_whole_webhook_with_invalid_percent_escape_in_path() {
-        assert!(super::mask_address("https://example.test/resource%2z").is_none());
-    }
-
-    #[test]
-    fn webhook_retains_explicit_host_and_default_port() {
-        assert_eq!(
-            mask_address("https://Example.test:443/private").as_deref(),
-            Some("https://Example.test:443/<redacted>")
-        );
-    }
-
-    #[test]
-    fn webhook_requires_explicit_authority() {
-        assert_eq!(mask_address("https:example.test/private"), None);
-        assert_eq!(
-            mask_address("https://example.test:8443/private").as_deref(),
-            Some("https://example.test:8443/<redacted>")
-        );
-    }
-
-    #[test]
-    fn null_header_preserves_other_entries() {
-        let raw = r#"{"header":"[{\"key\":\"a\",\"value\":\"x\"},null,{\"key\":\"b\",\"value\":\"y\"}]"}"#;
-        let channel: Channel = serde_json::from_str(raw).unwrap();
-        assert_eq!(channel.headers.len(), 3);
-        assert_eq!(channel.headers[0].key, "a");
-        assert_eq!(channel.headers[1].key, "");
-        assert_eq!(channel.headers[2].key, "b");
-    }
-
-    #[test]
-    fn channel_header_alias_collision_is_rejected() {
-        let duplicate = r#"{"header":"[{\"key\":\"a\",\"Key\":\"b\"}]"}"#;
-        let valid = r#"{"header":"[{\"key\":\"a\",\"value\":\"b\"}]"}"#;
-        assert!(serde_json::from_str::<Channel>(duplicate).is_err());
-        assert!(serde_json::from_str::<Channel>(valid).is_ok());
-    }
-
-    #[test]
-    fn webhook_mask_rejects_ambiguous_authority() {
-        assert_eq!(mask_address(r"https://example.test\secret/path"), None);
-        assert_eq!(
-            mask_address("https://example.test:8443/path"),
-            Some("https://example.test:8443/<redacted>".to_owned())
-        );
-    }
+fn channel_not_found(message: String, evidence: &Evidence) -> Error {
+    let message =
+        crate::wire::product::response::sanitize_error_text(&message, evidence.credentials());
+    Error::new(ErrorClass::NotFound).with_outer_detail(message.as_str().to_owned())
 }
+
+#[cfg(test)]
+mod tests;

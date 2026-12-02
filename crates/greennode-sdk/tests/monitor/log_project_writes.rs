@@ -240,7 +240,7 @@ async fn retained_project_is_screened_against_bearer_from_later_page() {
         failure.error().api_error().map(|error| error.code()),
         Some("InvalidResponse")
     );
-    assert_eq!(server.requests(), 6);
+    assert_eq!(server.requests(), 5);
 }
 
 #[tokio::test]
@@ -267,7 +267,7 @@ async fn failed_project_settlement_withholds_a_retained_encoded_id() {
     let failure = client.create_log_project(&ctx, input).await.unwrap_err();
     assert!(failure.error().has_class(ErrorClass::NotSettled));
     assert!(failure.partial().is_none());
-    assert_eq!(server.requests(), 6);
+    assert_eq!(server.requests(), 5);
 }
 
 #[tokio::test]

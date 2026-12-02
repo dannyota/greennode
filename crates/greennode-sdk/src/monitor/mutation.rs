@@ -8,9 +8,9 @@ use super::wire::{Family, Read, input_error};
 use crate::model::wire::go_json;
 use crate::wire::product::{
     evidence::Evidence,
-    guard::AcknowledgedId,
+    guard::{AcknowledgedId, SourceSet},
     operation::{Operation, Reflection, RouteAuth, execute_raw},
-    options::{DispatchObservation, DispatchObserver, Options},
+    options::{DispatchObservation, DispatchObserver, Options, Sources},
     redirect::{Classification, Retry},
     retry,
     sender::Response,
@@ -156,6 +156,7 @@ impl Reply {
 #[derive(Default)]
 pub(super) struct SendGuard<'a> {
     pub(super) ids: &'a [&'a str],
+    pub(super) sources: Option<&'a SourceSet>,
     pub(super) privacy: Option<&'a Evidence>,
     pub(super) dispatch: Option<DispatchObserver<'a>>,
 }
@@ -268,6 +269,7 @@ impl Client {
             base,
             &operation,
             &Options {
+                sources: guard.sources.map_or(Sources::Legacy, Sources::Declared),
                 subordinate_write: mutation.route == super::channel_writes::VALIDATE_ROUTE,
                 dispatch_observer: guard.dispatch.map(DispatchObservation),
                 identifier_values: identifiers,
@@ -400,6 +402,124 @@ mod receipt_tests {
         test_server::{Response, Server},
     };
     use crate::{Config, ConfigOptions, EndpointOverrides, Secret};
+
+    #[tokio::test]
+    async fn dispatch_observer_stays_quiet_when_order_sources_refuse_a_retry() {
+        use crate::monitor::wire::{Read, ReadGuards};
+        use crate::testing::{Product, with_write_loopback};
+        use crate::{CredentialsProvider, Token};
+        use std::{
+            future::Future,
+            pin::Pin,
+            sync::{
+                Arc,
+                atomic::{AtomicUsize, Ordering},
+            },
+        };
+
+        const LATE: &str = "fixture-later-order-bearer";
+        struct Provider(AtomicUsize);
+        impl CredentialsProvider for Provider {
+            fn token<'a>(
+                &'a self,
+                _: &'a RequestContext,
+            ) -> Pin<Box<dyn Future<Output = Result<Token, Error>> + Send + 'a>> {
+                Box::pin(async move {
+                    let index = self.0.fetch_add(1, Ordering::SeqCst);
+                    let value = if index >= 2 {
+                        LATE
+                    } else {
+                        "fixture-first-order-bearer"
+                    };
+                    Ok(Token::new(Secret::new(value), None))
+                })
+            }
+            fn invalidate<'a>(
+                &'a self,
+                _: &'a RequestContext,
+                _: &'a Secret,
+            ) -> Pin<Box<dyn Future<Output = Result<(), Error>> + Send + 'a>> {
+                Box::pin(async { Ok(()) })
+            }
+        }
+        let response = |status: &str, body: &str| Response::Http {
+            status: status.into(),
+            headers: vec![("Content-Length".into(), body.len().to_string())],
+            body: body.as_bytes().to_vec(),
+        };
+        for (body, requests, observed) in [(LATE, 2, 1), ("unrelated", 3, 2)] {
+            let server = Server::start(vec![
+                response("200 OK", &serde_json::json!({"noise": body}).to_string()),
+                response("401 Unauthorized", ""),
+                response("200 OK", "{}"),
+            ]);
+            let config = Config::new(with_write_loopback(
+                Product::Monitor,
+                ConfigOptions::default()
+                    .with_region("hcm-3".into())
+                    .with_credentials_provider(Arc::new(Provider(AtomicUsize::new(0)))),
+                &server,
+            ))
+            .unwrap();
+            let client = Client::new(&config);
+            let (ctx, _) = RequestContext::new();
+            exit::scope(async {
+                let mut evidence = Evidence::for_write();
+                let read = Read {
+                    id: "monitor.TestOrder",
+                    route: "fixture/offer",
+                    limit: 1024,
+                    family: Family::Plain { strict: true },
+                };
+                let (_, sources) = client
+                    .read_source(
+                        &ctx,
+                        &read,
+                        (&[], &[]),
+                        &mut evidence,
+                        ReadGuards::default(),
+                        |_, _| Ok(()),
+                    )
+                    .await
+                    .unwrap();
+                let mutation = Mutation {
+                    retry: Retry::Repeatable,
+                    ..Mutation::standard(read.id, "fixture/order", &Method::POST)
+                };
+                let dispatches = AtomicUsize::new(0);
+                let observer = |_: &crate::wire::product::evidence::SentCredentials,
+                                _: Option<StatusCode>| {
+                    dispatches.fetch_add(1, Ordering::SeqCst);
+                };
+                let result = client
+                    .mutate_guarded::<()>(
+                        &ctx,
+                        &mutation,
+                        &[],
+                        None,
+                        &mut evidence,
+                        SendGuard {
+                            sources: Some(&sources),
+                            dispatch: Some(&observer),
+                            ..SendGuard::default()
+                        },
+                    )
+                    .await;
+                assert_eq!(server.requests(), requests);
+                assert_eq!(dispatches.load(Ordering::SeqCst), 2 * observed);
+                if body == LATE {
+                    let Err(failure) = result else {
+                        panic!("order retry reached the peer")
+                    };
+                    assert_eq!(failure.write_dispatch(), WriteDispatch::MayHaveBeenSent);
+                    assert!(failure.error().detail::<RefusedGuard>().is_some());
+                } else {
+                    assert!(result.is_ok());
+                }
+            })
+            .await;
+        }
+    }
 
     #[tokio::test]
     async fn receipt_regression_monitor_binding_reports_the_cap_refusal() {
