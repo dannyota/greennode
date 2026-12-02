@@ -67,14 +67,17 @@ for output checks and grants no transport eligibility. Both the alias and its
 source get all their usual match recipes.
 
 Admission checks the projected total index layout before publishing a batch. A
-pre-dispatch refusal, including failure to initialize the hash seed, returns a
-fixed `InvalidInput` through both sender families. It sends no bytes on the
-refused attempt and never retries. An undispatched write reports `NotSent`. A
-read reports `NotAWrite`. Preserve `MayHaveBeenSent` after earlier possible
-write dispatch. A refusal is terminal for the operation: under the admission
-lock it marks the scope exhausted, and every later or queued attempt in that
-operation is refused the same way before dispatch, even if its own batch would
-fit, as Go's observer rejects every attempt once exhausted.
+pre-dispatch refusal, including failure to initialize the hash seed, returns
+`InvalidResponse` through both sender families, or `NotSettled` after possible
+write dispatch and `QuotaStatusIncomplete` for quota status; a definitive
+earlier write or price outcome stands, and a side-effect-free quote POST is not
+a mutation. It sends no bytes on the refused attempt and never retries. An
+undispatched write reports `NotSent`. A read reports `NotAWrite`. Preserve
+`MayHaveBeenSent` after earlier possible write dispatch. A refusal is terminal
+for the operation: under the admission lock it marks the scope exhausted, and
+every later or queued attempt in that operation is refused the same way before
+dispatch, even if its own batch would fit, as Go's observer rejects every
+attempt once exhausted.
 
 If admission rejects a response-derived value, roll back the index changes and
 advance the approval generation under the admission lock. This includes values

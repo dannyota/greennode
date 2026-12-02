@@ -373,8 +373,8 @@ async fn exhausted_channel_query_scan_refuses_before_guard_read() {
         .update_channel(&ctx, input)
         .await
         .unwrap_err();
-    assert_eq!(failure.error().class(), ErrorClass::InvalidInput);
-    assert!(failure.error().api_error().is_none());
+    assert_eq!(failure.error().class(), ErrorClass::Api);
+    assert!(failure.error().is_credential_exhaustion());
     assert!(failure.partial().is_none());
     assert_eq!(failure.write_dispatch(), WriteDispatch::NotSent);
     assert!(server.heads().is_empty());
@@ -586,7 +586,8 @@ async fn channel_guard_admits_every_row_before_selecting_the_update_target() {
     let Err(failure) = client(&server).update_channel(&ctx, input).await else {
         panic!("the update used a guard page with an unadmittable credential");
     };
-    assert_eq!(failure.error().class(), ErrorClass::InvalidInput);
+    assert_eq!(failure.error().class(), ErrorClass::Api);
+    assert!(failure.error().is_credential_exhaustion());
     assert_eq!(failure.write_dispatch(), WriteDispatch::NotSent);
     assert_eq!(server.requests(), 1);
 }
@@ -600,7 +601,7 @@ async fn oversized_otp_reference_withholds_the_challenge_after_dispatch() {
     let Err(failure) = client(&server).send_channel_otp(&ctx, input).await else {
         panic!("an unadmitted challenge reference was released");
     };
-    assert_eq!(failure.error().class(), ErrorClass::InvalidInput);
+    assert_eq!(failure.error().class(), ErrorClass::NotSettled);
     assert_eq!(failure.write_dispatch(), WriteDispatch::MayHaveBeenSent);
     assert!(failure.partial().is_none());
     assert_eq!(server.requests(), 1);

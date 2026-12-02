@@ -66,6 +66,10 @@ impl ResponseOutputBudget {
         crate::wire::product::exit::close_admission()
     }
 
+    pub fn refusal_diagnostic_reflects(&self, bytes: &[u8]) -> bool {
+        crate::wire::product::exit::refusal_diagnostic_reflects(bytes)
+    }
+
     pub fn reflects(&self, streams: &[&[u8]]) -> bool {
         crate::wire::product::exit::streams_reflect(streams, &self.0)
     }

@@ -305,9 +305,10 @@ pub(crate) fn admit(
     received: bool,
 ) -> Result<Attempt, Error> {
     let shared = crate::wire::product::exit::current_index().unwrap_or_default();
-    let approval = shared
-        .admit(screened, received)
-        .ok_or(Error::CredentialAdmission)?;
+    let Some(approval) = shared.admit(screened, received) else {
+        crate::wire::product::exit::observe_refused(screened);
+        return Err(Error::CredentialAdmission);
+    };
     crate::wire::product::exit::observe_sent(sent);
     Ok(Attempt {
         request,

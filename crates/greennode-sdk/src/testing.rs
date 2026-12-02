@@ -299,7 +299,10 @@ pub fn with_billing_loopback(
 }
 
 #[cfg(feature = "test-support")]
-pub use crate::wire::product::exit::{matcher_fixture_scope, received_refusal_fixture};
+pub use crate::wire::product::exit::{
+    credential_limit_fixture, exhausted_not_found_fixture, matcher_fixture_scope,
+    received_refusal_fixture,
+};
 
 pub fn incomplete_monitor_quota_evidence() -> crate::Error {
     crate::Error::new(crate::ErrorClass::NotSettled)

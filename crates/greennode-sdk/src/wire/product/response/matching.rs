@@ -89,6 +89,26 @@ impl<'a> BodyMatcher<'a> {
         })
     }
 
+    pub(in crate::wire::product) fn admitted_reflects(
+        shared: SharedIndex,
+        input: &[u8],
+        budget: &'a ScanBudget,
+    ) -> bool {
+        let selection = shared
+            .read(|index| {
+                let mut selector = super::index::Selector::default();
+                for root in 0..index.admission_count() {
+                    selector.insert(root);
+                }
+                budget.spend(|work| index.select(selector, work))
+            })
+            .flatten();
+        selection.is_none_or(|selection| {
+            let prepared = std::sync::Arc::new(PreparedSelection { shared, selection });
+            Self::from_selection(prepared, budget).reflects(input, false)
+        })
+    }
+
     pub(in crate::wire::product) fn from_selection(
         selection: std::sync::Arc<PreparedSelection>,
         budget: &'a ScanBudget,

@@ -44,6 +44,9 @@ pub trait ParsedInput {
     fn input_guards(&mut self) -> Result<(), LocalError>;
     fn required(&self) -> Result<(), LocalError>;
     fn is_write(&self) -> bool;
+    fn sdk_operation(&self) -> Option<&'static str> {
+        None
+    }
     fn needs_confirmation(&self) -> bool;
     fn confirmation_message(&self) -> Option<String> {
         None
@@ -454,6 +457,16 @@ async fn run_with_clock<I: ParsedInput, A: Adapter<I>>(
                 )
             }
             Err(ExecutionFailure::Sdk(failure)) => {
+                let mut classified = errors::classify(&failure.error, adapter.rules());
+                if failure.error.is_credential_exhaustion() {
+                    classified.envelope.operation = classified
+                        .envelope
+                        .operation
+                        .or_else(|| input.sdk_operation());
+                    if super::screened_output::record_refusal(&classified.envelope) {
+                        return classified.exit;
+                    }
+                }
                 if let Some(partial) = &failure.partial {
                     let _ = render_output(
                         stdout,
@@ -472,7 +485,6 @@ async fn run_with_clock<I: ParsedInput, A: Adapter<I>>(
                         },
                     );
                 }
-                let mut classified = errors::classify(&failure.error, adapter.rules());
                 if !classified.fixed_message {
                     let message = failure
                         .error

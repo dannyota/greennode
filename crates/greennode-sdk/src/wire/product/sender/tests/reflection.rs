@@ -526,3 +526,92 @@ async fn dropped_database_write_records_the_submitted_password() {
     .await;
     assert_eq!(server.requests(), 1);
 }
+
+#[tokio::test]
+async fn post_receipt_refusal_revokes_the_projection_and_private_delivery() {
+    assert_post_receipt_refusal(
+        redirect::Classification::Write,
+        crate::WriteDispatch::MayHaveBeenSent,
+        crate::ErrorClass::NotSettled,
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn side_effect_free_post_does_not_set_mutation_evidence_on_exhaustion() {
+    assert_post_receipt_refusal(
+        redirect::Classification::Read,
+        crate::WriteDispatch::NotAWrite,
+        crate::ErrorClass::Api,
+    )
+    .await;
+}
+
+async fn assert_post_receipt_refusal(
+    class: redirect::Classification,
+    dispatch: crate::WriteDispatch,
+    error_class: crate::ErrorClass,
+) {
+    use crate::wire::product::{
+        evidence::Evidence as PublicEvidence,
+        exit,
+        response::{BodyMatcher, Screen},
+    };
+    let canary = "!".repeat(131_073);
+    let response_bytes =
+        serde_json::to_vec(&serde_json::json!({"issued":canary,"echo":canary})).unwrap();
+    let server = Server::start(vec![Response::Http {
+        status: "200 OK".into(),
+        headers: vec![("Content-Length".into(), response_bytes.len().to_string())],
+        body: response_bytes,
+    }]);
+    let (ctx, clock, deadline) = ctx();
+    let finished = exit::finish!(async {
+        let reply = super::super::run(
+            Runtime {
+                configured_credentials: None,
+                client: &client(&server),
+                ctx: &ctx,
+                clock: &clock,
+                deadline,
+                sleeper: &Immediate::default(),
+                discovery: None,
+                jitter: &mut || 0,
+            },
+            &Operation {
+                class,
+                cap: 1 << 20,
+                ..operation(Method::POST, redirect::Retry::Once)
+            },
+            Auth::None,
+            &request(&server.origin),
+            RouteInputs::default(),
+        )
+        .await
+        .unwrap();
+        assert!(!exit::bytes_reflect(b"earlier clean diagnostic"));
+        let mut evidence = PublicEvidence::from_credentials(&reply.credentials);
+        evidence.add_issued_secret(&Secret::new(&canary));
+        assert!(exit::bytes_reflect(b"earlier clean diagnostic"));
+        assert_eq!(
+            BodyMatcher::new(evidence.credentials(), 0).scan(b"", false),
+            Screen::Indeterminate
+        );
+        assert!(!exit::private_safe(&Secret::new(
+            "independent-private-value"
+        )));
+        Err(crate::Failure::new(
+            crate::Error::new(crate::ErrorClass::Api),
+            Some(serde_json::json!({"issued":canary,"echo":canary})),
+            crate::WriteDispatch::NotAWrite,
+        )
+        .with_private_delivery(Secret::new(&canary)))
+    })
+    .unwrap_err();
+    assert_eq!(finished.error().class(), error_class);
+    assert!(finished.error().is_credential_exhaustion());
+    assert_eq!(finished.write_dispatch(), dispatch);
+    assert!(finished.partial().is_none());
+    assert!(finished.private_delivery().is_none());
+    assert_eq!(server.requests(), 1);
+}

@@ -24,6 +24,7 @@ pub(super) fn admit(values: &SentCredentials) -> bool {
         return true;
     }
     if !exit::admit_registered(values, false) {
+        exit::observe_refused(values);
         return false;
     }
     exit::observe_sent(values);
@@ -69,14 +70,14 @@ pub(crate) async fn finish<T: Serialize + PublicOutput>(
     work: impl Future<Output = Result<T, Failure<T>>>,
 ) -> Result<T, Failure<T>> {
     let run = async {
-        if !admit(&sender.credentials()) {
-            return Err(Failure::new(
-                Error::new(ErrorClass::InvalidInput),
-                None,
-                dispatch,
-            ));
-        }
         let result = async {
+            if !admit(&sender.credentials()) {
+                return Err(Failure::new(
+                    Error::new(ErrorClass::InvalidInput),
+                    None,
+                    dispatch,
+                ));
+            }
             work.await.map_err(|failure| {
                 failure.screen_exit(
                     |error| error.screen_public(&|value| sender.configured_reflects(value)),

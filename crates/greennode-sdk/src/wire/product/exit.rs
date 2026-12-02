@@ -105,6 +105,45 @@ pub async fn matcher_fixture_scope<T>(future: impl Future<Output = T>) -> T {
         .await
 }
 
+#[cfg(any(test, feature = "test-support"))]
+#[allow(missing_docs)]
+pub async fn credential_limit_fixture<T>(remaining: usize, future: impl Future<Output = T>) -> T {
+    scope(async move {
+        let mut credentials = SentCredentials::default();
+        for index in 0..256 - remaining {
+            credentials.record(&crate::Secret::new(format!(
+                "fixture-credential-{index:03}"
+            )));
+        }
+        assert!(admit_registered(&credentials, false));
+        future.await
+    })
+    .await
+}
+
+#[cfg(feature = "test-support")]
+#[allow(missing_docs)]
+pub async fn exhausted_not_found_fixture(dispatch: WriteDispatch) -> Box<Failure<&'static str>> {
+    credential_limit_fixture(
+        0,
+        verify(async {
+            let earlier = Error::new(ErrorClass::NotFound);
+            let credentials = SentCredentials::default();
+            record(&credentials, &credentials, dispatch);
+            let mut overflow = SentCredentials::default();
+            overflow.record(&crate::Secret::new("overflow"));
+            assert!(!admit_registered(&overflow, false));
+            Err(Failure::new(
+                earlier,
+                Some("response-derived partial"),
+                WriteDispatch::NotAWrite,
+            ))
+        }),
+    )
+    .await
+    .unwrap_err()
+}
+
 #[cfg(feature = "test-support")]
 #[allow(missing_docs)]
 pub async fn received_refusal_fixture<T>(future: impl Future<Output = T>) -> T {
@@ -126,6 +165,13 @@ pub(super) fn record(public: &SentCredentials, transport: &SentCredentials, writ
             (Some(WriteDispatch::MayHaveBeenSent), _) | (_, WriteDispatch::NotAWrite) => {}
             (_, observed) => state.write = Some(observed),
         }
+    });
+}
+
+pub(crate) fn observe_refused(credentials: &SentCredentials) {
+    let _ = OBSERVED.try_with(|state| match state.try_borrow_mut() {
+        Ok(mut state) => state.public.extend(credentials),
+        Err(_) => invalidate_received(),
     });
 }
 
@@ -159,7 +205,9 @@ pub(crate) fn close_admission() -> bool {
 pub(super) fn admit_local(value: &crate::Secret, source: super::evidence::Source, received: bool) {
     let mut batch = SentCredentials::default();
     batch.record_from(value, source);
-    let _ = admit_registered(&batch, received);
+    if !admit_registered(&batch, received) {
+        observe_refused(&batch);
+    }
 }
 
 pub(crate) fn admit_registered(batch: &SentCredentials, received: bool) -> bool {
@@ -198,7 +246,7 @@ pub(crate) fn observe_authenticated(
 
 pub(crate) fn authenticate_error(error: Error, configured: &SentCredentials) -> Error {
     if admission_exhausted() {
-        return Error::new(ErrorClass::InvalidInput);
+        return exhaustion_error(None, WriteDispatch::NotAWrite);
     }
     let mut evidence = Evidence::from_credentials(configured);
     let _ = OBSERVED.try_with(|state| evidence.absorb(&state.borrow().public));
@@ -277,6 +325,71 @@ macro_rules! finish {
 
 pub(crate) use finish;
 
+fn exhaustion_error(earlier: Option<&Error>, dispatch: WriteDispatch) -> Error {
+    use crate::{
+        ApiError,
+        error::{CredentialExhaustion, SafeText},
+        monitor::ErrorDetail,
+    };
+
+    let quota = earlier.is_some_and(|error| {
+        error.internal_detail::<ErrorDetail>() == Some(&ErrorDetail::QuotaStatusIncomplete)
+    });
+    let (operation, code, message) = if quota {
+        (
+            "monitor.GetQuotaStatus",
+            "QuotaStatusIncomplete",
+            "monitor: quota status incomplete",
+        )
+    } else {
+        (
+            "",
+            "InvalidResponse",
+            "credential observation failed; response withheld",
+        )
+    };
+    let api = Error::from_api(ApiError::without_fallback(
+        operation,
+        None,
+        SafeText::new(code, &[]),
+        SafeText::new(message, &[]),
+        false,
+    ));
+    let decided = earlier.map(Error::class).filter(|class| {
+        matches!(
+            class,
+            ErrorClass::Failed | ErrorClass::PriceAboveMax | ErrorClass::Unpriced
+        )
+    });
+    let error = if quota {
+        api.with_outer_detail(ErrorDetail::QuotaStatusIncomplete)
+    } else if let Some(class) = decided {
+        Error::new(class).with_cause(api)
+    } else if dispatch == WriteDispatch::MayHaveBeenSent {
+        Error::new(ErrorClass::NotSettled).with_cause(api)
+    } else {
+        api
+    };
+    error.with_private_detail(CredentialExhaustion)
+}
+
+pub(crate) fn refusal_diagnostic_reflects(bytes: &[u8]) -> bool {
+    let Some(index) = current_index() else {
+        return true;
+    };
+    let budget = ScanBudget::new(bytes.len());
+    if BodyMatcher::admitted_reflects(index, bytes, &budget) {
+        return true;
+    }
+    OBSERVED
+        .try_with(|state| {
+            let refused = state.borrow().public.refused_credentials();
+            !refused.is_empty()
+                && BodyMatcher::for_receipt(&refused, &budget).reflects(bytes, false)
+        })
+        .unwrap_or(true)
+}
+
 pub(crate) fn verify<T: Serialize + super::output::PublicOutput>(
     future: impl Future<Output = Result<T, Failure<T>>>,
 ) -> impl Future<Output = Result<T, Box<Failure<T>>>> {
@@ -301,32 +414,29 @@ pub(crate) fn verify_with_completed_error<T: Serialize + super::output::PublicOu
                 _ => state.write.unwrap_or(WriteDispatch::NotAWrite),
             };
             let completed = result.is_ok();
-            let refused = || {
-                let class = ErrorClass::InvalidInput;
-                let error = if completed {
-                    completed_error(class)
+            let refused = |earlier: Option<&Error>| {
+                let error = if admission_exhausted() {
+                    exhaustion_error(earlier, dispatch)
+                } else if completed {
+                    completed_error(ErrorClass::InvalidInput)
                 } else {
-                    Error::new(class)
+                    Error::new(ErrorClass::InvalidInput)
                 };
                 Err(Box::new(Failure::new(error, None, dispatch)))
             };
             let index = current_index();
-            if admission_exhausted() {
+            if admission_exhausted()
+                || (!state.public.is_empty() && state.public.prepare_matcher().is_none())
+            {
                 if outer {
                     close_admission();
                 }
-                return refused();
-            }
-            if !state.public.is_empty() && state.public.prepare_matcher().is_none() {
-                if outer {
-                    close_admission();
-                }
-                return refused();
+                return refused(result.as_ref().err().map(Failure::error));
             }
             let generation = index
                 .as_ref()
                 .and_then(super::evidence::SharedIndex::generation);
-            let finish = |result| {
+            let finish = |result: Result<T, Box<Failure<T>>>| {
                 let approved = index.as_ref().is_some_and(|index| {
                     if outer {
                         index.close_at(generation)
@@ -334,7 +444,11 @@ pub(crate) fn verify_with_completed_error<T: Serialize + super::output::PublicOu
                         generation.is_some_and(|generation| index.released(generation))
                     }
                 });
-                if approved { result } else { refused() }
+                if approved {
+                    result
+                } else {
+                    refused(result.as_ref().err().map(|failure| failure.error()))
+                }
             };
             if state.public.is_empty() {
                 return finish(result.map_err(|failure| {
@@ -393,6 +507,44 @@ pub(crate) fn verify_with_completed_error<T: Serialize + super::output::PublicOu
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn credential_exhaustion_screens_admitted_values_that_never_left_the_client() {
+        credential_limit_fixture(1, async {
+            let mut evidence = Evidence::new();
+            evidence.add_diagnostic_redaction(&crate::Secret::new("local-canary"), false);
+            let overflow = SentCredentials::for_test(vec![crate::Secret::new("overflow")]);
+            assert!(admit_registered(&overflow, false));
+            let too_many = SentCredentials::for_test(vec![crate::Secret::new("too-many")]);
+            assert!(!admit_registered(&too_many, false));
+            assert!(close_admission());
+            assert!(refusal_diagnostic_reflects(b"local-canary"));
+            assert!(!refusal_diagnostic_reflects(b"ordinary diagnostic"));
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn credential_exhaustion_preserves_a_decided_write_failure() {
+        let failure = credential_limit_fixture(
+            0,
+            verify(async {
+                let decided = Error::new(ErrorClass::Failed);
+                let overflow = SentCredentials::for_test(vec![crate::Secret::new("overflow")]);
+                assert!(!admit_registered(&overflow, false));
+                Err(Failure::new(
+                    decided,
+                    Some("response-derived partial"),
+                    WriteDispatch::MayHaveBeenSent,
+                ))
+            }),
+        )
+        .await
+        .unwrap_err();
+        assert!(failure.error().has_identity(ErrorClass::Failed));
+        assert_eq!(failure.write_dispatch(), WriteDispatch::MayHaveBeenSent);
+        assert!(failure.partial().is_none());
+    }
 
     #[tokio::test]
     async fn final_failure_debug_uses_the_decisions_render_meter() {
