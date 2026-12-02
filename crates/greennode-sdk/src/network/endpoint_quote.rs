@@ -2,18 +2,21 @@ use serde::Serialize;
 use serde_json::{json, value::RawValue};
 
 use crate::model::wire::{Field, go_json};
-use crate::quote::request::{self, Product, Request};
-use crate::wire::product::{evidence::Evidence, options::PathIds};
+use crate::quote::request;
+use crate::wire::product::{
+    evidence::Evidence, guard::decide_with_sources, operation::Reflection, options::PathIds,
+};
 use crate::{Error, ErrorClass, Failure, RequestContext};
 
 use super::endpoint_quote_scope::{EndpointQuote, Offer, hex24, uuid};
-use super::inventory::screen;
+use super::inventory::{Selection, screen};
 use super::nat_catalog::catalog_data;
 use super::wire::{Fields, Read, Style};
+use super::wire_fields::bind_price_source;
 use super::{Client, failure};
 
 pub(super) const OP: &str = "network.QuoteCreateEndpoint";
-const PRICE: Read = Read::new(OP, "vnetwork/billing/v1/{}/{}/price", Style::EndpointQuote);
+const PRICE: Read = Read::new(OP, "vnetwork/billing/v1/{}/{}/price", Style::EndpointPrice);
 
 /// Selects a private Gateway endpoint and its placement to quote.
 #[derive(Clone)]
@@ -141,66 +144,90 @@ impl EndpointQuote<'_> {
         if self.evidence.output_reflects(&body) {
             return Err(Error::new(ErrorClass::InvalidInput));
         }
-        let raw = request::exchange(
-            &self.client.session,
-            self.ctx,
+        self.sources.extend(&offer.package_sources);
+        let raw = crate::model::sorted_value::to_vec(&body)
+            .map_err(|_| Error::new(ErrorClass::InvalidInput))?;
+        let reply = self
+            .client
+            .exchange(
+                self.ctx,
+                &self.base,
+                price,
+                Selection::path(&[&self.zone, &self.project]).with_sources(&self.sources),
+                (http::Method::POST, raw.into(), Reflection::Guard),
+                self.evidence,
+            )
+            .await
+            .map_err(|error| endpoint_error(price, error, self.evidence))?;
+        let quote = bind_price_source(
+            &reply,
             self.evidence,
-            Request {
-                operation: price.id,
-                template: price.template,
-                product: Product::Vnetwork(&self.base),
-                path: &[&self.zone, &self.project],
-                query: &[],
-                body: Some(&body),
+            |evidence| price.invalid(evidence),
+            |body, evidence| decode_price(price, offer, &go_json(body), evidence),
+            |quote, evidence| {
+                if evidence.guards_reads() && quote.monthly_price != 0.0 {
+                    super::mutations::check_quote(
+                        price.id,
+                        "quote",
+                        quote.monthly_price,
+                        input.max_price,
+                        evidence,
+                        &[quote.monthly_price],
+                    )?;
+                }
+                Ok(())
             },
-            None,
-        )
-        .await
-        .map_err(|error| endpoint_error(price, *error, self.evidence))?;
-        self.evidence
-            .recheck_read_proofs()
-            .map_err(|error| *error)?;
-        let text = go_json(raw.get().as_bytes());
-        let invalid = || price.invalid(self.evidence);
-        let raw = catalog_data(&text, 0, self.evidence).map_err(|()| invalid())?;
-        let quote: Fields<'_> = serde_json::from_str(raw.get()).map_err(|_| invalid())?;
-        let amount = |row: &Fields<'_>, name| {
-            row.required::<Field<Option<f64>>>(name)
-                .ok()
-                .and_then(|field| field.0)
-                .ok_or_else(invalid)
-        };
-        let optimum = amount(&quote, "optimumPrice")?;
-        let rows: Vec<Fields<'_>> = quote.required("propertiesPrice").map_err(|()| invalid())?;
-        let [property] = rows.as_slice() else {
-            return Err(invalid());
-        };
-        let name: String = property.required("name").map_err(|()| invalid())?;
-        if optimum < 0.0
-            || amount(property, "optimumPrice")? != optimum
-            || amount(property, "monthlyPrice")? != optimum
-            || name != offer.package_name
-        {
-            return Err(invalid());
-        }
-        if optimum == 0.0 {
+        )?;
+        self.sources
+            .extend(quote.sources().map_err(|error| *error)?);
+        decide_with_sources(self.evidence, &self.sources, |_| ()).map_err(|error| *error)?;
+        let quote = quote.into_checked(self.evidence).map_err(|error| *error)?;
+        if quote.monthly_price == 0.0 {
             return Err(local_error(ErrorClass::Unpriced, ""));
         }
-        if self.evidence.text_reflects("VND")
-            || self.evidence.text_reflects(&optimum.to_string())
-            || crate::output_number::reflects(optimum, self.evidence.credentials(), true)
-        {
-            return Err(invalid());
-        }
-        super::mutations::guard_operands(
-            price.id,
-            QuoteCreateEndpointOutput {
-                monthly_price: optimum,
-                currency: "VND".into(),
-            },
-            self.evidence,
-        )
+        Ok(quote)
     }
+}
+
+#[expect(clippy::result_large_err, reason = "SDK errors are returned by value")]
+fn decode_price(
+    price: Read,
+    offer: &Offer,
+    text: &str,
+    evidence: &Evidence,
+) -> Result<QuoteCreateEndpointOutput, Error> {
+    let invalid = || price.invalid(evidence);
+    let raw = catalog_data(text, 0, evidence).map_err(|()| invalid())?;
+    let quote: Fields<'_> = serde_json::from_str(raw.get()).map_err(|_| invalid())?;
+    let amount = |row: &Fields<'_>, name| {
+        row.required::<Field<Option<f64>>>(name)
+            .ok()
+            .and_then(|field| field.0)
+            .ok_or_else(invalid)
+    };
+    let optimum = amount(&quote, "optimumPrice")?;
+    let rows: Vec<Fields<'_>> = quote.required("propertiesPrice").map_err(|()| invalid())?;
+    let [property] = rows.as_slice() else {
+        return Err(invalid());
+    };
+    let name: String = property.required("name").map_err(|()| invalid())?;
+    if optimum < 0.0
+        || amount(property, "optimumPrice")? != optimum
+        || amount(property, "monthlyPrice")? != optimum
+        || name != offer.package_name
+    {
+        return Err(invalid());
+    }
+    if evidence.text_reflects("VND")
+        || evidence.text_reflects(&optimum.to_string())
+        || crate::output_number::reflects(optimum, evidence.credentials(), true)
+    {
+        return Err(invalid());
+    }
+    Ok(QuoteCreateEndpointOutput {
+        monthly_price: optimum,
+        currency: "VND".into(),
+    })
 }
 
 #[expect(clippy::result_large_err, reason = "SDK errors are returned by value")]

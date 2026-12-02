@@ -1,22 +1,21 @@
-use std::{collections::HashSet, time::Duration};
-
 use serde_json::value::RawValue;
 
 use crate::config::session::AuthKind;
 use crate::endpoint::{Base, vnetwork_regional_gateway};
-use crate::model::wire::{Field, go_json};
+use crate::model::wire::go_json;
 use crate::wire::product::{
     evidence::Evidence,
-    options::{Options, PathIds},
+    guard::{Guarded, ReceiptClass, SourceSet},
 };
 use crate::{Error, ErrorClass, RequestContext};
 
+use super::Client;
 use super::endpoint_filters::{Filter, FilterField};
 use super::endpoint_quote::{OP, QuoteCreateEndpointInput, fields, local_error};
+use super::endpoint_quote_scan::Scan;
 use super::inventory::Selection;
 use super::nat_catalog::reflects;
-use super::wire::{Fields, PAGING, Read, Style};
-use super::{Client, EndpointZone};
+use super::wire::{Fields, PAGING, Read, SelectedId, Style, bind_source};
 
 const PROJECTS: Read = Read::new(OP, "v1/projects", Style::EndpointQuote);
 const REGIONS: Read = PROJECTS.at("vnetwork/v1/regions", Style::EndpointQuote);
@@ -49,6 +48,7 @@ pub(super) struct EndpointQuote<'a> {
     pub(super) base: Base,
     pub(super) project: String,
     pub(super) zone: String,
+    pub(super) sources: SourceSet,
 }
 
 pub(super) struct Offer {
@@ -58,35 +58,7 @@ pub(super) struct Offer {
     pub(super) package_name: String,
     pub(super) zone: String,
     pub(super) service_name: String,
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-struct Page {
-    size: i64,
-    total: i64,
-    pages: i64,
-}
-
-struct Scan<'a> {
-    read: Read,
-    suffix: &'a [&'a str],
-    filters: &'a [Filter<'a>],
-    query: &'a [(&'a str, &'a str)],
-    required: &'a [&'a str],
-    require_paging: bool,
-}
-
-impl<'a> Scan<'a> {
-    fn new(read: Read, required: &'a [&'a str]) -> Self {
-        Self {
-            read,
-            suffix: &[],
-            filters: &[],
-            query: &[],
-            required,
-            require_paging: false,
-        }
-    }
+    pub(super) package_sources: SourceSet,
 }
 
 #[expect(clippy::result_large_err, reason = "SDK errors are returned by value")]
@@ -116,6 +88,10 @@ impl<'a> EndpointQuote<'a> {
                     if write {
                         session.is_write_fixture(product)
                     } else {
+                        #[cfg(test)]
+                        if session.is_write_fixture(product) {
+                            return true;
+                        }
                         session.has_product_fixture(product)
                     }
                 };
@@ -162,26 +138,38 @@ impl<'a> EndpointQuote<'a> {
             id: operation,
             ..REGIONS
         };
-        let project_body = client.read(ctx, vserver, projects, &[], evidence).await?;
-        let project = project(&go_json(&project_body), configured, evidence)?;
-        let project = super::mutations::guard_operands(projects.id, project, evidence)?;
+        let project = read_scope_id(
+            client,
+            ctx,
+            vserver,
+            projects,
+            evidence,
+            |text, evidence| project(text, configured, evidence),
+        )
+        .await?;
+        let mut sources = project.sources().map_err(|error| *error)?.clone();
+        let project = project.into_checked(evidence).map_err(|error| *error)?.uuid;
         let zone = if write {
-            let zone_body = client.read(ctx, &base, regions, &[], evidence).await?;
-            let zone = region(&go_json(&zone_body), evidence)?;
-            super::mutations::guard_operands(regions.id, zone, evidence)?
-        } else if let Some(cached) = client.endpoint_verified_zone.get() {
-            cached.get().clone()
+            let zone = read_scope_id(client, ctx, &base, regions, evidence, region).await?;
+            sources.extend(zone.sources().map_err(|error| *error)?);
+            zone.into_checked(evidence).map_err(|error| *error)?.uuid
         } else {
-            let zone_body = client.read(ctx, &base, regions, &[], evidence).await?;
-            let zone = region(&go_json(&zone_body), evidence)?;
-            let cached = client
-                .endpoint_verified_zone
-                .get_or_init(|| EndpointZone::new(zone.clone(), regions.id));
-            if cached.value != zone {
-                return Err(REGIONS.invalid(evidence));
-            }
-            let _ = client.endpoint_zone.set(cached.clone());
-            zone
+            let cached = if let Some(cached) = client.endpoint_verified_zone.get() {
+                std::sync::Arc::clone(cached)
+            } else {
+                let zone = read_scope_id(client, ctx, &base, regions, evidence, region).await?;
+                let value = zone.recheck(evidence).map_err(|error| *error)?.uuid.clone();
+                let entry = std::sync::Arc::new(zone.into_cached().map_err(|error| *error)?);
+                let cached = client.endpoint_verified_zone.get_or_init(|| entry);
+                if cached.get().0.uuid != value {
+                    return Err(REGIONS.invalid(evidence));
+                }
+                let _ = client.endpoint_zone.set(std::sync::Arc::clone(cached));
+                std::sync::Arc::clone(cached)
+            };
+            let (zone, proof) = cached.get();
+            sources.extend(&proof.sources(evidence).map_err(|error| *error)?);
+            zone.uuid.clone()
         };
         if evidence.id_reflects(&project) || evidence.id_reflects(&zone) {
             return Err(PROJECTS.invalid(evidence));
@@ -194,12 +182,13 @@ impl<'a> EndpointQuote<'a> {
             base,
             project,
             zone,
+            sources,
         })
     }
 
     pub(super) async fn offer(&mut self, input: &QuoteCreateEndpointInput) -> Result<Offer, Error> {
         let zone = default(&input.availability_zone_id, "HCM03-1C");
-        let zones = self
+        let (zones, zone_sources) = self
             .scan(Scan::new(ZONES, &["uuid", "zoneType", "isEnabled"]))
             .await?;
         let found = one(&zones, "uuid", zone, "zone is not eligible exactly once")?;
@@ -207,7 +196,7 @@ impl<'a> EndpointQuote<'a> {
         {
             return Err(refusal("zone is not eligible exactly once"));
         }
-        let categories = self
+        let (categories, category_sources) = self
             .scan(Scan::new(CATEGORIES, &["uuid", "isDefault"]))
             .await?;
         let category = if input.category_id.is_empty() {
@@ -232,7 +221,9 @@ impl<'a> EndpointQuote<'a> {
         if !hex24(&category) {
             return Err(refusal("category is not offered exactly once"));
         }
-        let services = self
+        self.sources.extend(&zone_sources);
+        self.sources.extend(&category_sources);
+        let (services, service_sources) = self
             .scan(Scan {
                 suffix: &[&category],
                 query: &[("zoneUuid", zone)],
@@ -260,7 +251,8 @@ impl<'a> EndpointQuote<'a> {
         if !uuid(&service) {
             return Err(refusal("service is not offered exactly once"));
         }
-        let packages = self
+        self.sources.extend(&service_sources);
+        let (packages, package_sources) = self
             .scan(Scan {
                 suffix: &[&service],
                 ..Scan::new(PACKAGES, &["uuid", "name", "serviceName", "currencyUnit"])
@@ -298,6 +290,7 @@ impl<'a> EndpointQuote<'a> {
             package_name,
             zone: zone.into(),
             service_name,
+            package_sources,
         })
     }
 
@@ -306,7 +299,7 @@ impl<'a> EndpointQuote<'a> {
         input: &QuoteCreateEndpointInput,
         offer: &Offer,
     ) -> Result<(), Error> {
-        let vpcs = self
+        let (vpcs, vpc_sources) = self
             .scan(Scan {
                 require_paging: true,
                 filters: &[
@@ -337,7 +330,8 @@ impl<'a> EndpointQuote<'a> {
         {
             return Err(refusal("VPC is not an active VPC of the selected scope"));
         }
-        let subnets = self
+        self.sources.extend(&vpc_sources);
+        let (subnets, subnet_sources) = self
             .scan(Scan {
                 suffix: &[&input.vpc_id],
                 filters: &[
@@ -373,10 +367,13 @@ impl<'a> EndpointQuote<'a> {
                 "subnet is not an active subnet of the VPC in the zone",
             ));
         }
+        self.sources.extend(&subnet_sources);
         Ok(())
     }
 
-    pub(super) async fn endpoint_inventory(&mut self) -> Result<Vec<Box<RawValue>>, Error> {
+    pub(super) async fn endpoint_inventory(
+        &mut self,
+    ) -> Result<(Vec<Box<RawValue>>, SourceSet), Error> {
         self.scan(Scan {
             require_paging: true,
             ..Scan::new(
@@ -390,154 +387,9 @@ impl<'a> EndpointQuote<'a> {
         })
         .await
     }
-
-    async fn scan(&mut self, spec: Scan<'_>) -> Result<Vec<Box<RawValue>>, Error> {
-        let read = Read {
-            id: self.operation,
-            ..spec.read
-        };
-        let ctx = self.ctx.child_with_deadline(
-            self.client.session.clock().monotonic_now() + Duration::from_secs(30),
-        );
-        let mut seen = HashSet::new();
-        let mut rows = Vec::new();
-        let mut previous = None;
-        let mut retained = 0_usize;
-        let path: Vec<_> = [self.zone.as_str(), self.project.as_str()]
-            .into_iter()
-            .chain(spec.suffix.iter().copied())
-            .collect();
-        let filters = serde_json::to_string(spec.filters)
-            .map_err(|_| Error::new(ErrorClass::InvalidInput))?;
-        let identifiers = Filter::identifiers(spec.filters);
-        for page in 1..=50 {
-            let params = format!(r#"{{"search":{filters},"sort":{{}},"page":{page},"size":1000}}"#);
-            let query: Vec<_> = [("params", params.as_str())]
-                .into_iter()
-                .chain(spec.query.iter().copied())
-                .collect();
-            let body = self
-                .client
-                .read_query(
-                    &ctx,
-                    &self.base,
-                    read,
-                    Selection {
-                        path: &path,
-                        query: &query,
-                        options: Options {
-                            identifier_values: &identifiers,
-                            ..Options::DEFAULT
-                        },
-                    },
-                    self.evidence,
-                )
-                .await?;
-            let invalid = || read.invalid(self.evidence);
-            retained = retained.saturating_add(body.len());
-            if retained > 4 << 20 {
-                return Err(invalid());
-            }
-            let text = go_json(&body);
-            let envelope = endpoint_envelope(&text, self.evidence).map_err(|()| invalid())?;
-            if !envelope.only(&[
-                "message",
-                "code",
-                "success",
-                "data",
-                "page",
-                "size",
-                "total",
-                "totalPage",
-            ]) {
-                return Err(invalid());
-            }
-            let info = page_info(&envelope, page, spec.require_paging).map_err(|()| invalid())?;
-            if page > 1 && previous != info {
-                return Err(invalid());
-            }
-            previous = info;
-            let data: Vec<&RawValue> = match envelope.raw("data").map_err(|()| invalid())? {
-                Some(raw) => serde_json::from_str(raw.get()).map_err(|_| invalid())?,
-                None if info.is_some_and(|info| info.total == 0) => Vec::new(),
-                None => return Err(invalid()),
-            };
-            let count = i64::try_from(data.len()).map_err(|_| invalid())?;
-            if info.is_some_and(|info| {
-                let expected = if info.total == 0 {
-                    0
-                } else if page == info.pages {
-                    info.total - info.size * (info.pages - 1)
-                } else {
-                    info.size
-                };
-                count != expected
-            }) {
-                return Err(invalid());
-            }
-            let data = super::mutations::guard_operands(read.id, data, self.evidence)?;
-            let invalid = || read.invalid(self.evidence);
-            for raw in data {
-                let row = fields(raw).map_err(|()| invalid())?;
-                for key in spec.required {
-                    let valid = match *key {
-                        "isEnabled" | "isDefault" => row.required::<bool>(key).is_ok(),
-                        "zone" => row
-                            .required::<Fields<'_>>(key)
-                            .and_then(|zone| zone.required::<String>("uuid"))
-                            .is_ok(),
-                        _ => row.required::<String>(key).is_ok(),
-                    };
-                    if !valid {
-                        return Err(invalid());
-                    }
-                }
-                let id: String = row.required("uuid").map_err(|()| invalid())?;
-                if !PathIds::Strict.allows(&id)
-                    || self.evidence.id_reflects(&id)
-                    || !seen.insert(id)
-                {
-                    return Err(invalid());
-                }
-                retained = retained.saturating_add(128);
-                if retained > 4 << 20 {
-                    return Err(invalid());
-                }
-                rows.push(raw.to_owned());
-            }
-            if info.is_none_or(|info| page >= info.pages) {
-                return Ok(rows);
-            }
-        }
-        Err(read.invalid(self.evidence))
-    }
 }
 
-fn page_info(envelope: &Fields<'_>, page: i64, require: bool) -> Result<Option<Page>, ()> {
-    if !envelope.has_any(&["page", "size", "total", "totalPage"]) {
-        return if require || page != 1 {
-            Err(())
-        } else {
-            Ok(None)
-        };
-    }
-    let value = |name| envelope.required::<Field<Option<i64>>>(name)?.0.ok_or(());
-    let size = value("size")?;
-    let total = value("total")?;
-    let pages = value("totalPage")?;
-    if value("page")? != page
-        || size <= 0
-        || total < 0
-        || !(0..=50).contains(&pages)
-        || total / size + i64::from(total % size != 0) != pages
-        || (page > pages && total != 0)
-    {
-        return Err(());
-    }
-    Ok(Some(Page { size, total, pages }))
-}
-
-fn endpoint_envelope<'a>(text: &'a str, evidence: &Evidence) -> Result<Fields<'a>, ()> {
+pub(super) fn endpoint_envelope<'a>(text: &'a str, evidence: &Evidence) -> Result<Fields<'a>, ()> {
     if !evidence.guards_reads() && reflects(text, evidence) {
         return Err(());
     }
@@ -549,6 +401,33 @@ fn endpoint_envelope<'a>(text: &'a str, evidence: &Evidence) -> Result<Fields<'a
         fields.raw(field)?;
     }
     Ok(fields)
+}
+
+#[expect(clippy::result_large_err, reason = "SDK errors are returned by value")]
+async fn read_scope_id(
+    client: &Client,
+    ctx: &RequestContext,
+    base: &Base,
+    read: Read,
+    evidence: &mut Evidence,
+    select: impl FnOnce(&str, &Evidence) -> Result<String, Error>,
+) -> Result<Guarded<SelectedId>, Error> {
+    let reply = client
+        .read_response(
+            ctx,
+            base,
+            read,
+            Selection::path(&[]).with_sources(&SourceSet::default()),
+            evidence,
+        )
+        .await?;
+    bind_source(
+        &reply,
+        ReceiptClass::Ordinary,
+        evidence,
+        || read.invalid(evidence),
+        |body| select(&go_json(body), evidence).map(|uuid| SelectedId { uuid }),
+    )
 }
 
 #[expect(clippy::result_large_err, reason = "SDK errors are returned by value")]

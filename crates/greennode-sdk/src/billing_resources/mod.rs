@@ -2,6 +2,8 @@ mod credentials;
 mod decode;
 
 use bytes::Bytes;
+pub(crate) use credentials::AccountId;
+use credentials::AccountOperand;
 use http::{Method, StatusCode};
 use serde::Serialize;
 use serde_json::value::RawValue;
@@ -10,11 +12,10 @@ use crate::config::Session;
 use crate::error::SafeText;
 use crate::wire::product::{
     evidence::Evidence,
-    guard::Guarded,
+    guard::{Guarded, ReceiptClass, SourceSet},
     lossy,
     operation::{self, Operation, Reflection, RouteAuth},
-    options::{AttemptCheck, Options},
-    output::{FieldScan, PublicOutput},
+    options::{AttemptCheck, Options, Sources},
     redirect::{Classification, Retry},
     response, retry,
     sender::Response,
@@ -52,6 +53,10 @@ pub(crate) enum RenewPeriod {
 }
 
 impl ResourceList {
+    pub(crate) fn sources(&self) -> Result<&SourceSet, Box<Error>> {
+        self.receipt.sources()
+    }
+
     pub(crate) fn into_projection(self) -> ListResourcesOutput {
         self.projection
     }
@@ -86,6 +91,24 @@ pub(crate) async fn list(
     list_with_options(session, ctx, &Options::DEFAULT, evidence).await
 }
 
+pub(crate) async fn list_with_sources(
+    session: &Session,
+    ctx: &RequestContext,
+    sources: &SourceSet,
+    evidence: &mut Evidence,
+) -> Result<ResourceList, Box<Error>> {
+    list_with_options(
+        session,
+        ctx,
+        &Options {
+            sources: Sources::Declared(sources),
+            ..Options::DEFAULT
+        },
+        evidence,
+    )
+    .await
+}
+
 pub(crate) async fn guarded_list(
     session: &Session,
     ctx: &RequestContext,
@@ -100,21 +123,36 @@ async fn list_with_options(
     options: &Options<'_>,
     evidence: &mut Evidence,
 ) -> Result<ResourceList, Box<Error>> {
-    let op = operation(LIST, "gateway/api/v1/resources", Method::GET);
+    let mut op = operation(LIST, "gateway/api/v1/resources", Method::GET);
+    let declared = matches!(options.sources, Sources::Declared(_));
+    if declared {
+        op.reflection = Reflection::Guard;
+    }
     let reply = exchange(session, ctx, &op, options, Bytes::new(), evidence)
         .await
         .map_err(|failure| Box::new(failure.into_parts().0))?;
     let receipt = reply
         .clean_receipt()
         .ok_or_else(|| invalid(&op, evidence))?;
-    let (projection, renew_periods) = lossy::with_normalized(receipt.body(), |text| {
-        let data = decode_data(&op, text, evidence)?;
-        decode::list(data).map_err(|()| invalid(&op, evidence))
+    let (projection, renew_periods) = receipt.decode(|body| {
+        let (projection, periods) = lossy::with_normalized(body, |text| {
+            let data = decode_data(&op, text, evidence)?;
+            decode::list(data).map_err(|()| invalid(&op, evidence))
+        })?;
+        if credentials::resources_reflect(&projection, evidence) {
+            return Err(invalid(&op, evidence));
+        }
+        #[cfg(any(test, feature = "test-support"))]
+        if declared {
+            reply.record_projection(&projection);
+        }
+        Ok((projection, periods))
     })?;
-    if credentials::resources_reflect(&projection, evidence) {
-        return Err(invalid(&op, evidence));
-    }
-    let receipt = if evidence.guards_reads() {
+    let receipt = if declared {
+        receipt
+            .guard_source(&projection, ReceiptClass::Ordinary, evidence)?
+            .try_map(evidence, |_| Ok(()))?
+    } else if evidence.guards_reads() {
         evidence.keep_decoded_operands(op.id, &projection)?;
         reply.accept_read();
         Guarded::latest_direct((), evidence, op.id)?
@@ -129,42 +167,30 @@ async fn list_with_options(
 }
 
 #[allow(dead_code, reason = "Used by the storage and NAT auto-renew ports")]
-pub(crate) struct AccountId {
-    id: Secret,
-    receipt: Option<Guarded<()>>,
-}
-
-impl AccountId {
-    #[cfg(test)]
-    fn fixture(id: &str) -> Self {
-        Self {
-            id: Secret::new(id),
-            receipt: None,
-        }
-    }
-}
-
-struct AccountOperand<'a>(&'a str);
-
-impl std::fmt::Debug for AccountOperand<'_> {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("AccountOperand([redacted])")
-    }
-}
-
-impl PublicOutput for AccountOperand<'_> {
-    fn public_reflects(&self, scan: &FieldScan<'_>, _: bool) -> bool {
-        scan.field(self.0, true, "accountId", "portal-user-id")
-    }
-}
-
-#[allow(dead_code, reason = "Used by the storage and NAT auto-renew ports")]
 pub(crate) async fn account(
     session: &Session,
     ctx: &RequestContext,
     evidence: &mut Evidence,
 ) -> Result<AccountId, Box<Error>> {
     account_with_options(session, ctx, &Options::DEFAULT, evidence).await
+}
+
+pub(crate) async fn account_with_sources(
+    session: &Session,
+    ctx: &RequestContext,
+    sources: &SourceSet,
+    evidence: &mut Evidence,
+) -> Result<AccountId, Box<Error>> {
+    account_with_options(
+        session,
+        ctx,
+        &Options {
+            sources: Sources::Declared(sources),
+            ..Options::DEFAULT
+        },
+        evidence,
+    )
+    .await
 }
 
 pub(crate) async fn guarded_account(
@@ -189,6 +215,7 @@ async fn account_with_options(
     let receipt = reply
         .clean_receipt()
         .ok_or_else(|| invalid(&op, evidence))?;
+    let declared = matches!(options.sources, Sources::Declared(_));
     let id = receipt.decode(|body| {
         let id = lossy::with_normalized(body, |text| {
             let data = decode_data(&op, text, evidence)?;
@@ -197,12 +224,24 @@ async fn account_with_options(
         if evidence.id_reflects(&id) {
             return Err(invalid(&op, evidence));
         }
+        #[cfg(any(test, feature = "test-support"))]
+        if declared {
+            reply.record_projection(&AccountOperand { id: &id });
+        }
         Ok(id)
     })?;
-    evidence.keep_decoded_operands(op.id, &AccountOperand(&id))?;
-    let receipt = receipt.guard(())?;
-    receipt.recheck(evidence)?;
-    reply.accept_read();
+    let operand = AccountOperand { id: &id };
+    let receipt = if declared {
+        receipt
+            .guard_source(operand, ReceiptClass::Ordinary, evidence)?
+            .try_map(evidence, |_| Ok(()))?
+    } else {
+        evidence.keep_decoded_operands(op.id, &operand)?;
+        let receipt = receipt.guard(())?;
+        receipt.recheck(evidence)?;
+        reply.accept_read();
+        receipt
+    };
     Ok(AccountId {
         id: Secret::new(id),
         receipt: Some(receipt),
@@ -240,16 +279,46 @@ pub(crate) async fn put(
     setting: Setting<'_>,
     evidence: &mut Evidence,
 ) -> Result<(), Failure<()>> {
+    put_with_sources(session, ctx, operation_id, account, setting, None, evidence)
+        .await
+        .map(drop)
+}
+
+#[expect(
+    clippy::result_large_err,
+    reason = "SDK failures are returned by value"
+)]
+pub(crate) async fn put_with_sources(
+    session: &Session,
+    ctx: &RequestContext,
+    operation_id: &'static str,
+    account: &AccountId,
+    setting: Setting<'_>,
+    inventory: Option<&SourceSet>,
+    evidence: &mut Evidence,
+) -> Result<SourceSet, Failure<()>> {
     let op = operation(
         operation_id,
         "gateway/api/v1/resources/autoRenew",
         Method::PUT,
     );
-    if let Some(receipt) = &account.receipt {
-        receipt.retain(evidence).map_err(|error| {
-            Failure::new(evidence.screen_error(*error), None, WriteDispatch::NotSent)
-        })?;
-    }
+    let not_sent = |error| Failure::new(error, None, WriteDispatch::NotSent);
+    let sources = if let Some(inventory) = inventory {
+        let mut sources = inventory.clone();
+        sources.extend(
+            account
+                .sources()
+                .map_err(|error| not_sent(evidence.screen_error(*error)))?,
+        );
+        Some(sources)
+    } else {
+        if let Some(receipt) = &account.receipt {
+            receipt
+                .retain(evidence)
+                .map_err(|error| not_sent(evidence.screen_error(*error)))?;
+        }
+        None
+    };
     let artifact_id = setting.artifact_id;
     let check = |credentials: &crate::wire::product::evidence::SentCredentials| {
         let mut current = Evidence::new();
@@ -268,6 +337,7 @@ pub(crate) async fn put(
         })?;
     let options = Options {
         headers: &[("portal-user-id", account.id.expose_secret())],
+        sources: sources.as_ref().map_or(Sources::Legacy, Sources::Declared),
         attempt_check: Some(AttemptCheck(&check)),
         ..Options::DEFAULT
     };
@@ -319,7 +389,11 @@ pub(crate) async fn put(
         );
         return Err(rejected(evidence.screen_error(error)));
     }
-    Ok(())
+    if inventory.is_some() {
+        return credentials::renewal_source(&reply, evidence, || invalid(&op, evidence))
+            .map_err(|error| rejected(evidence.screen_error(*error)));
+    }
+    Ok(SourceSet::default())
 }
 
 fn screen_account_error(error: Error, account_redaction: &Evidence) -> Error {

@@ -6,14 +6,15 @@ use crate::endpoint::{Base, vnetwork_regional_gateway};
 use crate::model::wire::{Field, go_json};
 use crate::wire::product::{
     evidence::Evidence,
-    options::{Options, PathIds},
+    guard::{ReceiptClass, SourceSet},
+    options::{Options, PathIds, Sources},
 };
 use crate::{Error, ErrorClass, Failure, List, PagedList, RequestContext};
 
 use super::endpoint_filters::{Filter, FilterField};
 use super::inventory::{InventoryRead, InventoryStyle, Selection, screen};
-use super::wire::Fields;
-use super::{Client, Endpoint, EndpointTag, EndpointZone, VNetworkRegion, failure};
+use super::wire::{Fields, SelectedId, bind_source};
+use super::{Client, Endpoint, EndpointTag, VNetworkRegion, failure};
 
 const REGIONS: InventoryRead = InventoryRead {
     id: "network.ListVNetworkRegions",
@@ -167,7 +168,7 @@ impl Client {
                 .endpoint_project(ctx, &mut evidence)
                 .await
                 .map_err(failure)?;
-            let (zone, discovered) = self
+            let (zone, sources, discovered) = self
                 .resolve_zone(ctx, &base, DETAIL, &mut evidence)
                 .await
                 .map_err(failure)?;
@@ -176,7 +177,7 @@ impl Client {
                     ctx,
                     &base,
                     DETAIL,
-                    Selection::path(&[&zone, &project, &input.endpoint_id]),
+                    Selection::path(&[&zone, &project, &input.endpoint_id]).with_sources(&sources),
                     &mut evidence,
                 )
                 .await;
@@ -210,12 +211,12 @@ impl Client {
                 .endpoint_project(ctx, &mut evidence)
                 .await
                 .map_err(failure)?;
-            let (zone, discovered) = if input.zone_id.is_empty() {
+            let (zone, sources, discovered) = if input.zone_id.is_empty() {
                 self.resolve_zone(ctx, &base, LIST, &mut evidence)
                     .await
                     .map_err(failure)?
             } else {
-                (input.zone_id, false)
+                (input.zone_id, SourceSet::default(), false)
             };
             let params = Params {
                 page: input.page.max(1),
@@ -241,6 +242,7 @@ impl Client {
                         query: &[("params", &encoded)],
                         options: Options {
                             identifier_values: &identifiers,
+                            sources: Sources::Declared(&sources),
                             ..Options::DEFAULT
                         },
                     },
@@ -289,6 +291,7 @@ impl Client {
             if project.user_id > 0 && evidence.id_reflects(&user_id) {
                 return Err(failure(Error::new(ErrorClass::InvalidInput)));
             }
+            let sources = project.sources().map_err(|error| failure(*error))?;
             let portal = [("portal-user-id", user_id.as_str())];
             let headers = if project.user_id > 0 {
                 portal.as_slice()
@@ -305,7 +308,7 @@ impl Client {
                         query: &[("resourceUuid", &input.endpoint_id)],
                         options: Options {
                             headers,
-                            recheck_guards: true,
+                            sources: Sources::Declared(sources),
                             ..Options::DEFAULT
                         },
                     },
@@ -366,13 +369,7 @@ impl Client {
             .inventory(&ctx, base, REGIONS, Selection::path(&[]), evidence)
             .await?;
         let text = go_json(&body);
-        let fields: Fields<'_> = REGIONS.decode(&text, evidence)?;
-        let regions: Vec<VNetworkRegion> = member(&fields, "data", REGIONS, evidence)?;
-        for region in &regions {
-            validate_returned_ids(evidence, [&region.uuid])
-                .map_err(|()| REGIONS.shape(evidence))?;
-        }
-        Ok(regions)
+        decode_regions(&text, evidence, false)
     }
 
     async fn resolve_zone(
@@ -381,47 +378,98 @@ impl Client {
         base: &Base,
         read: InventoryRead,
         evidence: &mut Evidence,
-    ) -> Result<(String, bool), Error> {
+    ) -> Result<(String, SourceSet, bool), Error> {
         if let Some(cached) = self.endpoint_zone.get() {
-            let zone = cached.get();
-            if evidence.id_reflects(zone) {
+            let (zone, proof) = cached.get();
+            if evidence.id_reflects(&zone.uuid) {
                 return Err(read.refused(evidence));
             }
-            return Ok((zone.clone(), true));
+            return Ok((
+                zone.uuid.clone(),
+                proof.sources(evidence).map_err(|error| *error)?,
+                true,
+            ));
         }
         let origin = format!("https://{}-vnetwork.console.greennode.ai", self.region);
+        let ctx =
+            ctx.child_with_deadline(self.session.clock().monotonic_now() + Duration::from_secs(30));
         let scope = evidence.guard_reads();
-        let regions = self.regions(ctx, base, evidence).await;
+        let reply = self
+            .inventory_response(
+                &ctx,
+                base,
+                REGIONS,
+                Selection::path(&[]).with_sources(&SourceSet::default()),
+                evidence,
+            )
+            .await;
         drop(scope);
-        for region in regions? {
-            if (region_label_matches(&region.name, &region.code, &self.region)
-                || region.dashboard_url.trim_end_matches('/') == origin
-                || region
-                    .gateway_url
-                    .trim_end_matches('/')
-                    .strip_suffix("/vnetwork-gateway")
-                    == Some(origin.as_str()))
-                && PathIds::Strict.allows(&region.uuid)
-                && !evidence.id_reflects(&region.uuid)
-            {
-                let zone = EndpointZone::new(region.uuid.clone(), REGIONS.id);
-                #[cfg(test)]
-                let zone = EndpointZone {
-                    proof: crate::wire::product::guard::Guarded::latest_direct(
-                        (),
-                        evidence,
-                        REGIONS.id,
-                    )
-                    .and_then(crate::wire::product::guard::Guarded::into_cached_legacy)
-                    .ok(),
-                    ..zone
-                };
-                let _ = self.endpoint_zone.set(zone);
-                return Ok((region.uuid, true));
-            }
+        let reply = reply?;
+        let source = bind_source(
+            &reply,
+            ReceiptClass::Ordinary,
+            evidence,
+            || REGIONS.shape(evidence),
+            |body| {
+                let regions = decode_regions(&go_json(body), evidence, true)?;
+                Ok(regions
+                    .into_iter()
+                    .find(|region| {
+                        (region_label_matches(&region.name, &region.code, &self.region)
+                            || region.dashboard_url.trim_end_matches('/') == origin
+                            || region
+                                .gateway_url
+                                .trim_end_matches('/')
+                                .strip_suffix("/vnetwork-gateway")
+                                == Some(origin.as_str()))
+                            && PathIds::Strict.allows(&region.uuid)
+                            && !evidence.id_reflects(&region.uuid)
+                    })
+                    .map(|region| SelectedId { uuid: region.uuid }))
+            },
+        )?;
+        let zone = source.recheck(evidence).map_err(|error| *error)?;
+        let sources = source.sources().map_err(|error| *error)?.clone();
+        if let Some(zone) = zone {
+            let value = zone.uuid.clone();
+            let cached = source
+                .try_map(evidence, |zone| {
+                    zone.ok_or_else(|| Box::new(REGIONS.shape(evidence)))
+                })
+                .and_then(crate::wire::product::guard::Guarded::into_cached)
+                .map_err(|error| *error)?;
+            let _ = self.endpoint_zone.set(std::sync::Arc::new(cached));
+            return Ok((value, sources, true));
         }
-        Ok((self.region.clone(), false))
+        Ok((self.region.clone(), sources, false))
     }
+}
+
+#[expect(clippy::result_large_err, reason = "SDK errors are returned by value")]
+fn decode_regions(
+    text: &str,
+    evidence: &Evidence,
+    guarded: bool,
+) -> Result<Vec<VNetworkRegion>, Error> {
+    let fields: Fields<'_> = REGIONS.decode(text, evidence)?;
+    let regions: Vec<VNetworkRegion> = if guarded {
+        let raw = fields.raw("data").map_err(|()| REGIONS.shape(evidence))?;
+        raw.map(|value| {
+            crate::model::wire::decode_guarded(|| {
+                serde_json::from_str::<Field<Vec<VNetworkRegion>>>(value.get())
+            })
+            .map(|field| field.0)
+        })
+        .transpose()
+        .map_err(|_| REGIONS.shape(evidence))?
+        .unwrap_or_default()
+    } else {
+        member(&fields, "data", REGIONS, evidence)?
+    };
+    for region in &regions {
+        validate_returned_ids(evidence, [&region.uuid]).map_err(|()| REGIONS.shape(evidence))?;
+    }
+    Ok(regions)
 }
 
 fn region_label_matches(name: &str, code: &str, region: &str) -> bool {

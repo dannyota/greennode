@@ -9,8 +9,8 @@ use crate::error::SafeText;
 use crate::model::wire::go_json;
 use crate::wire::product::{
     evidence::Evidence,
-    guard::guarded_poll,
-    options::{Options, PathIds},
+    guard::{ReceiptClass, SourceSet, guarded_poll},
+    options::{Options, PathIds, Sources},
 };
 use crate::{ApiError, Error, ErrorClass, Failure, RequestContext, WriteDispatch};
 
@@ -19,7 +19,7 @@ use super::mutations::{
     tick, typed_error,
 };
 use super::nat_catalog::{NatScope, decode_guard_instances, numeric_code, params};
-use super::wire::{Fields, Read, Style};
+use super::wire::{Fields, Read, Style, bind_source, check_sources};
 use super::{Client, NatInstance};
 
 const DELETE: Mutation = Mutation::new(
@@ -97,17 +97,18 @@ impl Client {
             )
             .map_err(not_sent)?;
             let read = Read::new(op, "vnetwork/v1/{}/{}/nats", Style::NatCatalog);
-            let scope = self
+            let mut scope = self
                 .nat_scope(ctx, read, input.zone_id, &mut evidence, false)
                 .await
                 .map_err(not_sent)?;
-            self.check_nat_vpc(ctx, &scope, &input.vpc_id, op, &mut evidence)
+            self.check_nat_vpc(ctx, &mut scope, &input.vpc_id, op, &mut evidence)
                 .await
                 .map_err(|error| not_sent(nat_error(op, error, &evidence)))?;
-            let rows = self
-                .nat_write_inventory(ctx, &scope, read, &mut evidence)
+            let (rows, inventory) = self
+                .nat_write_inventory(ctx, &scope, read, &scope.sources, &mut evidence)
                 .await
                 .map_err(not_sent)?;
+            scope.sources.extend(&inventory);
             let Some(row) = rows.iter().find(|row| row.uuid == input.nat_id) else {
                 return Err(not_sent(typed_error(
                     ErrorClass::NotFound,
@@ -126,7 +127,10 @@ impl Client {
             let target = Destination {
                 base: &scope.base,
                 path: &path,
-                options: Options::DEFAULT,
+                options: Options {
+                    sources: Sources::Declared(&scope.sources),
+                    ..Options::DEFAULT
+                },
             };
             let sent = self
                 .mutate::<DeleteNatInstanceOutput>(
@@ -138,10 +142,20 @@ impl Client {
                 )
                 .await;
             let send_error = match sent {
-                Ok(raw) => raw
-                    .decode_projection(|body| nat_ack(op, body, &evidence).map_err(Box::new))
-                    .err()
-                    .map(|error| *error),
+                Ok(raw) => bind_source(
+                    &raw,
+                    ReceiptClass::Ordinary,
+                    &evidence,
+                    || invalid(op, &evidence),
+                    |body| nat_ack(op, body, &evidence),
+                )
+                .and_then(|accepted| {
+                    scope
+                        .sources
+                        .extend(accepted.sources().map_err(|error| *error)?);
+                    Ok(())
+                })
+                .err(),
                 Err(failure) if failure.write_dispatch() == WriteDispatch::NotSent => {
                     return Err(failure);
                 }
@@ -167,11 +181,15 @@ impl Client {
             let clock = self.session.clock();
             let wait = ctx.child_with_deadline(clock.monotonic_now() + Duration::from_secs(600));
             let result = async {
+                let mut sources = scope.sources.clone();
                 guarded_poll!(evidence, {
                     check_context(&wait, clock)?;
-                    let rows = self
-                        .nat_write_inventory(&wait, &scope, read, &mut evidence)
+                    let (rows, inventory) = self
+                        .nat_write_inventory(&wait, &scope, read, &sources, &mut evidence)
                         .await?;
+                    check_sources(&evidence, &inventory)?;
+                    sources = scope.sources.clone();
+                    sources.extend(&inventory);
                     check_context(&wait, clock)?;
                     let present = rows.iter().any(|row| row.uuid == input.nat_id);
                     if interrupted || send_error.as_ref().is_some_and(definite_refusal) {
@@ -239,26 +257,40 @@ impl Client {
         ctx: &RequestContext,
         scope: &NatScope,
         read: Read,
+        sources: &SourceSet,
         evidence: &mut Evidence,
-    ) -> Result<Vec<NatInstance>, Error> {
+    ) -> Result<(Vec<NatInstance>, SourceSet), Error> {
         let mut rows = Vec::new();
         let mut ids = HashSet::new();
         let mut totals = None;
         let mut retained = 0_usize;
+        let mut pages = SourceSet::default();
         for page in 1..=50 {
             let query = params(page, 1000);
-            let raw = self
-                .nat_catalog_request(ctx, read, scope, &[("params", &query)], evidence)
+            let mut parents = sources.clone();
+            parents.extend(&pages);
+            let reply = self
+                .nat_catalog_response(
+                    ctx,
+                    read,
+                    scope,
+                    &[("params", &query)],
+                    (&parents, ReceiptClass::Page),
+                    evidence,
+                )
                 .await?;
-            retained = retained.saturating_add(raw.len());
             let invalid_page = || invalid(read.id, evidence);
-            if retained > 4 << 20 {
-                return Err(invalid_page());
-            }
-            let text = go_json(&raw);
-            check_inventory_members(&text).map_err(|()| invalid_page())?;
-            let output = decode_guard_instances(&text, evidence).map_err(|_| invalid_page())?;
-            let output = super::mutations::guard_operands(read.id, output, evidence)?;
+            let source = bind_source(&reply, ReceiptClass::Page, evidence, invalid_page, |raw| {
+                retained = retained.saturating_add(raw.len());
+                if retained > 4 << 20 {
+                    return Err(invalid_page());
+                }
+                let text = go_json(raw);
+                check_inventory_members(&text).map_err(|()| invalid_page())?;
+                decode_guard_instances(&text, evidence).map_err(|_| invalid_page())
+            })?;
+            pages.extend(source.sources().map_err(|error| *error)?);
+            let output = source.into_checked(evidence).map_err(|error| *error)?;
             let invalid = || invalid(read.id, evidence);
             let page_info = (output.page_size, output.total_page, output.total_item);
             if page != output.page
@@ -294,7 +326,8 @@ impl Client {
                 if count != output.total_item || !safe_output(&rows, evidence) {
                     return Err(invalid());
                 }
-                return Ok(rows);
+                check_sources(evidence, &pages)?;
+                return Ok((rows, pages));
             }
         }
         Err(invalid(read.id, evidence))

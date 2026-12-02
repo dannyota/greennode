@@ -4,9 +4,10 @@ use serde::Serialize;
 
 use crate::endpoint::Base;
 use crate::model::wire::{Field, WireField, go_json};
-use crate::wire::product::evidence::Evidence;
+use crate::wire::product::{evidence::Evidence, guard::SourceSet};
 use crate::{Error, ErrorClass, Failure, List, RequestContext};
 
+use super::inventory::Selection;
 use super::wire::{Fields, Read, Style};
 use super::{Client, failure};
 
@@ -68,6 +69,7 @@ impl Client {
         crate::wire::product::exit::finish!("network.ListBandwidthPackages", async {
             let base = self.bandwidth_base().map_err(failure)?;
             let mut evidence = self.request_evidence(ctx).map_err(failure)?;
+            let mut sources = SourceSet::default();
             let project = if let Some(project) = self.session.configured_project_id() {
                 PACKAGES.path("ProjectID", project).map_err(failure)?;
                 if evidence.text_reflects(project) {
@@ -75,12 +77,24 @@ impl Client {
                 }
                 project.to_owned()
             } else {
-                self.discover_project(ctx, &base, PROJECTS, &mut evidence)
+                let project = self
+                    .discover_project(ctx, &base, PROJECTS, &mut evidence)
                     .await
-                    .map_err(failure)?
+                    .map_err(failure)?;
+                sources.extend(project.sources().map_err(|error| failure(*error))?);
+                project
+                    .into_checked(&evidence)
+                    .map_err(|error| failure(*error))?
+                    .uuid
             };
             let raw = self
-                .read(ctx, &base, PACKAGES, &[&project], &mut evidence)
+                .read_query(
+                    ctx,
+                    &base,
+                    PACKAGES,
+                    Selection::path(&[&project]).with_sources(&sources),
+                    &mut evidence,
+                )
                 .await
                 .map_err(failure)?;
             let text = go_json(&raw);
@@ -97,6 +111,14 @@ impl Client {
             "han-1" => "https://han-1.console.greennode.ai/",
             _ => return Err(invalid()),
         };
+        #[cfg(test)]
+        if self
+            .session
+            .is_write_fixture(crate::testing::Product::Vserver)
+            && let Some(base) = self.session.endpoints().vserver.as_ref()
+        {
+            return Base::parse(base.configured_url()).map_err(|_| invalid());
+        }
         #[cfg(any(test, feature = "test-support"))]
         if self
             .session

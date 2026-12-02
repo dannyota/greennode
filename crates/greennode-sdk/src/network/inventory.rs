@@ -6,10 +6,13 @@ use crate::error::SafeText;
 use crate::model::wire::WireField;
 use crate::wire::product::{
     evidence::Evidence,
+    guard::{ReceiptClass, SourceSet},
     operation::{self, Operation, RouteAuth},
     options::{Options, PathIds},
+    output::PublicOutput,
     redirect::{Classification, Retry},
     retry,
+    sender::Response,
 };
 use crate::{ApiError, Error, ErrorClass, RequestContext};
 
@@ -137,6 +140,20 @@ impl Client {
         selection: Selection<'_>,
         evidence: &mut Evidence,
     ) -> Result<Vec<u8>, Error> {
+        self.inventory_response(ctx, base, read, selection, evidence)
+            .await?
+            .decode_projection(|body| Ok(body.to_vec()))
+            .map_err(|error| screen(*error, evidence))
+    }
+
+    pub(super) async fn inventory_response(
+        &self,
+        ctx: &RequestContext,
+        base: &Base,
+        read: InventoryRead,
+        selection: Selection<'_>,
+        evidence: &mut Evidence,
+    ) -> Result<Response, Error> {
         let protected = !matches!(read.style, InventoryStyle::Plain);
         let guarded_server = matches!(read.style, InventoryStyle::ServerGuard);
         let operation = Operation {
@@ -207,9 +224,7 @@ impl Client {
         if protected && response.clean_receipt().is_none() {
             return Err(read.shape(evidence));
         }
-        response
-            .decode_projection(|body| Ok(body.to_vec()))
-            .map_err(|error| screen(*error, evidence))
+        Ok(response)
     }
 }
 
@@ -225,4 +240,26 @@ fn api(id: &'static str, code: &str, message: &str) -> Error {
 
 pub(super) fn screen(error: Error, evidence: &Evidence) -> Error {
     evidence.screen_error(error)
+}
+
+#[expect(clippy::result_large_err, reason = "SDK errors are returned by value")]
+pub(super) fn bind_response<T: serde::Serialize + PublicOutput>(
+    response: &Response,
+    id: &'static str,
+    class: ReceiptClass,
+    evidence: &Evidence,
+    decode: impl FnOnce(&[u8]) -> Result<T, Error>,
+) -> Result<(T, SourceSet), Error> {
+    let receipt = response
+        .clean_receipt()
+        .ok_or_else(|| evidence.screen_error(operation::unsafe_guard_response(id)))?;
+    let value = receipt.decode(decode)?;
+    #[cfg(any(test, feature = "test-support"))]
+    response.record_projection(&value);
+    let guarded = receipt
+        .guard_source(value, class, evidence)
+        .map_err(|error| *error)?;
+    let sources = guarded.sources().map_err(|error| *error)?.clone();
+    let value = guarded.into_checked(evidence).map_err(|error| *error)?;
+    Ok((value, sources))
 }

@@ -462,13 +462,6 @@ impl SourceSet {
             .try_fold(0usize, |bytes, live| bytes.checked_add(live.input_bytes()))
     }
 
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "cache migration follows docs/design/sdk-sources.md"
-        )
-    )]
     pub(in crate::wire::product) fn detach(&self) -> Option<Vec<CachedReceipt>> {
         if self.invalid || self.receipts.is_empty() {
             return None;
@@ -479,13 +472,6 @@ impl SourceSet {
             .collect()
     }
 
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "cache migration follows docs/design/sdk-sources.md"
-        )
-    )]
     pub(in crate::wire::product) fn import(
         receipts: &[CachedReceipt],
         evidence: &Evidence,

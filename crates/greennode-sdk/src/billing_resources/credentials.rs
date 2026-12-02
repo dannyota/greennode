@@ -1,11 +1,16 @@
+use serde::Serialize;
 use serde_json::value::RawValue;
 
 use crate::wire::product::{
     evidence::Evidence,
+    guard::{Guarded, ReceiptClass, SourceSet},
+    operation,
     output::{FieldScan, PublicOutput},
+    sender::Response,
 };
 
-use super::ListResourcesOutput;
+use super::{ACCOUNT, ListResourcesOutput};
+use crate::{Error, Secret};
 
 pub(super) fn resources_reflect(output: &ListResourcesOutput, evidence: &Evidence) -> bool {
     let scan = FieldScan::new(evidence);
@@ -64,4 +69,55 @@ pub(super) fn resources_reflect(output: &ListResourcesOutput, evidence: &Evidenc
                         || raw(&element.meta_key)
                 })
         })
+}
+
+#[derive(Serialize)]
+pub(super) struct AccountOperand<'a> {
+    #[serde(rename = "accountId")]
+    pub(super) id: &'a str,
+}
+
+impl std::fmt::Debug for AccountOperand<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("AccountOperand([redacted])")
+    }
+}
+
+impl PublicOutput for AccountOperand<'_> {
+    fn public_reflects(&self, scan: &FieldScan<'_>, _: bool) -> bool {
+        scan.field(self.id, true, "accountId", "portal-user-id")
+    }
+}
+
+#[allow(dead_code, reason = "Used by the storage and NAT auto-renew ports")]
+pub(crate) struct AccountId {
+    pub(super) id: Secret,
+    pub(super) receipt: Option<Guarded<()>>,
+}
+
+impl AccountId {
+    pub(crate) fn sources(&self) -> Result<&SourceSet, Box<Error>> {
+        self.receipt
+            .as_ref()
+            .ok_or_else(|| Box::new(operation::unsafe_guard_response(ACCOUNT)))?
+            .sources()
+    }
+
+    #[cfg(test)]
+    pub(super) fn fixture(id: &str) -> Self {
+        Self {
+            id: Secret::new(id),
+            receipt: None,
+        }
+    }
+}
+
+pub(super) fn renewal_source(
+    response: &Response,
+    evidence: &Evidence,
+    invalid: impl FnOnce() -> Box<Error>,
+) -> Result<SourceSet, Box<Error>> {
+    let receipt = response.clean_receipt().ok_or_else(invalid)?;
+    let proof = receipt.guard_source((), ReceiptClass::Ordinary, evidence)?;
+    proof.sources().cloned()
 }

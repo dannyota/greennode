@@ -47,7 +47,7 @@ async fn endpoint_quote_requires_provenance_and_checks_catalog_placement() {
 }
 
 #[tokio::test]
-async fn cold_endpoint_quote_region_does_not_reserve_a_guard_receipt() {
+async fn cold_endpoint_quote_scope_refuses_receipt_exhaustion() {
     use super::super::endpoint_quote::OP;
     use super::super::endpoint_quote_scope::EndpointQuote;
 
@@ -69,7 +69,7 @@ async fn cold_endpoint_quote_region_does_not_reserve_a_guard_receipt() {
         let result = EndpointQuote::new(&client, &ctx, &mut evidence, OP).await;
         assert_eq!(
             (result.is_ok(), vserver.requests(), vnetwork.requests()),
-            (true, 1, 1)
+            (false, 1, 0)
         );
     })
     .await;
@@ -256,4 +256,233 @@ async fn endpoint_price_retains_permission_denied_when_status_is_withheld() {
     let api = failure.error().api_error().unwrap();
     assert!(api.status().is_none());
     assert!(api.observed_response_status() == Some(http::StatusCode::FORBIDDEN.as_u16()));
+}
+
+#[tokio::test]
+async fn endpoint_quote_rechecks_each_authorizing_source() {
+    use super::paid_receipts::{LATER, rotated_options};
+
+    for (producer, consumer) in [
+        (0, 2),
+        (1, 2),
+        (2, 4),
+        (3, 4),
+        (4, 5),
+        (4, 6),
+        (5, 8),
+        (6, 7),
+        (7, 8),
+    ] {
+        for extra in ["ordinary fixture value", LATER] {
+            let mut bodies: Vec<serde_json::Value> = std::iter::once(include_str!(
+                "../../../tests/fixtures/network/endpoint_quote_projects.json"
+            ))
+            .chain(endpoint_quote_fixtures())
+            .map(|body| serde_json::from_str(body).unwrap())
+            .collect();
+            let rows = if producer == 0 { "projects" } else { "data" };
+            bodies[producer][rows][0]["ignored"] = serde_json::json!(extra);
+            let vserver = Server::start(vec![response("200 OK", &bodies[0].to_string())]);
+            let vnetwork = Server::start(
+                bodies[1..]
+                    .iter()
+                    .map(|body| response("200 OK", &body.to_string()))
+                    .collect(),
+            );
+            let options = crate::testing::with_write_loopback(
+                Product::Vserver,
+                rotated_options(consumer),
+                &vserver,
+            );
+            let options =
+                crate::testing::with_write_loopback(Product::Vnetwork, options, &vnetwork);
+            let client = Client::new(&Config::new(options).unwrap());
+            let (ctx, _) = RequestContext::new();
+            let input = QuoteCreateEndpointInput::new(
+                "edge",
+                "net-00000000-0000-0000-0000-000000000002",
+                "sub-00000000-0000-0000-0000-000000000003",
+            );
+            let result = crate::testing::flow_check_scope(
+                "endpoint_quote_rechecks_each_authorizing_source",
+                &[],
+                None,
+                RequestContext::with_response_screening(async {
+                    let mut evidence = client.request_evidence(&ctx).unwrap();
+                    let mut scope = super::super::endpoint_quote_scope::EndpointQuote::new(
+                        &client,
+                        &ctx,
+                        &mut evidence,
+                        "network.CreateEndpoint",
+                    )
+                    .await?;
+                    let offer = scope.offer(&input).await?;
+                    scope.check_placement(&input, &offer).await?;
+                    scope.endpoint_price(&input, &offer).await
+                }),
+            )
+            .await;
+            let allowed = extra != LATER;
+            assert_eq!(
+                (result.is_ok(), vserver.requests(), vnetwork.requests()),
+                (allowed, 1, if allowed { 8 } else { consumer - 1 }),
+                "producer: {producer}, consumer: {consumer}"
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn endpoint_price_refuses_indirect_invalid_and_unexpected_success_responses() {
+    for reply in [
+        Response::Http {
+            status: "307 Temporary Redirect".into(),
+            headers: vec![
+                ("Location".into(), "/elsewhere".into()),
+                ("Content-Length".into(), "2".into()),
+            ],
+            body: b"{}".to_vec(),
+        },
+        response("201 Created", endpoint_quote_fixtures()[7]),
+        response("200 OK", "{invalid"),
+    ] {
+        let project = Server::start(vec![response(
+            "200 OK",
+            include_str!("../../../tests/fixtures/network/endpoint_quote_projects.json"),
+        )]);
+        let network = Server::start(
+            endpoint_quote_fixtures()[..7]
+                .iter()
+                .map(|body| response("200 OK", body))
+                .chain([reply])
+                .collect(),
+        );
+        let options = with_product_loopback(Product::Vserver, options(), &project);
+        let options = with_product_loopback(Product::Vnetwork, options, &network);
+        let client = Client::new(&Config::new(options).unwrap());
+        let (ctx, _) = RequestContext::new();
+        let input = QuoteCreateEndpointInput::new(
+            "edge",
+            "net-00000000-0000-0000-0000-000000000002",
+            "sub-00000000-0000-0000-0000-000000000003",
+        );
+        let failure = client.quote_create_endpoint(&ctx, input).await.unwrap_err();
+        assert_eq!(
+            failure.error().api_error().unwrap().operation(),
+            "network.QuoteCreateEndpoint"
+        );
+        assert_eq!(network.requests(), 8);
+    }
+}
+
+#[tokio::test]
+async fn verified_endpoint_region_cache_rechecks_the_quote_source() {
+    use super::paid_receipts::{LATER, rotated_options};
+    use crate::testing::with_write_loopback;
+
+    for extra in ["ordinary fixture value", LATER] {
+        let fixtures = endpoint_quote_fixtures();
+        let mut region: serde_json::Value = serde_json::from_str(fixtures[0]).unwrap();
+        region["data"][0]["ignored"] = serde_json::json!(extra);
+        let project = include_str!("../../../tests/fixtures/network/endpoint_quote_projects.json");
+        let vserver = Server::start(vec![
+            response("200 OK", project),
+            response("200 OK", project),
+        ]);
+        let quote = || {
+            fixtures[1..]
+                .iter()
+                .map(|body| response("200 OK", body))
+                .collect::<Vec<_>>()
+        };
+        let vnetwork = Server::start(
+            std::iter::once(response("200 OK", &region.to_string()))
+                .chain(quote())
+                .chain(quote())
+                .collect(),
+        );
+        let options = with_write_loopback(Product::Vserver, rotated_options(10), &vserver);
+        let options = with_write_loopback(Product::Vnetwork, options, &vnetwork);
+        let client = Client::new(&Config::new(options).unwrap());
+        let (ctx, _) = RequestContext::new();
+        let input = QuoteCreateEndpointInput::new(
+            "edge",
+            "net-00000000-0000-0000-0000-000000000002",
+            "sub-00000000-0000-0000-0000-000000000003",
+        );
+        client
+            .quote_create_endpoint(&ctx, input.clone())
+            .await
+            .unwrap();
+        let result = crate::testing::flow_check_scope(
+            "verified_endpoint_region_cache_rechecks_the_quote_source",
+            &[],
+            None,
+            client.quote_create_endpoint(&ctx, input),
+        )
+        .await;
+        let allowed = extra != LATER;
+        assert_eq!(
+            (result.is_ok(), vserver.requests(), vnetwork.requests()),
+            (allowed, 2, if allowed { 15 } else { 8 })
+        );
+        assert_eq!(
+            vnetwork
+                .heads()
+                .iter()
+                .filter(|head| head.starts_with(b"GET /vnetwork/v1/regions "))
+                .count(),
+            1
+        );
+    }
+}
+
+#[tokio::test]
+async fn endpoint_catalogue_uses_earlier_page_for_continuation_and_offer() {
+    use super::paid_receipts::{LATER, rotated_options};
+    use crate::testing::with_write_loopback;
+
+    for stop in [None, Some(4), Some(5)] {
+        let fixtures = endpoint_quote_fixtures();
+        let mut replies: Vec<_> = fixtures[..2]
+            .iter()
+            .map(|body| response("200 OK", body))
+            .collect();
+        let note = if stop.is_some() {
+            LATER
+        } else {
+            "ordinary fixture value"
+        };
+        let first = serde_json::json!({"success":true,"page":1,"size":1,"total":2,"totalPage":2,"data":[{"uuid":"66b500000000000000000008","isDefault":false,"ignored":note}]});
+        let second = serde_json::json!({"success":true,"page":2,"size":1,"total":2,"totalPage":2,"data":[{"uuid":"66b500000000000000000009","isDefault":true}]});
+        replies.extend([
+            response("200 OK", &first.to_string()),
+            response("200 OK", &second.to_string()),
+        ]);
+        replies.extend(fixtures[3..].iter().map(|body| response("200 OK", body)));
+        let vserver = Server::start(vec![response(
+            "200 OK",
+            include_str!("../../../tests/fixtures/network/endpoint_quote_projects.json"),
+        )]);
+        let vnetwork = Server::start(replies);
+        let options = with_write_loopback(
+            Product::Vserver,
+            rotated_options(stop.unwrap_or(5)),
+            &vserver,
+        );
+        let options = with_write_loopback(Product::Vnetwork, options, &vnetwork);
+        let client = Client::new(&Config::new(options).unwrap());
+        let (ctx, _) = RequestContext::new();
+        let mut input = QuoteCreateEndpointInput::new(
+            "edge",
+            "net-00000000-0000-0000-0000-000000000002",
+            "sub-00000000-0000-0000-0000-000000000003",
+        );
+        input.category_id = "66b500000000000000000009".into();
+        let result = client.quote_create_endpoint(&ctx, input).await;
+        assert_eq!(
+            (result.is_ok(), vserver.requests(), vnetwork.requests()),
+            (stop.is_none(), 1, stop.map_or(9, |count| count - 1))
+        );
+    }
 }
