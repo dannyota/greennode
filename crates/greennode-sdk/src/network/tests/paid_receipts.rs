@@ -664,3 +664,6 @@ async fn nat_renewal_rechecks_billing_inventory_account_and_acknowledgement() {
         }
     }
 }
+
+#[path = "nat_settlement_sources.rs"]
+mod nat_settlement_sources;

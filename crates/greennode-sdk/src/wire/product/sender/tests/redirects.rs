@@ -158,3 +158,60 @@ async fn guard_redirect_is_terminal() {
     }
     assert_eq!(outcomes, [(true, 1, 0); 4]);
 }
+
+#[tokio::test]
+async fn terminal_redirect_option_stops_malformed_307_before_resending() {
+    for terminal_redirect in [
+        crate::wire::product::options::Options::DEFAULT.terminal_redirect,
+        true,
+    ] {
+        let server = Server::start(vec![
+            response(
+                "307 Temporary Redirect",
+                &[("Location", "/unsafe#fragment")],
+            ),
+            response("200 OK", &[]),
+        ]);
+        let (ctx, clock, deadline) = ctx();
+        let sleeper = Immediate::default();
+        let reply = super::super::run(
+            Runtime {
+                configured_credentials: None,
+                client: &client(&server),
+                ctx: &ctx,
+                clock: &clock,
+                deadline,
+                sleeper: &sleeper,
+                discovery: None,
+                jitter: &mut || 0,
+            },
+            &Operation {
+                report_redirect: true,
+                no_redirect: true,
+                ..operation(Method::GET, redirect::Retry::Repeatable)
+            },
+            Auth::None,
+            &request(&server.origin),
+            RouteInputs {
+                terminal_redirect,
+                ..RouteInputs::default()
+            },
+        )
+        .await
+        .unwrap();
+        let expected = if terminal_redirect {
+            (307, 1, 0)
+        } else {
+            (200, 2, 1)
+        };
+        assert_eq!(
+            (
+                reply.status.as_u16(),
+                server.requests(),
+                sleeper.0.load(Ordering::SeqCst)
+            ),
+            expected
+        );
+        assert_eq!(reply.terminal_guard_redirect, terminal_redirect);
+    }
+}

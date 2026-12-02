@@ -379,3 +379,30 @@ async fn endpoint_region_source_refuses_dependent_read(cached: bool) {
         }
     }
 }
+
+#[tokio::test]
+async fn nat_region_source_stops_on_the_first_malformed_redirect() {
+    let server = Server::start(
+        (0..4)
+            .map(|_| Response::Http {
+                status: "307 Temporary Redirect".into(),
+                headers: vec![
+                    ("Location".into(), "/other#fragment".into()),
+                    ("Content-Length".into(), "2".into()),
+                ],
+                body: b"{}".to_vec(),
+            })
+            .collect(),
+    );
+    let options = options()
+        .with_clock(crate::testing::retry_clock())
+        .with_project_id("proj-1".into());
+    let config = Config::new(with_product_loopback(Product::Vnetwork, options, &server)).unwrap();
+    let failure = Client::new(&config)
+        .get_nat_instance(&RequestContext::new().0, GetNatInstanceInput::new("nat-1"))
+        .await
+        .unwrap_err();
+    assert_eq!(server.requests(), 1);
+    assert!(server.heads()[0].starts_with(b"GET /vnetwork/v1/regions "));
+    assert!(crate::wire::product::operation::TerminalGuardRedirect::is_in(failure.error()));
+}

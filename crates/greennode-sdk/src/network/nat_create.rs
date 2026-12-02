@@ -158,6 +158,7 @@ impl Client {
                 Err(failure) => Some(failure.into_parts().0),
             };
             let wait = ctx.child_with_deadline(clock.monotonic_now() + ORDER_WAIT);
+            let mut first_poll_sources = purchase.scope.sources.clone();
             if order_error.as_ref().is_some_and(definite_refusal) {
                 let checkpoint = evidence.guard_checkpoint();
                 let observed = self
@@ -172,13 +173,14 @@ impl Client {
                     .and_then(|(rows, sources)| {
                         check_sources(&evidence, &sources)?;
                         check_context(&wait, clock)?;
-                        Ok(rows.iter().any(|row| {
+                        let found = rows.iter().any(|row| {
                             row.nat_name == input.name && !purchase.baseline.contains(&row.uuid)
-                        }))
+                        });
+                        Ok((found, sources))
                     });
                 evidence.discard_guards_after(checkpoint);
                 match observed {
-                    Ok(false) => {
+                    Ok((false, _)) => {
                         if let Some(error) = order_error {
                             return Err(Failure::new(
                                 error,
@@ -187,7 +189,7 @@ impl Client {
                             ));
                         }
                     }
-                    Ok(true) => {}
+                    Ok((true, sources)) => first_poll_sources.extend(&sources),
                     Err(error) => {
                         return Err(nat_failure(OP, order_error, Some(error), output, &evidence));
                     }
@@ -199,7 +201,7 @@ impl Client {
                     &purchase,
                     &input,
                     &mut output,
-                    order_error.is_none(),
+                    (order_error.is_none(), first_poll_sources),
                     &mut evidence,
                 )
                 .await
@@ -250,11 +252,11 @@ impl Client {
         purchase: &Purchase,
         input: &CreateNatInstanceInput,
         output: &mut CreateNatInstanceOutput,
-        accepted: bool,
+        (accepted, mut sources): (bool, SourceSet),
         evidence: &mut Evidence,
     ) -> Result<(), Error> {
         let clock = self.session.clock();
-        let mut sources = purchase.scope.sources.clone();
+        let mut candidate_sources = SourceSet::default();
         let (id, channel) = guarded_poll!(evidence, {
             check_context(ctx, clock)?;
             let result = self
@@ -268,6 +270,7 @@ impl Client {
                 output.nat_instance = None;
             }
             let (rows, inventory) = result?;
+            check_sources(evidence, &sources).inspect_err(|_| output.nat_instance = None)?;
             sources = purchase.scope.sources.clone();
             sources.extend(&inventory);
             let mut candidates = rows
@@ -286,6 +289,7 @@ impl Client {
                     return Err(invalid(OP, evidence));
                 }
                 let row = output.nat_instance.insert(row);
+                candidate_sources = inventory;
                 check_context(ctx, clock)?;
                 if row.status == "ERROR" {
                     return Err(if accepted {
@@ -322,6 +326,7 @@ impl Client {
                     }
                 }
             }
+            sources.extend(&candidate_sources);
             tick(ctx, clock, PROVISIONING_INTERVAL).await?;
         });
         self.disable_nat_renewal(

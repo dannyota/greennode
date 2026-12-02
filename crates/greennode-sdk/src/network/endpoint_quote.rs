@@ -154,7 +154,7 @@ impl EndpointQuote<'_> {
                 &self.base,
                 price,
                 Selection::path(&[&self.zone, &self.project]).with_sources(&self.sources),
-                (http::Method::POST, raw.into(), Reflection::Guard),
+                (http::Method::POST, raw.into(), Reflection::Redact),
                 self.evidence,
             )
             .await

@@ -153,22 +153,26 @@ impl<'a> EndpointQuote<'a> {
             let zone = read_scope_id(client, ctx, &base, regions, evidence, region).await?;
             sources.extend(zone.sources().map_err(|error| *error)?);
             zone.into_checked(evidence).map_err(|error| *error)?.uuid
-        } else {
-            let cached = if let Some(cached) = client.endpoint_verified_zone.get() {
-                std::sync::Arc::clone(cached)
-            } else {
-                let zone = read_scope_id(client, ctx, &base, regions, evidence, region).await?;
-                let value = zone.recheck(evidence).map_err(|error| *error)?.uuid.clone();
-                let entry = std::sync::Arc::new(zone.into_cached().map_err(|error| *error)?);
-                let cached = client.endpoint_verified_zone.get_or_init(|| entry);
-                if cached.get().0.uuid != value {
-                    return Err(REGIONS.invalid(evidence));
-                }
-                let _ = client.endpoint_zone.set(std::sync::Arc::clone(cached));
-                std::sync::Arc::clone(cached)
-            };
+        } else if let Some(cached) = client.endpoint_verified_zone.get() {
             let (zone, proof) = cached.get();
             sources.extend(&proof.sources(evidence).map_err(|error| *error)?);
+            zone.uuid.clone()
+        } else {
+            let zone = read_scope_id(client, ctx, &base, regions, evidence, region).await?;
+            let entry = std::sync::Arc::new(zone.into_cached().map_err(|error| *error)?);
+            let published = client
+                .endpoint_verified_zone
+                .get_or_init(|| std::sync::Arc::clone(&entry));
+            let (zone, proof) = entry.get();
+            sources.extend(&proof.sources(evidence).map_err(|error| *error)?);
+            if !std::sync::Arc::ptr_eq(published, &entry) {
+                let (published_zone, published_proof) = published.get();
+                if published_zone.uuid != zone.uuid {
+                    return Err(REGIONS.invalid(evidence));
+                }
+                sources.extend(&published_proof.sources(evidence).map_err(|error| *error)?);
+            }
+            let _ = client.endpoint_zone.set(std::sync::Arc::clone(published));
             zone.uuid.clone()
         };
         if evidence.id_reflects(&project) || evidence.id_reflects(&zone) {

@@ -486,3 +486,104 @@ async fn endpoint_catalogue_uses_earlier_page_for_continuation_and_offer() {
         );
     }
 }
+
+#[tokio::test]
+async fn endpoint_price_keeps_permission_denied_for_an_opaque_body() {
+    for refusal in ["{}", "<html><body>Forbidden</body></html>"] {
+        let project = Server::start(vec![response(
+            "200 OK",
+            include_str!("../../../tests/fixtures/network/endpoint_quote_projects.json"),
+        )]);
+        let network = Server::start(
+            endpoint_quote_fixtures()[..7]
+                .iter()
+                .map(|body| response("200 OK", body))
+                .chain([response("403 Forbidden", refusal)])
+                .collect(),
+        );
+        let options = with_product_loopback(Product::Vserver, options(), &project);
+        let options = with_product_loopback(Product::Vnetwork, options, &network);
+        let client = Client::new(&Config::new(options).unwrap());
+        let input = QuoteCreateEndpointInput::new(
+            "edge",
+            "net-00000000-0000-0000-0000-000000000002",
+            "sub-00000000-0000-0000-0000-000000000003",
+        );
+        let failure = client
+            .quote_create_endpoint(&RequestContext::new().0, input)
+            .await
+            .unwrap_err();
+        let api = failure.error().api_error().unwrap();
+        assert_eq!(
+            (network.requests(), failure.error().class(), api.status()),
+            (8, ErrorClass::PermissionDenied, Some(403))
+        );
+        assert!(!api.message().contains("<html>"));
+    }
+}
+
+#[tokio::test]
+async fn concurrent_cold_endpoint_quote_uses_its_own_region_receipt() {
+    use super::super::endpoint_quote::OP;
+    use super::super::endpoint_quote_scope::EndpointQuote;
+    use super::paid_receipts::{LATER, rotated_options};
+    use crate::testing::with_write_loopback;
+
+    for extra in ["ordinary fixture value", LATER] {
+        let fixtures = endpoint_quote_fixtures();
+        let project = include_str!("../../../tests/fixtures/network/endpoint_quote_projects.json");
+        let projects = Server::start(vec![
+            response("200 OK", project),
+            response("200 OK", project),
+        ]);
+        let mut region: serde_json::Value = serde_json::from_str(fixtures[0]).unwrap();
+        region["data"][0]["ignored"] = serde_json::json!(extra);
+        let body = region.to_string();
+        let (ready, first_arrived) = tokio::sync::oneshot::channel();
+        let (release_first, proceed) = tokio::sync::oneshot::channel();
+        let first = Response::Gated {
+            ready,
+            proceed,
+            response: format!(
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{body}",
+                body.len()
+            )
+            .into_bytes(),
+        };
+        let network = Server::start(
+            std::iter::once(first)
+                .chain(fixtures[..5].iter().map(|body| response("200 OK", body)))
+                .collect(),
+        );
+        let options = with_write_loopback(Product::Vserver, rotated_options(4), &projects);
+        let options = with_write_loopback(Product::Vnetwork, options, &network);
+        let client = Client::new(&Config::new(options).unwrap());
+        let (ctx, _) = RequestContext::new();
+        let first = RequestContext::with_response_screening(async {
+            let mut evidence = client.request_evidence(&ctx).unwrap();
+            let mut scope = EndpointQuote::new(&client, &ctx, &mut evidence, OP)
+                .await
+                .unwrap();
+            let input = QuoteCreateEndpointInput::new(
+                "edge",
+                "net-00000000-0000-0000-0000-000000000002",
+                "sub-00000000-0000-0000-0000-000000000003",
+            );
+            scope.offer(&input).await.is_ok()
+        });
+        let second = RequestContext::with_response_screening(async {
+            first_arrived.await.unwrap();
+            let mut evidence = client.request_evidence(&ctx).unwrap();
+            let _scope = EndpointQuote::new(&client, &ctx, &mut evidence, OP)
+                .await
+                .unwrap();
+            release_first.send(()).unwrap();
+        });
+        let (accepted, ()) = tokio::join!(first, second);
+        let clean = extra != LATER;
+        assert_eq!(
+            (accepted, projects.requests(), network.requests()),
+            (clean, 2, if clean { 6 } else { 2 })
+        );
+    }
+}

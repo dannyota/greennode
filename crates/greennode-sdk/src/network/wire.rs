@@ -418,10 +418,11 @@ impl Client {
         ctx: &RequestContext,
         base: &Base,
         read: Read,
-        selection: Selection<'_>,
+        mut selection: Selection<'_>,
         evidence: &mut Evidence,
     ) -> Result<Response, Error> {
         let reflection = if read.style.is_nat() {
+            selection.options.terminal_redirect = true;
             operation::Reflection::Redact
         } else {
             operation::Reflection::Guard
@@ -454,6 +455,9 @@ impl Client {
                 *error
             }
         })?;
+        let terminal_redirect = selection.options.terminal_redirect
+            || read.style == Style::EndpointPrice
+            || (read.style.is_nat() && method == Method::POST);
         let operation = Operation {
             id: read.id,
             template: read.template,
@@ -485,6 +489,7 @@ impl Client {
             operation::assert_nat_region_matches_go(&operation, read.style == Style::Nat);
         }
         let options = Options {
+            terminal_redirect,
             project_discovery: read.style == Style::BandwidthProject,
             response_guard: match read.style {
                 Style::Nat
