@@ -201,7 +201,7 @@ impl Client {
         ctx: &RequestContext,
         input: GetQuotaStatusInput,
     ) -> Result<GetQuotaStatusOutput, Failure<GetQuotaStatusOutput>> {
-        crate::wire::product::exit::finish!(async {
+        crate::wire::product::exit::finish!("monitor.GetQuotaStatus", async {
             let all = [Kind::Synthetic, Kind::Email, Kind::Sms];
             let kinds = match crate::go_text::go_lower(&input.kind).as_str() {
                 "" => &all[..],

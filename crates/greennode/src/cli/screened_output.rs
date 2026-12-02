@@ -1,6 +1,6 @@
 use greennode_sdk::ResponseOutputBudget;
 use std::{
-    cell::Cell,
+    cell::{Cell, RefCell},
     io::{self, Write},
 };
 
@@ -14,16 +14,39 @@ pub(super) struct Budget {
     work: ResponseOutputBudget,
     remaining: Cell<usize>,
     exhausted: Cell<bool>,
-    operation_completed: Cell<bool>,
+    outcome: RefCell<Outcome>,
+}
+
+#[derive(Default)]
+struct Outcome {
+    completed: bool,
+    refusal: Option<Vec<u8>>,
 }
 
 tokio::task_local! {
     static RENDER_BUDGET: ResponseOutputBudget;
-    static OPERATION_COMPLETED: Cell<bool>;
+    static OUTCOME: RefCell<Outcome>;
 }
 
 pub(crate) fn mark_operation_completed() {
-    let _ = OPERATION_COMPLETED.try_with(|completed| completed.set(true));
+    let _ = OUTCOME.try_with(|outcome| outcome.borrow_mut().completed = true);
+}
+
+pub(super) fn report_refusal(stderr: &mut dyn Write, envelope: &super::errors::Envelope<'_>) {
+    let mut buffer = Vec::new();
+    if !envelope.code.is_empty() && !envelope.message.is_empty() {
+        super::errors::write_error(&mut buffer, envelope);
+    }
+    if OUTCOME
+        .try_with(|outcome| {
+            outcome.borrow_mut().refusal = Some(std::mem::take(&mut buffer));
+        })
+        .is_err()
+        && !buffer.is_empty()
+        && !ResponseOutputBudget::new().refusal_diagnostic_reflects(&buffer)
+    {
+        let _ = stderr.write_all(&buffer);
+    }
 }
 
 pub(super) fn render_work(units: usize) -> Result<(), crate::cli::render::Error> {
@@ -53,7 +76,7 @@ impl Budget {
             work: ResponseOutputBudget::new(),
             remaining: Cell::new(OUTPUT_CAP - WRITE_SUCCEEDED.len()),
             exhausted: Cell::new(false),
-            operation_completed: Cell::new(false),
+            outcome: RefCell::default(),
         }
     }
 
@@ -61,10 +84,9 @@ impl Budget {
         RENDER_BUDGET
             .scope(
                 self.work.clone(),
-                OPERATION_COMPLETED.scope(Cell::new(false), async {
+                OUTCOME.scope(RefCell::default(), async {
                     let result = render.await;
-                    self.operation_completed
-                        .set(OPERATION_COMPLETED.with(Cell::get));
+                    OUTCOME.with(|outcome| self.outcome.replace(outcome.take()));
                     result
                 }),
             )
@@ -128,6 +150,13 @@ pub(super) fn publish(
     if !output.budget.work.close_admission() {
         return 1;
     }
+    let outcome = output.budget.outcome.borrow();
+    if let Some(refusal) = &outcome.refusal {
+        if !refusal.is_empty() && !output.budget.work.refusal_diagnostic_reflects(refusal) {
+            let _ = stderr.write_all(refusal);
+        }
+        return 1;
+    }
     let withheld_approved =
         output.budget.work.add_chunk(WITHHELD.len()) && !output.budget.work.reflects(&[WITHHELD]);
     if output.budget.exhausted.get()
@@ -139,9 +168,7 @@ pub(super) fn publish(
     {
         let recovery = ResponseOutputBudget::new();
         let completed = confirmed_output_failure.filter(|line| {
-            output.budget.operation_completed.get()
-                && recovery.add_chunk(line.len())
-                && !recovery.reflects(&[line])
+            outcome.completed && recovery.add_chunk(line.len()) && !recovery.reflects(&[line])
         });
         if let Some(line) = completed.or(withheld_approved.then_some(WITHHELD)) {
             let _ = stderr.write_all(line);
@@ -178,7 +205,7 @@ mod tests {
             work: ResponseOutputBudget::new(),
             remaining: Cell::new(12),
             exhausted: Cell::new(false),
-            operation_completed: Cell::new(false),
+            outcome: RefCell::default(),
         };
         let (mut output, mut diagnostics) = (Stream::new(&budget), Stream::new(&budget));
         output.write_all(b"some output").unwrap();
@@ -207,7 +234,7 @@ mod tests {
             work: ResponseOutputBudget::new(),
             remaining: Cell::new(1),
             exhausted: Cell::new(false),
-            operation_completed: Cell::new(false),
+            outcome: RefCell::default(),
         };
         let mut output = Stream::new(&budget);
         output.write_all(b"x").unwrap();

@@ -37,7 +37,7 @@ impl Client {
         ctx: &RequestContext,
         input: GetDhcpOptionsInput,
     ) -> Result<GetDhcpOptionsOutput, Failure<GetDhcpOptionsOutput>> {
-        crate::wire::product::exit::finish!(async {
+        crate::wire::product::exit::finish!("network.GetDHCPOptions", async {
             GET_DHCP
                 .path("DHCPOptionsID", &input.dhcp_options_id)
                 .map_err(failure)?;
@@ -57,7 +57,7 @@ impl Client {
         ctx: &RequestContext,
         input: ListDhcpOptionsInput,
     ) -> Result<ListDhcpOptionsOutput, Failure<ListDhcpOptionsOutput>> {
-        crate::wire::product::exit::finish!(async {
+        crate::wire::product::exit::finish!("network.ListDHCPOptions", async {
             let mut reads = Reads::new(self, ctx).map_err(failure)?;
             let page = reads
                 .page(LIST_DHCP, &input.name, input.page, input.size)

@@ -230,7 +230,7 @@ impl Client {
         ctx: &RequestContext,
         input: CreateCheckInput,
     ) -> Result<CreateCheckOutput, Failure<CreateCheckOutput>> {
-        crate::wire::product::exit::finish!(async {
+        crate::wire::product::exit::finish!("monitor.CreateCheck", async {
             if input.name.is_empty() {
                 return Err(before_write(requires_failure(CREATE.id, "Name")));
             }
@@ -294,7 +294,7 @@ impl Client {
         ctx: &RequestContext,
         input: UpdateCheckInput,
     ) -> Result<UpdateCheckOutput, Failure<UpdateCheckOutput>> {
-        crate::wire::product::exit::finish!(async {
+        crate::wire::product::exit::finish!("monitor.UpdateCheck", async {
             check_path_id(UPDATE.id, "CheckID", &input.check_id).map_err(before_write)?;
             if !input.changes_any() {
                 return Err(not_sent(invalid(
@@ -404,7 +404,7 @@ impl Client {
         ctx: &RequestContext,
         input: DeleteCheckInput,
     ) -> Result<DeleteCheckOutput, Failure<DeleteCheckOutput>> {
-        crate::wire::product::exit::finish!(async {
+        crate::wire::product::exit::finish!("monitor.DeleteCheck", async {
             check_path_id(DELETE.id, "CheckID", &input.check_id).map_err(before_write)?;
             let mut evidence = self
                 .write_evidence(ctx, &[&input.check_id])

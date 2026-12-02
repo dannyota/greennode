@@ -85,7 +85,7 @@ impl Client {
         ctx: &RequestContext,
         input: ListNetworkPricesInput,
     ) -> Result<ListNetworkPricesOutput, Failure<ListNetworkPricesOutput>> {
-        crate::wire::product::exit::finish!(async {
+        crate::wire::product::exit::finish!("network.ListNetworkPrices", async {
             if !(0..=2000).contains(&input.max_requests) {
                 let api = request::api(
                     "",

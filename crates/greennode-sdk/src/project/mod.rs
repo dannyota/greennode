@@ -48,7 +48,7 @@ impl Client {
         ctx: &RequestContext,
         input: ListProjectsInput,
     ) -> Result<ListProjectsOutput, Failure<ListProjectsOutput>> {
-        crate::wire::product::exit::finish!(async {
+        crate::wire::product::exit::finish!("project.ListProjects", async {
             let failure = |error| Failure::new(error, None, WriteDispatch::NotAWrite);
             let base = self
                 .session

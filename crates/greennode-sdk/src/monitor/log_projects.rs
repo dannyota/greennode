@@ -349,7 +349,7 @@ impl Client {
         ctx: &RequestContext,
         input: GetLogProjectInput,
     ) -> Result<GetLogProjectOutput, Failure<GetLogProjectOutput>> {
-        crate::wire::product::exit::finish!(async {
+        crate::wire::product::exit::finish!("monitor.GetLogProject", async {
             super::credit_inputs(&[&input.log_project_id]);
             check_path_id(GET.id, "LogProjectID", &input.log_project_id)?;
             let mut evidence = Evidence::new();
@@ -373,7 +373,7 @@ impl Client {
         ctx: &RequestContext,
         input: ListLogProjectsInput,
     ) -> Result<ListLogProjectsOutput, Failure<ListLogProjectsOutput>> {
-        crate::wire::product::exit::finish!(async {
+        crate::wire::product::exit::finish!("monitor.ListLogProjects", async {
             super::credit_inputs(&[&input.query, &input.billing_status]);
             let mut evidence = Evidence::new();
             let (page, size) = page_values(input.page, input.size, 0, 100);
@@ -431,7 +431,7 @@ impl Client {
         ctx: &RequestContext,
         _: ListLogProjectClassesInput,
     ) -> Result<ListLogProjectClassesOutput, Failure<ListLogProjectClassesOutput>> {
-        crate::wire::product::exit::finish!(async {
+        crate::wire::product::exit::finish!("monitor.ListLogProjectClasses", async {
             let mut evidence = Evidence::new();
             let mut classes = self
                 .log_classes(ctx, CLASSES.id, &mut evidence)
@@ -470,7 +470,7 @@ impl Client {
         ctx: &RequestContext,
         input: CreateLogProjectInput,
     ) -> Result<QuoteCreateLogProjectOutput, Failure<QuoteCreateLogProjectOutput>> {
-        crate::wire::product::exit::finish!(async {
+        crate::wire::product::exit::finish!("monitor.QuoteCreateLogProject", async {
             super::credit_inputs(&[&input.name, &input.description, &input.class]);
             if input.name.is_empty() {
                 return Err(requires_failure(LOG_QUOTE, "Name"));

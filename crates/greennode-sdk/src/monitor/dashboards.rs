@@ -184,7 +184,7 @@ impl Client {
         ctx: &RequestContext,
         input: ListDashboardsInput,
     ) -> Result<ListDashboardsOutput, Failure<ListDashboardsOutput>> {
-        crate::wire::product::exit::finish!(async {
+        crate::wire::product::exit::finish!("monitor.ListDashboards", async {
             if input.page < 0 || !(0..=100).contains(&input.size) {
                 return Err(failure(input_error(format!(
                     "vngcloud: invalid input: {}: invalid page or size",
@@ -220,7 +220,7 @@ impl Client {
         ctx: &RequestContext,
         input: GetDashboardInput,
     ) -> Result<GetDashboardOutput, Failure<GetDashboardOutput>> {
-        crate::wire::product::exit::finish!(async {
+        crate::wire::product::exit::finish!("monitor.GetDashboard", async {
             super::credit_inputs(&[&input.dashboard_id]);
             if !PathIds::Strict.allows(&input.dashboard_id) {
                 return Err(path_id_failure(GET.id, "DashboardID"));

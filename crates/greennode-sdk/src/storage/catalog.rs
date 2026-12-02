@@ -104,7 +104,7 @@ impl Client {
         ctx: &RequestContext,
         input: ListProjectTypesInput,
     ) -> Result<ListProjectTypesOutput, Failure<ListProjectTypesOutput>> {
-        crate::wire::product::exit::finish!(async {
+        crate::wire::product::exit::finish!("storage.ListProjectTypes", async {
             self.read_project_types(ctx, &input.region)
                 .await
                 .map_err(|error| read_failure(*error))
@@ -117,7 +117,7 @@ impl Client {
         ctx: &RequestContext,
         input: CreateProjectInput,
     ) -> Result<QuoteCreateProjectOutput, Failure<QuoteCreateProjectOutput>> {
-        crate::wire::product::exit::finish!(async {
+        crate::wire::product::exit::finish!("storage.QuoteCreateProject", async {
             self.project_quote(ctx, &input, &mut Evidence::new())
                 .await
                 .map_err(|error| read_failure(*error))

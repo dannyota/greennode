@@ -229,7 +229,7 @@ impl Client {
         ctx: &RequestContext,
         input: GetCheckAlarmInput,
     ) -> Result<GetCheckAlarmOutput, Failure<GetCheckAlarmOutput>> {
-        crate::wire::product::exit::finish!(async {
+        crate::wire::product::exit::finish!("monitor.GetCheckAlarm", async {
             super::credit_inputs(&[&input.check_id]);
             check_path_id(UPTIME.id, "CheckID", &input.check_id)?;
             let (alarm, _) = self

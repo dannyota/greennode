@@ -32,7 +32,7 @@ impl Client {
         ctx: &RequestContext,
         _input: ListResourcesInput,
     ) -> Result<ListResourcesOutput, Failure<ListResourcesOutput>> {
-        crate::wire::product::exit::finish!(async {
+        crate::wire::product::exit::finish!("billing.ListResources", async {
             billing_resources::list(&self.session, ctx, &mut Evidence::new())
                 .await
                 .map(billing_resources::ResourceList::into_projection)

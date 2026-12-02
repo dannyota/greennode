@@ -177,7 +177,7 @@ impl Client {
         ctx: &RequestContext,
         input: CreateUserInput,
     ) -> Result<CreateUserOutput, Failure<CreateUserOutput>> {
-        crate::wire::product::exit::finish!(async {
+        crate::wire::product::exit::finish!("containerregistry.CreateUser", async {
             validate_create(&input)?;
             let mut evidence = Evidence::for_write();
             let permissions: Permissions = self
@@ -298,7 +298,7 @@ impl Client {
         ctx: &RequestContext,
         input: DeleteUserInput,
     ) -> Result<DeleteUserOutput, Failure<DeleteUserOutput>> {
-        crate::wire::product::exit::finish!(async {
+        crate::wire::product::exit::finish!("containerregistry.DeleteUser", async {
             let id = &input.user_id;
             if !valid_id(id) {
                 return Err(invalid_input(

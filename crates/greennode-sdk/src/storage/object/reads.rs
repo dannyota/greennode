@@ -44,7 +44,7 @@ impl ObjectClient {
         ctx: &RequestContext,
         input: HeadObjectInput,
     ) -> Result<HeadObjectOutput, Failure<HeadObjectOutput>> {
-        crate::wire::s3::finish(&self.sender, READ, async {
+        crate::wire::s3::finish("storage.HeadObject", &self.sender, READ, async {
         const OP: &str = "storage.HeadObject";
         let path = object_path(&input.bucket, &input.key, READ)?;
         let mut reply = self
@@ -88,7 +88,7 @@ impl ObjectClient {
         ctx: &RequestContext,
         input: GetObjectInput,
     ) -> Result<GetObjectOutput, Failure<GetObjectOutput>> {
-        crate::wire::s3::finish(&self.sender, READ, async {
+        crate::wire::s3::finish("storage.GetObject", &self.sender, READ, async {
             const OP: &str = "storage.GetObject";
             let limit = match input.max_bytes {
                 0 => DEFAULT_MAX_DOWNLOAD_BYTES,

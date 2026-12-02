@@ -180,7 +180,7 @@ impl Client {
         ctx: &RequestContext,
         _: ListWebAcceleratorsInput,
     ) -> Result<ListWebAcceleratorsOutput, Failure<ListWebAcceleratorsOutput>> {
-        crate::wire::product::exit::finish!(async {
+        crate::wire::product::exit::finish!("cdn.ListWebAccelerators", async {
             let answer = self
                 .call(ctx, &LIST_WEB, &[], Bytes::new())
                 .await
@@ -200,7 +200,7 @@ impl Client {
         ctx: &RequestContext,
         input: GetWebAcceleratorInput,
     ) -> Result<GetWebAcceleratorOutput, Failure<GetWebAcceleratorOutput>> {
-        crate::wire::product::exit::finish!(async {
+        crate::wire::product::exit::finish!("cdn.GetWebAccelerator", async {
             if !PathIds::Strict.allows(&input.cdn_id) {
                 return Err(invalid());
             }
@@ -260,7 +260,7 @@ impl Client {
         ctx: &RequestContext,
         _: ListCertificatesInput,
     ) -> Result<ListCertificatesOutput, Failure<ListCertificatesOutput>> {
-        crate::wire::product::exit::finish!(async {
+        crate::wire::product::exit::finish!("cdn.ListCertificates", async {
             let mut answer = self
                 .call(ctx, &LIST_CERTIFICATES, &[], Bytes::new())
                 .await
@@ -293,7 +293,7 @@ impl Client {
         ctx: &RequestContext,
         input: GetCertificateInput,
     ) -> Result<GetCertificateOutput, Failure<GetCertificateOutput>> {
-        crate::wire::product::exit::finish!(async {
+        crate::wire::product::exit::finish!("cdn.GetCertificate", async {
             if !PathIds::Strict.allows(&input.certificate_id) {
                 return Err(invalid());
             }
@@ -333,7 +333,7 @@ impl Client {
         ctx: &RequestContext,
         _: ListApiKeysInput,
     ) -> Result<ListApiKeysOutput, Failure<ListApiKeysOutput>> {
-        crate::wire::product::exit::finish!(async {
+        crate::wire::product::exit::finish!("cdn.ListAPIKeys", async {
             let mut answer = self
                 .call(ctx, &LIST_KEYS, &[], Bytes::new())
                 .await

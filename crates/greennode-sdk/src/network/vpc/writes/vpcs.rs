@@ -52,7 +52,7 @@ impl Client {
         ctx: &RequestContext,
         input: CreateVpcInput,
     ) -> Result<CreateVpcOutput, Failure<CreateVpcOutput>> {
-        crate::wire::product::exit::finish!(async {
+        crate::wire::product::exit::finish!("network.CreateVPC", async {
             let mut write = Write::new(
                 self,
                 ctx,
@@ -109,7 +109,7 @@ impl Client {
         ctx: &RequestContext,
         input: UpdateVpcInput,
     ) -> Result<UpdateVpcOutput, Failure<UpdateVpcOutput>> {
-        crate::wire::product::exit::finish!(async {
+        crate::wire::product::exit::finish!("network.UpdateVPC", async {
             let mut write = Write::new(
                 self,
                 ctx,
@@ -142,7 +142,7 @@ impl Client {
         ctx: &RequestContext,
         input: DeleteVpcInput,
     ) -> Result<DeleteVpcOutput, Failure<DeleteVpcOutput>> {
-        crate::wire::product::exit::finish!(async {
+        crate::wire::product::exit::finish!("network.DeleteVPC", async {
             let mut write = Write::new(
                 self,
                 ctx,
@@ -197,7 +197,7 @@ impl Client {
         ctx: &RequestContext,
         input: EnableVpcPrivateDnsInput,
     ) -> Result<EnableVpcPrivateDnsOutput, Failure<EnableVpcPrivateDnsOutput>> {
-        crate::wire::product::exit::finish!(async {
+        crate::wire::product::exit::finish!("network.EnableVPCPrivateDNS", async {
             let mut write = Write::new(
                 self,
                 ctx,

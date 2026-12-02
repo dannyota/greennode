@@ -14,14 +14,22 @@ pub(super) fn invoke_with_options(
     server: &Server,
     options: ConfigOptions,
 ) -> (ExitCode, Vec<u8>, Vec<u8>) {
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap()
+        .block_on(invoke_async(args, server, options))
+}
+
+pub(super) async fn invoke_async(
+    args: &[&str],
+    server: &Server,
+    options: ConfigOptions,
+) -> (ExitCode, Vec<u8>, Vec<u8>) {
     let context = RequestContext::new().0;
     let (mut stdin, mut stdout, mut stderr) = (std::io::empty(), Vec::new(), Vec::new());
     let options = options.with_static_token(Secret::new(TOKEN));
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .unwrap();
-    let status = runtime.block_on(run_invocation(Invocation {
+    let status = run_invocation(Invocation {
         args: ["greennode", "monitor"]
             .into_iter()
             .chain(args.iter().copied())
@@ -37,7 +45,8 @@ pub(super) fn invoke_with_options(
         stderr_terminal: false,
         clock: std::sync::Arc::new(SystemClock),
         context: &context,
-    }));
+    })
+    .await;
     assert!(!String::from_utf8_lossy(&stdout).contains(TOKEN));
     assert!(!String::from_utf8_lossy(&stderr).contains(TOKEN));
     (status, stdout, stderr)

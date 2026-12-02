@@ -38,7 +38,7 @@ impl Client {
         ctx: &RequestContext,
         input: ListVpnConnectionsInput,
     ) -> Result<ListVpnConnectionsOutput, Failure<ListVpnConnectionsOutput>> {
-        crate::wire::product::exit::finish!(async {
+        crate::wire::product::exit::finish!("network.ListVPNConnections", async {
             let mut evidence = self.request_evidence(ctx).map_err(failure)?;
             if input.page < 0 || input.size < 0 {
                 return Err(failure(

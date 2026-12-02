@@ -76,7 +76,7 @@ impl Client {
         ctx: &RequestContext,
         input: EnableUserMfaInput,
     ) -> Result<EnableUserMfaOutput, Failure<EnableUserMfaOutput>> {
-        crate::wire::product::exit::finish!(async {
+        crate::wire::product::exit::finish!("iam.EnableUserMFA", async {
             self.change_user_mfa(ctx, ENABLE, &input.user_id, &input.method, true)
                 .await
         })
@@ -88,7 +88,7 @@ impl Client {
         ctx: &RequestContext,
         input: DisableUserMfaInput,
     ) -> Result<DisableUserMfaOutput, Failure<DisableUserMfaOutput>> {
-        crate::wire::product::exit::finish!(async {
+        crate::wire::product::exit::finish!("iam.DisableUserMFA", async {
             self.change_user_mfa(ctx, DISABLE, &input.user_id, &input.method, false)
                 .await
         })

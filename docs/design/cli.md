@@ -189,13 +189,13 @@ delete without a proven target.
 ## Errors and exit codes
 
 One classifier returns the stderr envelope and status from typed facts, not
-message matching. Stderr has one compact JSON error line, with keys in order:
-`{"error":{"code":"…","message":"…","status":404,"operation":"…"}}`. Keep the
-SDK's safe public message, including outer reconciliation advice; omit status
-unless positive and operation unless known for that class. Service-level
-exceptions retain their baseline approved fields. Never print raw errors,
-secrets, argv or discarded response data. Debug, prompts and specified hints are
-separate from the error document.
+message matching: one compact JSON line,
+`{"error":{"code":"…","message":"…","status":404,"operation":"…"}}`, with the
+SDK's safe public message and reconciliation advice; status only when positive,
+operation only when known. Service exceptions keep their baseline fields.
+Credential exhaustion exits 1 as `InvalidResponse`, `NotSettled` after possible
+mutation, or `QuotaStatusIncomplete`, never over a definitive earlier outcome.
+The line never holds raw errors, secrets, argv, response data or debug text.
 
 The error name and exit choice have separate ranks, as in the baseline. For the
 name, take the first matching row and the first matching identity within it; not

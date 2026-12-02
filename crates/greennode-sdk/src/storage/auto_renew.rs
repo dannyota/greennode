@@ -46,7 +46,7 @@ impl Client {
         ctx: &RequestContext,
         input: GetProjectAutoRenewInput,
     ) -> Result<GetProjectAutoRenewOutput, Failure<GetProjectAutoRenewOutput>> {
-        crate::wire::product::exit::finish!(async {
+        crate::wire::product::exit::finish!("storage.GetProjectAutoRenew", async {
             let mut evidence = Evidence::new();
             evidence.absorb(self.session.configured_credentials());
             let _scope = evidence.guard_reads();

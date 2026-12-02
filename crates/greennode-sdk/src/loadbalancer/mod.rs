@@ -71,7 +71,7 @@ fn page_query(name: &str, page: i64, size: i64) -> [(&str, String); 3] {
 }
 
 macro_rules! child_read {
-    ($(#[$meta:meta])* $method:ident, $go:literal, $route:literal,
+    ($(#[$meta:meta])* $method:ident, $public_name:literal, $route:literal,
         $input:ty, $output:ident, $shape:ident $(($field:ident))?, [$($name:literal => $id:ident),+]) => {
         $(#[$meta])*
         pub async fn $method(
@@ -79,8 +79,8 @@ macro_rules! child_read {
             ctx: &RequestContext,
             input: $input,
         ) -> Result<$output, Failure<$output>> {
-            crate::wire::product::exit::finish!(async {
-                let read = Read { id: concat!("loadbalancer.", $go), route: $route };
+            crate::wire::product::exit::finish!($public_name, async {
+                let read = Read { id: $public_name, route: $route };
                 let document = self.read(ctx, &read, &[$(($name, &input.$id)),+], &[])
                     .await
                     .map_err(failure)?;
@@ -117,7 +117,7 @@ impl Client {
         ctx: &RequestContext,
         input: ListLoadBalancersInput,
     ) -> Result<ListLoadBalancersOutput, Failure<ListLoadBalancersOutput>> {
-        crate::wire::product::exit::finish!(async {
+        crate::wire::product::exit::finish!("loadbalancer.ListLoadBalancers", async {
             let read = Read {
                 id: "loadbalancer.ListLoadBalancers",
                 route: "v2/{}/loadBalancers",
@@ -145,7 +145,7 @@ impl Client {
         ctx: &RequestContext,
         input: GetLoadBalancerInput,
     ) -> Result<GetLoadBalancerOutput, Failure<GetLoadBalancerOutput>> {
-        crate::wire::product::exit::finish!(async {
+        crate::wire::product::exit::finish!("loadbalancer.GetLoadBalancer", async {
             let read = Read {
                 id: "loadbalancer.GetLoadBalancer",
                 route: "v2/{}/loadBalancers/{}",
@@ -173,7 +173,7 @@ impl Client {
         ctx: &RequestContext,
         input: ListPackagesInput,
     ) -> Result<ListPackagesOutput, Failure<ListPackagesOutput>> {
-        crate::wire::product::exit::finish!(async {
+        crate::wire::product::exit::finish!("loadbalancer.ListPackages", async {
             let read = Read {
                 id: "loadbalancer.ListPackages",
                 route: "v2/{}/loadBalancers/packages",
@@ -199,7 +199,7 @@ impl Client {
         ctx: &RequestContext,
         input: ListCertificatesInput,
     ) -> Result<ListCertificatesOutput, Failure<ListCertificatesOutput>> {
-        crate::wire::product::exit::finish!(async {
+        crate::wire::product::exit::finish!("loadbalancer.ListCertificates", async {
             let read = Read {
                 id: "loadbalancer.ListCertificates",
                 route: "v2/{}/cas",
@@ -220,7 +220,7 @@ impl Client {
         ctx: &RequestContext,
         input: GetCertificateInput,
     ) -> Result<GetCertificateOutput, Failure<GetCertificateOutput>> {
-        crate::wire::product::exit::finish!(async {
+        crate::wire::product::exit::finish!("loadbalancer.GetCertificate", async {
             let read = Read {
                 id: "loadbalancer.GetCertificate",
                 route: "v2/{}/cas/{}",
@@ -236,47 +236,47 @@ impl Client {
 
     child_read!(
         /// Lists listeners attached to a regional load balancer.
-        list_listeners, "ListListeners", "v2/{}/loadBalancers/{}/listeners",
+        list_listeners, "loadbalancer.ListListeners", "v2/{}/loadBalancers/{}/listeners",
         ListListenersInput, ListListenersOutput, children, ["LoadBalancerID" => load_balancer_id]
     );
     child_read!(
         /// Reads one listener.
-        get_listener, "GetListener", "v2/{}/loadBalancers/{}/listeners/{}",
+        get_listener, "loadbalancer.GetListener", "v2/{}/loadBalancers/{}/listeners/{}",
         GetListenerInput, GetListenerOutput, field(listener),
         ["LoadBalancerID" => load_balancer_id, "ListenerID" => listener_id]
     );
     child_read!(
         /// Lists pools attached to a regional load balancer.
-        list_pools, "ListPools", "v2/{}/loadBalancers/{}/pools",
+        list_pools, "loadbalancer.ListPools", "v2/{}/loadBalancers/{}/pools",
         ListPoolsInput, ListPoolsOutput, children, ["LoadBalancerID" => load_balancer_id]
     );
     child_read!(
         /// Reads one pool.
-        get_pool, "GetPool", "v2/{}/loadBalancers/{}/pools/{}",
+        get_pool, "loadbalancer.GetPool", "v2/{}/loadBalancers/{}/pools/{}",
         GetPoolInput, GetPoolOutput, field(pool),
         ["LoadBalancerID" => load_balancer_id, "PoolID" => pool_id]
     );
     child_read!(
         /// Reads a pool's health monitor.
-        get_pool_health_monitor, "GetPoolHealthMonitor", "v2/{}/loadBalancers/{}/pools/{}/healthMonitor",
+        get_pool_health_monitor, "loadbalancer.GetPoolHealthMonitor", "v2/{}/loadBalancers/{}/pools/{}/healthMonitor",
         GetPoolHealthMonitorInput, GetPoolHealthMonitorOutput, field(health_monitor),
         ["LoadBalancerID" => load_balancer_id, "PoolID" => pool_id]
     );
     child_read!(
         /// Lists members attached to a pool.
-        list_pool_members, "ListPoolMembers", "v2/{}/loadBalancers/{}/pools/{}/members",
+        list_pool_members, "loadbalancer.ListPoolMembers", "v2/{}/loadBalancers/{}/pools/{}/members",
         ListPoolMembersInput, ListPoolMembersOutput, children,
         ["LoadBalancerID" => load_balancer_id, "PoolID" => pool_id]
     );
     child_read!(
         /// Lists layer 7 policies attached to a listener.
-        list_policies, "ListPolicies", "v2/{}/loadBalancers/{}/listeners/{}/l7policies",
+        list_policies, "loadbalancer.ListPolicies", "v2/{}/loadBalancers/{}/listeners/{}/l7policies",
         ListPoliciesInput, ListPoliciesOutput, children,
         ["LoadBalancerID" => load_balancer_id, "ListenerID" => listener_id]
     );
     child_read!(
         /// Reads one layer 7 policy.
-        get_policy, "GetPolicy", "v2/{}/loadBalancers/{}/listeners/{}/l7policies/{}",
+        get_policy, "loadbalancer.GetPolicy", "v2/{}/loadBalancers/{}/listeners/{}/l7policies/{}",
         GetPolicyInput, GetPolicyOutput, field(policy),
         ["LoadBalancerID" => load_balancer_id, "ListenerID" => listener_id, "PolicyID" => policy_id]
     );
@@ -287,7 +287,7 @@ impl Client {
         ctx: &RequestContext,
         input: ListTagsInput,
     ) -> Result<ListTagsOutput, Failure<ListTagsOutput>> {
-        crate::wire::product::exit::finish!(async {
+        crate::wire::product::exit::finish!("loadbalancer.ListTags", async {
             let read = Read {
                 id: "loadbalancer.ListTags",
                 route: "v2/{}/tag/resource/{}",

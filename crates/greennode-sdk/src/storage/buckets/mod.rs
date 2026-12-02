@@ -77,7 +77,7 @@ impl Client {
         ctx: &RequestContext,
         input: ListBucketsInput,
     ) -> Result<ListBucketsOutput, Failure<ListBucketsOutput>> {
-        crate::wire::product::exit::finish!(async {
+        crate::wire::product::exit::finish!("storage.ListBuckets", async {
             self.read_buckets(ctx, &input)
                 .await
                 .map_err(|error| read_failure(*error))
@@ -144,7 +144,7 @@ impl Client {
         ctx: &RequestContext,
         input: GetBucketInput,
     ) -> Result<GetBucketOutput, Failure<GetBucketOutput>> {
-        crate::wire::product::exit::finish!(async {
+        crate::wire::product::exit::finish!("storage.GetBucket", async {
             self.get_bucket_in_region(ctx, &input)
                 .await
                 .map_err(|error| read_failure(*error))

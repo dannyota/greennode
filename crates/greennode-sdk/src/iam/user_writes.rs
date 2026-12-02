@@ -247,7 +247,7 @@ impl Client {
         ctx: &RequestContext,
         input: CreateUserInput,
     ) -> Result<CreateUserOutput, Failure<CreateUserOutput>> {
-        crate::wire::product::exit::finish!(async {
+        crate::wire::product::exit::finish!("iam.CreateUser", async {
             if input.username.is_empty() {
                 return Err(guard_failed(invalid_input(format!(
                     "{CREATE} requires Username"
@@ -372,7 +372,7 @@ impl Client {
         ctx: &RequestContext,
         input: DeleteUserInput,
     ) -> Result<DeleteUserOutput, Failure<DeleteUserOutput>> {
-        crate::wire::product::exit::finish!(async {
+        crate::wire::product::exit::finish!("iam.DeleteUser", async {
             let id = input.user_id.as_str();
             let mut evidence = self.write_evidence(ctx, DELETE, &[("UserID", id)], &[])?;
             self.guard_user(ctx, DELETE, id, false, &mut evidence)
@@ -396,7 +396,7 @@ impl Client {
         ctx: &RequestContext,
         input: ResetUserPasswordInput,
     ) -> Result<ResetUserPasswordOutput, Failure<ResetUserPasswordOutput>> {
-        crate::wire::product::exit::finish!(async {
+        crate::wire::product::exit::finish!("iam.ResetUserPassword", async {
             let id = input.user_id.as_str();
             let length = validate_password(RESET, input.password.as_ref(), input.password_length)?;
             let supplied = input.password.as_ref().map_or("", Secret::expose_secret);

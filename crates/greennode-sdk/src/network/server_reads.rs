@@ -71,7 +71,7 @@ impl Client {
         ctx: &RequestContext,
         input: ListServersBySecurityGroupInput,
     ) -> Result<ListServersBySecurityGroupOutput, Failure<ListServersBySecurityGroupOutput>> {
-        crate::wire::product::exit::finish!(async {
+        crate::wire::product::exit::finish!("network.ListServersBySecurityGroup", async {
             BY_GROUP
                 .check_path("SecurityGroupID", &input.security_group_id)
                 .map_err(failure)?;
@@ -113,7 +113,7 @@ impl Client {
         ctx: &RequestContext,
         input: ListServersBySubnetInput,
     ) -> Result<ListServersBySubnetOutput, Failure<ListServersBySubnetOutput>> {
-        crate::wire::product::exit::finish!(async {
+        crate::wire::product::exit::finish!("network.ListServersBySubnet", async {
             BY_SUBNET
                 .check_path("SubnetID", &input.subnet_id)
                 .map_err(failure)?;

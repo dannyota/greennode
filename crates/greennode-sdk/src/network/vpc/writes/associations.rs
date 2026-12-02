@@ -36,7 +36,7 @@ impl Client {
         ctx: &RequestContext,
         input: AssociateNetworkAclSubnetInput,
     ) -> Result<AssociateNetworkAclSubnetOutput, Failure<AssociateNetworkAclSubnetOutput>> {
-        crate::wire::product::exit::finish!(async {
+        crate::wire::product::exit::finish!("network.AssociateNetworkACLSubnet", async {
             let mut write = Write::new(
                 self,
                 ctx,
@@ -90,7 +90,7 @@ impl Client {
         input: DisassociateNetworkAclSubnetInput,
     ) -> Result<DisassociateNetworkAclSubnetOutput, Failure<DisassociateNetworkAclSubnetOutput>>
     {
-        crate::wire::product::exit::finish!(async {
+        crate::wire::product::exit::finish!("network.DisassociateNetworkACLSubnet", async {
             let mut write = Write::new(
                 self,
                 ctx,

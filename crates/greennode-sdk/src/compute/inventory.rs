@@ -69,7 +69,7 @@ impl Client {
         ctx: &RequestContext,
         input: ListServersInput,
     ) -> Result<ListServersOutput, Failure<ListServersOutput>> {
-        crate::wire::product::exit::finish!(async {
+        crate::wire::product::exit::finish!("compute.ListServers", async {
             let mut evidence = Evidence::new();
             let page = self
                 .server_page(ctx, input.page, input.size, &mut evidence)
@@ -135,7 +135,7 @@ impl Client {
         ctx: &RequestContext,
         input: GetServerInput,
     ) -> Result<GetServerOutput, Failure<GetServerOutput>> {
-        crate::wire::product::exit::finish!(async {
+        crate::wire::product::exit::finish!("compute.GetServer", async {
             let mut evidence = Evidence::new();
             let server = self
                 .server_detail(ctx, &input.server_id, &mut evidence)
@@ -231,7 +231,7 @@ impl Client {
         ctx: &RequestContext,
         input: GetServerConsoleLogInput,
     ) -> Result<GetServerConsoleLogOutput, Failure<GetServerConsoleLogOutput>> {
-        crate::wire::product::exit::finish!(async {
+        crate::wire::product::exit::finish!("compute.GetServerConsoleLog", async {
             CONSOLE
                 .path("ServerID", &input.server_id)
                 .map_err(failure)?;
@@ -253,7 +253,7 @@ impl Client {
         ctx: &RequestContext,
         input: ListSshKeysInput,
     ) -> Result<ListSshKeysOutput, Failure<ListSshKeysOutput>> {
-        crate::wire::product::exit::finish!(async {
+        crate::wire::product::exit::finish!("compute.ListSSHKeys", async {
             let [page, size] = page_query(input.page, input.size);
             let mut evidence = Evidence::new();
             let envelope = self
@@ -276,7 +276,7 @@ impl Client {
         ctx: &RequestContext,
         input: GetSshKeyInput,
     ) -> Result<GetSshKeyOutput, Failure<GetSshKeyOutput>> {
-        crate::wire::product::exit::finish!(async {
+        crate::wire::product::exit::finish!("compute.GetSSHKey", async {
             GET_KEY
                 .path("SSHKeyID", &input.ssh_key_id)
                 .map_err(failure)?;
@@ -305,7 +305,7 @@ impl Client {
         ctx: &RequestContext,
         input: ListServerGroupsInput,
     ) -> Result<ListServerGroupsOutput, Failure<ListServerGroupsOutput>> {
-        crate::wire::product::exit::finish!(async {
+        crate::wire::product::exit::finish!("compute.ListServerGroups", async {
             let mut evidence = Evidence::new();
             let page = self.group_page(ctx, &input, &mut evidence).await?;
             retain_page(page, &LIST_GROUPS, &evidence)
@@ -355,7 +355,7 @@ impl Client {
         ctx: &RequestContext,
         input: GetServerGroupInput,
     ) -> Result<GetServerGroupOutput, Failure<GetServerGroupOutput>> {
-        crate::wire::product::exit::finish!(async {
+        crate::wire::product::exit::finish!("compute.GetServerGroup", async {
             let mut evidence = Evidence::new();
             let group = self
                 .group_detail(ctx, &input.server_group_id, &mut evidence)
@@ -400,7 +400,7 @@ impl Client {
         ctx: &RequestContext,
         _: ListServerGroupPoliciesInput,
     ) -> Result<ListServerGroupPoliciesOutput, Failure<ListServerGroupPoliciesOutput>> {
-        crate::wire::product::exit::finish!(async {
+        crate::wire::product::exit::finish!("compute.ListServerGroupPolicies", async {
             let mut evidence = Evidence::new();
             let envelope = self
                 .read(ctx, &LIST_POLICIES, &[], &[], &mut evidence)
@@ -432,7 +432,7 @@ impl Client {
         ctx: &RequestContext,
         input: ListOsImagesInput,
     ) -> Result<ListOsImagesOutput, Failure<ListOsImagesOutput>> {
-        crate::wire::product::exit::finish!(async {
+        crate::wire::product::exit::finish!("compute.ListOSImages", async {
             let query = [("zoneId", input.zone_id.as_str())];
             self.images(
                 ctx,
@@ -453,7 +453,9 @@ impl Client {
         ctx: &RequestContext,
         _: ListGpuImagesInput,
     ) -> Result<ListGpuImagesOutput, Failure<ListGpuImagesOutput>> {
-        crate::wire::product::exit::finish!(async { self.images(ctx, &LIST_GPU_IMAGES, &[]).await })
+        crate::wire::product::exit::finish!("compute.ListGPUImages", async {
+            self.images(ctx, &LIST_GPU_IMAGES, &[]).await
+        })
     }
 
     async fn images(
@@ -476,7 +478,7 @@ impl Client {
         ctx: &RequestContext,
         input: ListUserImagesInput,
     ) -> Result<ListUserImagesOutput, Failure<ListUserImagesOutput>> {
-        crate::wire::product::exit::finish!(async {
+        crate::wire::product::exit::finish!("compute.ListUserImages", async {
             let [page, size] = page_query(input.page, input.size);
             let mut evidence = Evidence::new();
             let envelope = self

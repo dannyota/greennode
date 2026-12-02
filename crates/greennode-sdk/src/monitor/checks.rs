@@ -302,7 +302,7 @@ impl Client {
         ctx: &RequestContext,
         input: GetCheckInput,
     ) -> Result<GetCheckOutput, Failure<GetCheckOutput>> {
-        crate::wire::product::exit::finish!(async {
+        crate::wire::product::exit::finish!("monitor.GetCheck", async {
             super::credit_inputs(&[&input.check_id]);
             check_path_id(GET.id, "CheckID", &input.check_id)?;
             let mut evidence = Evidence::new();
@@ -325,7 +325,7 @@ impl Client {
         ctx: &RequestContext,
         _: ListChecksInput,
     ) -> Result<ListChecksOutput, Failure<ListChecksOutput>> {
-        crate::wire::product::exit::finish!(async {
+        crate::wire::product::exit::finish!("monitor.ListChecks", async {
             let mut evidence = Evidence::new();
             let raw = self
                 .read(ctx, &LIST, &[], &[], &mut evidence)
@@ -346,7 +346,7 @@ impl Client {
         ctx: &RequestContext,
         _: ListLocationsInput,
     ) -> Result<ListLocationsOutput, Failure<ListLocationsOutput>> {
-        crate::wire::product::exit::finish!(async {
+        crate::wire::product::exit::finish!("monitor.ListLocations", async {
             let mut evidence = Evidence::new();
             let raw = self
                 .read(ctx, &LOCATIONS, &[], &[], &mut evidence)

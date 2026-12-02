@@ -154,7 +154,7 @@ impl Client {
         ctx: &RequestContext,
         input: ListCheckAlarmHistoryInput,
     ) -> Result<ListCheckAlarmHistoryOutput, Failure<ListCheckAlarmHistoryOutput>> {
-        crate::wire::product::exit::finish!(async {
+        crate::wire::product::exit::finish!("monitor.ListCheckAlarmHistory", async {
             super::credit_inputs(&[&input.check_id, &input.location_id, &input.start, &input.end]);
             check_path_id(HISTORY.id, "CheckID", &input.check_id)?;
             if !input.location_id.is_empty() {

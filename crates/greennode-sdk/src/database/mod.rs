@@ -189,7 +189,7 @@ impl Client {
         ctx: &RequestContext,
         _: ListDatabaseEngineVersionsInput,
     ) -> Result<ListDatabaseEngineVersionsOutput, Failure<ListDatabaseEngineVersionsOutput>> {
-        crate::wire::product::exit::finish!(async {
+        crate::wire::product::exit::finish!("database.ListDatabaseEngineVersions", async {
             self.engine_versions(ctx, &mut Evidence::new()).await
         })
     }
@@ -217,7 +217,9 @@ impl Client {
         ctx: &RequestContext,
         _: ListDatabaseZonesInput,
     ) -> Result<ListDatabaseZonesOutput, Failure<ListDatabaseZonesOutput>> {
-        crate::wire::product::exit::finish!(async { self.zones(ctx, &mut Evidence::new()).await })
+        crate::wire::product::exit::finish!("database.ListDatabaseZones", async {
+            self.zones(ctx, &mut Evidence::new()).await
+        })
     }
 
     async fn zones(
@@ -237,7 +239,7 @@ impl Client {
         ctx: &RequestContext,
         input: ListDatabaseFlavorsInput,
     ) -> Result<ListDatabaseFlavorsOutput, Failure<ListDatabaseFlavorsOutput>> {
-        crate::wire::product::exit::finish!(async {
+        crate::wire::product::exit::finish!("database.ListDatabaseFlavors", async {
             self.flavors(ctx, input, &mut Evidence::new()).await
         })
     }
@@ -268,7 +270,7 @@ impl Client {
         ctx: &RequestContext,
         input: ListDatabaseStorageTypesInput,
     ) -> Result<ListDatabaseStorageTypesOutput, Failure<ListDatabaseStorageTypesOutput>> {
-        crate::wire::product::exit::finish!(async {
+        crate::wire::product::exit::finish!("database.ListDatabaseStorageTypes", async {
             self.storage_types(ctx, input, &mut Evidence::new()).await
         })
     }
@@ -302,7 +304,7 @@ impl Client {
         ctx: &RequestContext,
         input: ListDatabaseNetworksInput,
     ) -> Result<ListDatabaseNetworksOutput, Failure<ListDatabaseNetworksOutput>> {
-        crate::wire::product::exit::finish!(async {
+        crate::wire::product::exit::finish!("database.ListDatabaseNetworks", async {
             self.networks(ctx, input, &mut Evidence::new()).await
         })
     }
@@ -334,7 +336,7 @@ impl Client {
         ctx: &RequestContext,
         input: ListDatabaseInstancesInput,
     ) -> Result<ListDatabaseInstancesOutput, Failure<ListDatabaseInstancesOutput>> {
-        crate::wire::product::exit::finish!(async {
+        crate::wire::product::exit::finish!("database.ListDatabaseInstances", async {
             self.instances(ctx, input, &mut Evidence::new()).await
         })
     }
@@ -379,7 +381,7 @@ impl Client {
         ctx: &RequestContext,
         input: GetDatabaseInstanceInput,
     ) -> Result<GetDatabaseInstanceOutput, Failure<GetDatabaseInstanceOutput>> {
-        crate::wire::product::exit::finish!(async {
+        crate::wire::product::exit::finish!("database.GetDatabaseInstance", async {
             let instance = self
                 .get_instance(ctx, &input.id, &mut Evidence::new())
                 .await?;

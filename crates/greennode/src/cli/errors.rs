@@ -83,6 +83,34 @@ enum NameSource {
 
 pub fn classify<'a>(error: &'a Error, rules: &'a [Rule]) -> Classified<'a> {
     let api = error.api_error();
+    if error.is_credential_exhaustion() {
+        let api = api.filter(|api| !api.code().is_empty() && !api.message().is_empty());
+        let code = api.map_or("", |api| {
+            OUTCOME_NAMES
+                .into_iter()
+                .find_map(|(_, class, code)| error.has_identity(class).then_some(code))
+                .unwrap_or_else(|| api.code())
+        });
+        let message = api.map_or(Cow::Borrowed(""), |api| {
+            if error.detail::<greennode_sdk::monitor::ErrorDetail>()
+                == Some(&greennode_sdk::monitor::ErrorDetail::QuotaStatusIncomplete)
+            {
+                Cow::Borrowed(api.message())
+            } else {
+                Cow::Owned(api.to_string())
+            }
+        });
+        return Classified {
+            envelope: Envelope {
+                code,
+                message,
+                status: None,
+                operation: api.map(|api| api.operation()).filter(|op| !op.is_empty()),
+            },
+            exit: 1,
+            fixed_message: true,
+        };
+    }
     let matching = rules.iter().filter(|rule| (rule.matches)(error));
     let name = matching
         .clone()
@@ -306,6 +334,26 @@ fn append_operation(writer: &mut dyn Write, envelope: &Envelope<'_>) {
 
 #[cfg(test)]
 mod tests {
+    #[tokio::test]
+    async fn credential_exhaustion_invalidates_a_provisional_not_found() {
+        use greennode_sdk::{ErrorClass, WriteDispatch, testing};
+
+        for (dispatch, code) in [
+            (WriteDispatch::NotAWrite, "InvalidResponse"),
+            (WriteDispatch::NotSent, "InvalidResponse"),
+            (WriteDispatch::MayHaveBeenSent, "NotSettled"),
+        ] {
+            let failure = testing::exhausted_not_found_fixture(dispatch).await;
+            assert_eq!(failure.write_dispatch(), dispatch);
+            assert!(failure.partial().is_none());
+            assert!(!failure.error().has_class(ErrorClass::NotFound));
+            assert!(!failure.error().has_identity(ErrorClass::InvalidInput));
+            let classified = super::classify(failure.error(), &[]);
+            assert_eq!(classified.envelope.code, code);
+            assert_eq!(classified.exit, 1);
+        }
+    }
+
     #[test]
     fn local_invalid_input_is_invalid_usage_exit_two() {
         let error = greennode_sdk::testing::identity(greennode_sdk::ErrorClass::InvalidInput);

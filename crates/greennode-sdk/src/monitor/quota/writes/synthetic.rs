@@ -41,7 +41,7 @@ impl Client {
         ctx: &RequestContext,
         input: CreateSyntheticQuotaInput,
     ) -> Result<CreateSyntheticQuotaOutput, Failure<CreateSyntheticQuotaOutput>> {
-        crate::wire::product::exit::finish!(async {
+        crate::wire::product::exit::finish!("monitor.CreateSyntheticQuota", async {
             self.run_synthetic(
                 ctx,
                 Spec {
@@ -66,7 +66,7 @@ impl Client {
         ctx: &RequestContext,
         input: RenewSyntheticQuotaInput,
     ) -> Result<RenewSyntheticQuotaOutput, Failure<RenewSyntheticQuotaOutput>> {
-        crate::wire::product::exit::finish!(async {
+        crate::wire::product::exit::finish!("monitor.RenewSyntheticQuota", async {
             self.run_synthetic(
                 ctx,
                 Spec {
@@ -89,7 +89,7 @@ impl Client {
         ctx: &RequestContext,
         input: RecoverSyntheticQuotaInput,
     ) -> Result<RecoverSyntheticQuotaOutput, Failure<RecoverSyntheticQuotaOutput>> {
-        crate::wire::product::exit::finish!(async {
+        crate::wire::product::exit::finish!("monitor.RecoverSyntheticQuota", async {
             self.run_synthetic(
                 ctx,
                 Spec {
@@ -112,7 +112,7 @@ impl Client {
         ctx: &RequestContext,
         input: EnsureSyntheticQuotaInput,
     ) -> Result<EnsureSyntheticQuotaOutput, Failure<EnsureSyntheticQuotaOutput>> {
-        crate::wire::product::exit::finish!(async {
+        crate::wire::product::exit::finish!("monitor.EnsureSyntheticQuota", async {
             self.run_synthetic(
                 ctx,
                 Spec {

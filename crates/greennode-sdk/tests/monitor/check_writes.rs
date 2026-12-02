@@ -189,8 +189,8 @@ async fn exhausted_check_query_scan_refuses_before_guard_read() {
             .collect::<String>()
     ));
     let failure = client(&server).update_check(&ctx, input).await.unwrap_err();
-    assert_eq!(failure.error().class(), ErrorClass::InvalidInput);
-    assert!(failure.error().api_error().is_none());
+    assert_eq!(failure.error().class(), ErrorClass::Api);
+    assert!(failure.error().is_credential_exhaustion());
     assert!(failure.partial().is_none());
     assert_eq!(failure.write_dispatch(), WriteDispatch::NotSent);
     assert!(server.heads().is_empty());
@@ -464,7 +464,15 @@ async fn unadmittable_received_check_value_stops_before_write_or_next_poll() {
             .await
             .unwrap_err();
         assert_eq!(server.requests(), if after_write { 3 } else { 1 });
-        assert_eq!(failure.error().class(), ErrorClass::InvalidInput);
+        assert_eq!(
+            failure.error().class(),
+            if after_write {
+                ErrorClass::NotSettled
+            } else {
+                ErrorClass::Api
+            }
+        );
+        assert!(failure.error().is_credential_exhaustion());
         assert_eq!(
             failure.write_dispatch(),
             if after_write {

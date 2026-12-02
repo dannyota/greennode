@@ -319,7 +319,7 @@ async fn key_creation_withholds_an_issued_secret_when_admission_fails() {
         .create_s3_key(&ctx, CreateS3KeyInput::new("project-1"))
         .await
         .unwrap_err();
-    assert_eq!(failure.error().class(), ErrorClass::InvalidInput);
+    assert_eq!(failure.error().class(), ErrorClass::NotSettled);
     assert_eq!(failure.write_dispatch(), WriteDispatch::MayHaveBeenSent);
     assert!(failure.partial().is_none());
     assert!(greennode_sdk::storage::issued_s3_key_secret(&failure).is_none());

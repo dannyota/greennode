@@ -192,6 +192,10 @@ impl<T: Send + 'static> ParsedInput for ManagementInput<'_, T> {
         )
     }
 
+    fn sdk_operation(&self) -> Option<&'static str> {
+        Some(self.operation.sdk_operation)
+    }
+
     fn needs_confirmation(&self) -> bool {
         match self.operation.kind {
             Kind::DestructiveWrite => true,

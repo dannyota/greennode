@@ -116,7 +116,7 @@ impl Client {
         ctx: &RequestContext,
         input: ListBudgetsInput,
     ) -> Result<ListBudgetsOutput, Failure<ListBudgetsOutput>> {
-        crate::wire::product::exit::finish!(async {
+        crate::wire::product::exit::finish!("billing.ListBudgets", async {
             let mut query = vec![("view", "summary")];
             if !input.status.is_empty() {
                 query.push(("status", input.status.as_str()));
@@ -139,7 +139,7 @@ impl Client {
         ctx: &RequestContext,
         input: GetBudgetInput,
     ) -> Result<GetBudgetOutput, Failure<GetBudgetOutput>> {
-        crate::wire::product::exit::finish!(async {
+        crate::wire::product::exit::finish!("billing.GetBudget", async {
             let budget = self
                 .read(
                     ctx,

@@ -89,6 +89,20 @@ impl<'a> BodyMatcher<'a> {
         })
     }
 
+    pub(in crate::wire::product) fn admitted_selection(
+        shared: SharedIndex,
+        budget: &ScanBudget,
+    ) -> Option<std::sync::Arc<PreparedSelection>> {
+        let selection = shared.read(|index| {
+            let mut selector = super::index::Selector::default();
+            for root in 0..index.admission_count() {
+                selector.insert(root);
+            }
+            budget.spend(|work| index.select(selector, work))
+        })??;
+        Some(std::sync::Arc::new(PreparedSelection { shared, selection }))
+    }
+
     pub(in crate::wire::product) fn from_selection(
         selection: std::sync::Arc<PreparedSelection>,
         budget: &'a ScanBudget,

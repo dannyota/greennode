@@ -46,7 +46,7 @@ impl Client {
         ctx: &RequestContext,
         input: CreateNetworkAclInput,
     ) -> Result<CreateNetworkAclOutput, Failure<CreateNetworkAclOutput>> {
-        crate::wire::product::exit::finish!(async {
+        crate::wire::product::exit::finish!("network.CreateNetworkACL", async {
             let mut write = Write::new(
                 self,
                 ctx,
@@ -80,7 +80,7 @@ impl Client {
         ctx: &RequestContext,
         input: DeleteNetworkAclInput,
     ) -> Result<DeleteNetworkAclOutput, Failure<DeleteNetworkAclOutput>> {
-        crate::wire::product::exit::finish!(async {
+        crate::wire::product::exit::finish!("network.DeleteNetworkACL", async {
             let mut write = Write::new(
                 self,
                 ctx,

@@ -92,7 +92,7 @@ impl Client {
         ctx: &RequestContext,
         input: CreateLoadBalancerInput,
     ) -> Result<CreateLoadBalancerOutput, Failure<CreateLoadBalancerOutput>> {
-        crate::wire::product::exit::finish!(async {
+        crate::wire::product::exit::finish!("loadbalancer.CreateLoadBalancer", async {
             let mut evidence = self.order_evidence(ctx).map_err(|error| not_sent(*error))?;
             let fields = [
                 ("Name", input.name.as_str()),
@@ -262,7 +262,7 @@ impl Client {
         ctx: &RequestContext,
         input: ResizeLoadBalancerInput,
     ) -> Result<ResizeLoadBalancerOutput, Failure<ResizeLoadBalancerOutput>> {
-        crate::wire::product::exit::finish!(async {
+        crate::wire::product::exit::finish!("loadbalancer.ResizeLoadBalancer", async {
             let mut evidence = self.order_evidence(ctx).map_err(|error| not_sent(*error))?;
             let id = &input.load_balancer_id;
             let package = &input.package_id;

@@ -69,7 +69,7 @@ impl Client {
         ctx: &RequestContext,
         input: DeleteDatabaseInstanceInput,
     ) -> Result<DeleteDatabaseInstanceOutput, Failure<DeleteDatabaseInstanceOutput>> {
-        crate::wire::product::exit::finish!(async {
+        crate::wire::product::exit::finish!("database.DeleteDatabaseInstance", async {
             let id = input.id;
             if !valid_id(&id) {
                 let message = if id.is_empty() {

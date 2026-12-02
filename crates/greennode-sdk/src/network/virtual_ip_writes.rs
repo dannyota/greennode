@@ -141,7 +141,7 @@ impl Client {
         ctx: &RequestContext,
         input: CreateVirtualIpAddressInput,
     ) -> Result<CreateVirtualIpAddressOutput, Failure<CreateVirtualIpAddressOutput>> {
-        crate::wire::product::exit::finish!(async {
+        crate::wire::product::exit::finish!("network.CreateVirtualIPAddress", async {
             let mut evidence = self
                 .request_evidence_from(ctx, Evidence::for_write())
                 .map_err(not_sent)?;
@@ -250,7 +250,7 @@ impl Client {
         ctx: &RequestContext,
         input: UpdateVirtualIpAddressInput,
     ) -> Result<UpdateVirtualIpAddressOutput, Failure<UpdateVirtualIpAddressOutput>> {
-        crate::wire::product::exit::finish!(async {
+        crate::wire::product::exit::finish!("network.UpdateVirtualIPAddress", async {
             let id = input.virtual_ip_address_id.as_str();
             path_id(UPDATE.id, "VirtualIPAddressID", id).map_err(not_sent)?;
             if input.name.is_none() && input.description.is_none() && input.mode.is_none() {
@@ -305,7 +305,7 @@ impl Client {
         ctx: &RequestContext,
         input: DeleteVirtualIpAddressInput,
     ) -> Result<DeleteVirtualIpAddressOutput, Failure<DeleteVirtualIpAddressOutput>> {
-        crate::wire::product::exit::finish!(async {
+        crate::wire::product::exit::finish!("network.DeleteVirtualIPAddress", async {
             let id = input.virtual_ip_address_id.as_str();
             path_id(DELETE.id, "VirtualIPAddressID", id).map_err(not_sent)?;
             let mut evidence = self

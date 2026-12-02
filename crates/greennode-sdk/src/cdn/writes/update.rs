@@ -195,7 +195,7 @@ impl Client {
         ctx: &RequestContext,
         input: UpdateWebAcceleratorInput,
     ) -> Result<UpdateWebAcceleratorOutput, Failure<UpdateWebAcceleratorOutput>> {
-        crate::wire::product::exit::finish!(async {
+        crate::wire::product::exit::finish!("cdn.UpdateWebAccelerator", async {
             input.validate().map_err(convert)?;
             let mut evidence = self
                 .write_evidence(ctx, Some(&input.values()), Some(&input.cdn_id))

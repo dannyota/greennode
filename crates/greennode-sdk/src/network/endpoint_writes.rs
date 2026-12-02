@@ -114,7 +114,7 @@ impl Client {
         ctx: &RequestContext,
         input: CreateEndpointInput,
     ) -> Result<CreateEndpointOutput, Failure<CreateEndpointOutput>> {
-        crate::wire::product::exit::finish!(async {
+        crate::wire::product::exit::finish!("network.CreateEndpoint", async {
             let mut evidence = self
                 .request_evidence_from(ctx, Evidence::for_write())
                 .map_err(not_sent)?;
@@ -242,7 +242,7 @@ impl Client {
         ctx: &RequestContext,
         input: DeleteEndpointInput,
     ) -> Result<DeleteEndpointOutput, Failure<DeleteEndpointOutput>> {
-        crate::wire::product::exit::finish!(async {
+        crate::wire::product::exit::finish!("network.DeleteEndpoint", async {
             for (field, id, prefix) in [
                 ("EndpointID", &input.endpoint_id, "enp-"),
                 ("VPCID", &input.vpc_id, "net-"),

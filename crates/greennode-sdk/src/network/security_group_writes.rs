@@ -235,7 +235,7 @@ impl Client {
         ctx: &RequestContext,
         input: CreateSecurityGroupInput,
     ) -> Result<CreateSecurityGroupOutput, Failure<CreateSecurityGroupOutput>> {
-        crate::wire::product::exit::finish!(async {
+        crate::wire::product::exit::finish!("network.CreateSecurityGroup", async {
             let op = &CREATE_GROUP;
             let mut evidence = self
                 .request_evidence_from(ctx, Evidence::for_write())
@@ -333,7 +333,7 @@ impl Client {
         ctx: &RequestContext,
         input: UpdateSecurityGroupInput,
     ) -> Result<UpdateSecurityGroupOutput, Failure<UpdateSecurityGroupOutput>> {
-        crate::wire::product::exit::finish!(async {
+        crate::wire::product::exit::finish!("network.UpdateSecurityGroup", async {
             let op = &UPDATE_GROUP;
             let id = input.security_group_id.as_str();
             path_id(op.id, "SecurityGroupID", id).map_err(not_sent)?;
@@ -398,7 +398,7 @@ impl Client {
         ctx: &RequestContext,
         input: DeleteSecurityGroupInput,
     ) -> Result<DeleteSecurityGroupOutput, Failure<DeleteSecurityGroupOutput>> {
-        crate::wire::product::exit::finish!(async {
+        crate::wire::product::exit::finish!("network.DeleteSecurityGroup", async {
             let op = &DELETE_GROUP;
             let id = input.security_group_id.as_str();
             path_id(op.id, "SecurityGroupID", id).map_err(not_sent)?;
@@ -456,7 +456,7 @@ impl Client {
         ctx: &RequestContext,
         input: CreateSecurityGroupRuleInput,
     ) -> Result<CreateSecurityGroupRuleOutput, Failure<CreateSecurityGroupRuleOutput>> {
-        crate::wire::product::exit::finish!(async {
+        crate::wire::product::exit::finish!("network.CreateSecurityGroupRule", async {
             let op = &CREATE_RULE;
             let mut evidence = self
                 .request_evidence_from(ctx, Evidence::for_write())
@@ -518,7 +518,7 @@ impl Client {
         ctx: &RequestContext,
         input: DeleteSecurityGroupRuleInput,
     ) -> Result<DeleteSecurityGroupRuleOutput, Failure<DeleteSecurityGroupRuleOutput>> {
-        crate::wire::product::exit::finish!(async {
+        crate::wire::product::exit::finish!("network.DeleteSecurityGroupRule", async {
             let op = &DELETE_RULE;
             let (group, rule) = (
                 input.security_group_id.as_str(),

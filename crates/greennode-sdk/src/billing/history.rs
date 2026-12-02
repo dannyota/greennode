@@ -131,7 +131,7 @@ impl Client {
         ctx: &RequestContext,
         input: ListTransactionsInput,
     ) -> Result<ListTransactionsOutput, Failure<ListTransactionsOutput>> {
-        crate::wire::product::exit::finish!(async {
+        crate::wire::product::exit::finish!("billing.ListTransactions", async {
             self.list_history::<Transaction>(
                 ctx,
                 &history_operation("billing.ListTransactions", "gateway/api/v1/transactions"),
@@ -148,7 +148,7 @@ impl Client {
         ctx: &RequestContext,
         input: ListPaymentsInput,
     ) -> Result<ListPaymentsOutput, Failure<ListPaymentsOutput>> {
-        crate::wire::product::exit::finish!(async {
+        crate::wire::product::exit::finish!("billing.ListPayments", async {
             self.list_history::<Payment>(
                 ctx,
                 &history_operation("billing.ListPayments", "gateway/api/v1/payments"),

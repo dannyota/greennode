@@ -41,7 +41,7 @@ impl Client {
         ctx: &RequestContext,
         input: CreateProjectInput,
     ) -> Result<CreateProjectOutput, Failure<CreateProjectOutput>> {
-        crate::wire::product::exit::finish!(async {
+        crate::wire::product::exit::finish!("storage.CreateProject", async {
             validate_quote_input(CREATE, &input).map_err(|error| not_sent(*error))?;
             let mut evidence = self.write_evidence();
             if input.name.is_empty()
@@ -235,7 +235,7 @@ impl Client {
         ctx: &RequestContext,
         input: DeleteProjectInput,
     ) -> Result<DeleteProjectOutput, Failure<DeleteProjectOutput>> {
-        crate::wire::product::exit::finish!(async {
+        crate::wire::product::exit::finish!("storage.DeleteProject", async {
             let mut evidence = self.write_evidence();
             field_id(DELETE, "ProjectID", &input.project_id, &evidence)
                 .map_err(|error| not_sent(*error))?;

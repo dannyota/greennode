@@ -146,7 +146,7 @@ impl Client {
         ctx: &RequestContext,
         input: CreateBudgetThresholdInput,
     ) -> Result<CreateBudgetThresholdOutput, Failure<CreateBudgetThresholdOutput>> {
-        crate::wire::product::exit::finish!(async {
+        crate::wire::product::exit::finish!("billing.CreateBudgetThreshold", async {
             if input.threshold_type.is_empty() || input.threshold_percentage == 0 {
                 return Err(not_sent(Error::new(ErrorClass::InvalidInput)));
             }
@@ -191,7 +191,7 @@ impl Client {
         ctx: &RequestContext,
         input: UpdateBudgetThresholdInput,
     ) -> Result<UpdateBudgetThresholdOutput, Failure<UpdateBudgetThresholdOutput>> {
-        crate::wire::product::exit::finish!(async {
+        crate::wire::product::exit::finish!("billing.UpdateBudgetThreshold", async {
             let body: Map<_, _> = [
                 (
                     "thresholdPercentage",
@@ -237,7 +237,7 @@ impl Client {
         ctx: &RequestContext,
         input: DeleteBudgetThresholdInput,
     ) -> Result<DeleteBudgetThresholdOutput, Failure<DeleteBudgetThresholdOutput>> {
-        crate::wire::product::exit::finish!(async {
+        crate::wire::product::exit::finish!("billing.DeleteBudgetThreshold", async {
             self.write::<(), _>(
                 ctx,
                 &write_operation(

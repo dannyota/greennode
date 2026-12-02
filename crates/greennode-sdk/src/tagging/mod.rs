@@ -240,7 +240,7 @@ impl Client {
         ctx: &RequestContext,
         input: ListResourceTagsInput,
     ) -> Result<ListResourceTagsOutput, Failure<ListResourceTagsOutput>> {
-        crate::wire::product::exit::finish!(async {
+        crate::wire::product::exit::finish!("tagging.ListResourceTags", async {
             let failure = |error| Failure::new(error, None, WriteDispatch::NotAWrite);
             if input.resource_id.is_empty()
                 || !input

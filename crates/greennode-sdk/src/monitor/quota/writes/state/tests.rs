@@ -89,10 +89,10 @@ async fn refused_confirmation_bearer_preserves_the_notification_attempt_for_a_cl
         .create_notification_quota(&ctx, input.clone())
         .await
         .unwrap_err();
-    assert!(failure.error().has_class(ErrorClass::InvalidInput));
+    assert!(failure.error().has_class(ErrorClass::NotSettled));
     assert_eq!(failure.write_dispatch(), WriteDispatch::MayHaveBeenSent);
     assert!(failure.partial().is_none());
-    assert!(failure.error().api_error().is_none());
+    assert!(failure.error().is_credential_exhaustion());
     assert_eq!(server.requests(), 0);
     {
         let pending = client.quota_ledger.pending.lock().unwrap();
@@ -147,10 +147,10 @@ async fn over_budget_bearer_cannot_echo_retained_status_or_fixed_output() {
             .create_synthetic_quota(&ctx, input)
             .await
             .unwrap_err();
-        assert!(failure.error().has_class(ErrorClass::InvalidInput));
+        assert!(failure.error().has_class(ErrorClass::NotSettled));
         assert_eq!(failure.write_dispatch(), WriteDispatch::MayHaveBeenSent);
         assert!(failure.partial().is_none());
-        assert!(failure.error().api_error().is_none());
+        assert!(failure.error().is_credential_exhaustion());
         assert_eq!(server.requests(), 0);
         assert!(client.quota_ledger.get(Kind::Synthetic).unwrap().is_some());
     }
@@ -181,7 +181,8 @@ async fn rejected_quota_bearer_does_not_poison_the_next_confirmation_read() {
         .create_synthetic_quota(&ctx, input.clone())
         .await
         .unwrap_err();
-    assert!(refused.error().has_class(ErrorClass::InvalidInput));
+    assert!(refused.error().has_class(ErrorClass::NotSettled));
+    assert!(refused.error().is_credential_exhaustion());
     assert!(refused.partial().is_none());
     assert_eq!(server.requests(), 0);
     let next = client.create_synthetic_quota(&ctx, input).await;
@@ -249,8 +250,8 @@ async fn quota_detail_lookup_refuses_if_its_final_bearer_exceeds_the_limit() {
         .unwrap_err();
     assert_eq!(server.requests(), 1);
     assert!(failure.partial().is_none());
-    assert!(failure.error().api_error().is_none());
-    assert!(failure.error().has_class(ErrorClass::InvalidInput));
+    assert!(failure.error().is_credential_exhaustion());
+    assert!(failure.error().has_class(ErrorClass::NotSettled));
     assert_eq!(failure.write_dispatch(), WriteDispatch::MayHaveBeenSent);
 }
 
@@ -294,9 +295,9 @@ async fn overfull_delete_evidence_cannot_settle_a_pending_attempt() {
         .delete_synthetic_quota(&ctx, input)
         .await
         .unwrap_err();
-    assert!(failure.error().has_class(ErrorClass::InvalidInput));
+    assert!(failure.error().has_class(ErrorClass::NotSettled));
     assert!(failure.partial().is_none());
-    assert!(failure.error().api_error().is_none());
+    assert!(failure.error().is_credential_exhaustion());
     assert_eq!(failure.write_dispatch(), WriteDispatch::MayHaveBeenSent);
     assert_eq!(server.requests(), 0);
     assert!(client.quota_ledger.get(Kind::Synthetic).unwrap().is_some());

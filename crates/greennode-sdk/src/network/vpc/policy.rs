@@ -56,7 +56,7 @@ impl Client {
         ctx: &RequestContext,
         input: ListNetworkAclsInput,
     ) -> Result<ListNetworkAclsOutput, Failure<ListNetworkAclsOutput>> {
-        crate::wire::product::exit::finish!(async {
+        crate::wire::product::exit::finish!("network.ListNetworkACLs", async {
             let mut reads = Reads::new(self, ctx).map_err(failure)?;
             let page = reads
                 .page(LIST_ACLS, &input.name, input.page, input.size)
@@ -72,7 +72,7 @@ impl Client {
         ctx: &RequestContext,
         input: GetNetworkAclInput,
     ) -> Result<GetNetworkAclOutput, Failure<GetNetworkAclOutput>> {
-        crate::wire::product::exit::finish!(async {
+        crate::wire::product::exit::finish!("network.GetNetworkACL", async {
             let id = &input.network_acl_id;
             GET_ACL.path("NetworkACLID", id).map_err(failure)?;
             let mut reads = Reads::new(self, ctx).map_err(failure)?;
@@ -122,7 +122,7 @@ impl Client {
         ctx: &RequestContext,
         input: ListSecurityGroupsInput,
     ) -> Result<ListSecurityGroupsOutput, Failure<ListSecurityGroupsOutput>> {
-        crate::wire::product::exit::finish!(async {
+        crate::wire::product::exit::finish!("network.ListSecurityGroups", async {
             let mut reads = Reads::new(self, ctx).map_err(failure)?;
             let page = reads
                 .page(LIST_GROUPS, &input.name, input.page, input.size)
@@ -138,7 +138,7 @@ impl Client {
         ctx: &RequestContext,
         input: GetSecurityGroupInput,
     ) -> Result<GetSecurityGroupOutput, Failure<GetSecurityGroupOutput>> {
-        crate::wire::product::exit::finish!(async {
+        crate::wire::product::exit::finish!("network.GetSecurityGroup", async {
             GET_GROUP
                 .path("SecurityGroupID", &input.security_group_id)
                 .map_err(failure)?;
@@ -160,7 +160,7 @@ impl Client {
         ctx: &RequestContext,
         input: ListSecurityGroupRulesInput,
     ) -> Result<ListSecurityGroupRulesOutput, Failure<ListSecurityGroupRulesOutput>> {
-        crate::wire::product::exit::finish!(async {
+        crate::wire::product::exit::finish!("network.ListSecurityGroupRules", async {
             LIST_RULES
                 .path("SecurityGroupID", &input.security_group_id)
                 .map_err(failure)?;
@@ -226,7 +226,7 @@ impl Client {
         ctx: &RequestContext,
         _: ListAllSecurityGroupRulesInput,
     ) -> Result<ListAllSecurityGroupRulesOutput, Failure<ListAllSecurityGroupRulesOutput>> {
-        crate::wire::product::exit::finish!(async {
+        crate::wire::product::exit::finish!("network.ListAllSecurityGroupRules", async {
             let ctx = ctx.child_with_deadline(
                 self.session.clock().monotonic_now() + super::wire::walk_deadline(),
             );

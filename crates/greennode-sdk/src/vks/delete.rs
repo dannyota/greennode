@@ -67,7 +67,7 @@ impl Client {
         ctx: &RequestContext,
         input: DeleteClusterInput,
     ) -> Result<DeleteClusterOutput, Failure<DeleteClusterOutput>> {
-        crate::wire::product::exit::finish!(async {
+        crate::wire::product::exit::finish!("vks.DeleteCluster", async {
             self.write_base()?;
             self.delete_cluster_inner(ctx, input).await
         })

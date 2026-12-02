@@ -104,7 +104,7 @@ impl Client {
         ctx: &RequestContext,
         input: ImportCertificateInput,
     ) -> Result<ImportCertificateOutput, Failure<ImportCertificateOutput>> {
-        crate::wire::product::exit::finish!(async {
+        crate::wire::product::exit::finish!("loadbalancer.ImportCertificate", async {
             let mut evidence = self
                 .order_evidence(ctx)
                 .map_err(|error| super::write::not_sent(*error))?;

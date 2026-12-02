@@ -256,7 +256,7 @@ impl Client {
         ctx: &RequestContext,
         input: CreateServiceAccountInput,
     ) -> Result<CreateServiceAccountOutput, Failure<CreateServiceAccountOutput>> {
-        crate::wire::product::exit::finish!(async {
+        crate::wire::product::exit::finish!("iam.CreateServiceAccount", async {
             if input.name.is_empty() {
                 return Err(guard_failed(invalid_input(format!(
                     "{CREATE} requires Name"
@@ -358,7 +358,7 @@ impl Client {
         ctx: &RequestContext,
         input: UpdateServiceAccountInput,
     ) -> Result<UpdateServiceAccountOutput, Failure<UpdateServiceAccountOutput>> {
-        crate::wire::product::exit::finish!(async {
+        crate::wire::product::exit::finish!("iam.UpdateServiceAccount", async {
             let id = input.service_account_id.as_str();
             let mut body = Map::new();
             if let Some(description) = input.description {
@@ -426,7 +426,7 @@ impl Client {
         ctx: &RequestContext,
         input: DeleteServiceAccountInput,
     ) -> Result<DeleteServiceAccountOutput, Failure<DeleteServiceAccountOutput>> {
-        crate::wire::product::exit::finish!(async {
+        crate::wire::product::exit::finish!("iam.DeleteServiceAccount", async {
             let id = input.service_account_id.as_str();
             let now = || self.session.clock().monotonic_now();
             let cleanup_context = input
@@ -474,7 +474,7 @@ impl Client {
         ctx: &RequestContext,
         input: ResetServiceAccountSecretInput,
     ) -> Result<ResetServiceAccountSecretOutput, Failure<ResetServiceAccountSecretOutput>> {
-        crate::wire::product::exit::finish!(async {
+        crate::wire::product::exit::finish!("iam.ResetServiceAccountSecret", async {
             let id = input.service_account_id.as_str();
             let mut evidence = self.write_evidence(ctx, RESET, &[("ServiceAccountID", id)], &[])?;
             self.guard_service_account(ctx, RESET, id, &mut evidence)

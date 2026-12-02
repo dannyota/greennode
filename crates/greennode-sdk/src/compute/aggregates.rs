@@ -25,7 +25,7 @@ impl Client {
         ctx: &RequestContext,
         _: ListServerSecurityGroupsInput,
     ) -> Result<ListServerSecurityGroupsOutput, Failure<ListServerSecurityGroupsOutput>> {
-        crate::wire::product::exit::finish!(async {
+        crate::wire::product::exit::finish!("compute.ListServerSecurityGroups", async {
             let mut evidence = Evidence::new();
             let mut walk = Inventory::default();
             let mut items = Vec::new();
@@ -78,7 +78,7 @@ impl Client {
         ctx: &RequestContext,
         _: ListServerGroupMembersInput,
     ) -> Result<ListServerGroupMembersOutput, Failure<ListServerGroupMembersOutput>> {
-        crate::wire::product::exit::finish!(async {
+        crate::wire::product::exit::finish!("compute.ListServerGroupMembers", async {
             let mut evidence = Evidence::new();
             let mut walk = Inventory::default();
             let mut items = Vec::new();

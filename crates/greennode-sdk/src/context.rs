@@ -66,6 +66,10 @@ impl ResponseOutputBudget {
         crate::wire::product::exit::close_admission()
     }
 
+    pub fn refusal_diagnostic_reflects(&self, bytes: &[u8]) -> bool {
+        crate::wire::product::exit::refusal_diagnostic_reflects(bytes)
+    }
+
     pub fn reflects(&self, streams: &[&[u8]]) -> bool {
         crate::wire::product::exit::streams_reflect(streams, &self.0)
     }
@@ -82,6 +86,15 @@ impl RequestContext {
     #[doc(hidden)]
     pub async fn with_response_screening<T>(future: impl std::future::Future<Output = T>) -> T {
         crate::wire::product::exit::scope(future).await
+    }
+
+    /// Supplies the public operation name for credential exhaustion diagnostics.
+    #[doc(hidden)]
+    pub async fn with_response_operation<T>(
+        operation: &'static str,
+        future: impl Future<Output = T>,
+    ) -> T {
+        crate::wire::product::exit::with_operation(operation, future).await
     }
 
     /// Keeps an isolated S3 screening scope active through command output publication.

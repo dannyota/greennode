@@ -99,7 +99,7 @@ impl Client {
         ctx: &RequestContext,
         input: EstimateInput,
     ) -> Result<EstimateOutput, Failure<EstimateOutput>> {
-        crate::wire::product::exit::finish!(async {
+        crate::wire::product::exit::finish!("pricing.Estimate", async {
             let failure = |error| Failure::new(error, None, WriteDispatch::NotAWrite);
             super::validate::setup(&input, &self.region)
                 .map_err(|field| failure(invalid_input(field)))?;

@@ -281,7 +281,7 @@ async fn authenticate_waiter_refuses_a_manifest_its_scope_cannot_admit() {
         .await
     });
     assert!(first.is_ok());
-    assert!(second.is_err_and(|error| error.class() == ErrorClass::InvalidInput));
+    assert!(second.is_err_and(|error| error.is_credential_exhaustion()));
     assert_eq!(peer.requests(), 1);
 }
 

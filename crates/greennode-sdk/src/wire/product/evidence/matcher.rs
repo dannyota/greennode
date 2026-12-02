@@ -375,6 +375,19 @@ impl SentCredentials {
         }
     }
 
+    pub(in crate::wire::product) fn refused_credentials(&self) -> Self {
+        let mut rejected = self
+            .index_owner()
+            .read(|index| {
+                self.filtered(|value, _| {
+                    value.is_some_and(|value| index.root_id(value.expose_secret()).is_none())
+                })
+            })
+            .unwrap_or_else(|| self.filtered(|value, _| value.is_some()));
+        rejected.matcher = Self::isolated().matcher;
+        rejected
+    }
+
     pub(in crate::wire::product) fn shared_index(&self) -> SharedIndex {
         self.matcher.shared.clone()
     }
@@ -415,7 +428,11 @@ impl SentCredentials {
         if self.matcher_selection_with(budget).is_some() {
             return Some(());
         }
-        self.index_owner().prepare(self, budget)
+        let result = self.index_owner().prepare(self, budget);
+        if result.is_none() && !self.matcher.isolated && super::super::exit::admission_exhausted() {
+            super::super::exit::observe_refused(self);
+        }
+        result
     }
 
     fn preparation_work(&self, roots: usize) -> Option<usize> {

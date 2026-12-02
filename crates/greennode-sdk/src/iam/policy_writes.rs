@@ -126,7 +126,7 @@ impl Client {
         ctx: &RequestContext,
         input: CreatePolicyInput,
     ) -> Result<CreatePolicyOutput, Failure<CreatePolicyOutput>> {
-        crate::wire::product::exit::finish!(async {
+        crate::wire::product::exit::finish!("iam.CreatePolicy", async {
             if input.name.is_empty() {
                 return Err(guard_failed(invalid_input(format!(
                     "{CREATE} requires Name"
@@ -245,7 +245,7 @@ impl Client {
         ctx: &RequestContext,
         input: UpdatePolicyInput,
     ) -> Result<UpdatePolicyOutput, Failure<UpdatePolicyOutput>> {
-        crate::wire::product::exit::finish!(async {
+        crate::wire::product::exit::finish!("iam.UpdatePolicy", async {
             let id = input.policy_id.as_str();
             if let Some(statements) = &input.statements {
                 validate_statements(UPDATE, statements)?;
@@ -335,7 +335,7 @@ impl Client {
         ctx: &RequestContext,
         input: DeletePolicyInput,
     ) -> Result<DeletePolicyOutput, Failure<DeletePolicyOutput>> {
-        crate::wire::product::exit::finish!(async {
+        crate::wire::product::exit::finish!("iam.DeletePolicy", async {
             let id = input.policy_id.as_str();
             let mut evidence = self.write_evidence(ctx, DELETE, &[("PolicyID", id)], &[])?;
             let mut guard = Guard::new(self, ctx, DELETE, &mut evidence).await?;

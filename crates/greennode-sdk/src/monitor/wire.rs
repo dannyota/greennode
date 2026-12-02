@@ -787,7 +787,7 @@ mod tests {
                         .is_some()
                 );
                 let mut evidence = Evidence::from_credentials(&credentials);
-                let result: Result<(), Failure<()>> = exit::finish!(async {
+                let result: Result<(), Failure<()>> = exit::finish!("", async {
                     client
                         .read(&ctx, &read, &[], &[], &mut evidence)
                         .await
@@ -865,8 +865,11 @@ mod tests {
                 read_at_credential_limit(256, canary(256), oversized("404 Not Found")).await;
             assert_eq!(requests, 0);
             assert!(exhausted);
-            assert_eq!(failure.error().class(), ErrorClass::InvalidInput);
-            assert!(failure.error().api_error().is_none());
+            assert_eq!(failure.error().class(), ErrorClass::Api);
+            assert_eq!(
+                failure.error().api_error().unwrap().code(),
+                "InvalidResponse"
+            );
             assert_eq!(failure.write_dispatch(), WriteDispatch::NotAWrite);
         }
     }

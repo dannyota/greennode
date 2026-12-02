@@ -89,7 +89,7 @@ impl Client {
         ctx: &RequestContext,
         input: GetNotificationQuotaInput,
     ) -> Result<GetNotificationQuotaOutput, Failure<GetNotificationQuotaOutput>> {
-        crate::wire::product::exit::finish!(async {
+        crate::wire::product::exit::finish!("monitor.GetNotificationQuota", async {
             const OP: &str = "monitor.GetNotificationQuota";
             let kind = notification_kind(OP, &input.kind).map_err(failure)?;
             let mut reader = notification_reader(self, ctx, OP);
@@ -119,7 +119,7 @@ impl Client {
         ctx: &RequestContext,
         input: GetNotificationQuotaUsageInput,
     ) -> Result<GetNotificationQuotaUsageOutput, Failure<GetNotificationQuotaUsageOutput>> {
-        crate::wire::product::exit::finish!(async {
+        crate::wire::product::exit::finish!("monitor.GetNotificationQuotaUsage", async {
             const OP: &str = "monitor.GetNotificationQuotaUsage";
             if notification_kind(OP, &input.kind).map_err(failure)? == NotificationKind::Sms {
                 return Err(failure(usage(OP, "SMS usage read is unsupported")));

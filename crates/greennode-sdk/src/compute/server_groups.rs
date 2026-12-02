@@ -126,7 +126,7 @@ impl Client {
         ctx: &RequestContext,
         input: CreateServerGroupInput,
     ) -> Result<CreateServerGroupOutput, Failure<CreateServerGroupOutput>> {
-        crate::wire::product::exit::finish!(async {
+        crate::wire::product::exit::finish!("compute.CreateServerGroup", async {
             required(
                 CREATE.id,
                 &[
@@ -210,7 +210,7 @@ impl Client {
         ctx: &RequestContext,
         input: UpdateServerGroupInput,
     ) -> Result<UpdateServerGroupOutput, Failure<UpdateServerGroupOutput>> {
-        crate::wire::product::exit::finish!(async {
+        crate::wire::product::exit::finish!("compute.UpdateServerGroup", async {
             let id = &input.server_group_id;
             path_id(UPDATE.id, "ServerGroupID", id).map_err(|error| not_sent(*error))?;
             if input.name.is_none() && input.description.is_none() {
@@ -297,7 +297,7 @@ impl Client {
         ctx: &RequestContext,
         input: DeleteServerGroupInput,
     ) -> Result<DeleteServerGroupOutput, Failure<DeleteServerGroupOutput>> {
-        crate::wire::product::exit::finish!(async {
+        crate::wire::product::exit::finish!("compute.DeleteServerGroup", async {
             let id = &input.server_group_id;
             path_id(DELETE.id, "ServerGroupID", id).map_err(|error| not_sent(*error))?;
             let mut evidence = Evidence::for_write();

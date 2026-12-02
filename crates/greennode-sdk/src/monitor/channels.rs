@@ -385,7 +385,7 @@ impl Client {
         ctx: &RequestContext,
         _: ListChannelTypesInput,
     ) -> Result<ListChannelTypesOutput, Failure<ListChannelTypesOutput>> {
-        crate::wire::product::exit::finish!(async {
+        crate::wire::product::exit::finish!("monitor.ListChannelTypes", async {
             let mut evidence = Evidence::new();
             let raw = self
                 .read(ctx, &TYPES, &[], &[], &mut evidence)
@@ -409,7 +409,7 @@ impl Client {
         ctx: &RequestContext,
         input: ListChannelsInput,
     ) -> Result<ListChannelsOutput, Failure<ListChannelsOutput>> {
-        crate::wire::product::exit::finish!(async {
+        crate::wire::product::exit::finish!("monitor.ListChannels", async {
             super::credit_inputs(&[&input.r#type]);
             let mut evidence = Evidence::new();
             let mut page = self
@@ -428,7 +428,7 @@ impl Client {
         ctx: &RequestContext,
         input: GetChannelInput,
     ) -> Result<GetChannelOutput, Failure<GetChannelOutput>> {
-        crate::wire::product::exit::finish!(async {
+        crate::wire::product::exit::finish!("monitor.GetChannel", async {
             super::credit_inputs(&[&input.channel_id]);
             const OP: &str = "monitor.GetChannel";
             if input.channel_id.is_empty() {
