@@ -1,19 +1,25 @@
+mod decode;
+
+use decode::{AttachmentId, AttachmentPage, PolicySnapshot, UserGroup, preservable_statements};
 use std::collections::BTreeMap;
 use std::sync::LazyLock;
 
 use regex_lite::Regex;
 use serde::Serialize;
-use serde_json::{Value, value::RawValue};
+use serde_json::Value;
 
 use super::groups::GroupAttachments;
-use super::wire::{self, Screen, Wire};
-use super::writes::{WriteError, confirmed_identity, guard_failed, guard_refusal};
+use super::wire::{Screen, Wire};
+use super::writes::{WriteError, confirmed_identity, guard_failed, guard_refusal, take_source};
 use super::{
     Api, Client, GetCallerIdentityOutput, GroupSummary, LIST_CAP, OBJECT_CAP, Policy,
     PolicySummary, Statement, read_operation,
 };
-use crate::wire::product::{evidence::Evidence, options::PathIds};
-use crate::wire::strict_json::{Shape, ShapeField};
+use crate::wire::product::{
+    evidence::Evidence,
+    guard::{SourceSet, decide_with_sources},
+    options::PathIds,
+};
 use crate::{Failure, RequestContext};
 
 pub(super) const POLICY: &str = "policies-api/v1/policies/{}";
@@ -27,7 +33,8 @@ pub(super) struct Guard<'a> {
     evidence: &'a mut Evidence,
     caller: GetCallerIdentityOutput,
     actions: Vec<String>,
-    policies: BTreeMap<String, Policy>,
+    policies: BTreeMap<String, (Policy, SourceSet)>,
+    sources: SourceSet,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -37,29 +44,22 @@ pub(super) enum Protection {
     Caller,
 }
 
-#[derive(Default, Serialize)]
-#[serde(transparent)]
-struct AttachmentId(String);
-
-impl Wire for AttachmentId {
-    fn decode(raw: &RawValue) -> Result<Self, serde_json::Error> {
-        String::decode(raw).map(Self)
-    }
-
-    fn scan_operands(&self, scan: &crate::wire::product::output::FieldScan<'_>, _: bool) -> bool {
-        self.0.scan_operands(scan, true)
-    }
+pub(super) struct Attachments {
+    groups: AttachmentList<GroupSummary>,
+    users: AttachmentList<AttachmentId>,
+    accounts: AttachmentList<AttachmentId>,
 }
 
-pub(super) struct Attachments {
-    groups: Vec<GroupSummary>,
-    users: Vec<String>,
-    accounts: Vec<String>,
+struct AttachmentList<T> {
+    items: Vec<T>,
+    source: SourceSet,
 }
 
 impl Attachments {
     pub(super) fn is_empty(&self) -> bool {
-        self.groups.is_empty() && self.users.is_empty() && self.accounts.is_empty()
+        self.groups.items.is_empty()
+            && self.users.items.is_empty()
+            && self.accounts.items.is_empty()
     }
 }
 
@@ -71,7 +71,7 @@ impl<'a> Guard<'a> {
         op: &'static str,
         evidence: &'a mut Evidence,
     ) -> Result<Self, Failure<O>> {
-        let caller = client.require_classified_caller(ctx, op, evidence).await?;
+        let (caller, sources) = client.classified_caller_source(ctx, op, evidence).await?;
         Ok(Self {
             client,
             ctx,
@@ -80,26 +80,39 @@ impl<'a> Guard<'a> {
             caller,
             actions: Vec::new(),
             policies: BTreeMap::new(),
+            sources,
         })
     }
 
     pub(super) async fn load_actions<O>(&mut self) -> Result<(), Failure<O>> {
-        self.actions = self
+        let (actions, source) = self
             .client
-            .guard_write_actions(self.ctx, false, self.evidence)
+            .write_action_source(self.ctx, false, &self.sources, self.evidence)
             .await?;
+        self.actions = actions;
+        self.sources.extend(&source);
         Ok(())
     }
 
+    pub(super) fn into_sources(self) -> SourceSet {
+        self.sources
+    }
+
+    pub(super) fn use_attachments(&mut self, attachments: &Attachments) {
+        self.sources.extend(&attachments.groups.source);
+        self.sources.extend(&attachments.users.source);
+        self.sources.extend(&attachments.accounts.source);
+    }
+
     pub(super) async fn policy<O>(&mut self, id: &str) -> Result<Policy, Failure<O>> {
-        Ok(self.checked_policy(id).await?.policy)
+        Ok(self.checked_policy(id).await?.0.policy)
     }
 
     pub(super) async fn replacement_policy<O>(
         &mut self,
         id: &str,
-    ) -> Result<(Policy, Value), Failure<O>> {
-        let snapshot = self.checked_policy(id).await?;
+    ) -> Result<(Policy, Value, SourceSet), Failure<O>> {
+        let (snapshot, sources) = self.checked_policy(id).await?;
         let statements = snapshot
             .statements
             .as_deref()
@@ -112,17 +125,21 @@ impl<'a> Guard<'a> {
                 )
             })?;
         self.check_response(GET_POLICY, &statements)?;
-        Ok((snapshot.policy, statements))
+        Ok((snapshot.policy, statements, sources))
     }
 
-    async fn checked_policy<O>(&mut self, id: &str) -> Result<PolicySnapshot, Failure<O>> {
-        let snapshot = self
+    async fn checked_policy<O>(
+        &mut self,
+        id: &str,
+    ) -> Result<(PolicySnapshot, SourceSet), Failure<O>> {
+        let (snapshot, source) = self
             .client
-            .policy_snapshot(self.ctx, id, self.evidence)
+            .policy_snapshot(self.ctx, id, &self.sources, self.evidence)
             .await
             .map_err(guard_failed)?;
         self.check_response(GET_POLICY, &snapshot.policy)?;
-        Ok(snapshot)
+        self.sources.extend(&source);
+        Ok((snapshot, source))
     }
 
     pub(super) async fn attachments<O>(&mut self, id: &str) -> Result<Attachments, Failure<O>> {
@@ -132,28 +149,26 @@ impl<'a> Guard<'a> {
                 .attachment_array("policies-api/v1/policies/{}/groups", ids)
                 .await?,
             users: self
-                .attachment_array::<AttachmentId, _>("policies-api/v1/policies/{}/iam-users", ids)
-                .await?
-                .into_iter()
-                .map(|id| id.0)
-                .collect(),
+                .attachment_array("policies-api/v1/policies/{}/iam-users", ids)
+                .await?,
             accounts: self
-                .attachment_array::<AttachmentId, _>(
-                    "policies-api/v1/policies/{}/service-accounts",
-                    ids,
-                )
-                .await?
-                .into_iter()
-                .map(|id| id.0)
-                .collect(),
+                .attachment_array("policies-api/v1/policies/{}/service-accounts", ids)
+                .await?,
         };
-        self.check_ids(attachments.groups.iter().map(|group| group.id.as_str()))?;
+        self.check_ids(
+            attachments
+                .groups
+                .items
+                .iter()
+                .map(|group| group.id.as_str()),
+        )?;
         self.check_ids(
             attachments
                 .users
+                .items
                 .iter()
-                .chain(&attachments.accounts)
-                .map(String::as_str),
+                .chain(&attachments.accounts.items)
+                .map(|id| id.id.as_str()),
         )?;
         Ok(attachments)
     }
@@ -162,22 +177,36 @@ impl<'a> Guard<'a> {
         &mut self,
         route: &'static str,
         ids: &[(&str, &str)],
-    ) -> Result<Vec<T>, Failure<O>> {
-        let list: Option<Vec<T>> = self
+    ) -> Result<AttachmentList<T>, Failure<O>> {
+        let (list, source): (Option<Vec<T>>, _) = self.read(route, LIST_CAP, ids, &[]).await?;
+        let list = list.ok_or_else(|| self.refusal("attachment list was null or missing"))?;
+        self.check_response(self.op, &list)?;
+        Ok(AttachmentList {
+            items: list,
+            source,
+        })
+    }
+
+    async fn read<T: Wire + Serialize, O>(
+        &mut self,
+        route: &'static str,
+        cap: usize,
+        ids: &[(&str, &str)],
+        query: &[(&str, &str)],
+    ) -> Result<(T, SourceSet), Failure<O>> {
+        let output = self
             .client
-            .fetch(
+            .fetch_source(
                 self.ctx,
                 Api::Policies,
-                &read_operation(self.op, route, LIST_CAP, false),
-                ids,
-                &[],
+                &read_operation(self.op, route, cap, false),
+                (ids, query),
+                &self.sources,
                 self.evidence,
             )
             .await
             .map_err(guard_failed)?;
-        let list = list.ok_or_else(|| self.refusal("attachment list was null or missing"))?;
-        self.check_response(self.op, &list)?;
-        Ok(list)
+        take_source(output, self.evidence)
     }
 
     pub(super) async fn attached_protection<O>(
@@ -185,27 +214,30 @@ impl<'a> Guard<'a> {
         attachments: Attachments,
     ) -> Result<Protection, Failure<O>> {
         let mut protection = Protection::None;
-        for group in attachments.groups {
+        self.sources.extend(&attachments.groups.source);
+        for group in attachments.groups.items {
             protection = protection.max(self.group(&group.id).await?);
             if protection == Protection::Caller {
                 return Ok(protection);
             }
         }
-        for id in attachments.users {
-            protection = protection.max(self.user(&id).await?);
+        self.sources.extend(&attachments.users.source);
+        for id in attachments.users.items {
+            protection = protection.max(self.user(&id.id).await?);
             if protection == Protection::Caller {
                 return Ok(protection);
             }
         }
-        if self.is_service_account() && !attachments.accounts.is_empty() {
+        self.sources.extend(&attachments.accounts.source);
+        if self.is_service_account() && !attachments.accounts.items.is_empty() {
             return Ok(Protection::Caller);
         }
-        for id in attachments.accounts {
+        for id in attachments.accounts.items {
             let attached = self
                 .policy_summaries(
                     "policies-api/v1/user-attachments/service-accounts/{}/policies",
                     "ServiceAccountID",
-                    &id,
+                    &id.id,
                 )
                 .await?;
             if self
@@ -220,13 +252,15 @@ impl<'a> Guard<'a> {
 
     pub(super) fn reject_service_account_caller<O>(&self) -> Result<(), Failure<O>> {
         if self.is_service_account() {
-            return Err(guard_refusal(
-                &format!(
-                    "iam: refused: target is the caller: {}: the caller is a service account",
-                    self.op
-                ),
-                Some(WriteError::SelfChange),
-            ));
+            return self.decide(|_| {
+                Err(guard_refusal(
+                    &format!(
+                        "iam: refused: target is the caller: {}: the caller is a service account",
+                        self.op
+                    ),
+                    Some(WriteError::SelfChange),
+                ))
+            })?;
         }
         Ok(())
     }
@@ -253,7 +287,7 @@ impl<'a> Guard<'a> {
         &self,
         evaluate: impl FnOnce(crate::wire::product::guard::Decision<'_>) -> T,
     ) -> Result<T, Failure<O>> {
-        crate::wire::product::guard::decide(self.evidence, evaluate)
+        decide_with_sources(self.evidence, &self.sources, evaluate)
             .map_err(|error| super::writes::not_sent(*error))
     }
 
@@ -271,25 +305,25 @@ impl<'a> Guard<'a> {
         user: &str,
         group: &str,
     ) -> Result<Protection, Failure<O>> {
+        let common = self.sources.clone();
         let user = self.user(user).await?;
+        let user_sources = std::mem::replace(&mut self.sources, common);
         let group = self.group(group).await?;
+        self.sources.extend(&user_sources);
         Ok(user.max(group))
     }
 
     pub(super) async fn group<O>(&mut self, id: &str) -> Result<Protection, Failure<O>> {
-        let group: GroupAttachments = self
-            .client
-            .fetch(
-                self.ctx,
-                Api::Policies,
-                &read_operation(self.op, "policies-api/v1/groups/{}", OBJECT_CAP, false),
+        let (group, source): (GroupAttachments, _) = self
+            .read(
+                "policies-api/v1/groups/{}",
+                OBJECT_CAP,
                 &[("GroupID", id)],
                 &[],
-                self.evidence,
             )
-            .await
-            .map_err(guard_failed)?;
+            .await?;
         let (policies, members) = group.checked(self.op, id, self.evidence)?;
+        self.sources.extend(&source);
         let mut protection = if self
             .any_privileged(policies.iter().map(String::as_str))
             .await?
@@ -337,16 +371,17 @@ impl<'a> Guard<'a> {
         {
             return Ok(Protection::Privileged);
         }
-        let groups: Vec<UserGroup> = self
+        let groups: AttachmentList<UserGroup> = self
             .attachment_array(
                 "policies-api/v1/user-attachments/iam-users/{}/groups",
                 &[("UserID", id)],
             )
             .await?;
-        if groups.iter().any(|group| group.policies.is_none()) {
+        if groups.items.iter().any(|group| group.policies.is_none()) {
             return Err(self.refusal("a user's group had no policies field"));
         }
-        for group in groups {
+        self.sources.extend(&groups.source);
+        for group in groups.items {
             self.check_ids([group.id.as_str()])?;
             if self
                 .any_privileged(group.policies.iter().flatten().map(String::as_str))
@@ -364,18 +399,14 @@ impl<'a> Guard<'a> {
         field: &str,
         id: &str,
     ) -> Result<Vec<PolicySummary>, Failure<O>> {
-        let page: AttachmentPage = self
-            .client
-            .fetch(
-                self.ctx,
-                Api::Policies,
-                &read_operation(self.op, route, LIST_CAP, false),
+        let (page, source): (AttachmentPage, _) = self
+            .read(
+                route,
+                LIST_CAP,
                 &[(field, id)],
                 &[("pageNumber", "0"), ("pageSize", "10000")],
-                self.evidence,
             )
-            .await
-            .map_err(guard_failed)?;
+            .await?;
         self.check_response(self.op, &page)?;
         let data = page
             .data
@@ -389,6 +420,7 @@ impl<'a> Guard<'a> {
         if page.total_pages.is_some_and(|pages| pages > 1) {
             return Err(self.refusal("attachment list reports more than one page"));
         }
+        self.sources.extend(&source);
         Ok(data)
     }
 
@@ -399,13 +431,15 @@ impl<'a> Guard<'a> {
         for id in ids {
             self.check_ids([id])?;
             if !self.policies.contains_key(id) {
-                let policy = self.policy(id).await?;
-                self.policies.insert(id.to_owned(), policy);
+                let (snapshot, source) = self.checked_policy(id).await?;
+                self.policies
+                    .insert(id.to_owned(), (snapshot.policy, source));
             }
-            if let Some(policy) = self.policies.get(id)
-                && self.privileged(&policy.statements)?
-            {
-                return Ok(true);
+            if let Some((policy, source)) = self.policies.get(id) {
+                self.sources.extend(source);
+                if self.privileged(&policy.statements)? {
+                    return Ok(true);
+                }
             }
         }
         Ok(false)
@@ -491,183 +525,44 @@ fn action_is_privileged(pattern: &str, actions: &[String]) -> bool {
     })
 }
 
-#[derive(Default, Serialize)]
-struct AttachmentPage {
-    data: Option<Vec<PolicySummary>>,
-    total_items: Option<i64>,
-    total_pages: Option<i64>,
-}
-
-impl AttachmentPage {
-    const FIELDS: &[&str] = &["data", "totalItems", "totalPages", "pageNumber", "pageSize"];
-}
-
-impl Wire for AttachmentPage {
-    const SHAPE: Shape<'static> = Shape::Object(&[
-        ShapeField {
-            name: "data",
-            shape: Vec::<PolicySummary>::SHAPE,
-        },
-        ShapeField {
-            name: "totalItems",
-            shape: Shape::Any,
-        },
-        ShapeField {
-            name: "totalPages",
-            shape: Shape::Any,
-        },
-    ]);
-
-    fn decode(raw: &RawValue) -> Result<Self, serde_json::Error> {
-        let fields = raw_fields(raw)?;
-        if fields.keys().any(|key| {
-            Self::FIELDS
-                .iter()
-                .any(|field| *field != key && crate::wire::strict_json::field_matches(field, key))
-        }) {
-            return Err(serde::de::Error::custom(
-                "noncanonical attachment page field",
-            ));
-        }
-        Ok(Self {
-            data: decode_field(&fields, "data")?,
-            total_items: decode_field(&fields, "totalItems")?,
-            total_pages: decode_field(&fields, "totalPages")?,
-        })
-    }
-
-    fn scan_operands(
-        &self,
-        scan: &crate::wire::product::output::FieldScan<'_>,
-        identifier: bool,
-    ) -> bool {
-        self.data.scan_operands(scan, identifier)
-    }
-}
-
-#[derive(Default, Serialize)]
-struct UserGroup {
-    id: String,
-    policies: Option<Vec<String>>,
-}
-
-impl Wire for UserGroup {
-    const SHAPE: Shape<'static> = Shape::Object(&[
-        ShapeField {
-            name: "id",
-            shape: Shape::Any,
-        },
-        ShapeField {
-            name: "policies",
-            shape: Vec::<String>::SHAPE,
-        },
-    ]);
-
-    fn decode(raw: &RawValue) -> Result<Self, serde_json::Error> {
-        let fields = raw_fields(raw)?;
-        Ok(Self {
-            id: decode_field(&fields, "id")?,
-            policies: decode_field(&fields, "policies")?,
-        })
-    }
-
-    fn scan_operands(&self, scan: &crate::wire::product::output::FieldScan<'_>, _: bool) -> bool {
-        self.id.scan_operands(scan, true) || self.policies.scan_operands(scan, true)
-    }
-}
-
-fn decode_field<T: Wire>(
-    fields: &BTreeMap<String, &RawValue>,
-    name: &str,
-) -> Result<T, serde_json::Error> {
-    wire::field(fields, name).map_or_else(|| Ok(T::default()), T::decode)
-}
-
-fn raw_fields(raw: &RawValue) -> Result<BTreeMap<String, &RawValue>, serde_json::Error> {
-    serde_json::from_str::<Option<_>>(raw.get()).map(Option::unwrap_or_default)
-}
-
-#[derive(Default)]
-struct PolicySnapshot {
-    policy: Policy,
-    complete: bool,
-    statements: Option<Box<RawValue>>,
-}
-
-impl Wire for PolicySnapshot {
-    const SHAPE: Shape<'static> = Policy::SHAPE;
-
-    fn decode(raw: &RawValue) -> Result<Self, serde_json::Error> {
-        let fields = raw_fields(raw)?;
-        let complete = ["name", "description"]
-            .into_iter()
-            .all(|field| wire::field(&fields, field).is_some_and(|value| value.get() != "null"));
-        Ok(Self {
-            policy: Policy::decode(raw)?,
-            complete,
-            statements: wire::field(&fields, "statements").map(ToOwned::to_owned),
-        })
-    }
-
-    fn scan_operands(
-        &self,
-        scan: &crate::wire::product::output::FieldScan<'_>,
-        identifier: bool,
-    ) -> bool {
-        self.policy.scan_operands(scan, identifier)
-    }
-}
-
-fn preservable_statements(raw: &RawValue) -> Option<Value> {
-    let statements: Vec<&RawValue> = serde_json::from_str(raw.get()).ok()?;
-    for statement in statements {
-        let fields: BTreeMap<String, &RawValue> = serde_json::from_str(statement.get()).ok()?;
-        if fields.keys().any(|key| {
-            !matches!(
-                key.as_str(),
-                "effect" | "actions" | "resources" | "condition"
-            )
-        }) {
-            return None;
-        }
-    }
-    wire::exact_value(raw).ok()
-}
-
 #[expect(clippy::result_large_err, reason = "The SDK returns Failure by value")]
 impl Client {
     async fn policy_snapshot<O>(
         &self,
         ctx: &RequestContext,
         id: &str,
+        sources: &SourceSet,
         evidence: &mut Evidence,
-    ) -> Result<PolicySnapshot, Failure<O>> {
-        let snapshot: PolicySnapshot = self
-            .fetch(
+    ) -> Result<(PolicySnapshot, SourceSet), Failure<O>> {
+        let response = self
+            .fetch_source(
                 ctx,
                 Api::Policies,
                 &read_operation(GET_POLICY, POLICY, OBJECT_CAP, false),
-                &[("PolicyID", id)],
-                &[],
+                (&[("PolicyID", id)], &[]),
+                sources,
                 evidence,
             )
             .await?;
+        let (snapshot, source): (PolicySnapshot, _) = take_source(response, evidence)?;
         confirmed_identity(
             &snapshot.policy.id,
             id,
             "iam.GetPolicy: policy identity is unproven",
             evidence,
         )?;
-        Ok(snapshot)
+        Ok((snapshot, source))
     }
 
     pub(super) async fn confirm_policy<O>(
         &self,
         ctx: &RequestContext,
         id: &str,
+        sources: &SourceSet,
         evidence: &mut Evidence,
     ) -> Result<Policy, Failure<O>> {
-        let mut policy = self.policy_snapshot(ctx, id, evidence).await?.policy;
+        let (snapshot, _) = self.policy_snapshot(ctx, id, sources, evidence).await?;
+        let mut policy = snapshot.policy;
         policy.screen(evidence);
         Ok(policy)
     }
@@ -714,6 +609,7 @@ mod folding_tests {
             caller,
             actions: Vec::new(),
             policies: BTreeMap::new(),
+            sources: SourceSet::default(),
         };
         assert!(matches!(
             guard.user::<()>("k").await,

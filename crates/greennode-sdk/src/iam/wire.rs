@@ -7,6 +7,7 @@ use serde_json::{Number, Value, value::RawValue};
 use crate::error::SafeText;
 use crate::wire::product::{
     evidence::Evidence,
+    guard::Guarded,
     operation::{Operation, Output},
     output::{FieldScan, PublicOutput},
     response,
@@ -50,6 +51,10 @@ pub(super) trait Wire: Default {
 
     fn issued_only(_: crate::Secret) -> Option<Self> {
         None
+    }
+
+    fn validate_source(&self, _: &Operation, _: &Evidence) -> Result<(), Box<Error>> {
+        Ok(())
     }
 
     fn scan_operands(&self, _: &FieldScan<'_>, _: bool) -> bool {
@@ -380,22 +385,69 @@ impl<'de, T: Wire> Deserialize<'de> for Body<T> {
     }
 }
 
+#[derive(Serialize)]
+#[serde(transparent)]
+struct SourceBody<T>(T);
+
+impl<T: Wire> std::fmt::Debug for SourceBody<T> {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("SourceBody")
+    }
+}
+
+impl<T: Wire> PublicOutput for SourceBody<T> {
+    fn public_reflects(&self, scan: &FieldScan<'_>, identifier: bool) -> bool {
+        self.0.scan_operands(scan, identifier)
+    }
+}
+
+pub(super) fn decode_source<T: Wire + Serialize>(
+    operation: &Operation,
+    response: &Response,
+    evidence: &Evidence,
+) -> Result<Guarded<T>, Box<Error>> {
+    classify_body(operation, response)?;
+    response
+        .decode_source(evidence, |raw_body| {
+            let body = crate::model::wire::go_json(raw_body);
+            let raw = serde_json::from_str::<&RawValue>(&body).map_err(|_| {
+                Box::new(decode_error(operation, super::DecodeError::MalformedJson))
+            })?;
+            if strict_json::FieldNames::Canonical.has_case_variant(body.as_bytes(), &T::SHAPE) {
+                return Err(Box::new(
+                    crate::wire::product::operation::unsafe_guard_response(operation.id),
+                ));
+            }
+            let invalid = || Box::new(decode_error(operation, super::DecodeError::InvalidShape));
+            strict_json::validate_exact_shape(body.as_bytes(), &T::SHAPE, body.len())
+                .map_err(|_| invalid())?;
+            let value = T::decode(raw).map_err(|_| invalid())?;
+            value.validate_source(operation, evidence)?;
+            Ok(SourceBody(value))
+        })?
+        .try_map(evidence, |SourceBody(value)| Ok(value))
+}
+
+fn classify_body(operation: &Operation, response: &Response) -> Result<(), Box<Error>> {
+    let account = account_label(operation.id).is_some();
+    let private = operation.sensitive && operation.id != "iam.GetUser";
+    response
+        .classify(
+            operation.id,
+            operation.success,
+            (true, account || private, operation.retry),
+            false,
+        )
+        .map_err(|error| {
+            Box::new(error.with_outer_detail(ObservedResponse::from_status(response.status)))
+        })
+}
+
 impl<T: Wire> Output for Body<T> {
     const SCHEMA: Shape<'static> = T::SHAPE;
 
     fn decode_response(operation: &Operation, response: &Response) -> Result<Self, Box<Error>> {
-        let account = account_label(operation.id).is_some();
-        let private = operation.sensitive && operation.id != "iam.GetUser";
-        response
-            .classify(
-                operation.id,
-                operation.success,
-                (true, account || private, operation.retry),
-                false,
-            )
-            .map_err(|error| {
-                Box::new(error.with_outer_detail(ObservedResponse::from_status(response.status)))
-            })?;
+        classify_body(operation, response)?;
         if operation.no_output || (response.empty_body() && operation.allow_empty) {
             return Ok(Self::default());
         }

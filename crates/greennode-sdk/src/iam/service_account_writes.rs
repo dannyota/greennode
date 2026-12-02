@@ -12,14 +12,17 @@ use serde_json::{Map, Value, json, value::RawValue};
 
 use super::principal_guard::{optional_field, require_safe};
 use super::wire::{REDACTED, Screen, Wire};
-use super::writes::{confirmed_identity, error_reason, guard_failed, settle, write_operation};
+use super::writes::{
+    confirmed_identity, error_reason, guard_failed, settle, take_source, write_operation,
+};
 use super::{
     Api, Client, OBJECT_CAP, Operation, ServiceAccount, WriteError, id_input, invalid_input,
     read_operation,
 };
 use crate::wire::product::{
     evidence::{Evidence, HeldEvidence, HeldRoles, Redactor},
-    options::Options,
+    guard::{DetachedAcknowledgement, SourceSet},
+    options::{Options, Sources},
     redirect::Retry,
 };
 use crate::wire::strict_json::{Shape, ShapeField};
@@ -62,7 +65,7 @@ pub struct CreateServiceAccountOutput {
     #[serde(rename = "ServiceAccount")]
     pub service_account: ServiceAccount,
     #[serde(skip)]
-    cleanup_id: Option<crate::wire::product::guard::AcknowledgedId>,
+    cleanup_id: Option<CleanupId>,
     #[serde(rename = "ClientSecret", skip_serializing_if = "Option::is_none")]
     client_secret: Option<Secret>,
     #[serde(skip)]
@@ -95,7 +98,7 @@ impl CreateServiceAccountOutput {
             record_issued(&mut evidence, secret);
         }
         Some(DeleteServiceAccountInput {
-            service_account_id: ownership.recheck(&evidence).ok()?.to_owned(),
+            service_account_id: ownership.0.recheck(&evidence).ok()?.to_owned(),
             cleanup: Some(CleanupOwnership {
                 evidence: evidence.held(HeldRoles::All),
                 id: ownership.clone(),
@@ -242,11 +245,22 @@ impl ResetServiceAccountSecretOutput {
     }
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone)]
+struct CleanupId(DetachedAcknowledgement);
+
+impl std::fmt::Debug for CleanupId {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("CleanupId")
+    }
+}
+
+#[derive(Clone)]
 struct CleanupOwnership {
     evidence: HeldEvidence,
-    id: crate::wire::product::guard::AcknowledgedId,
+    id: CleanupId,
 }
+
+crate::error::debug_record!(CleanupOwnership { evidence, id });
 
 #[expect(clippy::result_large_err, reason = "The SDK returns Failure by value")]
 impl Client {
@@ -269,7 +283,7 @@ impl Client {
                 allow_empty: false,
                 ..secret_operation(CREATE, ACCOUNTS, &[StatusCode::CREATED])
             };
-            let IssuedAccount { acknowledged, secret, .. } = self.write(ctx, Api::Accounts, &op, &[], Some(json!({"name": input.name, "description": input.description})), &mut evidence).await
+            let IssuedAccount { acknowledged, secret, .. } = self.write_with_sources(ctx, Api::Accounts, &op, &[], (Some(json!({"name": input.name, "description": input.description})), Sources::Declared(&SourceSet::default())), &mut evidence).await
                 .map_err(|failed| uncertain(failed, &evidence, "iam.CreateServiceAccount: create may have already reached the server; check with list-service-accounts and match exactly; a service account found that way has lost its client secret and should have its secret reset"))?;
             let secret = secret.filter(|secret| !evidence.text_reflects(secret.expose_secret()));
             if let Some(secret) = &secret
@@ -285,13 +299,13 @@ impl Client {
                 Some(receipt)
                     if receipt
                         .recheck(&evidence)
-                        .is_ok_and(|id| usable_account_id(id, &evidence))
-                        && evidence.keep_acknowledgement(receipt).is_ok() =>
+                        .is_ok_and(|id| usable_account_id(id, &evidence)) =>
                 {
                     let result = self
                         .confirm_account::<CreateServiceAccountOutput>(
                             ctx,
                             receipt.recheck(&evidence).unwrap_or_default(),
+                            &receipt.sources(),
                             &mut evidence,
                         )
                         .await
@@ -307,11 +321,14 @@ impl Client {
                 .and_then(|receipt| receipt.recheck(&evidence).ok())
                 .unwrap_or_default();
             let account = confirmation.unwrap_or_else(|| safe_account_id(id, &evidence));
-            let cleanup_id = acknowledged.filter(|receipt| {
-                receipt
-                    .recheck(&evidence)
-                    .is_ok_and(|id| id == account.id && usable_account_id(id, &evidence))
-            });
+            let cleanup_id = acknowledged
+                .filter(|receipt| {
+                    receipt
+                        .recheck(&evidence)
+                        .is_ok_and(|id| id == account.id && usable_account_id(id, &evidence))
+                })
+                .and_then(|receipt| receipt.detach())
+                .map(CleanupId);
             if secret.is_none() || !confirmed {
                 let (detail, message) = match (confirmed, secret.is_some()) {
                     (true, false) => (
@@ -375,7 +392,8 @@ impl Client {
                     "IAM request operand withheld".into(),
                 )));
             }
-            self.guard_service_account(ctx, UPDATE, id, &mut evidence)
+            let mut sources = SourceSet::default();
+            self.guard_service_account(ctx, UPDATE, id, &mut sources, &mut evidence)
                 .await?;
             let op = Operation {
                 no_output: true,
@@ -390,7 +408,14 @@ impl Client {
                 )
             };
             if let Err(failed) = self
-                .write::<Value, _>(ctx, Api::Accounts, &op, &[id], Some(body), &mut evidence)
+                .write_with_sources::<Value, _>(
+                    ctx,
+                    Api::Accounts,
+                    &op,
+                    &[id],
+                    (Some(body), Sources::Declared(&sources)),
+                    &mut evidence,
+                )
                 .await
             {
                 if failed.write_dispatch() == WriteDispatch::MayHaveBeenSent
@@ -405,17 +430,17 @@ impl Client {
                 }
                 return Err(failed);
             }
-            let service_account =
-                self.confirm_account(ctx, id, &mut evidence)
-                    .await
-                    .map_err(|failed| {
-                        settle_update(
-                            failed,
-                            id,
-                            "service account update was accepted but confirmation failed",
-                            &evidence,
-                        )
-                    })?;
+            let service_account = self
+                .confirm_account(ctx, id, &sources, &mut evidence)
+                .await
+                .map_err(|failed| {
+                    settle_update(
+                        failed,
+                        id,
+                        "service account update was accepted but confirmation failed",
+                        &evidence,
+                    )
+                })?;
             Ok(UpdateServiceAccountOutput { service_account })
         })
     }
@@ -436,21 +461,23 @@ impl Client {
             let ctx = cleanup_context.as_ref().unwrap_or(ctx);
             let mut evidence =
                 self.write_evidence(ctx, DELETE, &[("ServiceAccountID", id)], &[])?;
+            let mut sources = SourceSet::default();
             if let Some(cleanup) = &input.cleanup {
                 evidence.absorb(cleanup.evidence.credentials());
-                let owned = cleanup.id.recheck(&evidence).is_ok_and(|owned| owned == id);
-                if !owned || evidence.keep_acknowledgement(&cleanup.id).is_err() {
-                    return Err(guard_failed(invalid_input(
-                        "IAM cleanup ownership is unproven".into(),
-                    )));
+                let unproven =
+                    || guard_failed(invalid_input("IAM cleanup ownership is unproven".into()));
+                let ownership = cleanup.id.0.attach(&evidence).map_err(|_| unproven())?;
+                if !ownership.recheck(&evidence).is_ok_and(|owned| owned == id) {
+                    return Err(unproven());
                 }
+                sources = ownership.sources();
             }
             if evidence.id_reflects(id) {
                 return Err(guard_failed(invalid_input(
                     "IAM request operand withheld".into(),
                 )));
             }
-            self.guard_service_account(ctx, DELETE, id, &mut evidence)
+            self.guard_service_account(ctx, DELETE, id, &mut sources, &mut evidence)
                 .await?;
             let op = Operation {
                 sensitive: true,
@@ -462,8 +489,15 @@ impl Client {
                     &[StatusCode::NO_CONTENT],
                 )
             };
-            self.write::<Value, _>(ctx, Api::Accounts, &op, &[id], None, &mut evidence)
-                .await?;
+            self.write_with_sources::<Value, _>(
+                ctx,
+                Api::Accounts,
+                &op,
+                &[id],
+                (None, Sources::Declared(&sources)),
+                &mut evidence,
+            )
+            .await?;
             Ok(DeleteServiceAccountOutput {})
         })
     }
@@ -477,14 +511,15 @@ impl Client {
         crate::wire::product::exit::finish!("iam.ResetServiceAccountSecret", async {
             let id = input.service_account_id.as_str();
             let mut evidence = self.write_evidence(ctx, RESET, &[("ServiceAccountID", id)], &[])?;
-            self.guard_service_account(ctx, RESET, id, &mut evidence)
+            let mut sources = SourceSet::default();
+            self.guard_service_account(ctx, RESET, id, &mut sources, &mut evidence)
                 .await?;
             let op = secret_operation(
                 RESET,
                 "accounts-api/v1/service-accounts/{}/reset-secret",
                 &[StatusCode::OK],
             );
-            let IssuedSecret { secret, field_only } = self.write(ctx, Api::Accounts, &op, &[id], None, &mut evidence).await
+            let IssuedSecret { secret, field_only } = self.write_with_sources(ctx, Api::Accounts, &op, &[id], (None, Sources::Declared(&sources)), &mut evidence).await
                 .map_err(|failed| uncertain(failed, &evidence, "iam.ResetServiceAccountSecret: reset may have reached the server; no read shows whether the secret changed, so treat the previous secret as revoked"))?;
             let client_secret = secret.and_then(|secret| {
                 let usable = !evidence.text_reflects(secret.expose_secret());
@@ -528,6 +563,7 @@ impl Client {
         &self,
         ctx: &RequestContext,
         id: &str,
+        sources: &SourceSet,
         evidence: &mut Evidence,
     ) -> Result<ServiceAccount, Failure<O>> {
         let op = Operation {
@@ -535,16 +571,17 @@ impl Client {
             reflection: crate::wire::product::operation::Reflection::Refuse,
             ..read_operation("iam.GetServiceAccount", ACCOUNT, OBJECT_CAP, false)
         };
-        let account: ServiceAccount = self
-            .fetch(
+        let response = self
+            .fetch_source(
                 ctx,
                 Api::Accounts,
                 &op,
-                &[("ServiceAccountID", id)],
-                &[],
+                (&[("ServiceAccountID", id)], &[]),
+                sources,
                 evidence,
             )
             .await?;
+        let (account, _): (ServiceAccount, _) = take_source(response, evidence)?;
         confirmed_identity(
             &account.id,
             id,

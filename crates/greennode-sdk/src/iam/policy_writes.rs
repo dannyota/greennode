@@ -13,7 +13,7 @@ use super::{Api, Client, Policy, Statement, invalid_input};
 use crate::error::{RecoveryAdvice, SafeText};
 use crate::wire::product::{
     evidence::Evidence,
-    options::{Options, PathIds},
+    options::{Options, PathIds, Sources},
     redirect::Retry,
 };
 use crate::{ApiError, Error, Failure, RequestContext, WriteDispatch};
@@ -157,13 +157,14 @@ impl Client {
                 Retry::Once,
                 &[StatusCode::CREATED],
             );
+            let sources = guard.into_sources();
             let CreatedId { acknowledged, .. } = self
-                .write(
+                .write_with_sources(
                     ctx,
                     Api::Policies,
                     &operation,
                     &[],
-                    Some(body),
+                    (Some(body), Sources::Declared(&sources)),
                     &mut evidence,
                 )
                 .await
@@ -230,13 +231,13 @@ impl Client {
         let refused =
             |error: Box<Error>| Failure::new(*error, None, WriteDispatch::MayHaveBeenSent);
         let id = receipt.recheck(evidence).map_err(refused)?;
-        evidence.keep_acknowledgement(receipt).map_err(refused)?;
         if !Options::DEFAULT.path_ids.allows(id) {
             return Err(guard_failed(invalid_input(
                 "iam.GetPolicy requires a valid PolicyID".into(),
             )));
         }
-        self.confirm_policy(ctx, id, evidence).await
+        self.confirm_policy(ctx, id, &receipt.sources(), evidence)
+            .await
     }
 
     /// Replaces a verified, non-managed policy once and confirms the result.
@@ -267,8 +268,8 @@ impl Client {
                 return Err(withheld_operand());
             }
             let mut guard = Guard::new(self, ctx, UPDATE, &mut evidence).await?;
-            let (current, statements) = guard.replacement_policy(id).await?;
-            check_managed(UPDATE, &current)?;
+            let (current, statements, target_source) = guard.replacement_policy(id).await?;
+            guard.decide(|_| check_managed(UPDATE, &current))??;
             guard.load_actions().await?;
             let attachments = guard.attachments(id).await?;
             let protection = guard.attached_protection(attachments).await?;
@@ -310,10 +311,18 @@ impl Client {
                 &[StatusCode::NO_CONTENT],
             );
             op.keep_status = true;
-            self.write::<Value, _>(ctx, Api::Policies, &op, &[id], Some(body), &mut evidence)
-                .await
-                .map_err(|failure| uncertain_update(failure, id, &evidence))?;
-            self.confirm_policy(ctx, id, &mut evidence)
+            let sources = guard.into_sources();
+            self.write_with_sources::<Value, _>(
+                ctx,
+                Api::Policies,
+                &op,
+                &[id],
+                (Some(body), Sources::Declared(&sources)),
+                &mut evidence,
+            )
+            .await
+            .map_err(|failure| uncertain_update(failure, id, &evidence))?;
+            self.confirm_policy(ctx, id, &target_source, &mut evidence)
                 .await
                 .map(|policy| UpdatePolicyOutput { policy })
                 .map_err(|failed| {
@@ -339,8 +348,10 @@ impl Client {
             let id = input.policy_id.as_str();
             let mut evidence = self.write_evidence(ctx, DELETE, &[("PolicyID", id)], &[])?;
             let mut guard = Guard::new(self, ctx, DELETE, &mut evidence).await?;
-            check_managed(DELETE, &guard.policy(id).await?)?;
+            let policy = guard.policy(id).await?;
+            guard.decide(|_| check_managed(DELETE, &policy))??;
             let attachments = guard.attachments(id).await?;
+            guard.use_attachments(&attachments);
             guard.decide(|decision| {
                 if attachments.is_empty() {
                     Ok(())
@@ -359,8 +370,16 @@ impl Client {
                 Retry::Repeatable,
                 &[StatusCode::NO_CONTENT],
             );
-            self.write::<Value, _>(ctx, Api::Policies, &op, &[id], None, &mut evidence)
-                .await?;
+            let sources = guard.into_sources();
+            self.write_with_sources::<Value, _>(
+                ctx,
+                Api::Policies,
+                &op,
+                &[id],
+                (None, Sources::Declared(&sources)),
+                &mut evidence,
+            )
+            .await?;
             Ok(DeletePolicyOutput {})
         })
     }

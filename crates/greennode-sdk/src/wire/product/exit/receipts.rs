@@ -563,7 +563,7 @@ pub(crate) fn check_sources(
     let mut selections: [Option<SourceSelection>; 3] = Default::default();
     for proof in sources.receipts.values() {
         let live = &proof.0;
-        if !live.charge.belongs_to(&pool) || !budget.charge(1) {
+        if !live.charge.belongs_to(&pool) || !budget.charge(1) || proof.acknowledgement_revoked() {
             return Err(proof.refusal());
         }
         *live.receipt.sealed.lock().map_err(|_| proof.refusal())? = true;

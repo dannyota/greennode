@@ -29,8 +29,9 @@ use crate::config::Session;
 use crate::error::SafeText;
 use crate::wire::product::{
     evidence::Evidence,
+    guard::{CachedValue, Guarded, SourceSet},
     operation::{self, Operation},
-    options::Options,
+    options::{Options, Sources},
     redirect::{Classification, Retry},
     retry,
 };
@@ -53,6 +54,8 @@ const OBJECT_CAP: usize = 256 << 10;
 const LIST_CAP: usize = 4 << 20;
 const DEFAULT_CAP: usize = 8 << 20;
 
+type Pairs<'a> = &'a [(&'a str, &'a str)];
+
 /// Cause of a failed IAM success-body decode.
 #[derive(Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
@@ -74,8 +77,8 @@ pub struct Client {
 
 #[derive(Default)]
 struct GuardCache {
-    caller: Mutex<Option<GetCallerIdentityOutput>>,
-    write_actions: Mutex<Vec<String>>,
+    caller: Mutex<Option<CachedValue<GetCallerIdentityOutput>>>,
+    write_actions: Mutex<Option<CachedValue<Vec<String>>>>,
 }
 
 #[derive(Clone, Copy)]
@@ -105,12 +108,7 @@ impl Client {
     ) -> Result<T, Failure<O>> {
         let path = validate_ids(operation.id, ids)?;
         let session = &self.session;
-        let endpoints = session.endpoints();
-        let base = match api {
-            Api::Accounts => endpoints.dashboard.as_ref(),
-            Api::Policies => endpoints.iam.as_ref(),
-        }
-        .ok_or_else(|| failure(Error::new(ErrorClass::InvalidConfig)))?;
+        let base = self.read_base(api)?;
         let mut jitter = || session.retry_jitter();
         let runtime = session
             .runtime(ctx, &mut jitter)
@@ -118,15 +116,7 @@ impl Client {
         if let Some(configured) = runtime.configured_credentials {
             evidence.absorb(configured);
         }
-        if path.iter().any(|id| evidence.id_reflects(id))
-            || query.iter().any(|(_, value)| evidence.text_reflects(value))
-        {
-            return Err(refusal(
-                ErrorClass::InvalidInput,
-                "InvalidUsage",
-                "vngcloud: invalid input: IAM request operand withheld",
-            ));
-        }
+        check_read_operands(&path, query, evidence)?;
         let (_, Body(output)) = operation::execute_with_evidence::<Body<T>>(
             runtime,
             base,
@@ -139,12 +129,7 @@ impl Client {
             evidence,
         )
         .await
-        .map_err(|error| {
-            let error = wire::guarded_decode_error(operation, error.into_parts().0);
-            let error = wire::account_error(operation.id, error);
-            let error = wire::private_status_error(operation, error, evidence);
-            failure(screen_error(error, evidence))
-        })?;
+        .map_err(|error| read_failure(operation, error.into_parts().0, evidence))?;
         if matches!(
             evidence.field_names(),
             crate::wire::strict_json::FieldNames::Canonical
@@ -154,6 +139,56 @@ impl Client {
                 .map_err(|error| failure(*error))?;
         }
         Ok(output)
+    }
+
+    async fn fetch_source<T: Wire + serde::Serialize, O>(
+        &self,
+        ctx: &RequestContext,
+        api: Api,
+        operation: &Operation,
+        (ids, query): (Pairs<'_>, Pairs<'_>),
+        sources: &SourceSet,
+        evidence: &mut Evidence,
+    ) -> Result<Guarded<T>, Failure<O>> {
+        let path = validate_ids(operation.id, ids)?;
+        let base = self.read_base(api)?;
+        let mut jitter = || self.session.retry_jitter();
+        let runtime = self
+            .session
+            .runtime(ctx, &mut jitter)
+            .map_err(|error| failure(*error))?;
+        if let Some(configured) = runtime.configured_credentials {
+            evidence.absorb(configured);
+        }
+        check_read_operands(&path, query, evidence)?;
+        let guarded = operation::GuardOperation::new(operation.clone());
+        let raw = operation::execute_raw(
+            runtime,
+            base,
+            &guarded,
+            &Options {
+                sources: Sources::Declared(sources),
+                ..Options::DEFAULT
+            },
+            &path,
+            query,
+            operation::RouteAuth::Bearer(self.session.bearer_source()),
+            bytes::Bytes::new(),
+            evidence,
+        )
+        .await
+        .map_err(|error| read_failure(operation, error.into_parts().0, evidence))?;
+        wire::decode_source(operation, &raw, evidence)
+            .map_err(|error| read_failure(operation, raw.with_absence(*error), evidence))
+    }
+
+    fn read_base<O>(&self, api: Api) -> Result<&crate::endpoint::Base, Failure<O>> {
+        let endpoints = self.session.endpoints();
+        match api {
+            Api::Accounts => endpoints.dashboard.as_ref(),
+            Api::Policies => endpoints.iam.as_ref(),
+        }
+        .ok_or_else(|| failure(Error::new(ErrorClass::InvalidConfig)))
     }
 
     async fn read<T: Wire + Screen + serde::Serialize, O>(
@@ -171,6 +206,31 @@ impl Client {
         output.screen(&evidence);
         screened_output(output, &evidence).map_err(|error| failure(*error))
     }
+}
+
+#[expect(clippy::result_large_err, reason = "The SDK returns Failure by value")]
+fn check_read_operands<O>(
+    path: &[&str],
+    query: &[(&str, &str)],
+    evidence: &Evidence,
+) -> Result<(), Failure<O>> {
+    if path.iter().any(|id| evidence.id_reflects(id))
+        || query.iter().any(|(_, value)| evidence.text_reflects(value))
+    {
+        return Err(refusal(
+            ErrorClass::InvalidInput,
+            "InvalidUsage",
+            "vngcloud: invalid input: IAM request operand withheld",
+        ));
+    }
+    Ok(())
+}
+
+fn read_failure<O>(operation: &Operation, error: Error, evidence: &Evidence) -> Failure<O> {
+    let error = wire::guarded_decode_error(operation, error);
+    let error = wire::account_error(operation.id, error);
+    let error = wire::private_status_error(operation, error, evidence);
+    failure(screen_error(error, evidence))
 }
 
 fn screened_output<T: serde::Serialize>(output: T, evidence: &Evidence) -> Result<T, Box<Error>> {

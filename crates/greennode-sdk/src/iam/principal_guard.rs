@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::LazyLock;
 
 use regex_lite::Regex;
@@ -8,13 +8,16 @@ use serde_json::value::RawValue;
 use super::wire::{self, Wire};
 use super::writes::{
     check_cached_actions, confirmed_identity, guard_failed, guard_refusal, keep_actions_check,
-    not_sent,
+    not_sent, take_source,
 };
 use super::{
     Action, Api, Client, LIST_CAP, OBJECT_CAP, Operation, Policy, PolicySummary, WriteError,
     read_operation,
 };
-use crate::wire::product::evidence::Evidence;
+use crate::wire::product::{
+    evidence::Evidence,
+    guard::{Guarded, SourceSet, decide_with_sources},
+};
 use crate::wire::strict_json::{Shape, ShapeField};
 use crate::{Failure, RequestContext};
 
@@ -22,8 +25,10 @@ const ACCOUNT_POLICIES: &str = "policies-api/v1/user-attachments/service-account
 const ACTIONS: &str = "policies-api/v1/actions";
 const POLICY: &str = "policies-api/v1/policies/{}";
 
-#[derive(Default)]
+#[derive(Default, Serialize)]
+#[serde(rename_all = "camelCase")]
 struct AttachmentPage {
+    #[serde(rename = "data")]
     items: Option<Vec<PolicySummary>>,
     total_items: Option<i64>,
     total_pages: Option<i64>,
@@ -64,6 +69,61 @@ impl Wire for AttachmentPage {
     }
 }
 
+#[derive(Default, Serialize)]
+struct WriteActions {
+    actions: Vec<Action>,
+    names: Option<Vec<String>>,
+}
+
+impl Wire for WriteActions {
+    const SHAPE: Shape<'static> = Vec::<Action>::SHAPE;
+
+    fn decode(raw: &RawValue) -> Result<Self, serde_json::Error> {
+        let actions = Vec::<Action>::decode(raw)?;
+        let names = write_action_names(&actions).filter(|names| !names.is_empty());
+        Ok(Self { actions, names })
+    }
+
+    fn validate_source(
+        &self,
+        operation: &Operation,
+        evidence: &Evidence,
+    ) -> Result<(), Box<crate::Error>> {
+        let unsafe_text = if operation.sensitive {
+            "iam: iam.ListActions: unsafe action list"
+        } else {
+            "iam: iam.ListActions: unsafe guard response"
+        };
+        require_safe::<()>(&self.actions, unsafe_text, evidence)
+            .map_err(|failure| Box::new(failure.into_parts().0))?;
+        let names = self.names.as_ref().ok_or_else(|| {
+            Box::new(
+                guard_refusal::<()>(
+                    "iam: guard: refused: the account's IAM action list names no write action",
+                    None,
+                )
+                .into_parts()
+                .0,
+            )
+        })?;
+        let derived_text = if operation.sensitive {
+            "iam: iam.ListActions: unsafe cached guard response"
+        } else {
+            unsafe_text
+        };
+        require_safe::<()>(names, derived_text, evidence)
+            .map_err(|failure| Box::new(failure.into_parts().0))
+    }
+
+    fn scan_operands(
+        &self,
+        scan: &crate::wire::product::output::FieldScan<'_>,
+        identifier: bool,
+    ) -> bool {
+        self.actions.scan_operands(scan, identifier) || self.names.scan_operands(scan, identifier)
+    }
+}
+
 pub(super) fn optional_field<T: Wire>(
     fields: &BTreeMap<String, &RawValue>,
     key: &str,
@@ -81,38 +141,71 @@ impl Client {
         ctx: &RequestContext,
         op: &'static str,
         id: &str,
+        sources: &mut SourceSet,
         evidence: &mut Evidence,
     ) -> Result<(), Failure<O>> {
-        let caller = self.require_classified_caller(ctx, op, evidence).await?;
+        let (caller, caller_source) = self.classified_caller_source(ctx, op, evidence).await?;
         if matches!(caller.user_type.as_str(), "user-sa" | "service-sa") {
-            return Err(guard_refusal(
-                &format!(
-                    "iam: refused: target is the caller: {op}: the caller is a service account"
-                ),
-                Some(WriteError::SelfChange),
-            ));
+            return Err(decide_with_sources(evidence, &caller_source, |_| {
+                guard_refusal(
+                    &format!(
+                        "iam: refused: target is the caller: {op}: the caller is a service account"
+                    ),
+                    Some(WriteError::SelfChange),
+                )
+            })
+            .unwrap_or_else(|error| not_sent(*error)));
         }
-        let actions = self.guard_write_actions(ctx, true, evidence).await?;
-        let ids = self
-            .paged_policy_ids(
+        sources.extend(&caller_source);
+        let (actions, action_source) = self
+            .write_action_source(ctx, true, &caller_source, evidence)
+            .await?;
+        sources.extend(&action_source);
+        let page: Guarded<AttachmentPage> = self
+            .fetch_source(
                 ctx,
-                op,
-                ACCOUNT_POLICIES,
-                ("ServiceAccountID", id),
+                Api::Policies,
+                &guard_read(op, ACCOUNT_POLICIES, LIST_CAP),
+                (
+                    &[("ServiceAccountID", id)],
+                    &[("pageNumber", "0"), ("pageSize", "10000")],
+                ),
+                sources,
                 evidence,
             )
-            .await?;
-        let protected = self
-            .policy_ids_are_privileged(ctx, ids, &actions, &mut HashMap::new(), evidence)
-            .await?;
-        if protected {
-            return Err(super::writes::proved_refusal(
-                evidence,
-                super::writes::ProofRefusal::Privileged,
-                &format!(
-                    "iam: refused: target is protected: {op}: the service account has a privileged policy attached"
-                ),
-            ));
+            .await
+            .map_err(guard_failed)?;
+        let (page, page_source) = take_source(page, evidence)?;
+        let ids = checked_policy_ids(page, op, evidence)?;
+        sources.extend(&page_source);
+        let mut seen = HashSet::new();
+        for policy_id in ids.iter().filter(|id| seen.insert(id.as_str())) {
+            if evidence.id_reflects(policy_id) {
+                return Err(guard_refusal("IAM policy identity withheld", None));
+            }
+            let policy = self
+                .fetch_source(
+                    ctx,
+                    Api::Policies,
+                    &guard_read("iam.GetPolicy", POLICY, OBJECT_CAP),
+                    (&[("PolicyID", policy_id)], &[]),
+                    sources,
+                    evidence,
+                )
+                .await
+                .map_err(guard_failed)?;
+            let (policy, policy_source): (Policy, _) = take_source(policy, evidence)?;
+            check_guard_policy(&policy, policy_id, evidence)?;
+            sources.extend(&policy_source);
+            if policy_has_write_actions(&policy, &actions) {
+                return Err(decide_with_sources(evidence, sources, |decision| {
+                    super::writes::decided_refusal(
+                        decision,
+                        super::writes::ProofRefusal::Privileged,
+                        &format!("iam: refused: target is protected: {op}: the service account has a privileged policy attached"),
+                    )
+                }).unwrap_or_else(|error| not_sent(*error)));
+            }
         }
         if evidence.id_reflects(id) {
             return Err(guard_failed(super::invalid_input(
@@ -128,49 +221,78 @@ impl Client {
         sensitive: bool,
         evidence: &mut Evidence,
     ) -> Result<Vec<String>, Failure<O>> {
-        let unsafe_text = if sensitive {
-            "iam: iam.ListActions: unsafe action list"
-        } else {
-            "iam: iam.ListActions: unsafe guard response"
-        };
+        self.load_write_actions(ctx, sensitive, true, &SourceSet::default(), evidence)
+            .await
+            .map(|(actions, _)| actions)
+    }
+
+    pub(super) async fn write_action_source<O>(
+        &self,
+        ctx: &RequestContext,
+        sensitive: bool,
+        sources: &SourceSet,
+        evidence: &mut Evidence,
+    ) -> Result<(Vec<String>, SourceSet), Failure<O>> {
+        self.load_write_actions(ctx, sensitive, false, sources, evidence)
+            .await
+    }
+
+    async fn load_write_actions<O>(
+        &self,
+        ctx: &RequestContext,
+        sensitive: bool,
+        legacy: bool,
+        sources: &SourceSet,
+        evidence: &mut Evidence,
+    ) -> Result<(Vec<String>, SourceSet), Failure<O>> {
         let mut slot = self.lock_bounded(&self.guard.write_actions, ctx).await?;
-        if !slot.is_empty() {
-            check_cached_actions(&slot, evidence)?;
-            keep_actions_check(&slot, evidence).map_err(|error| not_sent(*error))?;
-            return Ok(slot.clone());
+        if let Some(cached) = slot.as_ref() {
+            let (names, proof) = cached.get();
+            check_cached_actions(names, evidence)?;
+            let sources = if legacy {
+                keep_actions_check(names, evidence).map_err(|error| not_sent(*error))?;
+                SourceSet::default()
+            } else {
+                proof
+                    .recheck(evidence)
+                    .map_err(|_| super::writes::unsafe_cached("iam.ListActions"))?;
+                proof.sources(evidence).map_err(|error| not_sent(*error))?
+            };
+            return Ok((names.clone(), sources));
         }
-        let actions: Vec<Action> = self
-            .fetch(
+        let actions: Guarded<WriteActions> = self
+            .fetch_source(
                 ctx,
                 Api::Policies,
                 &Operation {
                     sensitive,
                     ..read_operation("iam.ListActions", ACTIONS, LIST_CAP, false)
                 },
-                &[],
-                &[("product", "iam")],
+                (&[], &[("product", "iam")]),
+                sources,
                 evidence,
             )
             .await
             .map_err(guard_failed)?;
-        require_safe(&actions, unsafe_text, evidence)?;
-        let names = write_action_names(&actions)
-            .filter(|names| !names.is_empty())
-            .ok_or_else(|| {
-                guard_refusal(
-                    "iam: guard: refused: the account's IAM action list names no write action",
-                    None,
-                )
-            })?;
-        let derived_text = if sensitive {
-            "iam: iam.ListActions: unsafe cached guard response"
-        } else {
-            unsafe_text
-        };
-        require_safe(&names, derived_text, evidence)?;
-        keep_actions_check(&names, evidence).map_err(|error| not_sent(*error))?;
-        slot.clone_from(&names);
-        Ok(names)
+        let source = actions.sources().map_err(|error| not_sent(*error))?.clone();
+        let cached = actions
+            .try_map(evidence, |actions| {
+                actions.names.ok_or_else(|| {
+                    Box::new(crate::wire::product::operation::unsafe_guard_response(
+                        "iam.ListActions",
+                    ))
+                })
+            })
+            .and_then(Guarded::into_cached)
+            .map_err(|error| not_sent(*error))?;
+        let (names, proof) = cached.get();
+        if legacy {
+            proof.retain(evidence).map_err(|error| not_sent(*error))?;
+            keep_actions_check(names, evidence).map_err(|error| not_sent(*error))?;
+        }
+        let names = names.clone();
+        *slot = Some(cached);
+        Ok((names, source))
     }
 
     pub(super) async fn paged_policy_ids<O>(
@@ -192,27 +314,7 @@ impl Client {
             )
             .await
             .map_err(guard_failed)?;
-        let refuse = |reason| guard_refusal(&format!("iam: guard: {op}: {reason}"), None);
-        let items = page
-            .items
-            .ok_or_else(|| refuse("attachment list response had no data field"))?;
-        let total = page
-            .total_items
-            .ok_or_else(|| refuse("attachment list response had no totalItems field"))?;
-        if usize::try_from(total) != Ok(items.len()) {
-            return Err(refuse(
-                "attachment list item count does not match totalItems",
-            ));
-        }
-        if page.total_pages.is_some_and(|pages| pages > 1) {
-            return Err(refuse("attachment list reports more than one page"));
-        }
-        require_safe(
-            &(total, page.total_pages, &items),
-            "iam: guard: policy attachments withheld",
-            evidence,
-        )?;
-        Ok(items.into_iter().map(|item| item.id).collect())
+        checked_policy_ids(page, op, evidence)
     }
 
     pub(super) async fn policy_ids_are_privileged<O>(
@@ -268,6 +370,47 @@ impl Client {
         .map_err(guard_failed)?;
         Ok(policy)
     }
+}
+
+#[expect(clippy::result_large_err, reason = "The SDK returns Failure by value")]
+fn checked_policy_ids<O>(
+    page: AttachmentPage,
+    op: &str,
+    evidence: &Evidence,
+) -> Result<Vec<String>, Failure<O>> {
+    let refuse = |reason| guard_refusal(&format!("iam: guard: {op}: {reason}"), None);
+    let items = page
+        .items
+        .ok_or_else(|| refuse("attachment list response had no data field"))?;
+    let total = page
+        .total_items
+        .ok_or_else(|| refuse("attachment list response had no totalItems field"))?;
+    if usize::try_from(total) != Ok(items.len()) {
+        return Err(refuse(
+            "attachment list item count does not match totalItems",
+        ));
+    }
+    if page.total_pages.is_some_and(|pages| pages > 1) {
+        return Err(refuse("attachment list reports more than one page"));
+    }
+    require_safe(
+        &(total, page.total_pages, &items),
+        "iam: guard: policy attachments withheld",
+        evidence,
+    )?;
+    Ok(items.into_iter().map(|item| item.id).collect())
+}
+
+#[expect(clippy::result_large_err, reason = "The SDK returns Failure by value")]
+fn check_guard_policy<O>(policy: &Policy, id: &str, evidence: &Evidence) -> Result<(), Failure<O>> {
+    confirmed_identity(
+        &policy.id,
+        id,
+        "iam.GetPolicy: policy identity is unproven",
+        evidence,
+    )
+    .map_err(guard_failed)?;
+    require_safe(policy, "iam: iam.GetPolicy: unsafe policy", evidence)
 }
 
 fn policy_has_write_actions(policy: &Policy, actions: &[String]) -> bool {
