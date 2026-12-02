@@ -70,8 +70,10 @@ Admission checks the projected total index layout before publishing a batch. A
 pre-dispatch refusal, including failure to initialize the hash seed, returns
 `InvalidResponse` through both sender families, or `NotSettled` after possible
 write dispatch and `QuotaStatusIncomplete` for quota status; a definitive
-earlier write or price outcome stands, and a side-effect-free quote POST is not
-a mutation. It sends no bytes on the refused attempt and never retries. An
+earlier write or price outcome stands, a side-effect-free quote POST is not a
+mutation, and a monitor OTP validation POST is one, since it can spend the code.
+The refusal's public fields, `Display` and `Debug` are screened like any SDK
+error. It sends no bytes on the refused attempt and never retries. An
 undispatched write reports `NotSent`. A read reports `NotAWrite`. Preserve
 `MayHaveBeenSent` after earlier possible write dispatch. A refusal is terminal
 for the operation: under the admission lock it marks the scope exhausted, and
