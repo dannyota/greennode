@@ -155,7 +155,12 @@ impl Child<'_> {
                     api.is_for_operation(self.0.id) && api.observed_status().is_none()
                 }) && !error.has_identity(ErrorClass::InvalidInput)
                 {
-                    self.invalid(DecodeError::InvalidShape)
+                    let invalid = self.invalid(DecodeError::InvalidShape);
+                    Box::new(
+                        crate::wire::product::operation::TerminalGuardRedirect::preserve(
+                            *invalid, &error,
+                        ),
+                    )
                 } else {
                     Box::new(error)
                 }

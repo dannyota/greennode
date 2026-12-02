@@ -75,6 +75,41 @@ async fn pause_confirms_after_a_503_and_keeps_a_preexisting_pause() {
 }
 
 #[tokio::test]
+async fn pause_confirmation_redirect_stops_before_the_next_poll() {
+    use greennode_sdk::testing::{Product, Response, retry_clock, with_clock, with_write_loopback};
+    use greennode_sdk::{Config, ConfigOptions, Secret};
+    let server = Server::start(vec![
+        response("200 OK", CHECK),
+        response("200 OK", "{}"),
+        Response::Http {
+            status: "307 Temporary Redirect".into(),
+            headers: vec![("Location".into(), "/other".into())],
+            body: Vec::new(),
+        },
+        response("200 OK", &CHECK.replace("ENABLED", "DISABLED")),
+    ]);
+    let options = ConfigOptions::default()
+        .with_region("hcm-3".into())
+        .with_static_token(Secret::new("toy-management"));
+    let config = Config::new(with_write_loopback(
+        Product::Monitor,
+        with_clock(options, retry_clock()),
+        &server,
+    ))
+    .unwrap();
+    let result = greennode_sdk::monitor::Client::new(&config)
+        .pause_check(&RequestContext::new().0, PauseCheckInput::new("chk-1"))
+        .await;
+    assert_eq!((server.requests(), result.is_ok()), (3, false));
+    let failure = result.unwrap_err();
+    assert_eq!(
+        failure.error().detail::<WriteError>(),
+        Some(&WriteError::StatusUnconfirmed)
+    );
+    assert_eq!(failure.write_dispatch(), WriteDispatch::MayHaveBeenSent);
+}
+
+#[tokio::test]
 async fn resume_keeps_a_definitive_refusal_and_rejects_unknown_state_without_sending() {
     let (ctx, _) = RequestContext::new();
     let disabled = CHECK.replace("ENABLED", "DISABLED");

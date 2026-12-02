@@ -1,4 +1,4 @@
-use http::Method;
+use http::{HeaderMap, HeaderValue, Method, StatusCode};
 use std::{collections::HashSet, fmt};
 use url::Url;
 
@@ -77,6 +77,37 @@ pub(crate) struct Operation<'a> {
     pub(crate) method: &'a Method,
     pub(crate) retry: Retry,
     pub(crate) no_redirect: bool,
+}
+
+pub(super) fn is_redirect(status: StatusCode) -> bool {
+    matches!(status.as_u16(), 301 | 302 | 303 | 307 | 308)
+}
+
+pub(super) fn response_target(
+    status: StatusCode,
+    headers: &HeaderMap,
+    terminal: bool,
+    retry: Retry,
+    report: bool,
+    resolve: impl FnOnce(&HeaderValue) -> Result<Url, Refusal>,
+) -> Option<Result<Url, Refusal>> {
+    if !is_redirect(status) {
+        return None;
+    }
+    if terminal {
+        return (!report).then_some(Err(Refusal::Operation));
+    }
+    if matches!(status.as_u16(), 307 | 308) && matches!(retry, Retry::Once) && report {
+        return None;
+    }
+    let location = headers
+        .get(http::header::LOCATION)
+        .filter(|value| !value.is_empty())?;
+    let decision = resolve(location);
+    if report && matches!(decision, Err(Refusal::Operation)) {
+        return None;
+    }
+    Some(decision)
 }
 
 pub(crate) fn decide(

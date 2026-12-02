@@ -1,6 +1,118 @@
 use super::*;
 
 #[tokio::test]
+async fn certificate_inventory_admission_refusal_preserves_delete_error() {
+    let server = Server::start(vec![
+        response("200 OK", r#"{"uuid":"cert-1","inUse":false}"#),
+        response(
+            "500 Internal Server Error",
+            r#"{"message":"confirmation-bearer"}"#,
+        ),
+        response(
+            "200 OK",
+            r#"{"listData":[],"page":1,"pageSize":10000,"totalPage":0,"totalItem":0}"#,
+        ),
+    ]);
+    let failure = super::receipt_fixtures::rotating_client(&server, 2)
+        .delete_certificate(
+            &RequestContext::new().0,
+            DeleteCertificateInput {
+                certificate_id: "cert-1".into(),
+            },
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(
+        (
+            server.requests(),
+            failure
+                .error()
+                .api_error()
+                .and_then(crate::ApiError::status),
+            failure.write_dispatch()
+        ),
+        (2, Some(500), WriteDispatch::MayHaveBeenSent),
+    );
+    assert!(!failure.error().to_string().contains("confirmation-bearer"));
+}
+
+#[tokio::test]
+async fn oversized_certificate_delete_failure_does_not_start_inventory() {
+    let server = Server::start(vec![
+        response("200 OK", r#"{"uuid":"cert-1","inUse":false}"#),
+        Server::oversized("500 Internal Server Error"),
+        response(
+            "200 OK",
+            r#"{"listData":[],"page":1,"pageSize":10000,"totalPage":0,"totalItem":0}"#,
+        ),
+    ]);
+    let failure = client(&server, CANARY)
+        .delete_certificate(
+            &RequestContext::new().0,
+            DeleteCertificateInput {
+                certificate_id: "cert-1".into(),
+            },
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(
+        (server.requests(), failure.write_dispatch()),
+        (2, WriteDispatch::MayHaveBeenSent)
+    );
+    assert_eq!(failure.error().class(), ErrorClass::Api);
+    assert_eq!(
+        failure
+            .error()
+            .api_error()
+            .and_then(crate::ApiError::status),
+        Some(500)
+    );
+}
+
+#[tokio::test]
+async fn certificate_preflight_redirect_stops_before_inventory() {
+    let server = Server::start(vec![
+        Response::Http {
+            status: "307 Temporary Redirect".into(),
+            headers: vec![
+                ("Location".into(), "/other".into()),
+                ("Content-Length".into(), "0".into()),
+            ],
+            body: Vec::new(),
+        },
+        response(
+            "200 OK",
+            r#"{"listData":[],"page":1,"pageSize":10000,"totalPage":0,"totalItem":0}"#,
+        ),
+    ]);
+    let failure = client(&server, CANARY)
+        .delete_certificate(
+            &RequestContext::new().0,
+            DeleteCertificateInput {
+                certificate_id: "cert-1".into(),
+            },
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(
+        (
+            server.requests(),
+            failure.error().class(),
+            failure.write_dispatch()
+        ),
+        (1, ErrorClass::Api, WriteDispatch::NotSent),
+    );
+    assert_eq!(
+        failure
+            .error()
+            .api_error()
+            .and_then(crate::ApiError::status),
+        None
+    );
+    assert!(server.heads()[0].starts_with(b"GET /regional/v2/proj-1/cas/cert-1 "));
+}
+
+#[tokio::test]
 async fn certificate_unclean_not_found_requires_inventory_reconciliation() {
     for dispatched in [false, true] {
         for (refusal, reconciled) in [
@@ -84,7 +196,7 @@ async fn certificate_unclean_404_with_present_or_incomplete_inventory_stays_unce
 }
 
 #[tokio::test]
-async fn certificate_inventory_retries_the_original_query_after_redirect() {
+async fn certificate_inventory_redirect_preserves_unconfirmed_delete() {
     let server = Server::start(vec![
         response("200 OK", r#"{"uuid":"cert-1","inUse":false}"#),
         Server::oversized("404 Not Found"),
@@ -119,11 +231,16 @@ async fn certificate_inventory_retries_the_original_query_after_redirect() {
     .unwrap_err();
     assert_eq!(failure.write_dispatch(), WriteDispatch::MayHaveBeenSent);
     assert!(failure.error().has_identity(ErrorClass::NotSettled));
-    let heads = server.heads();
-    assert_eq!(heads.len(), 4);
-    for head in &heads[2..] {
-        assert!(head.starts_with(b"GET /regional/v2/proj-1/cas?name=&page=1&size=10000 "));
-    }
+    assert!(!failure.error().has_identity(ErrorClass::NotFound));
+    assert_eq!(
+        failure
+            .error()
+            .detail::<crate::HttpStatus>()
+            .map(|status| status.as_u16()),
+        Some(404)
+    );
+    assert_eq!(server.requests(), 3);
+    assert!(server.heads()[2].starts_with(b"GET /regional/v2/proj-1/cas?name=&page=1&size=10000 "));
 }
 
 #[tokio::test]

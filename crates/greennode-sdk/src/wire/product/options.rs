@@ -93,6 +93,28 @@ impl std::fmt::Debug for DispatchObservation<'_> {
     }
 }
 
+#[derive(Clone, Copy)]
+pub(crate) enum Sources<'a> {
+    Legacy,
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "service requests migrate under docs/design/sdk-sources.md"
+        )
+    )]
+    Declared(&'a super::guard::SourceSet),
+}
+
+impl std::fmt::Debug for Sources<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Legacy => "Legacy",
+            Self::Declared(_) => "Declared",
+        })
+    }
+}
+
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Options<'a> {
     pub(crate) path_ids: PathIds,
@@ -108,6 +130,7 @@ pub(crate) struct Options<'a> {
     pub(crate) password_slot: Option<PasswordSlot<'a>>,
     pub(crate) headers: &'a [(&'static str, &'a str)],
     pub(crate) attempt_check: Option<AttemptCheck<'a>>,
+    pub(crate) sources: Sources<'a>,
     pub(crate) recheck_guards: bool,
     pub(crate) subordinate_write: bool,
     pub(crate) dispatch_observer: Option<DispatchObservation<'a>>,
@@ -130,6 +153,7 @@ impl Options<'_> {
         password_slot: None,
         headers: &[],
         attempt_check: None,
+        sources: Sources::Legacy,
         recheck_guards: false,
         subordinate_write: false,
         dispatch_observer: None,

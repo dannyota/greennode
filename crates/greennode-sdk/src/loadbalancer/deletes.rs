@@ -30,6 +30,7 @@ use super::{Certificate, Client, ZonedLoadBalancer, page_query};
 
 const DELETE_LB: &str = "loadbalancer.DeleteLoadBalancer";
 const DELETE_CERT: &str = "loadbalancer.DeleteCertificate";
+pub(super) const GET_CERT: &str = "loadbalancer.GetCertificate";
 const LB_ROUTE: &str = "v2/{}/loadBalancers/{}";
 const CERT_ROUTE: &str = "v2/{}/cas/{}";
 const POLL_INTERVAL: Duration = Duration::from_secs(10);
@@ -359,7 +360,7 @@ impl Client {
         evidence: &mut Evidence,
     ) -> Result<(), Box<Error>> {
         let read = Read {
-            id: "loadbalancer.GetCertificate",
+            id: GET_CERT,
             route: CERT_ROUTE,
         };
         let text = self
@@ -398,16 +399,26 @@ impl Client {
         dispatch: WriteDispatch,
         evidence: &mut Evidence,
     ) -> Error {
-        use crate::wire::product::operation::RefusedGuard;
+        use crate::wire::product::operation::{RefusedGuard, TerminalGuardRedirect};
         let unresolved_404 = crate::wire::product::absence::is_not_found_diagnostic(&error);
+        let reconciliation = error.receipt_detail::<CertificateReconciliation>();
         if crate::confirms_absence(&error, DELETE_CERT, "DELETE", CERT_ROUTE)
-            || crate::confirms_absence(&error, "loadbalancer.GetCertificate", "GET", CERT_ROUTE)
-            || (error.detail::<RefusedGuard>().is_some() && !unresolved_404)
+            || crate::confirms_absence(&error, GET_CERT, "GET", CERT_ROUTE)
+            || TerminalGuardRedirect::is_in(&error)
             || error.has_class(ErrorClass::InvalidInput)
+            || !(unresolved_404 || reconciliation.is_some())
+        {
+            return evidence.screen_error(error);
+        }
+        if let Some(reconciliation) = reconciliation
+            && reconciliation.0.retain_carried(evidence).is_err()
         {
             return evidence.screen_error(error);
         }
         let inventory = self.certificate_absent(ctx, id, evidence).await;
+        let terminal = inventory
+            .as_ref()
+            .is_err_and(|error| TerminalGuardRedirect::is_in(error));
         if !matches!(inventory, Ok(true)) {
             if unresolved_404 {
                 let class = if dispatch == WriteDispatch::MayHaveBeenSent {
@@ -420,15 +431,21 @@ impl Client {
                     "certificate absence could not be confirmed",
                     evidence,
                 );
-                return crate::wire::product::absence::keep_not_found_diagnostic(
+                let uncertain = crate::wire::product::absence::keep_not_found_diagnostic(
                     uncertain, &error, evidence,
                 );
+                return TerminalGuardRedirect::mark(uncertain, terminal);
             }
             let error = match inventory {
-                Err(refusal) if refusal.detail::<RefusedGuard>().is_some() => *refusal,
+                Err(refusal)
+                    if refusal.detail::<RefusedGuard>().is_some()
+                        && !refusal.has_identity(ErrorClass::InvalidInput) =>
+                {
+                    *refusal
+                }
                 _ => error,
             };
-            return evidence.screen_error(error);
+            return evidence.screen_error(TerminalGuardRedirect::mark(error, terminal));
         }
         let message = format!(
             "vngcloud: resource not found: {DELETE_CERT}: certificate {}",
@@ -583,9 +600,30 @@ impl Client {
                     error = decide(evidence, |decision| resource_in_use(decision, error))
                         .unwrap_or_else(|error| *error);
                 }
+                if id == DELETE_CERT {
+                    error = with_certificate_reconciliation(&reply, error);
+                }
                 Failure::new(error, None, WriteDispatch::MayHaveBeenSent)
             })?;
         Ok(reply)
+    }
+}
+
+struct CertificateReconciliation(Guarded<()>);
+
+impl crate::error::ReceiptDetail for CertificateReconciliation {}
+
+pub(super) fn with_certificate_reconciliation(
+    reply: &crate::wire::product::sender::Response,
+    error: Error,
+) -> Error {
+    if matches!(reply.status.as_u16(), 400 | 500..=599)
+        && let Some(receipt) = reply.clean_receipt()
+        && let Ok(proof) = receipt.guard(())
+    {
+        error.with_receipt_detail(CertificateReconciliation(proof))
+    } else {
+        error
     }
 }
 

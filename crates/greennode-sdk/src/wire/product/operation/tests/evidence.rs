@@ -695,3 +695,355 @@ async fn product_sender_records_bearer_before_a_dropped_exchange() {
 }
 
 mod guard_budget;
+
+#[cfg(test)]
+mod sources {
+    use super::*;
+    use crate::wire::product::{
+        exit,
+        guard::{Guarded, ReceiptClass, SourceSet, receipt_test_counts::DECLARED_ATTEMPTS},
+        options::{AttemptCheck, DispatchObservation, Sources},
+    };
+    use std::sync::{
+        Mutex,
+        atomic::{AtomicUsize, Ordering},
+    };
+
+    struct Refresh(AtomicUsize);
+
+    impl sender::BearerSource for Refresh {
+        fn token<'a>(
+            &'a self,
+            ctx: &'a crate::RequestContext,
+        ) -> Pin<Box<dyn Future<Output = Result<sender::BearerToken, crate::Error>> + Send + 'a>>
+        {
+            let token = if self.0.fetch_add(1, Ordering::Relaxed) == 0 {
+                "toy-first"
+            } else {
+                "toy-late"
+            };
+            Box::pin(async move { EvidenceSource::Token(token).token(ctx).await })
+        }
+
+        fn rejected<'a>(
+            &'a self,
+            _: &'a crate::RequestContext,
+            _: &'a Secret,
+            _: bool,
+        ) -> Pin<Box<dyn Future<Output = Result<(), crate::Error>> + Send + 'a>> {
+            Box::pin(async { Ok(()) })
+        }
+    }
+
+    struct Peer {
+        server: Server,
+        clients: sender::Clients,
+        clock: TestClock,
+        ctx: crate::RequestContext,
+        base: crate::endpoint::Base,
+    }
+
+    impl Peer {
+        fn new(responses: Vec<Response>) -> Self {
+            let server = Server::start(responses);
+            let trust = || Trust::test(server.root_der.clone());
+            let clients = sender::Clients {
+                pooled: PooledClient::new(HeadLimit::Api, trust()).unwrap(),
+                one_send: OneSendClient::new(HeadLimit::Api, trust()).unwrap(),
+            };
+            Self {
+                base: crate::endpoint::Base::parse(&server.origin).unwrap(),
+                server,
+                clients,
+                clock: TestClock::new(time::OffsetDateTime::UNIX_EPOCH),
+                ctx: crate::RequestContext::new().0,
+            }
+        }
+
+        fn runtime<'a>(
+            &'a self,
+            jitter: &'a mut (dyn FnMut() -> u64 + Send),
+        ) -> sender::Runtime<'a> {
+            sender::Runtime {
+                configured_credentials: None,
+                client: &self.clients,
+                clock: &self.clock,
+                ctx: &self.ctx,
+                deadline: self.clock.monotonic_now() + Duration::from_secs(5),
+                sleeper: &Immediate,
+                discovery: None,
+                jitter,
+            }
+        }
+
+        #[allow(clippy::result_large_err)]
+        async fn raw(
+            &self,
+            op: &Operation,
+            options: &Options<'_>,
+            id: &str,
+            source: &dyn sender::BearerSource,
+            evidence: &mut Evidence,
+        ) -> Result<sender::Response, Failure<()>> {
+            execute_raw(
+                self.runtime(&mut || 0),
+                &self.base,
+                op,
+                options,
+                &[id],
+                &[],
+                RouteAuth::Bearer(source),
+                bytes::Bytes::new(),
+                evidence,
+            )
+            .await
+        }
+
+        async fn proof(&self, evidence: &mut Evidence) -> Guarded<String> {
+            let reply = self
+                .raw(
+                    &GuardOperation::new(declaration()),
+                    &Options::DEFAULT,
+                    "source",
+                    &EvidenceSource::Token("toy-first"),
+                    evidence,
+                )
+                .await
+                .unwrap();
+            let id = reply
+                .decode_projection(|body| {
+                    let decoded: Example = serde_json::from_slice(body).unwrap();
+                    Ok(decoded.id)
+                })
+                .unwrap();
+            reply
+                .clean_receipt()
+                .unwrap()
+                .guard_source(id, ReceiptClass::Ordinary, evidence)
+                .unwrap()
+        }
+    }
+
+    fn dependent(write: bool) -> Operation {
+        let mut op = declaration();
+        op.retry = redirect::Retry::Repeatable;
+        op.allow_recovery = true;
+        if write {
+            op.method = Method::POST;
+            op.class = redirect::Classification::Write;
+        }
+        op
+    }
+
+    fn outcome(result: Result<sender::Response, Failure<()>>) -> (bool, Option<WriteDispatch>) {
+        match result {
+            Ok(reply) => (reply.status == StatusCode::OK, None),
+            Err(failure) => (
+                failure.error().detail::<RefusedGuard>().is_some(),
+                Some(failure.write_dispatch()),
+            ),
+        }
+    }
+
+    #[tokio::test]
+    async fn declared_sources_recheck_before_every_attempt() {
+        let mut outcomes = Vec::new();
+        let mut expected = Vec::new();
+        for write in [false, true] {
+            let op = dependent(write);
+            let before = if write {
+                WriteDispatch::NotSent
+            } else {
+                WriteDispatch::NotAWrite
+            };
+            let after = if write {
+                WriteDispatch::MayHaveBeenSent
+            } else {
+                WriteDispatch::NotAWrite
+            };
+            let clean = response("200 OK", br#"{"id":"selected"}"#);
+            let late = || response("200 OK", br#"{"id":"selected","note":"toy-late"}"#);
+            let peer = Peer::new(vec![
+                clean,
+                late(),
+                response("200 OK", b"{}"),
+                response("200 OK", b"{}"),
+                response("200 OK", b"{}"),
+            ]);
+            let mut evidence = Evidence::new();
+            let clean = peer.proof(&mut evidence).await;
+            let dirty = peer.proof(&mut evidence).await;
+            let empty = SourceSet::default();
+            let callback_calls = AtomicUsize::new(0);
+            let check = |_: &sender::SentCredentials| {
+                callback_calls.fetch_add(1, Ordering::Relaxed);
+                None
+            };
+            let observed = Mutex::new(Vec::new());
+            let observe =
+                |_: &sender::SentCredentials, status| observed.lock().unwrap().push(status);
+            for (sources, wanted, count, calls) in [
+                (dirty.sources().unwrap(), (true, Some(before)), 2, 0),
+                (clean.sources().unwrap(), (true, None), 3, 1),
+                (&empty, (true, None), 4, 2),
+            ] {
+                let result = peer
+                    .raw(
+                        &op,
+                        &Options {
+                            sources: Sources::Declared(sources),
+                            attempt_check: Some(AttemptCheck(&check)),
+                            dispatch_observer: Some(DispatchObservation(&observe)),
+                            ..Options::DEFAULT
+                        },
+                        "selected",
+                        &EvidenceSource::Token("toy-late"),
+                        &mut evidence,
+                    )
+                    .await;
+                let observed = observed.lock().unwrap();
+                if calls == 0 {
+                    assert!(observed.is_empty());
+                }
+                outcomes.push((
+                    outcome(result),
+                    peer.server.requests(),
+                    callback_calls.load(Ordering::Relaxed),
+                    observed.iter().filter(|status| status.is_some()).count(),
+                ));
+                expected.push((wanted, count, calls, calls));
+            }
+
+            let peer = Peer::new(vec![
+                late(),
+                response("429 Too Many Requests", b"{}"),
+                response("401 Unauthorized", b"{}"),
+                response("200 OK", b"{}"),
+            ]);
+            let mut evidence = Evidence::new();
+            let used = peer.proof(&mut evidence).await;
+            let source = Refresh(AtomicUsize::new(0));
+            DECLARED_ATTEMPTS.set(0);
+            let retry_checks = Mutex::new(Vec::new());
+            let check = |_: &sender::SentCredentials| {
+                retry_checks.lock().unwrap().push(DECLARED_ATTEMPTS.get());
+                None
+            };
+            let observed = Mutex::new(Vec::new());
+            let observe =
+                |_: &sender::SentCredentials, status| observed.lock().unwrap().push(status);
+            let result = peer
+                .raw(
+                    &op,
+                    &Options {
+                        sources: Sources::Declared(used.sources().unwrap()),
+                        attempt_check: Some(AttemptCheck(&check)),
+                        dispatch_observer: Some(DispatchObservation(&observe)),
+                        ..Options::DEFAULT
+                    },
+                    "selected",
+                    &source,
+                    &mut evidence,
+                )
+                .await;
+            outcomes.push((
+                outcome(result),
+                peer.server.requests(),
+                retry_checks.lock().unwrap().len(),
+                observed
+                    .lock()
+                    .unwrap()
+                    .iter()
+                    .filter(|status| status.is_some())
+                    .count(),
+            ));
+            expected.push(((true, Some(after)), 3, 2, 2));
+            assert_eq!(
+                observed.lock().unwrap().last(),
+                Some(&Some(StatusCode::UNAUTHORIZED))
+            );
+            assert_eq!(source.0.load(Ordering::Relaxed), 2);
+            assert_eq!(*retry_checks.lock().unwrap(), [1, 2]);
+            assert_eq!(DECLARED_ATTEMPTS.get(), 3);
+        }
+        assert_eq!(outcomes, expected);
+    }
+
+    #[tokio::test]
+    async fn declared_sources_cannot_handoff_a_stale_attempt() {
+        let peer = Peer::new(vec![
+            response("200 OK", br#"{"id":"selected"}"#),
+            response("200 OK", b"{}"),
+        ]);
+        let mut evidence = Evidence::new();
+        let used = peer.proof(&mut evidence).await;
+        let check = |credentials: &sender::SentCredentials| {
+            let mut next = credentials.clone();
+            next.record(&Secret::new("toy-concurrent-admission"));
+            exit::current_index().unwrap().admit(&next, false).unwrap();
+            None
+        };
+        let observe =
+            |_: &sender::SentCredentials, _| panic!("stale request reached dispatch observer");
+        let result = peer
+            .raw(
+                &dependent(true),
+                &Options {
+                    sources: Sources::Declared(used.sources().unwrap()),
+                    attempt_check: Some(AttemptCheck(&check)),
+                    dispatch_observer: Some(DispatchObservation(&observe)),
+                    ..Options::DEFAULT
+                },
+                "selected",
+                &EvidenceSource::Token("toy-first"),
+                &mut evidence,
+            )
+            .await;
+        let failure = result.err().unwrap();
+        assert_eq!(failure.error().class(), ErrorClass::InvalidInput);
+        assert_eq!(failure.write_dispatch(), WriteDispatch::NotSent);
+        assert_eq!(peer.server.requests(), 1);
+    }
+
+    #[tokio::test]
+    async fn guard_decode_rejects_malformed_json_and_lone_case_variants() {
+        use crate::wire::strict_json::validate_canonical_shape;
+        for (body, accepted) in [
+            (br#"{"id":"one","STATUS":"READY"}"#.as_slice(), false),
+            (br#"{"id":"one""#, false),
+            (br#"{"id":"one"}"#, true),
+        ] {
+            let peer = Peer::new(vec![response("200 OK", body), response("200 OK", body)]);
+            let evidence = &mut Evidence::for_write();
+            let op = declaration();
+            let token = EvidenceSource::Token("toy-first");
+            let raw = peer
+                .raw(&op, &Options::DEFAULT, "one", &token, evidence)
+                .await;
+            let raw_accepted = raw.is_ok_and(|reply| {
+                reply
+                    .decode_projection(|body| {
+                        validate_canonical_shape(body, &Example::SCHEMA, body.len())
+                            .map_err(|_| Box::new(unsafe_guard_response(op.id)))
+                    })
+                    .is_ok()
+            });
+            let typed = execute_with_evidence::<Example>(
+                peer.runtime(&mut || 0),
+                &peer.base,
+                &op,
+                &Options::DEFAULT,
+                &["one"],
+                &[],
+                &token,
+                bytes::Bytes::new(),
+                evidence,
+            )
+            .await;
+            assert_eq!(raw_accepted, accepted);
+            assert_eq!(typed.is_ok(), accepted);
+            assert_eq!(peer.server.requests(), 2);
+            assert_eq!(evidence.guard_checkpoint(), 2 * usize::from(accepted));
+        }
+    }
+}

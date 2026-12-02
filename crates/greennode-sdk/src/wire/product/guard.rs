@@ -215,6 +215,17 @@ pub(crate) fn decide_with_sources<T>(
         .ok_or_else(|| guard_refusal(""))
 }
 
+pub(super) fn check_attempt_sources(
+    sources: &SourceSet,
+    credentials: &super::evidence::SentCredentials,
+) -> Result<(), Box<Error>> {
+    let bytes = sources.input_bytes().ok_or_else(|| guard_refusal(""))?;
+    let budget = ScanBudget::for_decision(bytes.saturating_add(credentials.receipt_work_bytes()));
+    #[cfg(test)]
+    receipt_test_counts::DECLARED_ATTEMPTS.with(|count| count.set(count.get() + 1));
+    super::exit::check_sources(sources, credentials, &budget).map(|_| ())
+}
+
 fn approve_sources(
     sources: &SourceSet,
     credentials: &super::evidence::SentCredentials,
@@ -1428,5 +1439,6 @@ pub(super) mod receipt_test_counts {
         pub(in crate::wire::product) static MASK: Cell<usize> = const { Cell::new(0) };
         pub(in crate::wire::product) static COPY: Cell<usize> = const { Cell::new(0) };
         pub(in crate::wire::product) static LEGACY_SETUP: Cell<usize> = const { Cell::new(0) };
+        pub(in crate::wire::product) static DECLARED_ATTEMPTS: Cell<usize> = const { Cell::new(0) };
     }
 }

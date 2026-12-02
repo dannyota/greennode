@@ -478,8 +478,10 @@ impl Client {
                     return Ok(());
                 }
                 Ok(_) => (),
-                Err(error) if clock.monotonic_now() < bound => return Err(*error),
-                Err(_) => continue,
+                Err(error) => match error.class() {
+                    ErrorClass::DeadlineExceeded if clock.monotonic_now() >= bound => continue,
+                    _ => return Err(*error),
+                },
             }
             wait.child_with_deadline(clock.monotonic_now() + Duration::from_secs(5))
                 .wait(clock)
