@@ -22,7 +22,7 @@ use crate::wire::{
         output::{FieldScan, PublicOutput},
         sender::{Response, SentCredentials},
     },
-    strict_json,
+    strict_json::{self, Shape, ShapeField},
 };
 use crate::{Clock, Error, ErrorClass, Failure, PagedList, RequestContext, WriteDispatch};
 use http::StatusCode;
@@ -231,13 +231,13 @@ impl Client {
                 .await?;
             let decode = |body: &[u8]| {
                 let (data, json_bytes) =
-                    decode_envelope(operation, &response.credentials, body, input.all)?;
+                    decode_envelope::<W>(operation, &response.credentials, body, input.all)?;
                 if input.all && bytes + json_bytes > byte_limit {
                     return Err(incomplete());
                 }
                 check_context()?;
                 let text = crate::model::wire::go_json(data.get().as_bytes());
-                let decoded = decode_history_page(&text, input.all).map_err(|_| invalid())?;
+                let decoded = decode_history_page(&text).map_err(|_| invalid())?;
                 let meta = decoded.pageable;
                 let count = decoded.content.len() as i64;
                 let expected_pages = if meta.total > 0 {
@@ -300,7 +300,7 @@ impl Client {
                 });
                 decoded
             } else {
-                response.decode_projection(decode)?
+                response.decode_accepted_projection(decode)?
             };
             let meta = Metadata {
                 number: decoded.page.page,
@@ -523,14 +523,13 @@ struct HistoryPage<'a> {
     pageable: Metadata,
 }
 
-fn decode_history_page(data: &str, guard: bool) -> Result<HistoryPage<'_>, serde_json::Error> {
+fn decode_history_page(data: &str) -> Result<HistoryPage<'_>, serde_json::Error> {
     let mut content = None;
     let mut metadata = None;
     visit_history_fields(
         &mut serde_json::Deserializer::from_str(data),
         &["content", "pageable"],
-        guard,
-        |name, _, raw| {
+        |name, raw| {
             match name {
                 "content" => content = serde_json::from_str(raw.get())?,
                 "pageable" if raw.get() == "null" => metadata = None,
@@ -540,8 +539,7 @@ fn decode_history_page(data: &str, guard: bool) -> Result<HistoryPage<'_>, serde
                     visit_history_fields(
                         &mut serde_json::Deserializer::from_str(raw.get()),
                         NAMES,
-                        guard,
-                        |name, _, raw| {
+                        |name, raw| {
                             let index = NAMES.iter().position(|field| *field == name).unwrap();
                             fields[index] = serde_json::from_str(raw.get())?;
                             Ok(())
@@ -569,22 +567,20 @@ fn decode_history_page(data: &str, guard: bool) -> Result<HistoryPage<'_>, serde
 fn visit_history_fields<'de, D, F>(
     deserializer: D,
     names: &[&str],
-    guard: bool,
     visit: F,
 ) -> Result<(), D::Error>
 where
     D: serde::Deserializer<'de>,
-    F: FnMut(&str, bool, &'de RawValue) -> Result<(), serde_json::Error>,
+    F: FnMut(&str, &'de RawValue) -> Result<(), serde_json::Error>,
 {
     struct Fields<'a, F> {
         names: &'a [&'a str],
-        guard: bool,
         visit: F,
     }
 
     impl<'de, F> serde::de::Visitor<'de> for Fields<'_, F>
     where
-        F: FnMut(&str, bool, &'de RawValue) -> Result<(), serde_json::Error>,
+        F: FnMut(&str, &'de RawValue) -> Result<(), serde_json::Error>,
     {
         type Value = ();
 
@@ -603,10 +599,7 @@ where
                     .copied()
                     .find(|name| strict_json::field_matches(name, &key))
                 {
-                    if self.guard && name != key {
-                        return Err(serde::de::Error::custom("noncanonical history field"));
-                    }
-                    (self.visit)(name, name == key, map.next_value::<&RawValue>()?)
+                    (self.visit)(name, map.next_value::<&RawValue>()?)
                         .map_err(serde::de::Error::custom)?;
                 } else {
                     map.next_value::<serde::de::IgnoredAny>()?;
@@ -615,11 +608,7 @@ where
             Ok(())
         }
     }
-    deserializer.deserialize_map(Fields {
-        names,
-        guard,
-        visit,
-    })
+    deserializer.deserialize_map(Fields { names, visit })
 }
 
 fn envelope_code(raw: &RawValue) -> Option<i64> {
@@ -630,7 +619,32 @@ fn envelope_code(raw: &RawValue) -> Option<i64> {
     }
 }
 
-fn decode_envelope(
+impl<W: HistoryRow> DecodedPage<W> {
+    const WIRE_SCHEMA: Shape<'static> = Shape::Object(&[
+        history_field("code", Shape::Any),
+        history_field(
+            "data",
+            Shape::Object(&[
+                history_field("content", Shape::Array(&W::SCHEMA)),
+                history_field(
+                    "pageable",
+                    Shape::Object(&[
+                        history_field("number", Shape::Any),
+                        history_field("size", Shape::Any),
+                        history_field("totalPages", Shape::Any),
+                        history_field("totalElements", Shape::Any),
+                    ]),
+                ),
+            ]),
+        ),
+    ]);
+}
+
+const fn history_field(name: &'static str, shape: Shape<'static>) -> ShapeField<'static> {
+    ShapeField { name, shape }
+}
+
+fn decode_envelope<W: HistoryRow>(
     operation: &Operation,
     credentials: &SentCredentials,
     body: &[u8],
@@ -643,12 +657,16 @@ fn decode_envelope(
         .flatten()
         .ok_or_else(invalid)?;
     let (code, data) = lossy::with_normalized(raw, |text| {
+        if guard {
+            strict_json::FieldNames::Canonical
+                .validate(text.as_bytes(), &DecodedPage::<W>::WIRE_SCHEMA, text.len())
+                .map_err(|_| invalid())?;
+        }
         let (mut code, mut data) = (None, None);
         visit_history_fields(
             &mut serde_json::Deserializer::from_str(text),
             &["code", "data"],
-            guard,
-            |name, _, raw| {
+            |name, raw| {
                 match name {
                     "code" => code = envelope_code(raw),
                     "data" if raw.get() == "null" => data = None,
@@ -657,10 +675,10 @@ fn decode_envelope(
                 }
                 Ok(())
             },
-        )?;
-        Ok::<_, serde_json::Error>((code, data))
-    })
-    .map_err(|_| invalid())?;
+        )
+        .map_err(|_| invalid())?;
+        Ok::<_, Box<Error>>((code, data))
+    })?;
     let code = code.ok_or_else(invalid)?;
     if !(200..=299).contains(&code) {
         if reflects_integer(code, credentials) {

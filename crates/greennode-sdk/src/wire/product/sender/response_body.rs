@@ -221,6 +221,18 @@ impl Response {
         result
     }
 
+    pub(crate) fn decode_accepted_projection<T: serde::Serialize>(
+        &self,
+        decode: impl FnOnce(&[u8]) -> Result<T, Box<crate::Error>>,
+    ) -> Result<T, Box<crate::Error>> {
+        self.decode_projection(|body| {
+            let value = decode(body)?;
+            #[cfg(any(test, feature = "test-support"))]
+            self.record_projection(&value);
+            Ok(value)
+        })
+    }
+
     pub(in crate::wire::product) fn decode_typed_projection<T: operation::Output>(
         &self,
         decode: impl FnOnce(&[u8]) -> Result<T, Box<crate::Error>>,

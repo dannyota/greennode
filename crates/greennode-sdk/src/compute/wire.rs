@@ -285,27 +285,29 @@ impl Client {
         .await
     }
 
-    pub(super) async fn read_with_sources<O>(
+    pub(super) async fn read_with_sources<T: WireField + Serialize, O>(
         &self,
         ctx: &RequestContext,
         read: &Read,
         ids: &[&str],
-        query: &[(&str, &str)],
+        field: &str,
         evidence: &mut Evidence,
         sources: &SourceSet,
-    ) -> Result<Envelope, Failure<O>> {
-        self.read_with_policy(
-            ctx,
-            read,
-            ids,
-            query,
-            evidence,
-            ReadPolicy {
-                sources: Some(sources),
-                ..ReadPolicy::default()
-            },
-        )
-        .await
+    ) -> Result<T, Failure<O>> {
+        let policy = ReadPolicy {
+            sources: Some(sources),
+            ..ReadPolicy::default()
+        };
+        let response = self
+            .read_response(ctx, read, ids, &[], evidence, policy)
+            .await?;
+        response
+            .decode_accepted_projection(|body| {
+                decode_envelope(body, read, evidence, policy)?
+                    .field::<T, O>(field, read, evidence)
+                    .map_err(|failure| Box::new(failure.into_parts().0))
+            })
+            .map_err(|error| failure(*error))
     }
 
     pub(super) async fn read_source<T: PublicOutput + Serialize, O>(

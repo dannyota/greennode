@@ -214,3 +214,31 @@ async fn flavor_fanout_rechecks_zone_source() {
         }
     }
 }
+
+#[tokio::test]
+async fn flavor_fanout_ledger_ignores_unknown_fields() {
+    let server = TestServer::start(vec![
+        response(
+            r#"{"flavorZones":[{"id":"flavor-zone-z","zoneId":"zone-1"},{"id":"flavor-zone-a","zoneId":"zone-1"}]}"#,
+        ),
+        response(r#"{"flavors":[{"id":"flavor-z","ignored":"project-1"}]}"#),
+        response(r#"{"flavors":[{"id":"flavor-a"}]}"#),
+    ]);
+    let client = client(&server);
+    let (ctx, _) = RequestContext::new();
+    let result = crate::testing::flow_check_scope(
+        "compute flavor projection",
+        &[],
+        None,
+        client.list_flavors(
+            &ctx,
+            ListFlavorsInput {
+                zone_id: "zone-1".into(),
+                ..Default::default()
+            },
+        ),
+    )
+    .await;
+    assert_eq!(server.requests(), 3);
+    assert_eq!(result.unwrap().items.len(), 2);
+}

@@ -270,7 +270,13 @@ impl Client {
             })
             .map_err(refused)?;
         let zones = self
-            .read_catalogue_source::<Vec<Zone>>(ctx, ZONES, &[], evidence, &empty)
+            .read_catalogue_source::<Vec<Zone>>(
+                ctx,
+                ZONES,
+                &[],
+                evidence,
+                engine.sources().map_err(refused)?,
+            )
             .await
             .map_err(|failure| preflight(failure, "ListDatabaseZones"))?;
         let eligibility = zones

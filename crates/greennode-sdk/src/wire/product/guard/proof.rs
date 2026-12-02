@@ -156,7 +156,7 @@ impl Proof {
             || self
                 .operands
                 .get()
-                .is_some_and(|fields| !fields.screen(matcher).is_clean()))
+                .is_some_and(|fields| !fields.screen(matcher, self.billing_history).is_clean()))
         .then(|| self.refusal())
     }
 }

@@ -156,3 +156,104 @@ async fn billing_history_rechecks_earlier_page_before_continuing() {
     }
     assert_eq!(actual, expected);
 }
+
+#[tokio::test]
+async fn guard_history_refuses_duplicate_or_folded_schema_keys() {
+    let clean = page_body(1, 2, &payment_row(1, "ordinary"));
+    let second = page_body(2, 2, &payment_row(2, "ordinary"));
+    let mut actual = Vec::new();
+    for body in [
+        clean.replace(r#""number":1"#, r#""number":99,"number":1"#),
+        clean.replace(r#""paymentID":1"#, r#""paymentID":99,"paymentId":1"#),
+    ] {
+        let server = Server::start(vec![
+            response("200 OK", body.as_bytes()),
+            response("200 OK", second.as_bytes()),
+        ]);
+        let client = client(&server, BEARER);
+        let (ctx, _) = RequestContext::new();
+        let result = client
+            .list_payments(
+                &ctx,
+                ListPaymentsInput {
+                    all: true,
+                    ..payments()
+                },
+            )
+            .await;
+        actual.push((
+            server.requests(),
+            result
+                .err()
+                .is_some_and(|failure| failure.partial().is_none()),
+        ));
+        let server = Server::start(vec![response("200 OK", body.as_bytes())]);
+        let standalone = super::client(&server, BEARER)
+            .list_payments(&ctx, payments())
+            .await
+            .unwrap();
+        assert_eq!(
+            (server.requests(), standalone.page, standalone.items[0].id),
+            (1, 1, 1)
+        );
+    }
+    assert_eq!(actual, [(1, true), (1, true)]);
+}
+
+#[tokio::test]
+async fn guard_history_rechecks_unicode_folded_derived_labels() {
+    for (kind, requests) in [(1, 1), (2, 2)] {
+        let replies = (1..=2).map(|page| {
+            let row = format!(r#"{{"transactionID":{page},"transactionType":{kind},"creditStatus":true,"transactionValue":5,"cumulativeValue":5,"sourceReference":null,"description":null,"userServiceReference":null,"invoiceId":null,"createTimeStamp":"2024-11-11T18:00:00+00:00"}}"#);
+            response("200 OK", page_body(page, 2, &row).as_bytes())
+        }).collect();
+        let server = Server::start(replies);
+        let client = rotating_history_client(&server, 1, "PURCHAſE");
+        let (ctx, _) = RequestContext::new();
+        let result = client
+            .list_transactions(
+                &ctx,
+                ListTransactionsInput {
+                    all: true,
+                    size: 1,
+                    end_date: "2024-11-30".into(),
+                    ..ListTransactionsInput::new("2024-11-01")
+                },
+            )
+            .await;
+        assert_eq!(server.requests(), requests, "transaction type {kind}");
+        assert_eq!(result.is_ok(), kind == 2);
+    }
+}
+
+#[tokio::test]
+async fn standalone_history_ledger_ignores_unknown_fields() {
+    let row = payment_row(71, "ordinary");
+    let first = page_body(
+        1,
+        1,
+        &row.replace(
+            r#""paymentID":71"#,
+            r#""paymentID":71,"ignored":"01/11/2024""#,
+        ),
+    );
+    let second = page_body(1, 1, &row);
+    let server = Server::start(vec![
+        response("200 OK", first.as_bytes()),
+        response("200 OK", second.as_bytes()),
+    ]);
+    let client = client(&server, BEARER);
+    let (ctx, _) = RequestContext::new();
+    let result = crate::testing::flow_check_scope(
+        "standalone billing history projection",
+        &[],
+        None,
+        RequestContext::with_response_screening(async {
+            client.list_payments(&ctx, payments()).await?;
+            client.list_payments(&ctx, payments()).await
+        }),
+    )
+    .await;
+    assert_eq!(server.requests(), 2);
+    assert_eq!(result.unwrap().items[0].id, 71);
+}

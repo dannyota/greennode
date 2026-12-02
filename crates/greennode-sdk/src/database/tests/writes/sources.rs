@@ -1,6 +1,14 @@
 use super::*;
 
 #[tokio::test]
+async fn zone_lookup_rechecks_engine_eligibility() {
+    assert_eq!(
+        recheck_create_catalogue_parent(0, 1).await,
+        (1, Some(WriteDispatch::NotSent)),
+    );
+}
+
+#[tokio::test]
 async fn flavor_lookup_rechecks_each_catalogue_parent() {
     let engine = recheck_create_catalogue_parent(0, 2).await;
     let zones = recheck_create_catalogue_parent(1, 2).await;

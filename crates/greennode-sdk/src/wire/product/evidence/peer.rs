@@ -17,14 +17,10 @@ pub(super) fn decoded_reflects(matcher: &BodyMatcher<'_>, body: &[u8]) -> Screen
 
 pub(super) fn history_decoded_reflects(matcher: &BodyMatcher<'_>, body: &[u8]) -> Screen {
     check_decoded(matcher, body, false, |_| false, &|text, _, number| {
-        use super::response::index::HistoryMatch;
         if number {
-            return Screen::Clean;
-        }
-        match matcher.history_spans(text) {
-            Some(HistoryMatch::Spans(spans)) if spans.is_empty() => Screen::Clean,
-            Some(_) => Screen::Reflected,
-            None => Screen::Indeterminate,
+            Screen::Clean
+        } else {
+            super::Evidence::screen_history_text(matcher, text)
         }
     })
 }

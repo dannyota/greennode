@@ -83,10 +83,9 @@ impl Client {
             let mut items = Vec::new();
             for id in ids {
                 FLAVORS.path("FlavorZoneID", &id).map_err(failure)?;
-                let rows = self
-                    .read_with_sources(ctx, &FLAVORS, &[&id], &[], &mut evidence, sources)
+                let flavors: Vec<Flavor> = self
+                    .read_with_sources(ctx, &FLAVORS, &[&id], "flavors", &mut evidence, sources)
                     .await?;
-                let flavors: Vec<Flavor> = rows.field("flavors", &FLAVORS, &evidence)?;
                 for mut flavor in flavors
                     .into_iter()
                     .filter(|row| input.name.is_empty() || row.name == input.name)
