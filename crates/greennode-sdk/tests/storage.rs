@@ -586,10 +586,9 @@ async fn key_inventory_honors_shared_received_secret_limit() {
         } else {
             let failure = result.unwrap_err();
             assert_eq!(failure.error().class(), ErrorClass::Api);
-            assert_eq!(
-                failure.error().api_error().unwrap().code(),
-                "InvalidResponse"
-            );
+            let api = failure.error().api_error().unwrap();
+            assert!(api.code().is_empty());
+            assert!(api.message().is_empty());
             assert!(failure.error().is_credential_exhaustion());
             assert!(failure.partial().is_none());
         }

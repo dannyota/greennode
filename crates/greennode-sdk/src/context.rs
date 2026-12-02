@@ -88,6 +88,15 @@ impl RequestContext {
         crate::wire::product::exit::scope(future).await
     }
 
+    /// Supplies the public operation name for credential exhaustion diagnostics.
+    #[doc(hidden)]
+    pub async fn with_response_operation<T>(
+        operation: &'static str,
+        future: impl Future<Output = T>,
+    ) -> T {
+        crate::wire::product::exit::with_operation(operation, future).await
+    }
+
     /// Keeps an isolated S3 screening scope active through command output publication.
     #[doc(hidden)]
     pub async fn with_object_response_screening<T>(future: impl Future<Output = T>) -> T {

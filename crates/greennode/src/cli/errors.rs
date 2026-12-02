@@ -84,15 +84,26 @@ enum NameSource {
 pub fn classify<'a>(error: &'a Error, rules: &'a [Rule]) -> Classified<'a> {
     let api = error.api_error();
     if error.is_credential_exhaustion() {
-        let code = OUTCOME_NAMES
-            .into_iter()
-            .find_map(|(_, class, code)| error.has_identity(class).then_some(code))
-            .or_else(|| api.map(|api| api.code()))
-            .unwrap_or("InvalidResponse");
+        let api = api.filter(|api| !api.code().is_empty() && !api.message().is_empty());
+        let code = api.map_or("", |api| {
+            OUTCOME_NAMES
+                .into_iter()
+                .find_map(|(_, class, code)| error.has_identity(class).then_some(code))
+                .unwrap_or_else(|| api.code())
+        });
+        let message = api.map_or(Cow::Borrowed(""), |api| {
+            if error.detail::<greennode_sdk::monitor::ErrorDetail>()
+                == Some(&greennode_sdk::monitor::ErrorDetail::QuotaStatusIncomplete)
+            {
+                Cow::Borrowed(api.message())
+            } else {
+                Cow::Owned(api.to_string())
+            }
+        });
         return Classified {
             envelope: Envelope {
                 code,
-                message: Cow::Borrowed(api.map_or("", greennode_sdk::ApiError::message)),
+                message,
                 status: None,
                 operation: api.map(|api| api.operation()).filter(|op| !op.is_empty()),
             },

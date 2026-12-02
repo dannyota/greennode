@@ -143,7 +143,7 @@ impl Client {
             Ok(GetServerOutput {
                 server: GET_SERVER.retain(server, &evidence)?,
             })
-        })
+        }; operation = GET_SERVER.id)
     }
 
     pub(super) async fn server_detail<O>(

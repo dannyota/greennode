@@ -333,10 +333,9 @@ async fn credential_byte_limit_refuses_before_next_request() {
         .create_server(&ctx, input)
         .await
         .unwrap_err();
-    assert_eq!(
-        failure.error().api_error().unwrap().code(),
-        "InvalidResponse"
-    );
+    assert_eq!(failure.error().class(), ErrorClass::Api);
+    assert!(failure.error().is_credential_exhaustion());
+    assert!(failure.error().api_error().unwrap().code().is_empty());
     assert_eq!(failure.write_dispatch(), crate::WriteDispatch::NotSent);
     assert_eq!(server.heads().len(), 4);
     assert_eq!(provider.0.load(Ordering::SeqCst), 5);

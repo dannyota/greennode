@@ -280,7 +280,7 @@ impl Client {
             )
             .map_err(maybe_sent)?;
             Ok(CreateChannelOutput { channel })
-        }; monitor)
+        }; monitor, operation = CREATE.id)
     }
 
     /// Updates supplied fields and resends the rest of the guarded channel snapshot.
@@ -421,7 +421,7 @@ impl Client {
             )
             .map_err(maybe_sent)?;
             Ok(UpdateChannelOutput { channel })
-        }; monitor)
+        }; monitor, operation = UPDATE.id)
     }
 
     /// Deletes the selected notification channel.

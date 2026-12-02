@@ -477,6 +477,37 @@ async fn channel_ack_refuses_otp_reference_and_codes_in_exposed_fields() {
 }
 
 #[tokio::test]
+async fn credential_exhaustion_after_otp_validation_has_possible_mutation_evidence() {
+    use super::quota_writes::{DispatchBearer, with_dispatch_bearer};
+    let server = Server::start(vec![response("200 OK", r#"{"code":"operation-code"}"#)]);
+    let client = with_dispatch_bearer(
+        &server,
+        std::sync::Arc::new(DispatchBearer::changing_at(1, "fixture-exhausting-bearer")),
+    );
+    let (ctx, _) = RequestContext::new();
+    let mut input = CreateChannelInput::new("Alerts", "Email", "example@example.test");
+    input.otp_ref = "ref-1".into();
+    input.otp = Secret::new("123456");
+    let failure = greennode_sdk::testing::credential_limit_fixture(
+        1,
+        Box::pin(client.create_channel(&ctx, input)),
+    )
+    .await
+    .unwrap_err();
+    let heads = server.heads();
+    assert_eq!(heads.len(), 1);
+    assert_eq!(
+        target(&heads[0]).path(),
+        "/notification-gateway/api/v1/notification/otps/validate"
+    );
+    assert!(heads[0].starts_with(b"POST "));
+    assert!(failure.error().is_credential_exhaustion());
+    assert_eq!(failure.error().class(), ErrorClass::NotSettled);
+    assert_eq!(failure.write_dispatch(), WriteDispatch::MayHaveBeenSent);
+    assert!(failure.partial().is_none());
+}
+
+#[tokio::test]
 async fn later_bearer_invalidates_the_otp_validation_receipt_before_channel_dispatch() {
     use super::quota_writes::{DispatchBearer, with_dispatch_bearer};
     let server = Server::start(vec![

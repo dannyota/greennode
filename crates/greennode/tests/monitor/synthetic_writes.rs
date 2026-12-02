@@ -135,6 +135,50 @@ fn fixed_error(code: &str, operation: &str, status: u16) -> String {
     )
 }
 
+#[tokio::test]
+async fn credential_exhaustion_bypasses_synthetic_quota_finishers() {
+    for (args, operation) in [
+        (
+            [&["create-synthetic-quota", "--max-price", "0"][..], CREATE].concat(),
+            "monitor.CreateSyntheticQuota",
+        ),
+        (
+            vec![
+                "delete-synthetic-quota",
+                "--expected-quota-id",
+                "quota-1",
+                "--yes",
+            ],
+            "monitor.DeleteSyntheticQuota",
+        ),
+    ] {
+        let server = Server::start(vec![]);
+        let (status, stdout, stderr) = greennode_sdk::testing::credential_limit_fixture(
+            0,
+            Box::pin(super::channel_writes::invoke_async(
+                &args,
+                &server,
+                Default::default(),
+            )),
+        )
+        .await;
+        assert_eq!(server.requests(), 0);
+        assert_eq!(status, ExitCode::from(1));
+        assert!(stdout.is_empty());
+        let envelope: Value = serde_json::from_slice(&stderr).unwrap();
+        let error = &envelope["error"];
+        assert_eq!(error["code"], "InvalidResponse");
+        assert_eq!(error["operation"], operation);
+        assert_eq!(
+            error["message"],
+            format!(
+                "{operation}: credential observation failed; response withheld: network request failed"
+            )
+        );
+        assert!(error.get("status").is_none());
+    }
+}
+
 #[test]
 fn synthetic_preflight_declines_parse_errors_query_and_missing_or_null_consent() {
     for (op, operation, flags) in [

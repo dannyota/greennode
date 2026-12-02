@@ -362,8 +362,19 @@ async fn run_with_clock<I: ParsedInput, A: Adapter<I>>(
         if let Some(warning) = adapter.before_send_warning(input) {
             let _ = writeln!(stderr, "{warning}");
         }
-        let result = adapter.execute(ctx, &settings, input).await;
+        let result = RequestContext::with_response_operation(
+            input.sdk_operation().unwrap_or_default(),
+            adapter.execute(ctx, &settings, input),
+        )
+        .await;
         log_write(stderr, "write finished");
+        if let Err(ExecutionFailure::Sdk(failure)) = &result
+            && failure.error.is_credential_exhaustion()
+        {
+            let classified = errors::classify(&failure.error, adapter.rules());
+            super::screened_output::report_refusal(stderr, &classified.envelope);
+            return classified.exit;
+        }
         if let Some(finish) = adapter.finish_write() {
             return finish(stdout, stderr, format, result);
         }
@@ -458,15 +469,6 @@ async fn run_with_clock<I: ParsedInput, A: Adapter<I>>(
             }
             Err(ExecutionFailure::Sdk(failure)) => {
                 let mut classified = errors::classify(&failure.error, adapter.rules());
-                if failure.error.is_credential_exhaustion() {
-                    classified.envelope.operation = classified
-                        .envelope
-                        .operation
-                        .or_else(|| input.sdk_operation());
-                    if super::screened_output::record_refusal(&classified.envelope) {
-                        return classified.exit;
-                    }
-                }
                 if let Some(partial) = &failure.partial {
                     let _ = render_output(
                         stdout,

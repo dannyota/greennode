@@ -11,6 +11,7 @@ struct Observed {
     public: SentCredentials,
     transport: SentCredentials,
     write: Option<WriteDispatch>,
+    subordinate_mutation: bool,
 }
 
 #[cfg(any(test, feature = "test-support"))]
@@ -24,6 +25,18 @@ pub(crate) use receipts::{ReceiptClass, SourceSet, check_sources};
 tokio::task_local! {
     static OBSERVED: RefCell<Observed>;
     static INDEX: super::evidence::SharedIndex;
+    static OPERATION: &'static str;
+}
+
+pub(crate) async fn with_operation<T>(
+    operation: &'static str,
+    future: impl Future<Output = T>,
+) -> T {
+    if operation.is_empty() || OPERATION.try_with(|_| ()).is_ok() {
+        future.await
+    } else {
+        OPERATION.scope(operation, future).await
+    }
 }
 
 pub(crate) fn current_index() -> Option<super::evidence::SharedIndex> {
@@ -95,6 +108,7 @@ pub async fn matcher_fixture_scope<T>(future: impl Future<Output = T>) -> T {
                     public: credentials.clone(),
                     transport: credentials.transport_only(),
                     write: None,
+                    subordinate_mutation: false,
                 }),
                 async move {
                     assert!(credentials.prepare_matcher().is_some());
@@ -168,6 +182,13 @@ pub(super) fn record(public: &SentCredentials, transport: &SentCredentials, writ
     });
 }
 
+pub(super) fn record_subordinate_dispatch(dispatch: WriteDispatch) -> WriteDispatch {
+    if dispatch == WriteDispatch::MayHaveBeenSent {
+        let _ = OBSERVED.try_with(|state| state.borrow_mut().subordinate_mutation = true);
+    }
+    WriteDispatch::NotAWrite
+}
+
 pub(crate) fn observe_refused(credentials: &SentCredentials) {
     let _ = OBSERVED.try_with(|state| match state.try_borrow_mut() {
         Ok(mut state) => state.public.extend(credentials),
@@ -238,6 +259,7 @@ pub(crate) fn observe_authenticated(
     }
     credentials.record_bearer(&bearer.token.access_token);
     if !admit_registered(&credentials, false) {
+        observe_refused(&credentials);
         return Err(Box::new(Error::new(ErrorClass::InvalidInput)));
     }
     observe_sent(&credentials);
@@ -246,7 +268,10 @@ pub(crate) fn observe_authenticated(
 
 pub(crate) fn authenticate_error(error: Error, configured: &SentCredentials) -> Error {
     if admission_exhausted() {
-        return exhaustion_error(None, WriteDispatch::NotAWrite);
+        observe_refused(configured);
+        return exhausted_failure::<()>(Some(&error), WriteDispatch::NotAWrite)
+            .into_parts()
+            .0;
     }
     let mut evidence = Evidence::from_credentials(configured);
     let _ = OBSERVED.try_with(|state| evidence.absorb(&state.borrow().public));
@@ -311,6 +336,14 @@ pub(crate) fn private_safe(secret: &crate::Secret) -> bool {
 }
 
 macro_rules! finish {
+    ($future:expr; operation = $operation:expr) => {
+        $crate::wire::product::exit::with_operation($operation, $crate::wire::product::exit::verify($future))
+            .await
+            .map_err(|failure| *failure)
+    };
+    ($future:expr; monitor, operation = $operation:expr) => {
+        $crate::wire::product::exit::finish!($crate::wire::product::response::monitor_projection($future); operation = $operation)
+    };
     ($future:expr; monitor) => {
         $crate::wire::product::exit::finish!($crate::wire::product::response::monitor_projection(
             $future
@@ -335,6 +368,13 @@ fn exhaustion_error(earlier: Option<&Error>, dispatch: WriteDispatch) -> Error {
     let quota = earlier.is_some_and(|error| {
         error.internal_detail::<ErrorDetail>() == Some(&ErrorDetail::QuotaStatusIncomplete)
     });
+    let operation = OPERATION
+        .try_with(|operation| *operation)
+        .unwrap_or_else(|_| {
+            earlier
+                .and_then(Error::api_error)
+                .map_or("", |api| api.operation())
+        });
     let (operation, code, message) = if quota {
         (
             "monitor.GetQuotaStatus",
@@ -343,18 +383,23 @@ fn exhaustion_error(earlier: Option<&Error>, dispatch: WriteDispatch) -> Error {
         )
     } else {
         (
-            "",
+            operation,
             "InvalidResponse",
             "credential observation failed; response withheld",
         )
     };
-    let api = Error::from_api(ApiError::without_fallback(
+    let api = ApiError::without_fallback(
         operation,
         None,
         SafeText::new(code, &[]),
         SafeText::new(message, &[]),
         false,
-    ));
+    );
+    let api = Error::from_api(if quota {
+        api
+    } else {
+        api.with_request_cause(SafeText::new("network request failed", &[]))
+    });
     let decided = earlier.map(Error::class).filter(|class| {
         matches!(
             class,
@@ -373,21 +418,42 @@ fn exhaustion_error(earlier: Option<&Error>, dispatch: WriteDispatch) -> Error {
     error.with_private_detail(CredentialExhaustion)
 }
 
-pub(crate) fn refusal_diagnostic_reflects(bytes: &[u8]) -> bool {
-    let Some(index) = current_index() else {
-        return true;
+fn with_refusal_screen<T>(
+    budget: &ScanBudget,
+    screen: impl FnOnce(&dyn Fn(&[u8]) -> bool) -> T,
+) -> T {
+    let Some(admitted) =
+        current_index().and_then(|index| BodyMatcher::admitted_selection(index, budget))
+    else {
+        return screen(&|_| true);
     };
-    let budget = ScanBudget::new(bytes.len());
-    if BodyMatcher::admitted_reflects(index, bytes, &budget) {
-        return true;
-    }
-    OBSERVED
-        .try_with(|state| {
-            let refused = state.borrow().public.refused_credentials();
-            !refused.is_empty()
-                && BodyMatcher::for_receipt(&refused, &budget).reflects(bytes, false)
+    let Ok(refused) = OBSERVED.try_with(|state| state.borrow().public.refused_credentials()) else {
+        return screen(&|_| true);
+    };
+    let admitted = BodyMatcher::from_selection(admitted, budget);
+    let rejected = BodyMatcher::for_receipt(&refused, budget);
+    screen(&|bytes| {
+        admitted.reflects(bytes, false) || (!refused.is_empty() && rejected.reflects(bytes, false))
+    })
+}
+
+fn exhausted_failure<T>(earlier: Option<&Error>, dispatch: WriteDispatch) -> Failure<T> {
+    let budget = ScanBudget::new(0);
+    with_refusal_screen(&budget, |reflects| {
+        let diagnostic = |text: &str| !budget.credit(text.len()) || reflects(text.as_bytes());
+        budget.with_debug(|| {
+            Failure::new(exhaustion_error(earlier, dispatch), None, dispatch).screen_exit(
+                |error| error.screen_public(&diagnostic),
+                |_| true,
+                |_| true,
+                diagnostic,
+            )
         })
-        .unwrap_or(true)
+    })
+}
+
+pub(crate) fn refusal_diagnostic_reflects(bytes: &[u8]) -> bool {
+    with_refusal_screen(&ScanBudget::new(bytes.len()), |reflects| reflects(bytes))
 }
 
 pub(crate) fn verify<T: Serialize + super::output::PublicOutput>(
@@ -415,9 +481,15 @@ pub(crate) fn verify_with_completed_error<T: Serialize + super::output::PublicOu
             };
             let completed = result.is_ok();
             let refused = |earlier: Option<&Error>| {
-                let error = if admission_exhausted() {
-                    exhaustion_error(earlier, dispatch)
-                } else if completed {
+                if admission_exhausted() {
+                    let dispatch = if state.subordinate_mutation {
+                        WriteDispatch::MayHaveBeenSent
+                    } else {
+                        dispatch
+                    };
+                    return Err(Box::new(exhausted_failure(earlier, dispatch)));
+                }
+                let error = if completed {
                     completed_error(ErrorClass::InvalidInput)
                 } else {
                     Error::new(ErrorClass::InvalidInput)

@@ -84,7 +84,7 @@ async fn invoke_with_options(
 }
 
 #[tokio::test]
-async fn credential_exhaustion_on_read_exits_one() {
+async fn credential_exhaustion_read_stderr_matches_go() {
     let server = Server::start(vec![]);
     let args = [
         "get-server",
@@ -100,6 +100,10 @@ async fn credential_exhaustion_on_read_exits_one() {
     .await;
     assert_eq!(server.requests(), 0);
     assert_exhaustion(exit, &stdout, &stderr, "InvalidResponse");
+    assert_eq!(
+        stderr,
+        include_bytes!("fixtures/compute/get-server-credential-exhaustion.stderr.golden")
+    );
 }
 
 #[tokio::test]

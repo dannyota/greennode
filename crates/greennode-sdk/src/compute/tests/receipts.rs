@@ -83,3 +83,58 @@ async fn catalogue_rechecks_platform_key_as_a_route_identifier() {
         assert_eq!(server.requests(), attempts);
     }
 }
+
+#[tokio::test]
+async fn credential_exhaustion_screens_sdk_error_fields_and_formatters() {
+    for canary in [
+        "InvalidResponse",
+        "credential observation failed",
+        "compute.GetServer",
+        "greennode: Api",
+        "Error {",
+    ] {
+        let server = TestServer::start(vec![]);
+        let client = client_with_token(&server, canary);
+        let (ctx, _) = RequestContext::new();
+        let failure = crate::wire::product::exit::credential_limit_fixture(
+            0,
+            Box::pin(client.get_server(&ctx, GetServerInput::new("server-1"))),
+        )
+        .await
+        .unwrap_err();
+        let error = failure.error();
+        let api = error.api_error().unwrap();
+        assert!(error.is_credential_exhaustion());
+        assert_eq!(error.class(), ErrorClass::Api);
+        for text in [
+            api.operation().to_owned(),
+            api.code().to_owned(),
+            api.message().to_owned(),
+            api.to_string(),
+            error.to_string(),
+            format!("{api:?}"),
+            format!("{error:#?}"),
+            format!("{failure:?}"),
+            format!("{failure:#?}"),
+        ] {
+            assert!(!text.contains(canary));
+        }
+        assert_eq!(server.requests(), 0);
+    }
+}
+
+#[tokio::test]
+async fn credential_exhaustion_keeps_the_sdk_public_operation() {
+    let server = TestServer::start(vec![]);
+    let client = client(&server);
+    let (ctx, _) = RequestContext::new();
+    let failure = crate::wire::product::exit::credential_limit_fixture(
+        0,
+        Box::pin(client.get_server(&ctx, GetServerInput::new("server-1"))),
+    )
+    .await
+    .unwrap_err();
+    let api = failure.error().api_error().unwrap();
+    assert_eq!(api.operation(), "compute.GetServer");
+    assert_eq!(server.requests(), 0);
+}

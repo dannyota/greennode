@@ -20,7 +20,7 @@ pub(super) struct Budget {
 #[derive(Default)]
 struct Outcome {
     completed: bool,
-    refusal: Vec<u8>,
+    refusal: Option<Vec<u8>>,
 }
 
 tokio::task_local! {
@@ -32,14 +32,21 @@ pub(crate) fn mark_operation_completed() {
     let _ = OUTCOME.try_with(|outcome| outcome.borrow_mut().completed = true);
 }
 
-pub(super) fn record_refusal(envelope: &super::errors::Envelope<'_>) -> bool {
-    OUTCOME
+pub(super) fn report_refusal(stderr: &mut dyn Write, envelope: &super::errors::Envelope<'_>) {
+    let mut buffer = Vec::new();
+    if !envelope.code.is_empty() && !envelope.message.is_empty() {
+        super::errors::write_error(&mut buffer, envelope);
+    }
+    if OUTCOME
         .try_with(|outcome| {
-            let mut outcome = outcome.borrow_mut();
-            outcome.refusal.clear();
-            super::errors::write_error(&mut outcome.refusal, envelope);
+            outcome.borrow_mut().refusal = Some(std::mem::take(&mut buffer));
         })
-        .is_ok()
+        .is_err()
+        && !buffer.is_empty()
+        && !ResponseOutputBudget::new().refusal_diagnostic_reflects(&buffer)
+    {
+        let _ = stderr.write_all(&buffer);
+    }
 }
 
 pub(super) fn render_work(units: usize) -> Result<(), crate::cli::render::Error> {
@@ -144,13 +151,9 @@ pub(super) fn publish(
         return 1;
     }
     let outcome = output.budget.outcome.borrow();
-    if !outcome.refusal.is_empty() {
-        if !output
-            .budget
-            .work
-            .refusal_diagnostic_reflects(&outcome.refusal)
-        {
-            let _ = stderr.write_all(&outcome.refusal);
+    if let Some(refusal) = &outcome.refusal {
+        if !refusal.is_empty() && !output.budget.work.refusal_diagnostic_reflects(refusal) {
+            let _ = stderr.write_all(refusal);
         }
         return 1;
     }
