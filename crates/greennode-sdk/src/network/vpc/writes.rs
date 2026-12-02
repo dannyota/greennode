@@ -2,6 +2,7 @@ mod acls;
 mod associations;
 mod dhcp;
 mod models;
+mod poll;
 mod reads;
 mod routes;
 mod rules;

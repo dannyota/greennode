@@ -1,20 +1,21 @@
-use std::{net::Ipv4Addr, time::Duration};
+use std::net::Ipv4Addr;
 
 use http::{Method, StatusCode};
 use serde::Serialize;
 use serde_json::json;
 
 use crate::wire::product::{
+    absence::AbsenceRoute,
     evidence::Evidence,
-    guard::{AcknowledgedId, guarded_poll},
+    guard::{SourceSet, decide_with_sources},
 };
 use crate::{Error, ErrorClass, Failure, RequestContext};
 
 use super::mutations::{
-    Mutation, advise, check_active_wait, check_input, create_id, input_error, not_sent, path_id,
-    retain, sent, settlement, tick_active_wait, typed_error,
+    Mutation, advise, check_input, create_id, input_error, not_sent, path_id, retain, sent,
+    settlement, typed_error,
 };
-use super::{Client, VirtualIpAddress};
+use super::{Client, VirtualIpAddress, inventory::source_options};
 
 const CREATE: Mutation = Mutation::new(
     "network.CreateVirtualIPAddress",
@@ -165,7 +166,13 @@ impl Client {
                 )));
             }
             let raw = self
-                .mutate_vserver(ctx, &CREATE, &[], Some(&body), &mut evidence)
+                .mutate_using_sources(
+                    ctx,
+                    &CREATE,
+                    (&[], Some(&body)),
+                    &SourceSet::default(),
+                    &mut evidence,
+                )
                 .await
                 .map_err(|failure| advise(failure, CREATE.id, RECOVERY, &evidence))?;
             let row: VirtualIpAddress = CREATE
@@ -176,71 +183,51 @@ impl Client {
             let acknowledged =
                 super::mutations::bind_acknowledgement(&CREATE, &raw, &row.uuid, &mut evidence)
                     .map_err(sent)?;
-            let mut row = retain(row, &evidence).ok_or_else(|| sent(CREATE.invalid(&evidence)))?;
+            let row = retain(row, &evidence).ok_or_else(|| sent(CREATE.invalid(&evidence)))?;
+            let mut latest = (row, SourceSet::default());
             let result = if pending {
-                self.wait_virtual_ip(ctx, &acknowledged, &mut row, &mut evidence)
-                    .await
+                self.wait_for_active(
+                    ctx,
+                    (
+                        &acknowledged,
+                        AbsenceRoute::in_project(
+                            "network.GetVirtualIPAddress",
+                            "GET",
+                            "v2/{}/virtualIpAddress/{}",
+                        ),
+                    ),
+                    &mut latest,
+                    &mut evidence,
+                    async |ctx, id, options, evidence| {
+                        self.guard_virtual_ip(ctx, id, options, evidence).await
+                    },
+                    |row| &row.status,
+                )
+                .await
             } else {
                 Ok(())
             };
             let id = acknowledged
                 .recheck(&evidence)
                 .map_err(|error| sent(Error::new(ErrorClass::NotSettled).with_cause(*error)))?;
-            let output = retain(row, &evidence)
-                .map(|virtual_ip_address| CreateVirtualIpAddressOutput { virtual_ip_address });
+            let (row, proof) = latest;
+            let output = decide_with_sources(&evidence, &proof, |_| {
+                retain(row, &evidence)
+                    .map(|virtual_ip_address| CreateVirtualIpAddressOutput { virtual_ip_address })
+            });
             match result {
-                Ok(()) => output.ok_or_else(|| sent(CREATE.invalid(&evidence))),
+                Ok(()) => output
+                    .map_err(|error| sent(*error))?
+                    .ok_or_else(|| sent(CREATE.invalid(&evidence))),
                 Err(error) => Err(settlement(
                     CREATE.id,
                     "virtual IP",
                     id,
                     error,
-                    output,
+                    output.ok().flatten(),
                     &evidence,
                 )),
             }
-        })
-    }
-
-    async fn wait_virtual_ip(
-        &self,
-        ctx: &RequestContext,
-        acknowledged: &AcknowledgedId,
-        latest: &mut VirtualIpAddress,
-        evidence: &mut Evidence,
-    ) -> Result<(), Error> {
-        let clock = self.session.clock();
-        let wait = ctx.child_with_deadline(clock.monotonic_now() + Duration::from_secs(60));
-        guarded_poll!(evidence, {
-            check_active_wait(&wait, ctx, clock)?;
-            let id = acknowledged.recheck(evidence).map_err(|error| *error)?;
-            let result = self.virtual_ip_detail(&wait, id, true, evidence).await;
-            acknowledged.recheck(evidence).map_err(|error| *error)?;
-            evidence.recheck_read_proofs().map_err(|error| *error)?;
-            match result {
-                Ok(row) => {
-                    *latest = row;
-                    match latest.status.as_str() {
-                        "ACTIVE" => return check_active_wait(&wait, ctx, clock),
-                        "ERROR" => return Err(Error::new(ErrorClass::Failed)),
-                        _ => {}
-                    }
-                }
-                Err(error)
-                    if evidence
-                        .use_absence(
-                            &error,
-                            crate::wire::product::absence::AbsenceRoute::in_project(
-                                "network.GetVirtualIPAddress",
-                                "GET",
-                                "v2/{}/virtualIpAddress/{}",
-                            ),
-                            &[id],
-                        )
-                        .map_err(|error| *error)? => {}
-                Err(error) => return Err(error),
-            }
-            tick_active_wait(&wait, ctx, clock).await?;
         })
     }
 
@@ -270,13 +257,18 @@ impl Client {
                 Some(&json!([input.name, input.description, input.mode])),
             )
             .map_err(not_sent)?;
-            let row = self
-                .virtual_ip_detail(ctx, id, true, &mut evidence)
+            let (row, sources) = self
+                .guard_virtual_ip(
+                    ctx,
+                    id,
+                    source_options(&SourceSet::default()),
+                    &mut evidence,
+                )
                 .await
                 .map_err(not_sent)?;
             let body = json!({"name": input.name.unwrap_or(row.name), "description": input.description.unwrap_or(row.description), "mode": input.mode.unwrap_or(row.mode)});
             let raw = self
-                .mutate_vserver(ctx, &UPDATE, &[id], Some(&body), &mut evidence)
+                .mutate_using_sources(ctx, &UPDATE, (&[id], Some(&body)), &sources, &mut evidence)
                 .await?;
             let fallback: VirtualIpAddress = UPDATE.decode(&raw, &evidence).map_err(sent)?;
             if !fallback.uuid.is_empty() && fallback.uuid != id {
@@ -285,8 +277,12 @@ impl Client {
             let fallback =
                 retain(fallback, &evidence).ok_or_else(|| sent(UPDATE.invalid(&evidence)))?;
             let output = |virtual_ip_address| UpdateVirtualIpAddressOutput { virtual_ip_address };
-            match self.virtual_ip_detail(ctx, id, true, &mut evidence).await {
-                Ok(row) => Ok(output(row)),
+            match self
+                .guard_virtual_ip(ctx, id, source_options(&sources), &mut evidence)
+                .await
+            {
+                Ok((row, proof)) => decide_with_sources(&evidence, &proof, |_| output(row))
+                    .map_err(|error| sent(*error)),
                 Err(error) => Err(settlement(
                     UPDATE.id,
                     "virtual IP",
@@ -312,8 +308,13 @@ impl Client {
                 .request_evidence_from(ctx, Evidence::for_write())
                 .map_err(not_sent)?;
             check_input(DELETE.id, &evidence, &[], &[id], None).map_err(not_sent)?;
-            let row = self
-                .virtual_ip_detail(ctx, id, true, &mut evidence)
+            let (row, mut sources) = self
+                .guard_virtual_ip(
+                    ctx,
+                    id,
+                    source_options(&SourceSet::default()),
+                    &mut evidence,
+                )
                 .await
                 .map_err(not_sent)?;
             if row.kind != "private" {
@@ -323,10 +324,12 @@ impl Client {
                 )));
             }
             let count = if row.address_pair_ips.is_empty() {
-                self.guard_vip_pairs(ctx, id, &mut evidence)
+                let (pairs, proof) = self
+                    .guard_vip_pairs(ctx, id, &sources, &mut evidence)
                     .await
-                    .map_err(not_sent)?
-                    .len()
+                    .map_err(not_sent)?;
+                sources.extend(&proof);
+                pairs.len()
             } else {
                 row.address_pair_ips.len()
             };
@@ -341,7 +344,7 @@ impl Client {
                 ));
             }
             let _ = self
-                .mutate_vserver(ctx, &DELETE, &[id], None, &mut evidence)
+                .mutate_using_sources(ctx, &DELETE, (&[id], None), &sources, &mut evidence)
                 .await?;
             Ok(DeleteVirtualIpAddressOutput {})
         })

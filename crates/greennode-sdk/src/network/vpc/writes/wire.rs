@@ -3,25 +3,28 @@ use std::net::IpAddr;
 use std::time::Duration;
 
 use bytes::Bytes;
-use http::{Method, StatusCode};
 use serde::Serialize;
 use serde_json::{Value, value::RawValue};
 
 use crate::error::SafeText;
 use crate::model::wire::{Field, WireField, go_json};
 use crate::wire::product::{
-    evidence::Evidence,
+    evidence::{Evidence, SentCredentials},
     guard::AcknowledgedId,
     operation::{self, Operation, Reflection, RouteAuth},
-    options::{AttemptCheck, Options, PathIds},
+    options::{AttemptCheck, Options, PathIds, Sources},
     redirect::{Classification, Retry},
     response, retry,
     sender::Response,
 };
 use crate::{ApiError, Error, ErrorClass, Failure, RecoveryAdvice, RequestContext, WriteDispatch};
 
-use super::super::super::{Client, wire::Fields};
-use super::super::wire::Reads;
+use super::super::super::{Client, inventory::acknowledgement_refusal, wire::Fields};
+use super::super::wire::{Reads, attach_fallback_source};
+use super::poll::WriteSources;
+
+mod request;
+pub(super) use request::Request;
 
 pub(super) const BOUND: Duration = Duration::from_secs(60);
 pub(super) const CREATE_BOUND: Duration = Duration::from_secs(180);
@@ -42,50 +45,8 @@ pub(super) struct Write<'a> {
     pub(super) client: &'a Client,
     pub(super) ctx: &'a RequestContext,
     pub(super) reads: Reads<'a>,
-    acknowledged: Option<AcknowledgedId>,
-}
-
-#[derive(Clone, Copy)]
-pub(super) struct Request {
-    pub(super) id: &'static str,
-    template: &'static str,
-    method: &'static Method,
-    success: &'static [StatusCode],
-    retry: Retry,
-    withheld: Option<&'static str>,
-}
-
-impl Request {
-    pub(super) const fn new(
-        id: &'static str,
-        template: &'static str,
-        method: &'static Method,
-        success: &'static [StatusCode],
-    ) -> Self {
-        Self {
-            id,
-            template,
-            method,
-            success,
-            retry: Retry::NonIdempotent,
-            withheld: None,
-        }
-    }
-
-    pub(super) const fn once(mut self) -> Self {
-        self.retry = Retry::Once;
-        self
-    }
-
-    pub(super) const fn repeatable(mut self) -> Self {
-        self.retry = Retry::Repeatable;
-        self
-    }
-
-    pub(super) const fn withheld(mut self, message: &'static str) -> Self {
-        self.withheld = Some(message);
-        self
-    }
+    pub(super) acknowledged: Option<AcknowledgedId>,
+    pub(super) sources: WriteSources,
 }
 
 #[expect(
@@ -109,32 +70,12 @@ impl<'a> Write<'a> {
                     .map_err(not_sent)?,
             ),
             acknowledged: None,
+            sources: WriteSources::default(),
         })
     }
 
     pub(super) fn evidence(&self) -> &Evidence {
         self.reads.evidence()
-    }
-
-    pub(super) fn use_absence(
-        &mut self,
-        error: &Error,
-        target: AbsenceRoute,
-        ids: &[&str],
-    ) -> Result<bool, Error> {
-        self.reads
-            .evidence_mut()
-            .use_absence(error, target, ids)
-            .map_err(|error| *error)
-    }
-
-    pub(super) fn check_proofs(&self) -> Result<(), Error> {
-        if let Some(id) = &self.acknowledged {
-            id.recheck(self.evidence()).map_err(|error| *error)?;
-        }
-        self.evidence()
-            .recheck_read_proofs()
-            .map_err(|error| *error)
     }
 
     pub(super) fn screen(&self, error: Error) -> Error {
@@ -167,12 +108,7 @@ impl<'a> Write<'a> {
     }
 
     pub(super) fn invalid(&self, op: &'static str) -> Error {
-        self.screen(api(
-            op,
-            None,
-            "InvalidResponse",
-            "invalid or incomplete inventory; body withheld",
-        ))
+        invalid(op, self.evidence())
     }
 
     pub(super) fn check<O>(
@@ -319,21 +255,25 @@ impl<'a> Write<'a> {
             report_redirect: matches!(request.retry, Retry::Once),
             retry_config: retry::Config::default(),
         };
-        let attempt = |credentials: &crate::wire::product::evidence::SentCredentials| {
-            let mut evidence = Evidence::new();
-            evidence.absorb(credentials);
-            check(&evidence)
-                .err()
-                .map(|failure: Failure<O>| Box::new(failure.into_parts().0))
+        let sources = self.request_sources();
+        let acknowledged = self.acknowledged.as_ref();
+        let attempt = |credentials: &SentCredentials| {
+            acknowledgement_refusal(acknowledged, credentials).or_else(|| {
+                check(&Evidence::from_credentials(credentials))
+                    .err()
+                    .map(|failure: Failure<O>| Box::new(failure.into_parts().0))
+            })
         };
         let options = Options {
+            sources: Sources::Declared(&sources),
             attempt_check: Some(AttemptCheck(&attempt)),
             identifier_paths: identifiers,
             ..Options::DEFAULT
         };
+        let base = self.client.vserver_inventory_base().map_err(not_sent)?;
         let result = operation::execute_raw(
             runtime,
-            self.client.vserver_inventory_base().map_err(not_sent)?,
+            base,
             &operation,
             &options,
             &path,
@@ -355,14 +295,25 @@ impl<'a> Write<'a> {
             }
             Failure::new(self.screen(withhold(error, request)), None, dispatch)
         })?;
+        let rules = (true, request.withheld.is_some(), operation.retry);
         reply
-            .classify(
-                request.id,
-                request.success,
-                (true, request.withheld.is_some(), operation.retry),
-                false,
-            )
-            .map_err(|error| sent(self.screen(withhold(*error, request)), None))?;
+            .classify(request.id, request.success, rules, false)
+            .map_err(|error| {
+                let error = withhold(*error, request);
+                let error = if request.checks_inventory_on_server_error {
+                    attach_fallback_source(
+                        error,
+                        &reply,
+                        &operation,
+                        (base, &path),
+                        rules,
+                        self.evidence(),
+                    )
+                } else {
+                    error
+                };
+                sent(self.screen(error), None)
+            })?;
         reply
             .check_discarded_acknowledgement(request.id)
             .map_err(|error| sent(self.screen(*error), None))?;
@@ -488,13 +439,17 @@ impl<'a> Write<'a> {
         result: Result<(), Error>,
         build: impl FnOnce(T) -> O,
     ) -> Result<O, Failure<O>> {
-        let output = build(state);
-        let checked = self.check_proofs().and_then(|()| self.safe(op, &output));
+        let output = self
+            .decide(|| {
+                let output = build(state);
+                self.safe(op, &output).map(|()| output)
+            })
+            .and_then(|result| result);
         match result {
-            Ok(()) => checked.map(|()| output).map_err(|error| sent(error, None)),
+            Ok(()) => output.map_err(|error| sent(error, None)),
             Err(error) => Err(sent(
                 self.screen(error),
-                (self.evidence().can_retain_partial() && checked.is_ok()).then_some(output),
+                output.ok().filter(|_| self.evidence().can_retain_partial()),
             )),
         }
     }
@@ -522,9 +477,9 @@ impl<'a> Write<'a> {
         op: &'static str,
         output: O,
     ) -> Result<O, Failure<O>> {
-        self.check_proofs().map_err(not_sent)?;
-        self.safe(op, &output).map_err(not_sent)?;
-        Ok(output)
+        self.decide(|| self.safe(op, &output).map(|()| output))
+            .and_then(|result| result)
+            .map_err(not_sent)
     }
 
     pub(super) fn settled_error(&self, message: &str, cause: Error) -> Error {
@@ -555,6 +510,15 @@ impl<'a> Write<'a> {
         self.screen(Error::new(ErrorClass::NotSettled).with_cause(cause))
             .with_outer_detail(RecoveryAdvice::new(message.as_str()))
     }
+}
+
+pub(super) fn invalid(op: &'static str, evidence: &Evidence) -> Error {
+    evidence.screen_error(api(
+        op,
+        None,
+        "InvalidResponse",
+        "invalid or incomplete inventory; body withheld",
+    ))
 }
 
 pub(super) fn screen_value<T: Serialize>(row: &T, evidence: &Evidence) -> Result<(), ()> {
@@ -616,13 +580,6 @@ pub(super) fn is_4xx(error: &Error) -> bool {
         .api_error()
         .and_then(ApiError::observed_response_status)
         .is_some_and(|status| (400..500).contains(&status))
-}
-
-pub(super) fn is_5xx(error: &Error) -> bool {
-    error
-        .api_error()
-        .and_then(ApiError::observed_response_status)
-        .is_some_and(|status| status >= 500)
 }
 
 pub(super) fn not_sent<T>(error: Error) -> Failure<T> {

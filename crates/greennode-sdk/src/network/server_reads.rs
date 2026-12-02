@@ -1,10 +1,15 @@
 use std::time::Duration;
 
 use crate::model::wire::{Field, decode_lenient, go_json};
-use crate::wire::product::evidence::Evidence;
+use crate::wire::product::{
+    evidence::Evidence,
+    guard::{ReceiptClass, SourceSet},
+    options::Options,
+    sender::Response,
+};
 use crate::{Error, ErrorClass, Failure, List, RequestContext};
 
-use super::inventory::{InventoryRead, InventoryStyle, Selection, screen};
+use super::inventory::{InventoryRead, InventoryStyle, Selection, bind_response, screen};
 use super::wire::Fields;
 use super::{Client, failure};
 
@@ -135,23 +140,34 @@ impl Client {
         &self,
         ctx: &RequestContext,
         id: &str,
+        options: Options<'_>,
         evidence: &mut Evidence,
-    ) -> Result<ListServersBySecurityGroupOutput, Error> {
+    ) -> Result<(ListServersBySecurityGroupOutput, SourceSet), Error> {
         let ctx =
             ctx.child_with_deadline(self.session.clock().monotonic_now() + Duration::from_secs(30));
         let read = InventoryRead {
             style: InventoryStyle::ServerGuard,
             ..BY_GROUP
         };
-        let body = self.server_inventory(&ctx, read, id, evidence).await?;
-        let text = go_json(&body);
-        let fields: Fields<'_> = read.decode(&text, evidence)?;
-        let items = fields
-            .optional::<Field<Vec<Server>>>("data")
-            .map_err(|()| read.shape(evidence))?
-            .map_or_else(Vec::new, |field| field.0);
-        let output = finish(read, items, evidence).map_err(|failure| failure.into_parts().0)?;
-        super::mutations::guard_operands(read.id, output, evidence)
+        let response = self
+            .server_response(&ctx, read, id, options, evidence)
+            .await?;
+        bind_response(
+            &response,
+            read.id,
+            ReceiptClass::Ordinary,
+            evidence,
+            |body| {
+                let text = go_json(body);
+                let fields: Fields<'_> = read.decode(&text, evidence)?;
+                let items = crate::model::wire::decode_guarded(|| {
+                    fields.optional::<Field<Vec<Server>>>("data")
+                })
+                .map_err(|()| read.shape(evidence))?
+                .map_or_else(Vec::new, |field| field.0);
+                finish(read, items, evidence).map_err(|failure| failure.into_parts().0)
+            },
+        )
     }
 
     #[allow(dead_code)]
@@ -170,6 +186,31 @@ impl Client {
         super::mutations::guard_operands(BY_SUBNET.id, output, evidence)
     }
 
+    pub(super) async fn guard_servers_by_subnet_with_sources(
+        &self,
+        ctx: &RequestContext,
+        id: &str,
+        options: Options<'_>,
+        evidence: &mut Evidence,
+    ) -> Result<(ListServersBySubnetOutput, SourceSet), Error> {
+        let response = self
+            .server_response(ctx, BY_SUBNET, id, options, evidence)
+            .await?;
+        bind_response(
+            &response,
+            BY_SUBNET.id,
+            ReceiptClass::Ordinary,
+            evidence,
+            |body| {
+                let text = go_json(body);
+                let items: Field<Vec<Server>> = crate::model::wire::decode_guarded(|| {
+                    BY_SUBNET.decode(if text.is_empty() { "null" } else { &text }, evidence)
+                })?;
+                finish(BY_SUBNET, items.0, evidence).map_err(|failure| failure.into_parts().0)
+            },
+        )
+    }
+
     async fn server_inventory(
         &self,
         ctx: &RequestContext,
@@ -177,6 +218,20 @@ impl Client {
         id: &str,
         evidence: &mut Evidence,
     ) -> Result<Vec<u8>, Error> {
+        self.server_response(ctx, read, id, Options::DEFAULT, evidence)
+            .await?
+            .decode_projection(|body| Ok(body.to_vec()))
+            .map_err(|error| screen(*error, evidence))
+    }
+
+    async fn server_response(
+        &self,
+        ctx: &RequestContext,
+        read: InventoryRead,
+        id: &str,
+        options: Options<'_>,
+        evidence: &mut Evidence,
+    ) -> Result<Response, Error> {
         if evidence.id_reflects(id) {
             return Err(Error::new(ErrorClass::InvalidInput));
         }
@@ -194,8 +249,17 @@ impl Client {
             .vserver
             .as_ref()
             .ok_or_else(|| Error::new(ErrorClass::InvalidConfig))?;
-        self.inventory(ctx, base, read, Selection::path(&[&project, id]), evidence)
-            .await
+        self.inventory_response(
+            ctx,
+            base,
+            read,
+            Selection {
+                options,
+                ..Selection::path(&[&project, id])
+            },
+            evidence,
+        )
+        .await
     }
 }
 

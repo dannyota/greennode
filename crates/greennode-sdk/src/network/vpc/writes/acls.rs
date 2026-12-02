@@ -5,8 +5,9 @@ use crate::network::NetworkAcl;
 use crate::{Error, Failure, RequestContext, WriteDispatch};
 
 use super::super::super::Client;
+use super::super::wire::fallback_sources;
 use super::models::*;
-use super::wire::{BOUND, INTERVAL, NetworkWriteError, Request, Write, is_4xx, is_5xx, not_sent};
+use super::wire::{BOUND, INTERVAL, NetworkWriteError, Request, Write, is_4xx, not_sent};
 use crate::wire::product::request_roles::{IdentifierPath, RequestModel};
 
 const CREATE: Request = Request::new(
@@ -21,7 +22,8 @@ const DELETE: Request = Request::new(
     &Method::DELETE,
     &[StatusCode::NO_CONTENT],
 )
-.once();
+.once()
+.checks_inventory_on_server_error();
 const CREATE_ADVICE: &str = "the ACL may exist, list network ACLs by name in this VPC and compare createdAt, since a same-name ACL may already exist";
 
 #[derive(Serialize)]
@@ -113,9 +115,9 @@ impl Client {
                 return Err(Failure::new(busy.with_cause(error), None, dispatch));
             }
             if dispatch == WriteDispatch::MayHaveBeenSent
-                && is_5xx(&error)
-                && super::wire::can_confirm(&error)
+                && let Some(trigger) = fallback_sources(&error)
             {
+                write.keep_sources(trigger);
                 let absent = write
                     .settle(
                         BOUND,
@@ -130,8 +132,10 @@ impl Client {
                         },
                     )
                     .await;
-                if absent.is_ok() {
-                    return Ok(DeleteNetworkAclOutput {});
+                if absent.is_ok()
+                    && let Ok(output) = write.decide(|| DeleteNetworkAclOutput {})
+                {
+                    return Ok(output);
                 }
             }
             Err(Failure::new(write.screen(error), None, dispatch))

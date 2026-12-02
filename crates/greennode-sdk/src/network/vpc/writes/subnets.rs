@@ -5,9 +5,10 @@ use crate::network::Subnet;
 use crate::{Error, ErrorClass, Failure, RequestContext, WriteDispatch};
 
 use super::super::super::Client;
+use super::super::wire::fallback_sources;
 use super::models::*;
 use super::reads::subnet_created;
-use super::wire::{CREATE_BOUND, INTERVAL, Request, Write, ipv4_prefix, is_5xx, not_sent};
+use super::wire::{CREATE_BOUND, INTERVAL, Request, Write, ipv4_prefix, not_sent};
 
 const CREATE: Request = Request::new(
     "network.CreateSubnet",
@@ -28,7 +29,8 @@ const DELETE: Request = Request::new(
     &Method::DELETE,
     &[StatusCode::OK],
 )
-.repeatable();
+.repeatable()
+.checks_inventory_on_server_error();
 const CREATE_ADVICE: &str =
     "the subnet may exist, list the VPC's subnets and match by CIDR before creating it again";
 
@@ -180,15 +182,23 @@ impl Client {
                     && error
                         .api_error()
                         .is_some_and(|api| api.observed_status().is_none());
+                let trigger = fallback_sources(error);
                 if failure.write_dispatch() == WriteDispatch::MayHaveBeenSent
                     && super::wire::can_confirm(error)
-                    && (network || is_5xx(error))
-                    && write
-                        .subnets(ctx, vpc)
-                        .await
-                        .is_ok_and(|rows| rows.iter().all(|row| row.uuid != *id))
+                    && (network || trigger.is_some())
                 {
-                    return Ok(DeleteSubnetOutput {});
+                    if let Some(trigger) = trigger {
+                        write.keep_sources(trigger);
+                    }
+                    if let Ok(rows) = write.subnets(ctx, vpc).await
+                        && let Ok(Some(output)) = write.decide(|| {
+                            rows.iter()
+                                .all(|row| row.uuid != *id)
+                                .then_some(DeleteSubnetOutput {})
+                        })
+                    {
+                        return Ok(output);
+                    }
                 }
                 let (error, _, dispatch) = failure.into_parts();
                 return Err(Failure::new(write.screen(error), None, dispatch));

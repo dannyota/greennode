@@ -3,15 +3,20 @@ use std::collections::HashSet;
 use serde::Serialize;
 
 use crate::model::wire::{WireField, decode_lenient, go_json, model};
-use crate::wire::product::{evidence::Evidence, options::PathIds};
+use crate::wire::product::{
+    evidence::Evidence,
+    guard::{ReceiptClass, SourceSet},
+    options::{Options, PathIds, Sources},
+};
 use crate::{Error, Failure, List, PagedList, RequestContext, model};
 
+use super::inventory::{Selection, bind_response};
 use super::route_inventory::{
     CAP, InventoryRead, field, ids_reflect, paged_input, required_id_input,
 };
 use super::{
     Client, Zone, failure,
-    mutations::{guard_operands, retain, strict_field},
+    mutations::{retain, strict_field},
 };
 
 const VIRTUAL_IP: InventoryRead =
@@ -119,61 +124,90 @@ impl Client {
                 .check_id("VirtualIPAddressID", id, PathIds::Strict, &evidence)
                 .map_err(failure)?;
             let virtual_ip_address = self
-                .virtual_ip_detail(ctx, id, false, &mut evidence)
+                .virtual_ip_detail(ctx, id, &mut evidence)
                 .await
                 .map_err(failure)?;
             Ok(GetVirtualIpAddressOutput { virtual_ip_address })
         })
     }
 
-    pub(super) async fn virtual_ip_detail(
+    async fn virtual_ip_detail(
         &self,
         ctx: &RequestContext,
         id: &str,
-        guarded: bool,
         evidence: &mut Evidence,
     ) -> Result<VirtualIpAddress, Error> {
-        let _guard_reads = guarded.then(|| evidence.guard_reads());
+        self.virtual_ip_response(ctx, id, Options::DEFAULT, evidence)
+            .await?
+            .decode_projection(|body| Ok(body.to_vec()))
+            .map_err(|error| evidence.screen_error(*error))
+            .and_then(|body| parse_virtual_ip(&body, id, false, evidence))
+    }
+
+    pub(super) async fn guard_virtual_ip(
+        &self,
+        ctx: &RequestContext,
+        id: &str,
+        options: Options<'_>,
+        evidence: &mut Evidence,
+    ) -> Result<(VirtualIpAddress, SourceSet), Error> {
+        let response = self.virtual_ip_response(ctx, id, options, evidence).await?;
+        bind_response(
+            &response,
+            VIRTUAL_IP.id,
+            ReceiptClass::Ordinary,
+            evidence,
+            |body| {
+                crate::model::wire::decode_guarded(|| parse_virtual_ip(body, id, true, evidence))
+            },
+        )
+    }
+
+    async fn virtual_ip_response(
+        &self,
+        ctx: &RequestContext,
+        id: &str,
+        options: Options<'_>,
+        evidence: &mut Evidence,
+    ) -> Result<crate::wire::product::sender::Response, Error> {
         let project = self.inventory_project(ctx, &[id], evidence).await?;
-        let base = self.vserver_inventory_base()?;
-        let raw = self
-            .read_route_inventory(ctx, base, VIRTUAL_IP, &[&project, id], &[], evidence)
-            .await?;
-        let text = go_json(&raw);
-        let envelope = VIRTUAL_IP.fields(&text, evidence)?;
-        let invalid = |()| {
-            if guarded {
-                VIRTUAL_IP.incomplete(evidence)
-            } else {
-                VIRTUAL_IP.invalid(evidence)
-            }
-        };
-        let row: VirtualIpAddress = if guarded {
-            strict_field(&envelope, "data")
-        } else {
-            decode_lenient(|| field(&envelope, "data"))
-        }
-        .map_err(invalid)?;
-        if guarded && row.uuid != id {
-            return Err(invalid(()));
-        }
-        let row = retain(row, evidence).ok_or_else(|| invalid(()))?;
-        guard_operands(VIRTUAL_IP.id, row, evidence)
+        self.route_inventory_response(
+            ctx,
+            self.vserver_inventory_base()?,
+            VIRTUAL_IP,
+            Selection {
+                options,
+                ..Selection::path(&[&project, id])
+            },
+            evidence,
+        )
+        .await
     }
 
     pub(super) async fn guard_vip_pairs(
         &self,
         ctx: &RequestContext,
         id: &str,
+        sources: &SourceSet,
         evidence: &mut Evidence,
-    ) -> Result<Vec<AddressPair>, Error> {
-        let _guard_reads = evidence.guard_reads();
+    ) -> Result<(Vec<AddressPair>, SourceSet), Error> {
         let project = self.inventory_project(ctx, &[id], evidence).await?;
-        let (items, _) = self
-            .read_address_pairs(ctx, &project, Parent::VirtualIp(id), true, evidence)
+        let parent = Parent::VirtualIp(id);
+        let response = self
+            .address_pairs_response(ctx, &project, parent, Sources::Declared(sources), evidence)
             .await?;
-        let items = retain(items, evidence).ok_or_else(|| VIP_PAIRS.invalid(evidence))?;
-        guard_operands(VIP_PAIRS.id, items, evidence)
+        bind_response(
+            &response,
+            VIP_PAIRS.id,
+            ReceiptClass::Ordinary,
+            evidence,
+            |body| {
+                let (items, _) = crate::model::wire::decode_guarded(|| {
+                    parse_address_pairs(parent, body, true, evidence)
+                })?;
+                retain(items, evidence).ok_or_else(|| VIP_PAIRS.invalid(evidence))
+            },
+        )
     }
 
     /// Lists one page of virtual IP addresses for the selected project.
@@ -234,12 +268,11 @@ impl Client {
                 .inventory_project(ctx, &[], &mut evidence)
                 .await
                 .map_err(failure)?;
-            let (parents, mut bytes) = self
-                .inventory_page::<VirtualIpAddress>(
+            let (parents, mut bytes, sources) = self
+                .inventory_guarded_page::<VirtualIpAddress>(
                     ctx,
                     VIRTUAL_IPS,
                     &project,
-                    ("", 0, 0),
                     &mut evidence,
                 )
                 .await
@@ -261,7 +294,13 @@ impl Client {
                     return Err(failure(ALL_PAIRS.incomplete(&evidence)));
                 }
                 let (pairs, size) = self
-                    .read_address_pairs(ctx, &project, Parent::VirtualIp(id), false, &mut evidence)
+                    .read_address_pairs(
+                        ctx,
+                        &project,
+                        Parent::VirtualIp(id),
+                        Sources::Declared(&sources),
+                        &mut evidence,
+                    )
                     .await
                     .map_err(failure)?;
                 bytes = bytes.saturating_add(size);
@@ -287,7 +326,7 @@ impl Client {
         read.check_id(field, id, charset, &evidence)?;
         let project = self.inventory_project(ctx, &[id], &mut evidence).await?;
         let (mut items, _) = self
-            .read_address_pairs(ctx, &project, parent, false, &mut evidence)
+            .read_address_pairs(ctx, &project, parent, Sources::Legacy, &mut evidence)
             .await?;
         if ids_reflect(&items, &evidence) || !items.redact(&evidence) {
             return Err(read.invalid(&evidence));
@@ -300,45 +339,103 @@ impl Client {
         ctx: &RequestContext,
         project: &str,
         parent: Parent<'_>,
-        guarded: bool,
+        sources: Sources<'_>,
         evidence: &mut Evidence,
     ) -> Result<(Vec<AddressPair>, usize), Error> {
-        let (read, _, id, _) = parent.route();
         let raw = self
-            .read_route_inventory(
-                ctx,
-                self.vserver_inventory_base()?,
-                read,
-                &[project, id],
-                &[],
-                evidence,
-            )
-            .await?;
-        let text = go_json(&raw);
-        let envelope = read.fields(&text, evidence)?;
-        let mut items: Vec<AddressPair> = if guarded {
-            strict_field(&envelope, "data")
-        } else {
-            decode_lenient(|| field(&envelope, "data"))
-        }
-        .map_err(|()| {
-            if guarded {
-                read.incomplete(evidence)
-            } else {
-                read.invalid(evidence)
-            }
-        })?;
-        let bytes = raw
-            .len()
-            .saturating_add(id.len().saturating_mul(items.len()));
-        if bytes > CAP {
-            return Err(read.incomplete(evidence));
-        }
-        for item in &mut items {
-            parent.assign(item);
-        }
-        Ok((items, bytes))
+            .address_pairs_response(ctx, project, parent, sources, evidence)
+            .await?
+            .decode_projection(|body| Ok(body.to_vec()))
+            .map_err(|error| evidence.screen_error(*error))?;
+        parse_address_pairs(parent, &raw, false, evidence)
     }
+
+    async fn address_pairs_response(
+        &self,
+        ctx: &RequestContext,
+        project: &str,
+        parent: Parent<'_>,
+        sources: Sources<'_>,
+        evidence: &mut Evidence,
+    ) -> Result<crate::wire::product::sender::Response, Error> {
+        let (read, _, id, _) = parent.route();
+        self.route_inventory_response(
+            ctx,
+            self.vserver_inventory_base()?,
+            read,
+            Selection {
+                options: Options {
+                    sources,
+                    ..Options::DEFAULT
+                },
+                ..Selection::path(&[project, id])
+            },
+            evidence,
+        )
+        .await
+    }
+}
+
+#[expect(clippy::result_large_err, reason = "SDK errors are returned by value")]
+fn parse_virtual_ip(
+    body: &[u8],
+    id: &str,
+    guarded: bool,
+    evidence: &Evidence,
+) -> Result<VirtualIpAddress, Error> {
+    let text = go_json(body);
+    let envelope = VIRTUAL_IP.fields(&text, evidence)?;
+    let invalid = |()| {
+        if guarded {
+            VIRTUAL_IP.incomplete(evidence)
+        } else {
+            VIRTUAL_IP.invalid(evidence)
+        }
+    };
+    let row: VirtualIpAddress = if guarded {
+        strict_field(&envelope, "data")
+    } else {
+        decode_lenient(|| field(&envelope, "data"))
+    }
+    .map_err(invalid)?;
+    if guarded && row.uuid != id {
+        return Err(invalid(()));
+    }
+    retain(row, evidence).ok_or_else(|| invalid(()))
+}
+
+#[expect(clippy::result_large_err, reason = "SDK errors are returned by value")]
+fn parse_address_pairs(
+    parent: Parent<'_>,
+    raw: &[u8],
+    guarded: bool,
+    evidence: &Evidence,
+) -> Result<(Vec<AddressPair>, usize), Error> {
+    let (read, _, id, _) = parent.route();
+    let text = go_json(raw);
+    let envelope = read.fields(&text, evidence)?;
+    let mut items: Vec<AddressPair> = if guarded {
+        strict_field(&envelope, "data")
+    } else {
+        decode_lenient(|| field(&envelope, "data"))
+    }
+    .map_err(|()| {
+        if guarded {
+            read.incomplete(evidence)
+        } else {
+            read.invalid(evidence)
+        }
+    })?;
+    let bytes = raw
+        .len()
+        .saturating_add(id.len().saturating_mul(items.len()));
+    if bytes > CAP {
+        return Err(read.incomplete(evidence));
+    }
+    for item in &mut items {
+        parent.assign(item);
+    }
+    Ok((items, bytes))
 }
 
 model! {
