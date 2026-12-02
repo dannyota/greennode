@@ -78,6 +78,55 @@ async fn flavor_image_lookup_rechecks_eligible_rows() {
 }
 
 #[tokio::test]
+async fn explicit_disk_lookup_rechecks_the_zone_without_matching_flavors() {
+    for dirty in [false, true] {
+        let mut zones: Value = serde_json::from_str(ZONES).unwrap();
+        if dirty {
+            zones["data"][0]["unused"] = json!(LATER_BEARER);
+        }
+        let server = TestServer::start(vec![
+            response(&zones.to_string()),
+            price_fixture("platforms"),
+            price_fixture("families"),
+            price_fixture("flavors"),
+            price_fixture("disk-groups"),
+            price_fixture("disks"),
+        ]);
+        let (ctx, _) = RequestContext::new();
+        let result = receipt_client(&server, 4)
+            .list_flavor_prices(
+                &ctx,
+                ListFlavorPricesInput {
+                    zone_id: "zone-1".into(),
+                    name: "unmatched".into(),
+                    ..price_input()
+                },
+            )
+            .await;
+        let heads = server.heads();
+        assert_eq!(heads.len(), if dirty { 4 } else { 6 });
+        assert!(heads[3].starts_with(
+            b"GET /v1/project-1/flavors/families/general/platforms/cpu?zoneId=zone-1 "
+        ));
+        if dirty {
+            assert!(
+                result
+                    .unwrap_err()
+                    .error()
+                    .detail::<RefusedGuard>()
+                    .is_some()
+            );
+        } else {
+            assert!(heads[4].starts_with(b"GET /v1/project-1/volume_type_zones "));
+            assert!(heads[5].starts_with(b"GET /v1/project-1/pool-1/volume_types "));
+            let output = result.unwrap();
+            assert!(output.items.is_empty());
+            assert_eq!(output.metadata.requests, 6);
+        }
+    }
+}
+
+#[tokio::test]
 async fn non_public_flavor_groups_recheck_the_explicit_zone_selection() {
     for dirty in [false, true] {
         let mut zones: Value = serde_json::from_str(ZONES).unwrap();

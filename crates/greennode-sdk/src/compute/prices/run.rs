@@ -178,6 +178,7 @@ impl Run<'_> {
         if !has_rows && custom.is_empty() {
             return Ok(());
         }
+        reference_sources.extend(selected_zone_sources);
         let mut disks = match self
             .catalog
             .volume_catalog_source(&project, &reference_sources)
