@@ -164,4 +164,6 @@ SDK result, partial and error, including its assembled text and `Debug`, is
 rechecked at the SDK exit; public formatters render numbers the same under any
 caller flags and screen both the compact and alternate `Debug` forms. The CLI
 buffers each authenticated command's stdout and stderr and checks the exact
-bytes before writing them.
+bytes before writing them. Rejected response evidence suppresses the buffered
+output and any diagnostic built from it; a fresh CLI diagnostic is written only
+after a clean screen.

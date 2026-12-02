@@ -279,7 +279,7 @@ impl Client {
         ctx: &RequestContext,
         input: CreatePolicyInput,
     ) -> WriteResult<CreatePolicyOutput> {
-        crate::wire::product::exit::finish!(async {
+        crate::wire::product::exit::finish!("loadbalancer.CreatePolicy", async {
             let ids = [
                 ("LoadBalancerID", input.load_balancer_id.as_str()),
                 ("ListenerID", input.listener_id.as_str()),
@@ -355,7 +355,7 @@ impl Client {
         ctx: &RequestContext,
         input: UpdatePolicyInput,
     ) -> WriteResult<UpdatePolicyOutput> {
-        crate::wire::product::exit::finish!(async {
+        crate::wire::product::exit::finish!("loadbalancer.UpdatePolicy", async {
             let ids = [
                 ("LoadBalancerID", input.load_balancer_id.as_str()),
                 ("ListenerID", input.listener_id.as_str()),

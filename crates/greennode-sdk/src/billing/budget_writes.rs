@@ -145,7 +145,7 @@ impl Client {
         ctx: &RequestContext,
         input: CreateBudgetInput,
     ) -> Result<CreateBudgetOutput, Failure<CreateBudgetOutput>> {
-        crate::wire::product::exit::finish!(async {
+        crate::wire::product::exit::finish!("billing.CreateBudget", async {
             if input.name.is_empty()
                 || input.period_type.is_empty()
                 || input.r#type.is_empty()
@@ -188,7 +188,7 @@ impl Client {
         ctx: &RequestContext,
         input: UpdateBudgetInput,
     ) -> Result<UpdateBudgetOutput, Failure<UpdateBudgetOutput>> {
-        crate::wire::product::exit::finish!(async {
+        crate::wire::product::exit::finish!("billing.UpdateBudget", async {
             let body: Map<_, _> = [
                 ("name", input.name.map(Value::from)),
                 ("periodType", input.period_type.map(Value::from)),
@@ -226,7 +226,7 @@ impl Client {
         ctx: &RequestContext,
         input: DeleteBudgetInput,
     ) -> Result<DeleteBudgetOutput, Failure<DeleteBudgetOutput>> {
-        crate::wire::product::exit::finish!(async {
+        crate::wire::product::exit::finish!("billing.DeleteBudget", async {
             self.write::<(), _>(
                 ctx,
                 &write_operation(

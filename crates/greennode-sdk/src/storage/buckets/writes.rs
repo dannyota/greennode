@@ -52,7 +52,7 @@ impl Client {
         ctx: &RequestContext,
         input: CreateBucketInput,
     ) -> Result<CreateBucketOutput, Failure<CreateBucketOutput>> {
-        crate::wire::product::exit::finish!(async {
+        crate::wire::product::exit::finish!("storage.CreateBucket", async {
             let mut evidence = self.write_evidence();
             let region = self
                 .bucket_region(
@@ -114,7 +114,7 @@ impl Client {
         ctx: &RequestContext,
         input: DeleteBucketInput,
     ) -> Result<DeleteBucketOutput, Failure<DeleteBucketOutput>> {
-        crate::wire::product::exit::finish!(async {
+        crate::wire::product::exit::finish!("storage.DeleteBucket", async {
             let mut evidence = self.write_evidence();
             let region = self
                 .bucket_region(

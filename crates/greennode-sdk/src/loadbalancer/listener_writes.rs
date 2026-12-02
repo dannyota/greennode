@@ -276,7 +276,7 @@ impl Client {
         ctx: &RequestContext,
         input: CreateListenerInput,
     ) -> WriteResult<CreateListenerOutput> {
-        crate::wire::product::exit::finish!(async {
+        crate::wire::product::exit::finish!("loadbalancer.CreateListener", async {
             let ids = [("LoadBalancerID", input.load_balancer_id.as_str())];
             let mut write = ChildWriter::new(self, ctx, CREATE, &input.load_balancer_id, &ids)
                 .map_err(not_sent)?;
@@ -369,7 +369,7 @@ impl Client {
         ctx: &RequestContext,
         input: UpdateListenerInput,
     ) -> WriteResult<UpdateListenerOutput> {
-        crate::wire::product::exit::finish!(async {
+        crate::wire::product::exit::finish!("loadbalancer.UpdateListener", async {
             let ids = [
                 ("LoadBalancerID", input.load_balancer_id.as_str()),
                 ("ListenerID", input.listener_id.as_str()),

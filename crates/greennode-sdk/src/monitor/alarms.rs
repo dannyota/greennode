@@ -474,7 +474,7 @@ impl Client {
         ctx: &RequestContext,
         input: GetAlarmInput,
     ) -> Result<GetAlarmOutput, Failure<GetAlarmOutput>> {
-        crate::wire::product::exit::finish!(async {
+        crate::wire::product::exit::finish!("monitor.GetAlarm", async {
             super::credit_inputs(&[&input.alarm_id]);
             check_path_id(GET.id, "AlarmID", &input.alarm_id)?;
             let mut evidence = Evidence::new();
@@ -506,7 +506,7 @@ impl Client {
         ctx: &RequestContext,
         input: ListAlarmsInput,
     ) -> Result<ListAlarmsOutput, Failure<ListAlarmsOutput>> {
-        crate::wire::product::exit::finish!(async {
+        crate::wire::product::exit::finish!("monitor.ListAlarms", async {
             super::credit_inputs(&[&input.kind, &input.name, &input.status, &input.severity]);
             if input.kind.is_empty() {
                 return Err(requires_failure(LIST.id, "Kind"));

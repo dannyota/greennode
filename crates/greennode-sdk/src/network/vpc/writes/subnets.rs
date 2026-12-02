@@ -43,7 +43,7 @@ impl Client {
         ctx: &RequestContext,
         input: CreateSubnetInput,
     ) -> Result<CreateSubnetOutput, Failure<CreateSubnetOutput>> {
-        crate::wire::product::exit::finish!(async {
+        crate::wire::product::exit::finish!("network.CreateSubnet", async {
             let mut write = Write::new(
                 self,
                 ctx,
@@ -106,7 +106,7 @@ impl Client {
         ctx: &RequestContext,
         input: UpdateSubnetInput,
     ) -> Result<UpdateSubnetOutput, Failure<UpdateSubnetOutput>> {
-        crate::wire::product::exit::finish!(async {
+        crate::wire::product::exit::finish!("network.UpdateSubnet", async {
             let mut write = Write::new(
                 self,
                 ctx,
@@ -145,7 +145,7 @@ impl Client {
         ctx: &RequestContext,
         input: DeleteSubnetInput,
     ) -> Result<DeleteSubnetOutput, Failure<DeleteSubnetOutput>> {
-        crate::wire::product::exit::finish!(async {
+        crate::wire::product::exit::finish!("network.DeleteSubnet", async {
             let mut write = Write::new(
                 self,
                 ctx,

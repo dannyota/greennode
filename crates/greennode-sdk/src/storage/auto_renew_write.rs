@@ -49,7 +49,9 @@ impl Client {
         ctx: &RequestContext,
         input: PutProjectAutoRenewInput,
     ) -> Result<PutProjectAutoRenewOutput, Failure<PutProjectAutoRenewOutput>> {
-        crate::wire::product::exit::finish!(async { self.set_renewal(ctx, input).await })
+        crate::wire::product::exit::finish!("storage.PutProjectAutoRenew", async {
+            self.set_renewal(ctx, input).await
+        })
     }
 
     async fn set_renewal(

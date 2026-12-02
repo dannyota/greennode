@@ -51,7 +51,7 @@ impl Client {
         ctx: &RequestContext,
         input: CreateDhcpOptionsInput,
     ) -> Result<CreateDhcpOptionsOutput, Failure<CreateDhcpOptionsOutput>> {
-        crate::wire::product::exit::finish!(async {
+        crate::wire::product::exit::finish!("network.CreateDHCPOptions", async {
             let mut write = Write::new(
                 self,
                 ctx,
@@ -109,7 +109,7 @@ impl Client {
         ctx: &RequestContext,
         input: DeleteDhcpOptionsInput,
     ) -> Result<DeleteDhcpOptionsOutput, Failure<DeleteDhcpOptionsOutput>> {
-        crate::wire::product::exit::finish!(async {
+        crate::wire::product::exit::finish!("network.DeleteDHCPOptions", async {
             let mut write = Write::new(
                 self,
                 ctx,
@@ -138,7 +138,7 @@ impl Client {
         ctx: &RequestContext,
         input: SetVpcDhcpOptionsInput,
     ) -> Result<SetVpcDhcpOptionsOutput, Failure<SetVpcDhcpOptionsOutput>> {
-        crate::wire::product::exit::finish!(async {
+        crate::wire::product::exit::finish!("network.SetVPCDHCPOptions", async {
             let mut write = Write::new(
                 self,
                 ctx,
@@ -169,7 +169,7 @@ impl Client {
         ctx: &RequestContext,
         input: ClearVpcDhcpOptionsInput,
     ) -> Result<ClearVpcDhcpOptionsOutput, Failure<ClearVpcDhcpOptionsOutput>> {
-        crate::wire::product::exit::finish!(async {
+        crate::wire::product::exit::finish!("network.ClearVPCDHCPOptions", async {
             let mut write = Write::new(
                 self,
                 ctx,

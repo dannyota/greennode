@@ -139,7 +139,7 @@ impl Client {
         ctx: &RequestContext,
         _input: ListVNetworkRegionsInput,
     ) -> Result<ListVNetworkRegionsOutput, Failure<ListVNetworkRegionsOutput>> {
-        crate::wire::product::exit::finish!(async {
+        crate::wire::product::exit::finish!("network.ListVNetworkRegions", async {
             let base = self.vnetwork_base().map_err(failure)?;
             let mut evidence = self.request_evidence(ctx).map_err(failure)?;
             let items = self
@@ -156,7 +156,7 @@ impl Client {
         ctx: &RequestContext,
         input: GetEndpointInput,
     ) -> Result<GetEndpointOutput, Failure<GetEndpointOutput>> {
-        crate::wire::product::exit::finish!(async {
+        crate::wire::product::exit::finish!("network.GetEndpoint", async {
             DETAIL
                 .check_path("EndpointID", &input.endpoint_id)
                 .map_err(failure)?;
@@ -198,7 +198,7 @@ impl Client {
         ctx: &RequestContext,
         input: ListEndpointsInput,
     ) -> Result<ListEndpointsOutput, Failure<ListEndpointsOutput>> {
-        crate::wire::product::exit::finish!(async {
+        crate::wire::product::exit::finish!("network.ListEndpoints", async {
             if !input.zone_id.is_empty() {
                 LIST.check_path("ZoneID", &input.zone_id).map_err(failure)?;
             }
@@ -272,7 +272,7 @@ impl Client {
         ctx: &RequestContext,
         input: ListEndpointTagsInput,
     ) -> Result<ListEndpointTagsOutput, Failure<ListEndpointTagsOutput>> {
-        crate::wire::product::exit::finish!(async {
+        crate::wire::product::exit::finish!("network.ListEndpointTags", async {
             if input.endpoint_id.is_empty() {
                 TAGS.check_path("EndpointID", "").map_err(failure)?;
             }

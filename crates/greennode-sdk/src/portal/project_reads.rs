@@ -281,7 +281,7 @@ impl Client {
         ctx: &RequestContext,
         _: ListZonesInput,
     ) -> Result<ListZonesOutput, Failure<ListZonesOutput>> {
-        crate::wire::product::exit::finish!(async {
+        crate::wire::product::exit::finish!("portal.ListZones", async {
             let items = self
                 .project_read::<Collection<Zone>, _>(ctx, "portal.ListZones", "v1/{}/zones")
                 .await?
@@ -295,7 +295,7 @@ impl Client {
         ctx: &RequestContext,
         _: ListQuotaUsedInput,
     ) -> Result<ListQuotaUsedOutput, Failure<ListQuotaUsedOutput>> {
-        crate::wire::product::exit::finish!(async {
+        crate::wire::product::exit::finish!("portal.ListQuotaUsed", async {
             let items = self
                 .project_read::<Collection<QuotaRow>, _>(
                     ctx,
@@ -315,7 +315,7 @@ impl Client {
         ctx: &RequestContext,
         input: GetQuotaInput,
     ) -> Result<GetQuotaOutput, Failure<GetQuotaOutput>> {
-        crate::wire::product::exit::finish!(async {
+        crate::wire::product::exit::finish!("portal.GetQuota", async {
             if input.name.is_empty() {
                 return Err(Failure::new(
                     Error::new(ErrorClass::InvalidInput),
@@ -364,7 +364,7 @@ impl Client {
         ctx: &RequestContext,
         _: GetTagQuotaInput,
     ) -> Result<GetTagQuotaOutput, Failure<GetTagQuotaOutput>> {
-        crate::wire::product::exit::finish!(async {
+        crate::wire::product::exit::finish!("portal.GetTagQuota", async {
             let envelope = self
                 .project_read::<Envelope, _>(ctx, "portal.GetTagQuota", "v2/{}/tag/quota")
                 .await?;

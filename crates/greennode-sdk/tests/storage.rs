@@ -585,9 +585,11 @@ async fn key_inventory_honors_shared_received_secret_limit() {
             assert!(output.items.iter().all(|row| row == &Default::default()));
         } else {
             let failure = result.unwrap_err();
-            assert_eq!(failure.error().class(), ErrorClass::InvalidInput);
-            assert!(failure.error().api_error().is_none());
-            assert!(failure.error().to_string() == "greennode: InvalidInput");
+            assert_eq!(failure.error().class(), ErrorClass::Api);
+            let api = failure.error().api_error().unwrap();
+            assert!(api.code().is_empty());
+            assert!(api.message().is_empty());
+            assert!(failure.error().is_credential_exhaustion());
             assert!(failure.partial().is_none());
         }
     }

@@ -182,7 +182,7 @@ impl Client {
         ctx: &RequestContext,
         input: CreateChannelInput,
     ) -> Result<CreateChannelOutput, Failure<CreateChannelOutput>> {
-        crate::wire::product::exit::finish!(async {
+        crate::wire::product::exit::finish!("monitor.CreateChannel", async {
             required(
                 CREATE.id,
                 [
@@ -289,7 +289,7 @@ impl Client {
         ctx: &RequestContext,
         input: UpdateChannelInput,
     ) -> Result<UpdateChannelOutput, Failure<UpdateChannelOutput>> {
-        crate::wire::product::exit::finish!(async {
+        crate::wire::product::exit::finish!("monitor.UpdateChannel", async {
             check_path_id(UPDATE.id, "ChannelID", &input.channel_id).map_err(before_write)?;
             if input.name.is_none() && input.address.is_none() && input.headers.is_none() {
                 return Err(not_sent(invalid(
@@ -430,7 +430,7 @@ impl Client {
         ctx: &RequestContext,
         input: DeleteChannelInput,
     ) -> Result<DeleteChannelOutput, Failure<DeleteChannelOutput>> {
-        crate::wire::product::exit::finish!(async {
+        crate::wire::product::exit::finish!("monitor.DeleteChannel", async {
             check_path_id(DELETE.id, "ChannelID", &input.channel_id).map_err(before_write)?;
             let mut evidence = self
                 .write_evidence(ctx, &[&input.channel_id])
@@ -447,7 +447,7 @@ impl Client {
         ctx: &RequestContext,
         input: SendChannelOtpInput,
     ) -> Result<SendChannelOtpOutput, Failure<SendChannelOtpOutput>> {
-        crate::wire::product::exit::finish!(async {
+        crate::wire::product::exit::finish!("monitor.SendChannelOTP", async {
             required(
                 SEND.id,
                 [("Type", &input.r#type), ("Address", &input.address)],

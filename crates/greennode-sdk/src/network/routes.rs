@@ -58,7 +58,7 @@ impl Client {
         ctx: &RequestContext,
         input: GetRouteTableInput,
     ) -> Result<GetRouteTableOutput, Failure<GetRouteTableOutput>> {
-        crate::wire::product::exit::finish!(async {
+        crate::wire::product::exit::finish!("network.GetRouteTable", async {
             let id = &input.route_table_id;
             let mut evidence = self.request_evidence(ctx).map_err(failure)?;
             ROUTE_TABLE
@@ -114,7 +114,7 @@ impl Client {
         ctx: &RequestContext,
         input: ListRouteTablesInput,
     ) -> Result<ListRouteTablesOutput, Failure<ListRouteTablesOutput>> {
-        crate::wire::product::exit::finish!(async {
+        crate::wire::product::exit::finish!("network.ListRouteTables", async {
             self.list_route_inventory(ctx, ROUTE_TABLES, (&input.name, input.page, input.size))
                 .await
                 .map_err(failure)
@@ -127,7 +127,7 @@ impl Client {
         ctx: &RequestContext,
         _input: ListRouteTableRoutesInput,
     ) -> Result<ListRouteTableRoutesOutput, Failure<ListRouteTableRoutesOutput>> {
-        crate::wire::product::exit::finish!(async {
+        crate::wire::product::exit::finish!("network.ListRouteTableRoutes", async {
             let mut evidence = self.request_evidence(ctx).map_err(failure)?;
             let project = self
                 .inventory_project(ctx, &[], &mut evidence)

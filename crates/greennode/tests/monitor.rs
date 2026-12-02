@@ -61,13 +61,21 @@ fn invoke_with(
     server: &Server,
     context: &RequestContext,
 ) -> (ExitCode, Vec<u8>, Vec<u8>) {
-    let (mut stdin, mut stdout, mut stderr) = (std::io::empty(), Vec::new(), Vec::new());
-    let options = ConfigOptions::default().with_static_token(Secret::new(TOKEN));
-    let runtime = tokio::runtime::Builder::new_current_thread()
+    tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
-        .unwrap();
-    let status = runtime.block_on(run_invocation(Invocation {
+        .unwrap()
+        .block_on(invoke_async(args, server, context))
+}
+
+async fn invoke_async(
+    args: &[&str],
+    server: &Server,
+    context: &RequestContext,
+) -> (ExitCode, Vec<u8>, Vec<u8>) {
+    let (mut stdin, mut stdout, mut stderr) = (std::io::empty(), Vec::new(), Vec::new());
+    let options = ConfigOptions::default().with_static_token(Secret::new(TOKEN));
+    let status = run_invocation(Invocation {
         args: ["greennode", "--read-only", "monitor"]
             .into_iter()
             .chain(args.iter().copied())
@@ -83,11 +91,30 @@ fn invoke_with(
         stderr_terminal: false,
         clock: std::sync::Arc::new(SystemClock),
         context,
-    }));
+    })
+    .await;
     for stream in [&stdout, &stderr] {
         assert!(!String::from_utf8_lossy(stream).contains(TOKEN));
     }
     (status, stdout, stderr)
+}
+
+#[tokio::test]
+async fn credential_exhaustion_keeps_quota_status_classification() {
+    let server = Server::start(vec![]);
+    let (context, _) = RequestContext::new();
+    let (exit, stdout, stderr) = greennode_sdk::testing::credential_limit_fixture(
+        0,
+        invoke_async(&["quota-status"], &server, &context),
+    )
+    .await;
+    assert_eq!(server.requests(), 0);
+    assert!(stdout.is_empty());
+    assert_eq!(exit, ExitCode::from(1));
+    assert_eq!(
+        stderr,
+        include_bytes!("fixtures/monitor/quota-status-partial.json.stderr.golden")
+    );
 }
 
 macro_rules! body {

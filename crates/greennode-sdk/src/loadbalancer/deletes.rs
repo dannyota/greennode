@@ -97,7 +97,7 @@ impl Client {
         ctx: &RequestContext,
         input: DeleteLoadBalancerInput,
     ) -> Result<DeleteLoadBalancerOutput, Failure<DeleteLoadBalancerOutput>> {
-        crate::wire::product::exit::finish!(async {
+        crate::wire::product::exit::finish!("loadbalancer.DeleteLoadBalancer", async {
             let id = input.load_balancer_id.as_str();
             let ids = [("LoadBalancerID", id)];
             validate_ids(DELETE_LB, &ids, PathIds::Strict).map_err(|error| not_sent(*error))?;
@@ -238,7 +238,7 @@ impl Client {
         ctx: &RequestContext,
         input: DeleteCertificateInput,
     ) -> Result<DeleteCertificateOutput, Failure<DeleteCertificateOutput>> {
-        crate::wire::product::exit::finish!(async {
+        crate::wire::product::exit::finish!("loadbalancer.DeleteCertificate", async {
             let id = input.certificate_id.as_str();
             validate_ids(DELETE_CERT, &[("CertificateID", id)], PathIds::Strict)
                 .map_err(|error| not_sent(*error))?;

@@ -59,7 +59,7 @@ impl Client {
         ctx: &RequestContext,
         input: CreateS3KeyInput,
     ) -> Result<CreateS3KeyOutput, Failure<CreateS3KeyOutput>> {
-        crate::wire::product::exit::finish!(async {
+        crate::wire::product::exit::finish!("storage.CreateS3Key", async {
             let mut evidence = self.write_evidence();
             field_id(CREATE, "ProjectID", &input.project_id, &evidence)
                 .map_err(|error| not_sent(*error))?;
@@ -149,7 +149,7 @@ impl Client {
         ctx: &RequestContext,
         input: DeleteS3KeyInput,
     ) -> Result<DeleteS3KeyOutput, Failure<DeleteS3KeyOutput>> {
-        crate::wire::product::exit::finish!(async {
+        crate::wire::product::exit::finish!("storage.DeleteS3Key", async {
             self.change_key(
                 ctx,
                 DELETE_KEY,
@@ -169,7 +169,7 @@ impl Client {
         ctx: &RequestContext,
         input: AttachS3KeyInput,
     ) -> Result<AttachS3KeyOutput, Failure<AttachS3KeyOutput>> {
-        crate::wire::product::exit::finish!(async {
+        crate::wire::product::exit::finish!("storage.AttachS3Key", async {
             self.change_key(
                 ctx,
                 ATTACH_KEY,
@@ -189,7 +189,7 @@ impl Client {
         ctx: &RequestContext,
         input: DetachS3KeyInput,
     ) -> Result<DetachS3KeyOutput, Failure<DetachS3KeyOutput>> {
-        crate::wire::product::exit::finish!(async {
+        crate::wire::product::exit::finish!("storage.DetachS3Key", async {
             let change = Change {
                 op: DETACH,
                 route: "internal/v1/users/s3_keys/{}/detach",
@@ -218,7 +218,7 @@ impl Client {
         input: EnsureServiceAccountPrincipalInput,
     ) -> Result<EnsureServiceAccountPrincipalOutput, Failure<EnsureServiceAccountPrincipalOutput>>
     {
-        crate::wire::product::exit::finish!(async {
+        crate::wire::product::exit::finish!("storage.EnsureServiceAccountPrincipal", async {
             let mut evidence = self.write_evidence();
             field_id(PRINCIPAL, "ProjectID", &input.project_id, &evidence)
                 .map_err(|error| not_sent(*error))?;

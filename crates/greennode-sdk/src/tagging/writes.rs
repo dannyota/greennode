@@ -109,7 +109,7 @@ impl Client {
         ctx: &RequestContext,
         input: TagResourceInput,
     ) -> Result<Value, Failure<Value>> {
-        crate::wire::product::exit::finish!(async {
+        crate::wire::product::exit::finish!("tagging.TagResource", async {
             self.replace_tag(
                 ctx,
                 &input.resource_id,
@@ -127,7 +127,7 @@ impl Client {
         ctx: &RequestContext,
         input: UntagResourceInput,
     ) -> Result<Value, Failure<Value>> {
-        crate::wire::product::exit::finish!(async {
+        crate::wire::product::exit::finish!("tagging.UntagResource", async {
             self.replace_tag(
                 ctx,
                 &input.resource_id,

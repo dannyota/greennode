@@ -94,7 +94,7 @@ impl Client {
         ctx: &RequestContext,
         input: CreateLogProjectInput,
     ) -> Result<CreateLogProjectOutput, Failure<CreateLogProjectOutput>> {
-        crate::wire::product::exit::finish!(async {
+        crate::wire::product::exit::finish!("monitor.CreateLogProject", async {
             if input.name.is_empty() {
                 return Err(before_write(requires_failure(ORDER.id, "Name")));
             }
@@ -208,7 +208,7 @@ impl Client {
         ctx: &RequestContext,
         input: DeleteLogProjectInput,
     ) -> Result<DeleteLogProjectOutput, Failure<DeleteLogProjectOutput>> {
-        crate::wire::product::exit::finish!(async {
+        crate::wire::product::exit::finish!("monitor.DeleteLogProject", async {
             check_path_id(DELETE.id, "LogProjectID", &input.log_project_id).map_err(before_write)?;
             let id = &input.log_project_id;
             let mut evidence = self.write_evidence(ctx, &[id]).map_err(not_sent)?;

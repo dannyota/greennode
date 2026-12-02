@@ -24,6 +24,7 @@ pub(super) fn admit(values: &SentCredentials) -> bool {
         return true;
     }
     if !exit::admit_registered(values, false) {
+        exit::observe_refused(values);
         return false;
     }
     exit::observe_sent(values);
@@ -64,19 +65,20 @@ pub(crate) fn reflect_configured(access: &Secret, secret: &Secret, text: &str) -
     reason = "Retains typed S3 diagnostics and dispatch"
 )]
 pub(crate) async fn finish<T: Serialize + PublicOutput>(
+    operation: &'static str,
     sender: &Sender,
     dispatch: WriteDispatch,
     work: impl Future<Output = Result<T, Failure<T>>>,
 ) -> Result<T, Failure<T>> {
     let run = async {
-        if !admit(&sender.credentials()) {
-            return Err(Failure::new(
-                Error::new(ErrorClass::InvalidInput),
-                None,
-                dispatch,
-            ));
-        }
         let result = async {
+            if !admit(&sender.credentials()) {
+                return Err(Failure::new(
+                    Error::new(ErrorClass::InvalidInput),
+                    None,
+                    dispatch,
+                ));
+            }
             work.await.map_err(|failure| {
                 failure.screen_exit(
                     |error| error.screen_public(&|value| sender.configured_reflects(value)),
@@ -86,7 +88,7 @@ pub(crate) async fn finish<T: Serialize + PublicOutput>(
                 )
             })
         };
-        exit::verify_with_completed_error(result, Error::completed_output_withheld)
+        exit::verify_with_completed_error(operation, result, Error::completed_output_withheld)
             .await
             .map_err(|failure| *failure)
     };

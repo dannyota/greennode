@@ -107,7 +107,7 @@ impl Client {
         ctx: &RequestContext,
         input: ListVolumesInput,
     ) -> Result<ListVolumesOutput, Failure<ListVolumesOutput>> {
-        crate::wire::product::exit::finish!(async {
+        crate::wire::product::exit::finish!("volume.ListVolumes", async {
             output(self.volumes(ctx, &input, &mut Evidence::new()).await)
         })
     }
@@ -160,7 +160,7 @@ impl Client {
         ctx: &RequestContext,
         input: GetVolumeInput,
     ) -> Result<GetVolumeOutput, Failure<GetVolumeOutput>> {
-        crate::wire::product::exit::finish!(async {
+        crate::wire::product::exit::finish!("volume.GetVolume", async {
             output(
                 self.get_volume_with_evidence(ctx, &input.volume_id, &mut Evidence::new())
                     .await,
@@ -237,7 +237,7 @@ impl Client {
         ctx: &RequestContext,
         input: GetUnderlyingVolumeInput,
     ) -> Result<GetUnderlyingVolumeOutput, Failure<GetUnderlyingVolumeOutput>> {
-        crate::wire::product::exit::finish!(async {
+        crate::wire::product::exit::finish!("volume.GetUnderlyingVolume", async {
             output(
                 async {
                     path_id(UNDERLYING.id, "VolumeID", &input.volume_id)?;
@@ -267,7 +267,7 @@ impl Client {
         ctx: &RequestContext,
         input: ListVolumesByServerInput,
     ) -> Result<ListVolumesByServerOutput, Failure<ListVolumesByServerOutput>> {
-        crate::wire::product::exit::finish!(async {
+        crate::wire::product::exit::finish!("volume.ListVolumesByServer", async {
             output(
                 self.list_volumes_by_server_with_evidence(
                     ctx,

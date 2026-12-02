@@ -33,7 +33,7 @@ impl ObjectClient {
         ctx: &RequestContext,
         input: CopyObjectInput,
     ) -> Result<CopyObjectOutput, Failure<CopyObjectOutput>> {
-        crate::wire::s3::finish(&self.sender, WRITE, async {
+        crate::wire::s3::finish("storage.CopyObject", &self.sender, WRITE, async {
             let outcome = ObjectUnconfirmed::Copy;
             if !input.replace {
                 return Err(invalid(
@@ -105,7 +105,7 @@ impl ObjectClient {
         ctx: &RequestContext,
         input: DeleteObjectInput,
     ) -> Result<DeleteObjectOutput, Failure<DeleteObjectOutput>> {
-        crate::wire::s3::finish(&self.sender, WRITE, async {
+        crate::wire::s3::finish("storage.DeleteObject", &self.sender, WRITE, async {
             let outcome = ObjectUnconfirmed::Delete;
             let path = object_path(&input.bucket, &input.key, WRITE)?;
             let mut reply = self
@@ -134,7 +134,7 @@ impl ObjectClient {
         ctx: &RequestContext,
         input: PutObjectInput<'_>,
     ) -> Result<PutObjectOutput, Failure<PutObjectOutput>> {
-        crate::wire::s3::finish(&self.sender, WRITE, async {
+        crate::wire::s3::finish("storage.PutObject", &self.sender, WRITE, async {
             let outcome = ObjectUnconfirmed::Put;
             let length = input.content_length;
             if !(0..=MAX_PUT_OBJECT_SIZE).contains(&length) {

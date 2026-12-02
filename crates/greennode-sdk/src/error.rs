@@ -229,6 +229,11 @@ struct BodyTooLarge;
 
 impl crate::error::DetailValue for BodyTooLarge {}
 
+#[derive(Debug)]
+pub(crate) struct CredentialExhaustion;
+
+impl DetailValue for CredentialExhaustion {}
+
 impl Error {
     /// Creates an authentication failure for a custom credential provider.
     pub fn provider_failed() -> Self {
@@ -502,6 +507,12 @@ impl Error {
             error = node.cause.0.as_deref_mut();
         }
     }
+    #[doc(hidden)]
+    #[allow(missing_docs)]
+    pub fn is_credential_exhaustion(&self) -> bool {
+        self.internal_detail::<CredentialExhaustion>().is_some()
+    }
+
     /// Returns the outermost category.
     pub fn class(&self) -> ErrorClass {
         self.class

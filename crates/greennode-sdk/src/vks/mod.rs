@@ -98,7 +98,7 @@ impl Client {
         ctx: &RequestContext,
         input: ListClustersInput,
     ) -> Result<ListClustersOutput, Failure<ListClustersOutput>> {
-        crate::wire::product::exit::finish!(async {
+        crate::wire::product::exit::finish!("vks.ListClusters", async {
             self.base()?;
             let max = i64::from(i32::MAX);
             if !(0..=max).contains(&input.page) {
@@ -145,7 +145,7 @@ impl Client {
         ctx: &RequestContext,
         _input: ListClusterVersionsInput,
     ) -> Result<ListClusterVersionsOutput, Failure<ListClusterVersionsOutput>> {
-        crate::wire::product::exit::finish!(async {
+        crate::wire::product::exit::finish!("vks.ListClusterVersions", async {
             let Versions(items) = self
                 .read(ctx, &read_operation(VERSIONS, "v1/cluster-versions"), &[])
                 .await?;
@@ -159,7 +159,7 @@ impl Client {
         ctx: &RequestContext,
         _input: GetQuotaInput,
     ) -> Result<GetQuotaOutput, Failure<GetQuotaOutput>> {
-        crate::wire::product::exit::finish!(async {
+        crate::wire::product::exit::finish!("vks.GetQuota", async {
             let quota: QuotaResponse = self
                 .read(ctx, &read_operation(QUOTA, "v1/quota"), &[])
                 .await?;

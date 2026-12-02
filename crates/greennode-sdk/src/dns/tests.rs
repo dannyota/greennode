@@ -210,3 +210,24 @@ async fn hosted_zone_redacts_identifiers_in_the_associated_vpc_projection() {
     assert!(output.hosted_zone.associated_vpc_ids == ["vpc-1", "<redacted>"]);
     assert_eq!(server.requests(), 1);
 }
+
+#[tokio::test]
+async fn credential_exhaustion_names_delete_hosted_zone() {
+    let server = Server::start(vec![]);
+    let client = client(&server, BEARER);
+    let (ctx, _) = RequestContext::new();
+    let failure = crate::wire::product::exit::credential_limit_fixture(
+        0,
+        Box::pin(client.delete_hosted_zone(&ctx, DeleteHostedZoneInput::new("zone-1"))),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(server.requests(), 0);
+    assert_eq!(failure.write_dispatch(), crate::WriteDispatch::NotSent);
+    assert!(failure.error().is_credential_exhaustion());
+    assert!(failure.partial().is_none());
+    assert_eq!(
+        failure.error().api_error().unwrap().operation(),
+        "dns.DeleteHostedZone"
+    );
+}

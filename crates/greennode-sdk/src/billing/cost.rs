@@ -207,7 +207,7 @@ impl Client {
         ctx: &RequestContext,
         input: GetCostOverviewInput,
     ) -> Result<GetCostOverviewOutput, Failure<GetCostOverviewOutput>> {
-        crate::wire::product::exit::finish!(async {
+        crate::wire::product::exit::finish!("billing.GetCostOverview", async {
             let mut query = cost_query(
                 &input.start_date,
                 &input.end_date,
@@ -262,7 +262,7 @@ impl Client {
         ctx: &RequestContext,
         input: ListCostResourcesInput,
     ) -> Result<ListCostResourcesOutput, Failure<ListCostResourcesOutput>> {
-        crate::wire::product::exit::finish!(async {
+        crate::wire::product::exit::finish!("billing.ListCostResources", async {
             let mut query = cost_query(
                 &input.start_date,
                 &input.end_date,
@@ -322,7 +322,7 @@ impl Client {
         ctx: &RequestContext,
         _: GetBalancesInput,
     ) -> Result<GetBalancesOutput, Failure<GetBalancesOutput>> {
-        crate::wire::product::exit::finish!(async {
+        crate::wire::product::exit::finish!("billing.GetBalances", async {
             let operation = read_operation(BALANCES, "navbar/balances/v1");
             let BalancesResponse(balances) = self.read_output(ctx, &operation, &[], &[]).await?;
             Ok(GetBalancesOutput { balances })

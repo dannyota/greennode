@@ -167,7 +167,7 @@ impl Client {
         ctx: &RequestContext,
         settings: AddNetworkAclRuleInput,
     ) -> Result<AddNetworkAclRuleOutput, Failure<AddNetworkAclRuleOutput>> {
-        crate::wire::product::exit::finish!(async {
+        crate::wire::product::exit::finish!("network.AddNetworkACLRule", async {
             let mut write = Write::new(
                 self,
                 ctx,
@@ -225,7 +225,7 @@ impl Client {
         ctx: &RequestContext,
         settings: RemoveNetworkAclRuleInput,
     ) -> Result<RemoveNetworkAclRuleOutput, Failure<RemoveNetworkAclRuleOutput>> {
-        crate::wire::product::exit::finish!(async {
+        crate::wire::product::exit::finish!("network.RemoveNetworkACLRule", async {
             let mut write = Write::new(
                 self,
                 ctx,

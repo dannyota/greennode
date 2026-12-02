@@ -84,6 +84,137 @@ async fn invoke_with_options(
 }
 
 #[tokio::test]
+async fn credential_exhaustion_read_stderr_matches_go() {
+    let server = Server::start(vec![]);
+    let args = [
+        "get-server",
+        "--project-id",
+        "proj-1",
+        "--server-id",
+        "server-1",
+    ];
+    let (exit, stdout, stderr) = greennode_sdk::testing::credential_limit_fixture(
+        0,
+        Box::pin(invoke(&server, &args, false)),
+    )
+    .await;
+    assert_eq!(server.requests(), 0);
+    assert_exhaustion(exit, &stdout, &stderr, "InvalidResponse");
+    assert_eq!(
+        stderr,
+        include_bytes!("fixtures/compute/get-server-credential-exhaustion.stderr.golden")
+    );
+}
+
+#[tokio::test]
+async fn credential_exhaustion_withholds_a_diagnostic_matching_the_refused_value() {
+    let server = Server::start(vec![]);
+    let args = [
+        "get-server",
+        "--project-id",
+        "proj-1",
+        "--server-id",
+        "server-1",
+    ];
+    let options = ConfigOptions::default().with_static_token(Secret::new("InvalidResponse"));
+    let (exit, stdout, stderr) = greennode_sdk::testing::credential_limit_fixture(
+        0,
+        Box::pin(invoke_with_options(&server, &args, false, options)),
+    )
+    .await;
+    assert_eq!(server.requests(), 0);
+    assert_eq!(exit, ExitCode::from(1));
+    assert!(stdout.is_empty());
+    assert!(stderr.is_empty());
+}
+
+#[tokio::test]
+async fn credential_exhaustion_before_server_write_exits_one() {
+    assert_write_exhaustion(1, "InvalidResponse").await;
+}
+
+#[tokio::test]
+async fn credential_exhaustion_after_server_write_is_not_settled() {
+    assert_write_exhaustion(2, "NotSettled").await;
+}
+
+async fn assert_write_exhaustion(remaining: usize, code: &str) {
+    use greennode_sdk::{CredentialsProvider, Error, Token, testing};
+    use std::{
+        future::Future,
+        pin::Pin,
+        sync::{
+            Arc,
+            atomic::{AtomicUsize, Ordering},
+        },
+    };
+
+    struct Rotating(AtomicUsize);
+
+    impl CredentialsProvider for Rotating {
+        fn token<'a>(
+            &'a self,
+            _: &'a RequestContext,
+        ) -> Pin<Box<dyn Future<Output = Result<Token, Error>> + Send + 'a>> {
+            Box::pin(async move {
+                let index = self.0.fetch_add(1, Ordering::Relaxed);
+                Ok(Token::new(
+                    Secret::new(format!("toy-rotating-bearer-{index}")),
+                    None,
+                ))
+            })
+        }
+
+        fn invalidate<'a>(
+            &'a self,
+            _: &'a RequestContext,
+            _: &'a Secret,
+        ) -> Pin<Box<dyn Future<Output = Result<(), Error>> + Send + 'a>> {
+            Box::pin(async { Ok(()) })
+        }
+    }
+
+    let args = [
+        "start-server",
+        "--project-id",
+        "proj-1",
+        "--server-id",
+        "server-1",
+    ];
+    let server = Server::start(vec![
+        response(
+            "200 OK",
+            r#"{"data":{"uuid":"server-1","status":"STOPPED"}}"#,
+        ),
+        response("202 Accepted", ""),
+    ]);
+    let options = testing::with_clock(
+        ConfigOptions::default().with_credentials_provider(Arc::new(Rotating(AtomicUsize::new(0)))),
+        testing::retry_clock(),
+    );
+    let (exit, stdout, stderr) = testing::credential_limit_fixture(
+        remaining,
+        Box::pin(invoke_with_options(&server, &args, false, options)),
+    )
+    .await;
+    assert_eq!(server.requests(), remaining);
+    assert!(server.heads()[0].starts_with(b"GET "));
+    if remaining == 2 {
+        assert!(server.heads()[1].starts_with(b"PUT "));
+    }
+    assert!(!String::from_utf8_lossy(&stderr).contains("toy-rotating-bearer"));
+    assert_exhaustion(exit, &stdout, &stderr, code);
+}
+
+fn assert_exhaustion(exit: ExitCode, stdout: &[u8], stderr: &[u8], code: &str) {
+    assert!(stdout.is_empty());
+    assert_eq!(exit, ExitCode::from(1));
+    let envelope: serde_json::Value = serde_json::from_slice(stderr).unwrap();
+    assert_eq!(envelope["error"]["code"], code);
+    assert!(envelope["error"].get("status").is_none());
+}
+
+#[tokio::test]
 async fn reads_match_go_goldens() {
     for (command, route, flags) in [
         (

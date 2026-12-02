@@ -121,7 +121,7 @@ impl Client {
         ctx: &RequestContext,
         _input: ListBackendsInput,
     ) -> Result<ListBackendsOutput, Failure<ListBackendsOutput>> {
-        crate::wire::product::exit::finish!(async {
+        crate::wire::product::exit::finish!("backup.ListBackends", async {
             let base = self.base(
                 "vngcloud: invalid config: backup.ListBackends: requires a supported Backup Center region",
             )?;
@@ -150,7 +150,7 @@ impl Client {
         ctx: &RequestContext,
         input: ListPoliciesInput,
     ) -> Result<ListPoliciesOutput, Failure<ListPoliciesOutput>> {
-        crate::wire::product::exit::finish!(async {
+        crate::wire::product::exit::finish!("backup.ListPolicies", async {
             let base = self.base(
                 "vngcloud: invalid config: backup.ListPolicies: requires a supported Backup Center region",
             )?;
@@ -186,7 +186,7 @@ impl Client {
         ctx: &RequestContext,
         input: GetPolicyInput,
     ) -> Result<GetPolicyOutput, Failure<GetPolicyOutput>> {
-        crate::wire::product::exit::finish!(async {
+        crate::wire::product::exit::finish!("backup.GetPolicy", async {
             let base = self.base(
                 "vngcloud: invalid config: backup.GetPolicy: requires a supported Backup Center region",
             )?;

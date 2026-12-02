@@ -87,7 +87,7 @@ impl Client {
         ctx: &RequestContext,
         input: CreateNatInstanceInput,
     ) -> Result<CreateNatInstanceOutput, Failure<CreateNatInstanceOutput>> {
-        crate::wire::product::exit::finish!(async {
+        crate::wire::product::exit::finish!("network.CreateNATInstance", async {
             let mut evidence = self
                 .request_evidence_from(ctx, Evidence::for_write())
                 .map_err(not_sent)?;

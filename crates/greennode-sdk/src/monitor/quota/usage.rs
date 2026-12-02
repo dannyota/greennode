@@ -187,7 +187,7 @@ impl Client {
         ctx: &RequestContext,
         _: GetQuotaUsageInput,
     ) -> Result<GetQuotaUsageOutput, Failure<GetQuotaUsageOutput>> {
-        crate::wire::product::exit::finish!(async {
+        crate::wire::product::exit::finish!("monitor.GetQuotaUsage", async {
             let mut reader = redirecting(self, ctx, "monitor.GetQuotaUsage");
             let raw = reader
                 .get("billing-api/v1/quotas/usages", &[])
@@ -203,7 +203,7 @@ impl Client {
         ctx: &RequestContext,
         _: GetSyntheticQuotaInput,
     ) -> Result<GetSyntheticQuotaOutput, Failure<GetSyntheticQuotaOutput>> {
-        crate::wire::product::exit::finish!(async {
+        crate::wire::product::exit::finish!("monitor.GetSyntheticQuota", async {
             let mut reader = redirecting(self, ctx, "monitor.GetSyntheticQuota");
             let raw = reader
                 .get("billing-api/v1/synthetic/quota", &[])
@@ -229,7 +229,7 @@ impl Client {
         ctx: &RequestContext,
         _: GetSyntheticQuotaUsageInput,
     ) -> Result<GetSyntheticQuotaUsageOutput, Failure<GetSyntheticQuotaUsageOutput>> {
-        crate::wire::product::exit::finish!(async {
+        crate::wire::product::exit::finish!("monitor.GetSyntheticQuotaUsage", async {
             let mut reader = redirecting(self, ctx, "monitor.GetSyntheticQuotaUsage");
             let raw = reader
                 .get("billing-api/v1/synthetic/quota/usages", &[])
@@ -245,7 +245,7 @@ impl Client {
         ctx: &RequestContext,
         input: ListNotificationPackagesInput,
     ) -> Result<ListNotificationPackagesOutput, Failure<ListNotificationPackagesOutput>> {
-        crate::wire::product::exit::finish!(async {
+        crate::wire::product::exit::finish!("monitor.ListNotificationPackages", async {
             const OP: &str = "monitor.ListNotificationPackages";
             let kind = notification_kind(OP, &input.kind).map_err(failure)?;
             let mut reader = notification_reader(self, ctx, OP);

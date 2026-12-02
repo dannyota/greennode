@@ -634,7 +634,7 @@ async fn oversized_issued_registry_key_invalidates_private_delivery_and_lookup()
         .unwrap_err();
     assert!(issued_user_secret(&failure).is_none());
     assert!(failure.partial().is_none());
-    assert_eq!(failure.error().class(), crate::ErrorClass::InvalidInput);
+    assert_eq!(failure.error().class(), crate::ErrorClass::NotSettled);
     assert_eq!(failure.write_dispatch(), WriteDispatch::MayHaveBeenSent);
     assert_eq!(server.requests(), 3);
 }

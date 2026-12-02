@@ -137,7 +137,7 @@ impl Client {
         ctx: &RequestContext,
         _input: GetUserInfoInput,
     ) -> Result<GetUserInfoOutput, Failure<GetUserInfoOutput>> {
-        crate::wire::product::exit::finish!(async {
+        crate::wire::product::exit::finish!("portal.GetUserInfo", async {
             let failure = |error| Failure::new(error, None, WriteDispatch::NotAWrite);
             let session = &self.session;
             let base = session

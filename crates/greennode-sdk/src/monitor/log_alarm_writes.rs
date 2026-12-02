@@ -56,7 +56,7 @@ impl Client {
         ctx: &RequestContext,
         mut input: CreateLogAlarmInput,
     ) -> Result<CreateLogAlarmOutput, Failure<CreateLogAlarmOutput>> {
-        crate::wire::product::exit::finish!(async {
+        crate::wire::product::exit::finish!("monitor.CreateLogAlarm", async {
             if input.name.is_empty() {
                 return Err(before_write(requires_failure(CREATE.id, "Name")));
             }
@@ -147,7 +147,7 @@ impl Client {
         ctx: &RequestContext,
         input: UpdateLogAlarmInput,
     ) -> Result<UpdateLogAlarmOutput, Failure<UpdateLogAlarmOutput>> {
-        crate::wire::product::exit::finish!(async {
+        crate::wire::product::exit::finish!("monitor.UpdateLogAlarm", async {
             check_path_id(UPDATE.id, "AlarmID", &input.alarm_id).map_err(before_write)?;
             if let Some(id) = &input.log_project_id {
                 check_path_id(UPDATE.id, "LogProjectID", id).map_err(before_write)?;
@@ -266,7 +266,7 @@ impl Client {
         ctx: &RequestContext,
         input: DeleteLogAlarmInput,
     ) -> Result<DeleteLogAlarmOutput, Failure<DeleteLogAlarmOutput>> {
-        crate::wire::product::exit::finish!(async {
+        crate::wire::product::exit::finish!("monitor.DeleteLogAlarm", async {
             check_path_id(DELETE.id, "AlarmID", &input.alarm_id).map_err(before_write)?;
             let id = &input.alarm_id;
             let mut evidence = self.write_evidence(ctx, &[id]).map_err(not_sent)?;

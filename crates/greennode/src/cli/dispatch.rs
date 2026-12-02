@@ -44,6 +44,9 @@ pub trait ParsedInput {
     fn input_guards(&mut self) -> Result<(), LocalError>;
     fn required(&self) -> Result<(), LocalError>;
     fn is_write(&self) -> bool;
+    fn sdk_operation(&self) -> Option<&'static str> {
+        None
+    }
     fn needs_confirmation(&self) -> bool;
     fn confirmation_message(&self) -> Option<String> {
         None
@@ -359,8 +362,19 @@ async fn run_with_clock<I: ParsedInput, A: Adapter<I>>(
         if let Some(warning) = adapter.before_send_warning(input) {
             let _ = writeln!(stderr, "{warning}");
         }
-        let result = adapter.execute(ctx, &settings, input).await;
+        let result = RequestContext::with_response_operation(
+            input.sdk_operation().unwrap_or_default(),
+            adapter.execute(ctx, &settings, input),
+        )
+        .await;
         log_write(stderr, "write finished");
+        if let Err(ExecutionFailure::Sdk(failure)) = &result
+            && failure.error.is_credential_exhaustion()
+        {
+            let classified = errors::classify(&failure.error, adapter.rules());
+            super::screened_output::report_refusal(stderr, &classified.envelope);
+            return classified.exit;
+        }
         if let Some(finish) = adapter.finish_write() {
             return finish(stdout, stderr, format, result);
         }
@@ -454,6 +468,7 @@ async fn run_with_clock<I: ParsedInput, A: Adapter<I>>(
                 )
             }
             Err(ExecutionFailure::Sdk(failure)) => {
+                let mut classified = errors::classify(&failure.error, adapter.rules());
                 if let Some(partial) = &failure.partial {
                     let _ = render_output(
                         stdout,
@@ -472,7 +487,6 @@ async fn run_with_clock<I: ParsedInput, A: Adapter<I>>(
                         },
                     );
                 }
-                let mut classified = errors::classify(&failure.error, adapter.rules());
                 if !classified.fixed_message {
                     let message = failure
                         .error

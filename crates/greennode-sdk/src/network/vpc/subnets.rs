@@ -74,7 +74,7 @@ impl Client {
         ctx: &RequestContext,
         input: GetVpcInput,
     ) -> Result<GetVpcOutput, Failure<GetVpcOutput>> {
-        crate::wire::product::exit::finish!(async {
+        crate::wire::product::exit::finish!("network.GetVPC", async {
             GET_VPC.path("VPCID", &input.vpc_id).map_err(failure)?;
             let mut reads = Reads::new(self, ctx).map_err(failure)?;
             let mut row: Vpc = reads
@@ -93,7 +93,7 @@ impl Client {
         ctx: &RequestContext,
         input: ListVpcsInput,
     ) -> Result<ListVpcsOutput, Failure<ListVpcsOutput>> {
-        crate::wire::product::exit::finish!(async {
+        crate::wire::product::exit::finish!("network.ListVPCs", async {
             let mut reads = Reads::new(self, ctx).map_err(failure)?;
             let mut page: crate::PagedList<Vpc> = reads
                 .page(LIST_VPCS, &input.name, input.page, input.size)
@@ -112,7 +112,7 @@ impl Client {
         ctx: &RequestContext,
         input: GetSubnetInput,
     ) -> Result<GetSubnetOutput, Failure<GetSubnetOutput>> {
-        crate::wire::product::exit::finish!(async {
+        crate::wire::product::exit::finish!("network.GetSubnet", async {
             if !input.vpc_id.is_empty() && input.subnet_id.is_empty() {
                 GET_SUBNET
                     .path("SubnetID", &input.subnet_id)
@@ -140,7 +140,7 @@ impl Client {
         ctx: &RequestContext,
         input: ListSubnetsByVpcInput,
     ) -> Result<ListSubnetsByVpcOutput, Failure<ListSubnetsByVpcOutput>> {
-        crate::wire::product::exit::finish!(async {
+        crate::wire::product::exit::finish!("network.ListSubnetsByVPC", async {
             BY_VPC.path("VPCID", &input.vpc_id).map_err(failure)?;
             let mut reads = Reads::new(self, ctx).map_err(failure)?;
             let rows: Vec<SubnetWire> =
@@ -161,7 +161,7 @@ impl Client {
         ctx: &RequestContext,
         _: ListSubnetsInput,
     ) -> Result<ListSubnetsOutput, Failure<ListSubnetsOutput>> {
-        crate::wire::product::exit::finish!(async {
+        crate::wire::product::exit::finish!("network.ListSubnets", async {
             let mut reads = Reads::new(self, ctx).map_err(failure)?;
             let vpcs = reads
                 .page::<Vpc>(LIST_VPCS, "", 0, 0)

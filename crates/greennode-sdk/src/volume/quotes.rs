@@ -74,7 +74,7 @@ impl Client {
         ctx: &RequestContext,
         volume: CreateVolumeInput,
     ) -> Result<GetQuoteOutput, Failure<GetQuoteOutput>> {
-        crate::wire::product::exit::finish!(async {
+        crate::wire::product::exit::finish!("volume.QuoteCreateVolume", async {
             let quote = create_quote("volume.QuoteCreateVolume", &volume).map_err(failure)?;
             self.request_volume_quote(ctx, quote, &mut Evidence::new())
                 .await
@@ -88,7 +88,7 @@ impl Client {
         ctx: &RequestContext,
         input: ResizeVolumeInput,
     ) -> Result<GetQuoteOutput, Failure<GetQuoteOutput>> {
-        crate::wire::product::exit::finish!(async {
+        crate::wire::product::exit::finish!("volume.QuoteResizeVolume", async {
             const OP: &str = "volume.QuoteResizeVolume";
             if input.size == 0 {
                 return Err(failure(invalid(

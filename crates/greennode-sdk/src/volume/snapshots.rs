@@ -95,7 +95,7 @@ impl Client {
         ctx: &RequestContext,
         input: ListSnapshotsInput,
     ) -> Result<ListSnapshotsOutput, Failure<ListSnapshotsOutput>> {
-        crate::wire::product::exit::finish!(async {
+        crate::wire::product::exit::finish!("volume.ListSnapshots", async {
             output(
                 self.snapshots(
                     ctx,
@@ -159,7 +159,9 @@ impl Client {
         ctx: &RequestContext,
         _input: ListAllSnapshotsInput,
     ) -> Result<ListAllSnapshotsOutput, Failure<ListAllSnapshotsOutput>> {
-        crate::wire::product::exit::finish!(async { output(self.all_snapshots(ctx).await) })
+        crate::wire::product::exit::finish!("volume.ListAllSnapshots", async {
+            output(self.all_snapshots(ctx).await)
+        })
     }
 
     async fn all_snapshots(
@@ -210,7 +212,7 @@ impl Client {
         ctx: &RequestContext,
         input: ListSnapshotBackendsInput,
     ) -> Result<ListSnapshotBackendsOutput, Failure<ListSnapshotBackendsOutput>> {
-        crate::wire::product::exit::finish!(async {
+        crate::wire::product::exit::finish!("volume.ListSnapshotBackends", async {
             output(
                 async {
                     if input.name.trim().is_empty() {
@@ -244,7 +246,7 @@ impl Client {
         ctx: &RequestContext,
         input: ListSnapshotPoliciesInput,
     ) -> Result<ListSnapshotPoliciesOutput, Failure<ListSnapshotPoliciesOutput>> {
-        crate::wire::product::exit::finish!(async {
+        crate::wire::product::exit::finish!("volume.ListSnapshotPolicies", async {
             output(async {
                 if !response_id(&input.backend_id) {
                     return Err(invalid("vngcloud: invalid input: volume.ListSnapshotPolicies requires BackendID to match ^[A-Za-z0-9_-]+$"));

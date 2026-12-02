@@ -21,7 +21,7 @@ impl Client {
         ctx: &RequestContext,
         input: CreatePoolInput,
     ) -> Result<CreatePoolOutput, Failure<CreatePoolOutput>> {
-        crate::wire::product::exit::finish!(async {
+        crate::wire::product::exit::finish!("globalloadbalancer.CreatePool", async {
             let glb = input.load_balancer_id.as_str();
             required(
                 CREATE_POOL,
@@ -258,7 +258,7 @@ impl Client {
         ctx: &RequestContext,
         input: CreateListenerInput,
     ) -> Result<CreateListenerOutput, Failure<CreateListenerOutput>> {
-        crate::wire::product::exit::finish!(async {
+        crate::wire::product::exit::finish!("globalloadbalancer.CreateListener", async {
             let glb = input.load_balancer_id.as_str();
             let pool = input.pool_id.as_str();
             required(

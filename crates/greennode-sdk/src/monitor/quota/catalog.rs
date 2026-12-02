@@ -129,7 +129,7 @@ impl Client {
         ctx: &RequestContext,
         _: ListSyntheticPackagesInput,
     ) -> Result<ListSyntheticPackagesOutput, Failure<ListSyntheticPackagesOutput>> {
-        crate::wire::product::exit::finish!(async {
+        crate::wire::product::exit::finish!("monitor.ListSyntheticPackages", async {
             let mut reader = Reader::new(self, ctx, "monitor.ListSyntheticPackages");
             let mut classes = read_classes(&mut reader).await.map_err(failure)?;
             let raw = reader.get(V1_PACKAGES, &[]).await.map_err(failure)?;

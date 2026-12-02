@@ -184,7 +184,7 @@ impl Client {
         ctx: &RequestContext,
         input: ListVolumePricesInput,
     ) -> Result<ListVolumePricesOutput, Failure<ListVolumePricesOutput>> {
-        crate::wire::product::exit::finish!(async {
+        crate::wire::product::exit::finish!("volume.ListVolumePrices", async {
             validate(&input).map_err(failure)?;
             let mut notes = discovery_notes();
             notes.retain(|note| {

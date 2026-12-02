@@ -40,7 +40,7 @@ impl Client {
         ctx: &RequestContext,
         input: CreateHostedZoneInput,
     ) -> Result<CreateHostedZoneOutput, Failure<CreateHostedZoneOutput>> {
-        crate::wire::product::exit::finish!(async {
+        crate::wire::product::exit::finish!("dns.CreateHostedZone", async {
             require(
                 CREATE_ZONE,
                 &[("DomainName", !input.domain_name.is_empty())],
@@ -105,7 +105,7 @@ impl Client {
         ctx: &RequestContext,
         input: UpdateHostedZoneInput,
     ) -> Result<UpdateHostedZoneOutput, Failure<UpdateHostedZoneOutput>> {
-        crate::wire::product::exit::finish!(async {
+        crate::wire::product::exit::finish!("dns.UpdateHostedZone", async {
             let id = input.hosted_zone_id.as_str();
             validate_ids(UPDATE_ZONE, &[("HostedZoneID", id)]).map_err(|error| not_sent(*error))?;
             require_change(
@@ -188,7 +188,7 @@ impl Client {
         ctx: &RequestContext,
         input: DeleteHostedZoneInput,
     ) -> Result<DeleteHostedZoneOutput, Failure<DeleteHostedZoneOutput>> {
-        crate::wire::product::exit::finish!(async {
+        crate::wire::product::exit::finish!("dns.DeleteHostedZone", async {
             let id = input.hosted_zone_id.as_str();
             validate_ids(DELETE_ZONE, &[("HostedZoneID", id)]).map_err(|error| not_sent(*error))?;
             let mut flow = Workflow::start(self, ctx, DELETE_ZONE).await?;
@@ -211,7 +211,7 @@ impl Client {
         ctx: &RequestContext,
         input: CreateRecordInput,
     ) -> Result<CreateRecordOutput, Failure<CreateRecordOutput>> {
-        crate::wire::product::exit::finish!(async {
+        crate::wire::product::exit::finish!("dns.CreateRecord", async {
             let zone_id = input.hosted_zone_id.as_str();
             require(
                 CREATE_RECORD,
@@ -290,7 +290,7 @@ impl Client {
         ctx: &RequestContext,
         input: UpdateRecordInput,
     ) -> Result<UpdateRecordOutput, Failure<UpdateRecordOutput>> {
-        crate::wire::product::exit::finish!(async {
+        crate::wire::product::exit::finish!("dns.UpdateRecord", async {
             let path = (&*input.hosted_zone_id, &*input.record_id);
             validate_ids(
                 UPDATE_RECORD,
@@ -351,7 +351,7 @@ impl Client {
         ctx: &RequestContext,
         input: DeleteRecordInput,
     ) -> Result<DeleteRecordOutput, Failure<DeleteRecordOutput>> {
-        crate::wire::product::exit::finish!(async {
+        crate::wire::product::exit::finish!("dns.DeleteRecord", async {
             let path = (&*input.hosted_zone_id, &*input.record_id);
             validate_ids(
                 DELETE_RECORD,

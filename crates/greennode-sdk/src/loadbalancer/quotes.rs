@@ -72,7 +72,7 @@ impl Client {
         ctx: &RequestContext,
         input: CreateLoadBalancerInput,
     ) -> Result<GetQuoteOutput, Failure<GetQuoteOutput>> {
-        crate::wire::product::exit::finish!(async {
+        crate::wire::product::exit::finish!("loadbalancer.QuoteCreateLoadBalancer", async {
             const OP: &str = "loadbalancer.QuoteCreateLoadBalancer";
             let mut evidence = self.quote_evidence(ctx, Evidence::new()).map_err(failure)?;
             screen_input(&evidence, [&*input.package_id, &input.zone_id]).map_err(failure)?;
@@ -109,7 +109,7 @@ impl Client {
         ctx: &RequestContext,
         input: ResizeLoadBalancerInput,
     ) -> Result<GetQuoteOutput, Failure<GetQuoteOutput>> {
-        crate::wire::product::exit::finish!(async {
+        crate::wire::product::exit::finish!("loadbalancer.QuoteResizeLoadBalancer", async {
             const OP: &str = "loadbalancer.QuoteResizeLoadBalancer";
             let mut evidence = self.quote_evidence(ctx, Evidence::new()).map_err(failure)?;
             screen_input(&evidence, [&*input.load_balancer_id, &input.package_id])

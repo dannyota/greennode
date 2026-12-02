@@ -326,7 +326,7 @@ pub(super) async fn run(
         let mut credentials = evidence.reflection;
         credentials.extend(&evidence.sent);
         let observed_write = if route_inputs.subordinate_write {
-            crate::WriteDispatch::NotAWrite
+            super::exit::record_subordinate_dispatch(evidence.dispatch)
         } else {
             evidence.dispatch
         };
