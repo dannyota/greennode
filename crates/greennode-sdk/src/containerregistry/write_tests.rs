@@ -1,4 +1,5 @@
 mod case_tests;
+mod source_tests;
 
 use super::*;
 use crate::wire::test_server::{Response, Server};
