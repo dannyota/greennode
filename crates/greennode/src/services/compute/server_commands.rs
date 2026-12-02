@@ -87,7 +87,7 @@ impl std::ops::DerefMut for CreateArgs {
 }
 
 const USER_DATA_PATH: InputField<CreateArgs> = InputField {
-    json_name: "UserDataFile",
+    json_name: "",
     flag: Some(USER_DATA_FILE),
     secret: false,
     nullable: false,

@@ -1,5 +1,7 @@
 use super::*;
-use crate::cli::input::{JsonSetter, NestedField, decode_list, decode_member, decode_struct};
+use crate::cli::input::{
+    JsonSetter, JsonShape, NestedField, decode_list, decode_member, decode_struct,
+};
 use serde_json::{Value, value::RawValue};
 
 const POLICY_NAME: Field = flag("name", "string", true);
@@ -32,36 +34,37 @@ macro_rules! json_list {
             flag: None,
             secret: false,
             nullable: false,
-            set_json: JsonSetter::Raw(|input: &mut _, value| {
-                input.$field = ($into)($decode(value)?);
-                Ok(())
-            }),
+            set_json: JsonSetter::Structured(
+                JsonShape::ObjectArray(&RULE_FIELDS),
+                |input: &mut _, value| {
+                    input.$field = ($into)($decode(value)?);
+                    Ok(())
+                },
+            ),
             set_flag: None,
             requirement: Requirement::Optional,
         }
     };
 }
 
+const RULE_FIELDS: [NestedField<sdk::PolicyRuleInput>; 3] = [
+    NestedField::scalar("Type", |rule, raw| {
+        rule.r#type = decode_member(raw)?;
+        Ok(())
+    }),
+    NestedField::scalar("CompareType", |rule, raw| {
+        rule.compare_type = decode_member(raw)?;
+        Ok(())
+    }),
+    NestedField::scalar("Value", |rule, raw| {
+        rule.value = decode_member(raw)?;
+        Ok(())
+    }),
+];
+
 fn rules(raw: &RawValue) -> Result<Vec<sdk::PolicyRuleInput>, ()> {
     decode_list(raw, |item| {
-        decode_struct(
-            item,
-            sdk::PolicyRuleInput::default(),
-            &[
-                NestedField::scalar("Type", |rule, raw| {
-                    rule.r#type = decode_member(raw)?;
-                    Ok(())
-                }),
-                NestedField::scalar("CompareType", |rule, raw| {
-                    rule.compare_type = decode_member(raw)?;
-                    Ok(())
-                }),
-                NestedField::scalar("Value", |rule, raw| {
-                    rule.value = decode_member(raw)?;
-                    Ok(())
-                }),
-            ],
-        )
+        decode_struct(item, sdk::PolicyRuleInput::default(), &RULE_FIELDS)
     })
 }
 

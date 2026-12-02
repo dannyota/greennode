@@ -43,6 +43,7 @@ pub(super) struct Mutation {
     pub(super) retry: Retry,
     pub(super) no_redirect: bool,
     pub(super) private: bool,
+    pub(super) absence_message: Option<(&'static str, &'static str, &'static str)>,
 }
 
 impl Mutation {
@@ -62,6 +63,7 @@ impl Mutation {
             retry: Retry::Once,
             no_redirect: false,
             private: true,
+            absence_message: None,
         }
     }
 
@@ -295,7 +297,20 @@ impl Client {
                 (true, mutation.private, mutation.retry),
                 true,
             )
-            .map_err(|error| maybe_sent(screen_details(*error, evidence)))?;
+            .map_err(|error| {
+                let mut error = *error;
+                if let (Some((resource, prefix, suffix)), [id]) = (mutation.absence_message, path) {
+                    let target = crate::wire::product::absence::AbsenceRoute::global(
+                        mutation.id,
+                        "DELETE",
+                        mutation.route,
+                    );
+                    error = response
+                        .with_bad_request_absence(target, (prefix, suffix), id, error)
+                        .classify_bad_request_absence(resource, id, evidence);
+                }
+                maybe_sent(screen_details(error, evidence))
+            })?;
         Ok(Reply {
             status: response.status.as_u16(),
             response: Box::new(response),

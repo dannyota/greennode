@@ -1,0 +1,1 @@
+{"error":{"code":"BadRequest","message":"Notification with id channel-A is disabled","status":400,"operation":"monitor.DeleteChannel"}}

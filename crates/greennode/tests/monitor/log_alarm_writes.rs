@@ -150,11 +150,8 @@ fn resend_codec_refuses_unknown_nested_fields() {
 }
 
 #[test]
-fn superseded_filter_value_is_ignored() {
-    let server = Server::start(vec![
-        response_with_status("200 OK", ALARM),
-        response_with_status("200 OK", ""),
-    ]);
+fn repeated_filter_is_refused_before_requests() {
+    let server = Server::start(vec![]);
     let (status, _, _) = invoke(
         &[
             "update-log-alarm",
@@ -166,8 +163,8 @@ fn superseded_filter_value_is_ignored() {
         ],
         &server,
     );
-    assert_eq!(status, ExitCode::SUCCESS);
-    assert_eq!(server.requests(), 2);
+    assert_eq!(status, ExitCode::from(2));
+    assert_eq!(server.requests(), 0);
 }
 
 #[test]
@@ -255,11 +252,9 @@ fn duplicate_members_in_caller_filter_are_refused_before_requests() {
     assert_eq!(status, ExitCode::from(2));
     assert!(stdout.is_empty());
     let error: serde_json::Value = serde_json::from_slice(&stderr).unwrap();
-    assert!(
-        error["error"]["message"]
-            .as_str()
-            .is_some_and(|text| text.contains("Filter must be a JSON object")),
-        "wrong filter refusal"
+    assert_eq!(
+        error["error"]["message"],
+        "--cli-input-json: duplicate or invalid JSON key"
     );
     assert_eq!(server.requests(), 0);
 }
@@ -291,25 +286,31 @@ fn create_alarm_rejects_explicit_null_filter_before_name_lookup() {
 }
 
 #[test]
-fn resend_resolves_mixed_case_keys_in_source_order() {
-    let server = Server::start(vec![
-        response_with_status("200 OK", ALARM),
-        response_with_status("200 OK", ""),
-    ]);
-    let (status, _, _) = invoke(
-        &[
-            "update-log-alarm",
-            "--alarm-id",
-            "alarm-1",
-            "--no-wait",
-            "--cli-input-json",
-            r#"{"Resend":{"Enabled":true,"ENABLED":false,"Statuses":["ALARM"],"Period":30}}"#,
-        ],
-        &server,
-    );
-    assert_eq!(status, ExitCode::SUCCESS);
-    let body: serde_json::Value = serde_json::from_slice(&server.bodies()[1]).unwrap();
-    assert!(body["resendEnabled"] == false);
+fn resend_reports_folded_duplicate_before_later_exact_key() {
+    let server = Server::start(vec![]);
+    for json in [
+        r#"{"Resend":{"Enabled":true,"enabled":false,"Statuses":["ALARM"],"Period":30}}"#,
+        r#"{"Resend":{"Enabled":true,"enabled":false,"Statuses":["ALARM"],"Period":30},"TimeFrame":1,"TimeFrame":2}"#,
+    ] {
+        let (status, stdout, stderr) = invoke(
+            &[
+                "update-log-alarm",
+                "--alarm-id",
+                "alarm-1",
+                "--no-wait",
+                "--cli-input-json",
+                json,
+            ],
+            &server,
+        );
+        assert_eq!(status, ExitCode::from(2));
+        assert!(stdout.is_empty());
+        assert_eq!(
+            stderr,
+            include_bytes!("../fixtures/monitor/resend-duplicate-folded.stderr.golden")
+        );
+    }
+    assert_eq!(server.requests(), 0);
 }
 
 #[test]

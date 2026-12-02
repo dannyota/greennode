@@ -5,7 +5,7 @@ use greennode_sdk::{Config, RequestContext};
 
 use super::*;
 use crate::cli::dispatch::{ExecutionResult, FutureResult, LocalError};
-use crate::cli::input::{self, JsonSetter, NestedField};
+use crate::cli::input::{self, JsonSetter, JsonShape, NestedField};
 
 macro_rules! bucket_notes {
     ($($detail:literal),* $(,)?) => {
@@ -137,7 +137,7 @@ input!(
         flag: None,
         secret: false,
         nullable: false,
-        set_json: JsonSetter::Raw(|input, raw| {
+        set_json: JsonSetter::Structured(JsonShape::ObjectArray(&CORS_FIELDS), |input, raw| {
             input.rules = input::decode_list(raw, decode_rule)?;
             Ok(())
         }),
@@ -219,34 +219,35 @@ input!(
     }
 );
 
+const CORS_FIELDS: [NestedField<CORSRule>; 6] = [
+    NestedField::nullable("AllowedOrigins", |rule, raw| {
+        rule.allowed_origins = optional_strings(raw)?;
+        Ok(())
+    }),
+    NestedField::nullable("AllowedMethods", |rule, raw| {
+        rule.allowed_methods = optional_strings(raw)?;
+        Ok(())
+    }),
+    NestedField::nullable("AllowedHeaders", |rule, raw| {
+        rule.allowed_headers = optional_strings(raw)?;
+        Ok(())
+    }),
+    NestedField::scalar("MaxAgeSeconds", |rule, raw| {
+        rule.max_age_seconds = input::decode_integer(raw)?;
+        Ok(())
+    }),
+    NestedField::scalar("ExposeAllowedHeaders", |rule, raw| {
+        rule.expose_allowed_headers = input::decode_member(raw)?;
+        Ok(())
+    }),
+    NestedField::nullable("ExposedHeaders", |rule, raw| {
+        rule.exposed_headers = optional_strings(raw)?;
+        Ok(())
+    }),
+];
+
 fn decode_rule(raw: &serde_json::value::RawValue) -> Result<CORSRule, ()> {
-    const FIELDS: &[NestedField<CORSRule>] = &[
-        NestedField::collection("AllowedOrigins", |rule, raw| {
-            rule.allowed_origins = optional_strings(raw)?;
-            Ok(())
-        }),
-        NestedField::collection("AllowedMethods", |rule, raw| {
-            rule.allowed_methods = optional_strings(raw)?;
-            Ok(())
-        }),
-        NestedField::collection("AllowedHeaders", |rule, raw| {
-            rule.allowed_headers = optional_strings(raw)?;
-            Ok(())
-        }),
-        NestedField::scalar("MaxAgeSeconds", |rule, raw| {
-            rule.max_age_seconds = input::decode_integer(raw)?;
-            Ok(())
-        }),
-        NestedField::scalar("ExposeAllowedHeaders", |rule, raw| {
-            rule.expose_allowed_headers = input::decode_member(raw)?;
-            Ok(())
-        }),
-        NestedField::collection("ExposedHeaders", |rule, raw| {
-            rule.exposed_headers = optional_strings(raw)?;
-            Ok(())
-        }),
-    ];
-    input::decode_struct(raw, CORSRule::default(), FIELDS)
+    input::decode_struct(raw, CORSRule::default(), &CORS_FIELDS)
 }
 
 fn optional_strings(raw: &serde_json::value::RawValue) -> Result<Option<Vec<String>>, ()> {

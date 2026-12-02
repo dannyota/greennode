@@ -8,8 +8,8 @@ use greennode_sdk::cdn::{
 use super::check_input;
 use crate::cli::dispatch;
 use crate::cli::input::{
-    InputDescriptor, InputField, JsonSetter, NestedField, Requirement, decode_integer, decode_list,
-    decode_member, decode_struct,
+    InputDescriptor, InputField, JsonSetter, JsonShape, NestedField, Requirement, decode_integer,
+    decode_list, decode_member, decode_struct,
 };
 use crate::cli::op::{Field, Handler, Kind, Operation};
 
@@ -127,26 +127,51 @@ const PURGE_INPUT: InputDescriptor<Input> = descriptor(&[
         None
     ),
 ]);
+const RULE_ACTION_FIELDS: [NestedField<(Option<String>, String)>; 2] = [
+    NestedField::scalar("Name", |row, raw| {
+        row.0 = Some(decode_member(raw)?);
+        Ok(())
+    }),
+    NestedField::scalar("Value", |row, raw| {
+        row.1 = decode_member(raw)?;
+        Ok(())
+    }),
+];
+
 fn rule_action(raw: &RawValue) -> Result<RuleActionInput, ()> {
-    let (name, value) = decode_struct(
-        raw,
-        (None, String::new()),
-        &[
-            NestedField::scalar("Name", |row, raw| {
-                row.0 = Some(decode_member(raw)?);
-                Ok(())
-            }),
-            NestedField::scalar("Value", |row, raw| {
-                row.1 = decode_member(raw)?;
-                Ok(())
-            }),
-        ],
-    )?;
+    let (name, value) = decode_struct(raw, (None, String::new()), &RULE_ACTION_FIELDS)?;
     Ok(RuleActionInput {
         name: name.ok_or(())?,
         value,
     })
 }
+
+const UPSTREAM_FIELDS: [NestedField<(UpstreamInput, Option<String>)>; 6] = [
+    NestedField::scalar("ID", |row, raw| {
+        row.0.id = decode_member(raw)?;
+        Ok(())
+    }),
+    NestedField::scalar("Priority", |row, raw| {
+        row.0.priority = decode_integer(raw)?;
+        Ok(())
+    }),
+    NestedField::scalar("IPAddress", |row, raw| {
+        row.1 = Some(decode_member(raw)?);
+        Ok(())
+    }),
+    NestedField::scalar("UpstreamType", |row, raw| {
+        row.0.upstream_type = decode_member(raw)?;
+        Ok(())
+    }),
+    NestedField::nullable("OriginValue", |row, raw| {
+        row.0.origin_value = decode_member(raw)?;
+        Ok(())
+    }),
+    NestedField::scalar("UseSSL", |row, raw| {
+        row.0.use_ssl = decode_member(raw)?;
+        Ok(())
+    }),
+];
 
 fn upstream(raw: &RawValue) -> Result<UpstreamInput, ()> {
     let initial = UpstreamInput {
@@ -157,36 +182,7 @@ fn upstream(raw: &RawValue) -> Result<UpstreamInput, ()> {
         origin_value: None,
         use_ssl: false,
     };
-    let (mut upstream, ip_address) = decode_struct(
-        raw,
-        (initial, None),
-        &[
-            NestedField::scalar("ID", |row, raw| {
-                row.0.id = decode_member(raw)?;
-                Ok(())
-            }),
-            NestedField::scalar("Priority", |row, raw| {
-                row.0.priority = decode_integer(raw)?;
-                Ok(())
-            }),
-            NestedField::scalar("IPAddress", |row, raw| {
-                row.1 = Some(decode_member(raw)?);
-                Ok(())
-            }),
-            NestedField::scalar("UpstreamType", |row, raw| {
-                row.0.upstream_type = decode_member(raw)?;
-                Ok(())
-            }),
-            NestedField::pointer("OriginValue", |row, raw| {
-                row.0.origin_value = decode_member(raw)?;
-                Ok(())
-            }),
-            NestedField::scalar("UseSSL", |row, raw| {
-                row.0.use_ssl = decode_member(raw)?;
-                Ok(())
-            }),
-        ],
-    )?;
+    let (mut upstream, ip_address) = decode_struct(raw, (initial, None), &UPSTREAM_FIELDS)?;
     upstream.ip_address = ip_address.ok_or(())?;
     Ok(upstream)
 }
@@ -194,10 +190,13 @@ fn upstream(raw: &RawValue) -> Result<UpstreamInput, ()> {
 const UPDATE_INPUT: InputDescriptor<Input> = descriptor(&[
     ID_INPUT,
     InputField {
-        set_json: JsonSetter::Raw(|input, raw| {
-            input.update.set_rule_actions = decode_list(raw, rule_action)?;
-            Ok(())
-        }),
+        set_json: JsonSetter::Structured(
+            JsonShape::ObjectArray(&RULE_ACTION_FIELDS),
+            |input, raw| {
+                input.update.set_rule_actions = decode_list(raw, rule_action)?;
+                Ok(())
+            },
+        ),
         ..bind!(
             SET_RULE_ACTIONS.name,
             None,
@@ -214,7 +213,7 @@ const UPDATE_INPUT: InputDescriptor<Input> = descriptor(&[
         None
     ),
     InputField {
-        set_json: JsonSetter::Raw(|input, raw| {
+        set_json: JsonSetter::Structured(JsonShape::ObjectArray(&UPSTREAM_FIELDS), |input, raw| {
             input.update.upstreams = decode_list(raw, upstream)?;
             Ok(())
         }),

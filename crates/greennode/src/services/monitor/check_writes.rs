@@ -218,9 +218,9 @@ const NOTIFICATIONS_INPUT: InputField<Input> = InputField {
 };
 
 macro_rules! occurrence {
-    ($member:ident,$flag:ident,$name:literal) => {
+    ($member:ident, $flag:ident) => {
         InputField {
-            json_name: $name,
+            json_name: "",
             flag: Some($flag),
             secret: false,
             nullable: false,
@@ -235,9 +235,9 @@ macro_rules! occurrence {
         }
     };
 }
-const IN_ALARM_INPUT: InputField<Input> = occurrence!(in_alarm, IN_ALARM, "InAlarmFlag");
-const UP_INPUT: InputField<Input> = occurrence!(up, UP, "UpFlag");
-const UND_INPUT: InputField<Input> = occurrence!(undetermined, UNDETERMINED, "UndeterminedFlag");
+const IN_ALARM_INPUT: InputField<Input> = occurrence!(in_alarm, IN_ALARM);
+const UP_INPUT: InputField<Input> = occurrence!(up, UP);
+const UND_INPUT: InputField<Input> = occurrence!(undetermined, UNDETERMINED);
 const fn descriptor(
     fields: &'static [InputField<Input>],
     guard: Option<InputGuard<Input>>,

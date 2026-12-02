@@ -3,8 +3,8 @@ use std::collections::HashMap;
 use serde_json::{Map, Value, value::RawValue};
 
 use crate::cli::input::{
-    InputError, JsonChecks, JsonNormalization, NestedField, decode_integer, decode_list,
-    decode_member, decode_strings, decode_struct, document_fields,
+    InputError, JsonChecks, JsonNormalization, JsonObject, JsonShape, NestedField, decode_integer,
+    decode_list, decode_member, decode_strings, decode_struct, document_fields,
 };
 
 const INVALID: InputError = InputError("--cli-input-json: invalid nested Monitor input");
@@ -16,11 +16,21 @@ enum Field {
     TextList,
 }
 
-type ObjectFields = &'static [NestedField<Map<String, Value>>];
+type ObjectFields = &'static dyn NormalizeObject;
+
+trait NormalizeObject: JsonObject {
+    fn decode(&self, raw: &RawValue) -> Result<Value, ()>;
+}
+
+impl<const N: usize> NormalizeObject for [NestedField<Map<String, Value>>; N] {
+    fn decode(&self, raw: &RawValue) -> Result<Value, ()> {
+        decode_struct(raw, Map::new(), self).map(Value::Object)
+    }
+}
 
 macro_rules! field {
     ($name:literal, TextList) => {
-        NestedField::collection($name, |output, raw| {
+        NestedField::nullable($name, |output, raw| {
             set_field(output, $name, Field::TextList, raw)
         })
     };
@@ -31,18 +41,18 @@ macro_rules! field {
     };
 }
 
-const HEADERS: ObjectFields = &[field!("Key", Text), field!("Value", Text)];
-const ASSERTIONS: ObjectFields = &[
+const HEADERS: [NestedField<Map<String, Value>>; 2] = [field!("Key", Text), field!("Value", Text)];
+const ASSERTIONS: [NestedField<Map<String, Value>>; 3] = [
     field!("type", Text),
     field!("operator", Text),
     field!("target", Text),
 ];
-const NOTIFICATIONS: ObjectFields = &[
+const NOTIFICATIONS: [NestedField<Map<String, Value>>; 3] = [
     field!("In-alarm", TextList),
     field!("Up", TextList),
     field!("Undetermined", TextList),
 ];
-const RESEND: ObjectFields = &[
+const RESEND: [NestedField<Map<String, Value>>; 4] = [
     field!("Enabled", Bool),
     field!("Statuses", TextList),
     field!("Period", Integer),
@@ -56,42 +66,53 @@ enum Shape {
     Integer,
 }
 
-pub(super) const CHECK: JsonChecks = checks(|bytes| {
-    normalize(
-        bytes,
-        &[
-            ("Assertions", Shape::List(ASSERTIONS)),
-            ("Notifications", Shape::Object(NOTIFICATIONS)),
-            ("Headers", Shape::TextMap),
-            ("Query", Shape::TextMap),
-            ("Timeout", Shape::Integer),
-            ("TestFrequency", Shape::Integer),
-            ("Tests", Shape::Integer),
-            ("FailedLocations", Shape::Integer),
-        ],
-    )
+type FieldShape = (&'static str, Shape);
+
+const CHECK_FIELDS: &[FieldShape] = &[
+    ("Assertions", Shape::List(&ASSERTIONS)),
+    ("Notifications", Shape::Object(&NOTIFICATIONS)),
+    ("Headers", Shape::TextMap),
+    ("Query", Shape::TextMap),
+    ("Timeout", Shape::Integer),
+    ("TestFrequency", Shape::Integer),
+    ("Tests", Shape::Integer),
+    ("FailedLocations", Shape::Integer),
+];
+const CHANNEL_FIELDS: &[FieldShape] = &[("Headers", Shape::List(&HEADERS))];
+const ALARM_FIELDS: &[FieldShape] = &[
+    ("Resend", Shape::Object(&RESEND)),
+    ("TimeFrame", Shape::Integer),
+];
+
+pub(super) const CHECK: JsonChecks = checks(JsonNormalization {
+    normalize: |bytes| normalize(bytes, CHECK_FIELDS),
+    field_shape: |name| field_shape(name, CHECK_FIELDS),
 });
-pub(super) const CHANNEL: JsonChecks =
-    checks(|bytes| normalize(bytes, &[("Headers", Shape::List(HEADERS))]));
-pub(super) const ALARM: JsonChecks = checks(|bytes| {
-    normalize(
-        bytes,
-        &[
-            ("Resend", Shape::Object(RESEND)),
-            ("TimeFrame", Shape::Integer),
-        ],
-    )
+pub(super) const CHANNEL: JsonChecks = checks(JsonNormalization {
+    normalize: |bytes| normalize(bytes, CHANNEL_FIELDS),
+    field_shape: |name| field_shape(name, CHANNEL_FIELDS),
+});
+pub(super) const ALARM: JsonChecks = checks(JsonNormalization {
+    normalize: |bytes| normalize(bytes, ALARM_FIELDS),
+    field_shape: |name| field_shape(name, ALARM_FIELDS),
 });
 
 const fn checks(normalize: JsonNormalization) -> JsonChecks {
     JsonChecks {
+        custom_keys: false,
         validate: |_| Ok(()),
         read_error: |error| error,
         normalize: Some(normalize),
     }
 }
 
-type FieldShape = (&'static str, Shape);
+fn field_shape(name: &str, shapes: &[FieldShape]) -> JsonShape {
+    match shapes.iter().find(|(field, _)| *field == name) {
+        Some((_, Shape::Object(fields))) => JsonShape::Object(*fields),
+        Some((_, Shape::List(fields))) => JsonShape::ObjectArray(*fields),
+        _ => JsonShape::Any,
+    }
+}
 
 fn normalize(bytes: &[u8], shapes: &[FieldShape]) -> Result<Vec<u8>, InputError> {
     let mut root = document_fields(bytes).map_err(|_| INVALID)?.map(|fields| {
@@ -105,9 +126,9 @@ fn normalize(bytes: &[u8], shapes: &[FieldShape]) -> Result<Vec<u8>, InputError>
             if let Some(raw) = root.get_mut(*name).filter(|raw| raw.get() != "null") {
                 let decoded = match shape {
                     Shape::List(fields) => Value::Array(
-                        decode_list(raw, |item| object(item, fields)).map_err(|_| INVALID)?,
+                        decode_list(raw, |item| fields.decode(item)).map_err(|_| INVALID)?,
                     ),
-                    Shape::Object(fields) => object(raw, fields).map_err(|_| INVALID)?,
+                    Shape::Object(fields) => fields.decode(raw).map_err(|_| INVALID)?,
                     Shape::Integer if raw.get() == "-0" => Value::from(0),
                     Shape::Integer => continue,
                     Shape::TextMap => {
@@ -128,10 +149,6 @@ fn normalize(bytes: &[u8], shapes: &[FieldShape]) -> Result<Vec<u8>, InputError>
         }
     }
     serde_json::to_vec(&root).map_err(|_| INVALID)
-}
-
-fn object(raw: &RawValue, fields: ObjectFields) -> Result<Value, ()> {
-    decode_struct(raw, Map::new(), fields).map(Value::Object)
 }
 
 fn set_field(

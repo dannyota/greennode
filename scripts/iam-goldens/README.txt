@@ -32,3 +32,13 @@ For user writes, also copy `iam_user_writes_goldens_test.go` into `internal/cli`
 It reads and writes `user-writes/` in the same fixture directory. Run:
 
     GOPROXY=off GOTOOLCHAIN=local go test ./internal/cli -run '^TestIAMUserWritePortGoldens$' -count=1
+
+For the eight `policy-writes/policy-duplicate-*.stderr.golden` files, use a separate archive
+of vngcloud v1.8.3 (0c21540fbd2c2fa4a9a815230c8a76637d2ce463) with the same
+temporary HOME, cache settings, and loopback access. Run:
+
+    GOPROXY=off GOTOOLCHAIN=local go test ./internal/cli -run '^TestIAMPolicyDuplicateErrorGoldens$' -count=1
+
+Copy `iam_writes_goldens_test.go` into `internal/cli` and create
+`$IAM_GOLDEN_DIR/policy-writes` first. The generator removes the temporary
+path from the Go `--document-file` diagnostic.

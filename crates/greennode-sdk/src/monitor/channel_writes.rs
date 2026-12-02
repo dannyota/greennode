@@ -13,7 +13,7 @@ use super::wire::{check_path_id, input_error, requires_failure};
 use super::{Channel, ChannelHeader, Client};
 use crate::wire::product::evidence::Evidence;
 use crate::wire::product::redirect::Retry;
-use crate::{Error, ErrorClass, Failure, RequestContext, Secret};
+use crate::{Error, Failure, RequestContext, Secret};
 use ack::{CREATED, CreateFields};
 pub(super) use privacy::admit_channel_response;
 use privacy::{channel_values, validate_channel};
@@ -28,6 +28,7 @@ const UPDATE: Mutation = Mutation {
     ..Mutation::standard("monitor.UpdateChannel", CHANNEL, &Method::PUT)
 };
 const DELETE: Mutation = Mutation {
+    absence_message: Some(("channel", "notification with id ", " is not found")),
     discard_ack: true,
     private: false,
     retry: Retry::Repeatable,
@@ -435,25 +436,7 @@ impl Client {
                 .write_evidence(ctx, &[&input.channel_id])
                 .map_err(not_sent)?;
             self.mutate(ctx, &DELETE, &[&input.channel_id], None, &mut evidence)
-                .await
-                .map_err(|failure: Failure<DeleteChannelOutput>| {
-                    let (error, _, dispatch) = failure.into_parts();
-                    let matched = error.api_error().is_some_and(|api| {
-                        let text = crate::go_text::go_lower(api.message());
-                        api.observed_status() == Some(400)
-                            && text.contains("notification with id")
-                            && text.contains(&crate::go_text::go_lower(&input.channel_id))
-                    });
-                    if matched {
-                        Failure::new(
-                            Error::new(ErrorClass::NotFound).with_cause(error),
-                            None,
-                            dispatch,
-                        )
-                    } else {
-                        Failure::new(error, None, dispatch)
-                    }
-                })?;
+                .await?;
             Ok(DeleteChannelOutput {})
         }; monitor)
     }

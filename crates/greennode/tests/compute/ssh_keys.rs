@@ -98,6 +98,83 @@ async fn ssh_writes_match_go_goldens_and_deliver_the_private_key_once() {
 }
 
 #[tokio::test]
+async fn delete_ssh_key_requires_the_complete_message_and_exact_id() {
+    for (case, message, exit, stderr) in [
+        (
+            "embedded",
+            "Earlier: Cannot get ssh key with id key-A",
+            1,
+            include_str!("../fixtures/compute/delete-ssh-key-embedded.stderr.golden"),
+        ),
+        (
+            "wrong-case",
+            "Cannot get ssh key with id key-a",
+            1,
+            include_str!("../fixtures/compute/delete-ssh-key-wrong-case.stderr.golden"),
+        ),
+        (
+            "complete",
+            "Cannot get SSH key with ID key-A",
+            4,
+            include_str!("../fixtures/compute/delete-ssh-key-complete.stderr.golden"),
+        ),
+        (
+            "outer-space",
+            "  Cannot get SSH key with ID key-A  ",
+            4,
+            include_str!("../fixtures/compute/delete-ssh-key-outer-space.stderr.golden"),
+        ),
+    ] {
+        let server = Server::start(vec![response(
+            "400 Bad Request",
+            &serde_json::json!({"message": message}).to_string(),
+        )]);
+        let (status, stdout, actual) = invoke(
+            &server,
+            &[
+                "delete-ssh-key",
+                "--project-id",
+                "proj-1",
+                "--ssh-key-id",
+                "key-A",
+                "--yes",
+            ],
+            false,
+        )
+        .await;
+        assert_eq!(status, ExitCode::from(exit), "{case}");
+        assert!(stdout.is_empty());
+        assert_eq!(actual, stderr.as_bytes(), "{case}");
+        assert_eq!(server.heads().len(), 1);
+        assert!(server.heads()[0].starts_with(b"DELETE /v2/proj-1/sshKeys/key-A "));
+    }
+}
+
+#[tokio::test]
+async fn ssh_secret_file_flag_has_no_typed_json_field() {
+    let server = Server::start(vec![]);
+    let (exit, stdout, stderr) = invoke(
+        &server,
+        &[
+            "create-ssh-key",
+            "--project-id",
+            "proj-1",
+            "--cli-input-json",
+            r#"{"SecretFile":null,"secretFile":null,"Name":"a","Name":"b"}"#,
+        ],
+        false,
+    )
+    .await;
+    assert_eq!(exit, ExitCode::from(2));
+    assert!(stdout.is_empty());
+    assert_eq!(
+        stderr,
+        include_bytes!("../fixtures/compute/create-ssh-key-duplicate-flag-only.stderr.golden")
+    );
+    assert_eq!(server.requests(), 0);
+}
+
+#[tokio::test]
 async fn ssh_guards_refuse_existing_destinations_and_unconfirmed_deletes() {
     let directory = TestDirectory::new();
     let path = directory.0.join("present.key");
