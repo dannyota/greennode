@@ -2,7 +2,7 @@ use serde_json::value::RawValue;
 use time::OffsetDateTime;
 
 use super::catalog::{QUOTE, monthly, resolve, validate_quote_input};
-use super::project_write_models::{ProjectRecord, exact_integer};
+use super::project_write_models::ProjectRecord;
 use super::project_writes::project_rows;
 use super::reads::ResolvedRegion;
 use super::reads::read_failure;
@@ -59,11 +59,15 @@ impl Client {
             evidence.absorb(self.session.configured_credentials());
             validate_period(GET, &input.project_id, input.period_months, &evidence)
                 .map_err(|error| read_failure(*error))?;
+            let region = self
+                .resolve_region(ctx, GET, &input.region, &mut evidence)
+                .await
+                .map_err(|error| read_failure(*error))?;
             let mut observed = self
                 .observe_renewal(
                     ctx,
                     GET,
-                    (&input.region, &input.project_id),
+                    (&region, &input.project_id),
                     &SourceSet::default(),
                     &mut evidence,
                 )
@@ -90,16 +94,12 @@ impl Client {
         &self,
         ctx: &RequestContext,
         op: &'static str,
-        (region, project_id): (&str, &str),
+        (region, project_id): (&ResolvedRegion, &str),
         authorizing: &SourceSet,
         evidence: &mut Evidence,
     ) -> Result<Observation, Box<Error>> {
-        let selected = self.resolve_region(ctx, op, region, evidence).await?;
-        let ResolvedRegion {
-            region_id,
-            region_name,
-            mut sources,
-        } = selected;
+        let region_id = &region.region_id;
+        let mut sources = region.sources.clone();
         let mut prior = authorizing.clone();
         prior.extend(&sources);
         let read = Read {
@@ -110,7 +110,7 @@ impl Client {
             .source(
                 self,
                 ctx,
-                Some(Target::region(&region_id, &prior)),
+                Some(Target::region(region_id, &prior)),
                 false,
                 evidence,
                 |answer, evidence| {
@@ -119,7 +119,7 @@ impl Client {
                     if let (Some(data), Some(datas)) = (fields.get("data"), fields.get("datas")) {
                         compare_project_lists(op, data, datas, evidence)?;
                     }
-                    project_rows(answer, op, &region_id, evidence)
+                    project_rows(answer, op, region_id, evidence)
                 },
             )
             .await?;
@@ -152,7 +152,14 @@ impl Client {
             return Err(invalid("duplicate billing resource identity"));
         }
         let state = decide_with_sources(evidence, &prior, |_| {
-            join_renewal(op, &project, &region_name, resource, period, evidence)
+            join_renewal(
+                op,
+                &project,
+                &region.region_name,
+                resource,
+                period,
+                evidence,
+            )
         })?
         .map_err(|error| {
             if error.detail::<RenewalDisagreement>().is_some() {
@@ -165,7 +172,7 @@ impl Client {
             state,
             project,
             resource: resource.clone(),
-            region_id,
+            region_id: region_id.clone(),
             sources,
         })
     }
@@ -239,9 +246,7 @@ impl Client {
             ));
         }
         let quota = record
-            .fields
-            .get("totalQuota")
-            .and_then(|raw| exact_integer(raw.get()))
+            .exact_quota
             .filter(|quota| *quota > 0)
             .ok_or_else(|| error(QUOTE, "", "quota is not positive integral GB", evidence))?;
         validate_quote_input(

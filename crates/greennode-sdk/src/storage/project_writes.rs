@@ -196,16 +196,18 @@ impl Client {
                 ));
             }
             let mut settlement_sources = sources;
+            let mut project_sources = SourceSet::default();
             let settlement = self
                 .confirm_project(
                     ctx,
                     (&region, &input, spec, &mut settlement_sources),
                     &before,
                     &answer,
-                    &mut output,
+                    (&mut output, &mut project_sources),
                     &mut evidence,
                 )
                 .await;
+            settlement_sources.extend(&project_sources);
             if let Err(cause) = settlement {
                 let partial =
                     safe_order(&mut output, &evidence, &settlement_sources).then_some(output);
@@ -429,7 +431,7 @@ impl Client {
         target: (&str, &CreateProjectInput, Spec, &mut SourceSet),
         before: &[ProjectRecord],
         answer: &Ack,
-        output: &mut CreateProjectOutput,
+        (output, project_sources): (&mut CreateProjectOutput, &mut SourceSet),
         evidence: &mut Evidence,
     ) -> Result<(), Box<Error>> {
         let (region, input, spec, next) = target;
@@ -443,17 +445,10 @@ impl Client {
                 evidence,
             )
         };
-        let Some(raw) = answer.data.as_deref() else {
-            return Err(unknown(evidence));
-        };
-        let decoded = ProjectRecord::decode(raw).ok_or_else(|| unknown(evidence))?;
-        let echo = &decoded.project;
-        let accepted = decoded.matches(region, &input.name, spec);
-        let checkout = decoded
-            .fields
-            .get("redirectUrl")
-            .and_then(|raw| serde_json::from_str::<String>(raw.get()).ok())
-            .is_some_and(|url| !url.trim().is_empty());
+        let decoded = answer.project.as_ref().ok_or_else(|| unknown(evidence))?;
+        let echo = &decoded.record.project;
+        let accepted = decoded.record.matches(region, &input.name, spec);
+        let checkout = decoded.checkout;
         if (!echo.id.is_empty() && evidence.id_reflects(&echo.id))
             || (accepted && before.iter().any(|row| row.project.id == echo.id))
         {
@@ -501,7 +496,8 @@ impl Client {
                     .guard_projects(&poll.context, CREATE, (region, next), evidence)
                     .await?;
                 *next = sources.clone();
-                next.extend(rows.sources()?);
+                let inventory = rows.sources()?;
+                next.extend(inventory);
                 let rows = rows.recheck(evidence)?;
                 decide_with_sources(evidence, next, |_| {
                     let mut found = rows.iter().filter(|row| row.project.name == input.name);
@@ -528,6 +524,7 @@ impl Client {
                             ));
                         }
                         output.project = Some(project.clone());
+                        *project_sources = inventory.clone();
                         if project.enable_auto_renew == Some(true) {
                             return Err(error(
                                 CREATE,

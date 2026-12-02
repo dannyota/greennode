@@ -4,10 +4,11 @@ use super::auto_renew::{
     ARTIFACT, Observation, PRODUCT, RenewalContinuation, present, price_interruption,
     supported_period, validate_period,
 };
+use super::reads::ResolvedRegion;
 use super::wire::{error, invalid_input};
 use super::write_wire::{ProjectPoll, join_causes, not_sent, unsettled};
 use super::{Client, ProjectAutoRenew, PutProjectAutoRenewInput, PutProjectAutoRenewOutput};
-use crate::billing_resources::{self, AutoRenewInfo, Setting};
+use crate::billing_resources::{self, AutoRenewInfo, RenewalRejection, Setting};
 use crate::wire::product::{
     evidence::Evidence,
     guard::{SourceSet, decide_with_sources, guarded_poll},
@@ -76,22 +77,27 @@ impl Client {
         {
             return Err(invalid());
         }
+        let preflight_failure = |error: Box<Error>| {
+            Failure::new(
+                *error,
+                Some(PutProjectAutoRenewOutput::default()),
+                WriteDispatch::NotSent,
+            )
+        };
+        let region = self
+            .resolve_region(ctx, PUT, &input.region, &mut evidence)
+            .await
+            .map_err(preflight_failure)?;
         let mut observed = self
             .observe_renewal(
                 ctx,
                 PUT,
-                (&input.region, &input.project_id),
+                (&region, &input.project_id),
                 &SourceSet::default(),
                 &mut evidence,
             )
             .await
-            .map_err(|error| {
-                Failure::new(
-                    *error,
-                    Some(PutProjectAutoRenewOutput::default()),
-                    WriteDispatch::NotSent,
-                )
-            })?;
+            .map_err(preflight_failure)?;
         let months = if enabled {
             observed.state.preview(input.period_months)
         } else {
@@ -169,8 +175,15 @@ impl Client {
             &mut evidence,
         )
         .await;
-        self.settle_renewal(ctx, &input, (enabled, months), sent, last, &mut evidence)
-            .await
+        self.settle_renewal(
+            ctx,
+            (&region, &input.project_id),
+            (enabled, months),
+            sent,
+            last,
+            &mut evidence,
+        )
+        .await
     }
 
     async fn renewal_terms(
@@ -237,7 +250,7 @@ impl Client {
     async fn settle_renewal(
         &self,
         ctx: &RequestContext,
-        input: &PutProjectAutoRenewInput,
+        identity: (&ResolvedRegion, &str),
         target: (bool, i64),
         sent: Result<SourceSet, Failure<()>>,
         mut last: LastObservation,
@@ -259,19 +272,20 @@ impl Client {
                 {
                     return Err(Failure::new(error, last.output(evidence, false), dispatch));
                 }
-                if let Some(acknowledgement) = billing_resources::renewal_acknowledgement(&error) {
-                    sources.extend(acknowledgement);
-                } else if error
-                    .api_error()
-                    .is_some_and(|api| api.code() == "AutoRenewRejected")
-                {
-                    return Err(unsettled(
-                        PUT,
-                        error,
-                        last.output(evidence, false),
-                        RECOVERY,
-                        evidence,
-                    ));
+                match billing_resources::renewal_rejection(&error) {
+                    Some(RenewalRejection::WithSource(acknowledgement)) => {
+                        sources.extend(acknowledgement)
+                    }
+                    Some(RenewalRejection::WithoutSource) => {
+                        return Err(unsettled(
+                            PUT,
+                            error,
+                            last.output(evidence, false),
+                            RECOVERY,
+                            evidence,
+                        ));
+                    }
+                    None => {}
                 }
                 Some(error)
             }
@@ -290,13 +304,7 @@ impl Client {
             guarded_poll!(evidence, {
                 confirm.result(evidence, Ok(()))?;
                 let step = self
-                    .observe_renewal(
-                        &confirm.context,
-                        PUT,
-                        (&input.region, &input.project_id),
-                        &next,
-                        evidence,
-                    )
+                    .observe_renewal(&confirm.context, PUT, identity, &next, evidence)
                     .await;
                 next = sources.clone();
                 match confirm.result(evidence, step) {
@@ -336,11 +344,7 @@ impl Client {
                     evidence,
                 )
             }),
-            (Some(error), Ok(false))
-                if error
-                    .api_error()
-                    .is_some_and(|api| api.code() == "AutoRenewRejected") =>
-            {
+            (Some(error), Ok(false)) if billing_resources::renewal_rejection(&error).is_some() => {
                 Err(Failure::new(
                     error,
                     last.output(evidence, false),

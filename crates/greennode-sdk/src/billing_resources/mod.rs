@@ -237,14 +237,21 @@ pub(crate) struct AutoRenewInfo {
     pub(crate) period: i64,
 }
 
-struct RenewalAcknowledgement(SourceSet);
+struct RejectedRenewal(Option<SourceSet>);
 
-impl crate::error::ReceiptDetail for RenewalAcknowledgement {}
+impl crate::error::ReceiptDetail for RejectedRenewal {}
 
-pub(crate) fn renewal_acknowledgement(error: &Error) -> Option<&SourceSet> {
-    error
-        .receipt_detail::<RenewalAcknowledgement>()
-        .map(|ack| &ack.0)
+pub(crate) enum RenewalRejection<'a> {
+    WithSource(&'a SourceSet),
+    WithoutSource,
+}
+
+pub(crate) fn renewal_rejection(error: &Error) -> Option<RenewalRejection<'_>> {
+    let rejected = error.receipt_detail::<RejectedRenewal>()?;
+    Some(rejected.0.as_ref().map_or(
+        RenewalRejection::WithoutSource,
+        RenewalRejection::WithSource,
+    ))
 }
 
 #[expect(
@@ -341,14 +348,15 @@ pub(crate) async fn put_with_sources(
             false,
             evidence,
         );
-        let error = if inventory.is_some() {
+        let (error, sources) = if inventory.is_some() {
             match credentials::renewal_source(&reply, evidence, || invalid(&op, evidence)) {
-                Ok(sources) => error.with_receipt_detail(RenewalAcknowledgement(sources)),
-                Err(refusal) => error.with_cause(*refusal),
+                Ok(sources) => (error, Some(sources)),
+                Err(refusal) => (error.with_cause(*refusal), None),
             }
         } else {
-            error
+            (error, None)
         };
+        let error = error.with_receipt_detail(RejectedRenewal(sources));
         return Err(rejected(evidence.screen_error(error)));
     }
     if inventory.is_some() {

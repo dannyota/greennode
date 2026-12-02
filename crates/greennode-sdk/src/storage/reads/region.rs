@@ -158,7 +158,7 @@ pub(crate) fn decode_catalogue_regions(
         list_guard: Some(ListGuard::Catalog(op)),
         ..REGIONS
     }
-    .decode(raw.get(), evidence)?;
+    .decode(raw.get(), true, evidence)?;
     let rows = decode_region_list(envelope, op, evidence).map_err(|error| {
         let class = error.api_error().and_then(|api| {
             crate::quote::catalog::storage::storage_refusal_class(api.code().parse().ok())

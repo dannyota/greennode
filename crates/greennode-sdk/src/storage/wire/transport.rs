@@ -275,6 +275,7 @@ impl Read {
                 &[]
             },
             sources: Sources::Declared(sources),
+            terminal_redirect: target.probe_empty,
             ..Options::DEFAULT
         };
         let answer = execute_raw(
@@ -323,7 +324,10 @@ impl Read {
         {
             return Err(self.empty(evidence));
         }
-        lossy::with_normalized(body, |text| self.decode(text, evidence)).and_then(|mut envelope| {
+        lossy::with_normalized(body, |text| {
+            self.decode(text, guard || target.probe_empty, evidence)
+        })
+        .and_then(|mut envelope| {
             envelope.clean_request = answer.clean_request();
             envelope.absence = bucket_proofs::envelope_absence(
                 self.id,
@@ -333,14 +337,6 @@ impl Read {
                 answer,
                 evidence,
             )?;
-            if guard && has_alias(&envelope.fields, ENVELOPE.iter().map(|field| field.name)) {
-                return Err(error(
-                    self.id,
-                    "InvalidResponse",
-                    "invalid storage response; body withheld",
-                    evidence,
-                ));
-            }
             Ok(envelope)
         })
     }

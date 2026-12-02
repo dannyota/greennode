@@ -1,7 +1,14 @@
+mod ack;
+
+pub(super) use ack::{Ack, ProjectWriteRefused};
+
+use ack::{
+    ProjectEcho, charge_decode, decode, key_has_other_container, project_refusal,
+    project_refusal_code,
+};
 use bytes::Bytes;
 use http::{Method, StatusCode};
-use serde::Deserialize;
-use serde_json::{Value, value::RawValue};
+use serde_json::Value;
 
 use super::Client;
 use super::key_writes::DELETE_KEY;
@@ -18,7 +25,7 @@ use crate::wire::product::{
     response::{active_budget, sanitize_error_text},
     retry,
 };
-use crate::wire::strict_json::{Shape, ShapeField, validate_canonical_shape};
+
 use crate::{
     ApiError, Clock, Error, ErrorClass, Failure, RecoveryAdvice, RequestContext, Secret,
     WriteDispatch,
@@ -28,11 +35,6 @@ const CAP: usize = 8 << 20;
 const CREATE_KEY: &str = "storage.CreateS3Key";
 const CREATE_PROJECT: &str = "storage.CreateProject";
 const DELETE_PROJECT: &str = "storage.DeleteProject";
-
-#[derive(Debug)]
-pub(super) struct ProjectWriteRefused;
-
-impl crate::error::DetailValue for ProjectWriteRefused {}
 
 #[derive(Clone)]
 pub(super) struct KeyAlreadyGone {
@@ -73,41 +75,6 @@ impl<'a> Target<'a> {
         }
     }
 }
-
-#[derive(Default, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub(super) struct Ack {
-    #[serde(skip)]
-    pub(super) status: Option<u16>,
-    #[serde(skip)]
-    pub(super) acknowledged: Option<AcknowledgedId>,
-    #[serde(skip)]
-    pub(super) sources: Option<SourceSet>,
-    #[serde(skip)]
-    gone: Option<KeyAlreadyGone>,
-    #[serde(skip)]
-    pub(super) issued: Option<Secret>,
-    pub(super) success: Option<bool>,
-    pub(super) code: Option<Box<RawValue>>,
-    pub(super) error_msg: Option<String>,
-    pub(super) data: Option<Box<RawValue>>,
-}
-
-const fn member(name: &'static str) -> ShapeField<'static> {
-    ShapeField {
-        name,
-        shape: Shape::Any,
-    }
-}
-
-const ACK: Shape<'static> = Shape::Object(&[
-    member("success"),
-    member("code"),
-    member("errorMsg"),
-    member("data"),
-    member("datas"),
-    member("isNext"),
-]);
 
 #[expect(
     clippy::result_large_err,
@@ -236,21 +203,27 @@ impl Change {
         .await?;
         let status = reply.status;
         if !self.success.contains(&status) {
-            let proof = reply.clean_receipt();
-            if self.project_write()
-                && status.is_client_error()
-                && let Some(receipt) = proof
-                && let Some(ack) =
-                    lossy::with_normalized(receipt.body(), |text| decode(text, status.as_u16()))
-                && ack.success == Some(false)
-                && let Some(code) = ack.code().filter(|code| project_refusal_code(code))
-            {
-                return Err(sent(project_refusal(
-                    self.op,
-                    status.as_u16(),
-                    &code,
-                    evidence,
-                )));
+            if self.project_write() && status.is_client_error() && reply.clean_receipt().is_some() {
+                let refusal = reply.decode_projection(|body| {
+                    #[cfg(test)]
+                    super::sources_tests::record_write_decode_budget();
+                    if !charge_decode(body.len()) {
+                        return Err(Box::new(unsafe_guard_response(self.op)));
+                    }
+                    Ok(
+                        lossy::with_normalized(body, |text| decode(text, status.as_u16()))
+                            .filter(|ack| ack.success == Some(false))
+                            .and_then(|ack| ack.code().filter(|code| project_refusal_code(code))),
+                    )
+                });
+                if let Ok(Some(code)) = refusal {
+                    return Err(sent(project_refusal(
+                        self.op,
+                        status.as_u16(),
+                        &code,
+                        evidence,
+                    )));
+                }
             }
             let failure = reply
                 .classify(
@@ -347,26 +320,35 @@ impl Change {
             ))
         };
         let decoded = reply.decode_projection(|body| {
-            if body.len() > CAP
-                || active_budget()
-                    .is_some_and(|budget| !budget.charge(body.len().saturating_mul(4)))
-            {
+            if !charge_decode(body.len()) {
                 return Err(invalid());
             }
             lossy::with_normalized(body, |text| {
-                let ack = decode(text, status.as_u16()).ok_or_else(invalid)?;
+                let mut ack = decode(text, status.as_u16()).ok_or_else(invalid)?;
                 if self.op == CREATE_KEY && key_has_other_container(text) {
                     return Err(Box::new(unsafe_guard_response(self.op)));
                 }
-                Ok(ack)
+                if self.op == CREATE_PROJECT
+                    && ack.success == Some(true)
+                    && let Some(data) = ack.data.take()
+                {
+                    #[cfg(test)]
+                    super::sources_tests::record_write_decode_budget();
+                    if !charge_decode(data.get().len()) {
+                        return Err(Box::new(unsafe_guard_response(self.op)));
+                    }
+                    ack.project = ProjectEcho::decode(&data);
+                }
+                let id = ack.id(self.op);
+                Ok((ack, id))
             })
         });
-        let decoded = decoded.and_then(|mut ack| {
+        let decoded = decoded.and_then(|(mut ack, id)| {
             let Some(receipt) = reply.clean_receipt() else {
                 return Ok(ack);
             };
             if ack.success == Some(true) {
-                if let Some(id) = ack.id(self.op) {
+                if let Some(id) = id {
                     ack.acknowledged = Some(receipt.bind_id(&id)?);
                 } else if matches!(
                     self.op,
@@ -446,110 +428,6 @@ impl Change {
 
     fn project_write(self) -> bool {
         matches!(self.op, CREATE_PROJECT | DELETE_PROJECT)
-    }
-}
-
-fn key_has_other_container(text: &str) -> bool {
-    serde_json::from_str::<std::collections::BTreeMap<String, &RawValue>>(text).is_ok_and(
-        |fields| {
-            fields
-                .keys()
-                .any(|key| crate::wire::strict_json::field_matches("datas", key))
-        },
-    )
-}
-
-fn decode(text: &str, status: u16) -> Option<Ack> {
-    validate_canonical_shape(text.as_bytes(), &ACK, text.len()).ok()?;
-    let mut ack: Ack = serde_json::from_str(text).ok()?;
-    ack.success?;
-    ack.status = Some(status);
-    Some(ack)
-}
-
-fn project_refusal_code(code: &str) -> bool {
-    code.parse::<u16>()
-        .is_ok_and(|code| matches!(code, 112 | 114 | 400..=499))
-}
-
-fn project_refusal(op: &'static str, status: u16, code: &str, evidence: &Evidence) -> Error {
-    api(
-        op,
-        Some(status),
-        code,
-        "server refused project write; response withheld",
-        evidence,
-    )
-    .with_outer_detail(ProjectWriteRefused)
-}
-
-impl Ack {
-    fn id(&self, op: &str) -> Option<String> {
-        let field = match op {
-            CREATE_KEY => "userKeyId",
-            CREATE_PROJECT => "projectId",
-            _ => return None,
-        };
-        let raw = self.data.as_deref()?.get();
-        let fields: std::collections::BTreeMap<String, &RawValue> =
-            serde_json::from_str(raw).ok()?;
-        serde_json::from_str::<String>(fields.get(field)?.get())
-            .ok()
-            .filter(|id| PathIds::Strict.allows(id))
-    }
-
-    pub(super) fn confirmation_sources(&self, op: &'static str) -> Result<SourceSet, Box<Error>> {
-        self.acknowledged
-            .as_ref()
-            .map(AcknowledgedId::sources)
-            .or_else(|| self.sources.clone())
-            .ok_or_else(|| Box::new(unsafe_guard_response(op)))
-    }
-
-    pub(super) fn code(&self) -> Option<String> {
-        let raw = self.code.as_deref()?.get();
-        match raw.as_bytes().first() {
-            Some(b'"') => serde_json::from_str(raw).ok(),
-            Some(b'-' | b'0'..=b'9') => Some(raw.to_owned()),
-            _ => None,
-        }
-    }
-
-    #[expect(
-        clippy::result_large_err,
-        reason = "Write failures retain the error and dispatch state"
-    )]
-    pub(super) fn accepted(
-        &self,
-        op: &'static str,
-        evidence: &Evidence,
-        withheld: Option<&str>,
-    ) -> Result<(), Failure<()>> {
-        if self.success == Some(true) {
-            return Ok(());
-        }
-        let code = self.code().unwrap_or_default();
-        if matches!(op, CREATE_PROJECT | DELETE_PROJECT)
-            && let Some(status) = self.status
-            && project_refusal_code(&code)
-        {
-            return Err(sent(project_refusal(op, status, &code, evidence)));
-        }
-        let sanitized = sanitize_error_text(
-            self.error_msg.as_deref().unwrap_or_default(),
-            evidence.credentials(),
-        );
-        let text = sanitized.as_str();
-        let message = withheld.unwrap_or_else(|| {
-            text.get(..text.floor_char_boundary(text.len().min(256)))
-                .unwrap_or_default()
-        });
-        let error = api(op, self.status, &code, message, evidence);
-        let error = match &self.gone {
-            Some(proof) => error.with_receipt_detail(proof.clone()),
-            None => error,
-        };
-        Err(sent(error))
     }
 }
 

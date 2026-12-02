@@ -64,7 +64,7 @@ impl Run<'_> {
         let keys = guarded_cache(
             &mut self.memo.encryption,
             self.catalog
-                .encryptions_source(&project, ENCRYPTIONS, &SourceSet::default()),
+                .encryptions_source(&project, ENCRYPTIONS, sources),
         )
         .await?;
         let rows = keys.recheck(&self.catalog.evidence).map_err(Arc::from)?;
@@ -85,6 +85,7 @@ impl Run<'_> {
         if row.data_disk_size > 0 {
             disk(disk_rows, &row.data_disk_type_id, row.data_disk_size)?;
         }
+        sources.extend(disks.sources().map_err(Arc::from)?);
         self.encryption(
             &[
                 &row.root_disk_encryption_type_id,
@@ -111,7 +112,6 @@ impl Run<'_> {
         if row.root_disk_size < minimum {
             return Err(invalid("image root minimum"));
         }
-        sources.extend(disks.sources().map_err(Arc::from)?);
         sources.extend(images.sources().map_err(Arc::from)?);
         Ok(Some(QuoteRequest::regional(
             input::server(input::Server {
@@ -327,7 +327,10 @@ mod tests {
             run.catalog
                 .evidence
                 .add_bearer(&Secret::new("pre6A6B6Cpost"));
-            assert!(run.disks("zone-1").await.is_err());
+            let Err(error) = run.disks("zone-1").await else {
+                panic!("retained zone was reused after a later credential");
+            };
+            assert_eq!(error.api_error().unwrap().code(), "InvalidResponse");
             assert_eq!(run.catalog.requests(), 2);
             assert_eq!(server.requests(), 2);
         })

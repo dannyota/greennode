@@ -59,6 +59,7 @@ impl Read {
     pub(super) fn decode(
         self,
         normalized: &str,
+        guarded: bool,
         evidence: &Evidence,
     ) -> Result<Envelope, Box<Error>> {
         let invalid = || match self.list_guard {
@@ -121,9 +122,17 @@ impl Read {
             )
             .map_err(|_| invalid())?;
         }
-        if self.list_guard.is_some() && has_alias(&fields, ENVELOPE.iter().map(|field| field.name))
-        {
-            return Err(invalid());
+        if guarded && has_alias(&fields, ENVELOPE.iter().map(|field| field.name)) {
+            return Err(if self.list_guard.is_some() || self.sensitive {
+                invalid()
+            } else {
+                error(
+                    self.id,
+                    "InvalidResponse",
+                    "invalid storage response; body withheld",
+                    evidence,
+                )
+            });
         }
         if let Some(ListGuard::Catalog(op)) = self.list_guard {
             check_pagination(&fields, op, evidence)?;

@@ -101,6 +101,9 @@ impl CreateS3KeyOutput {
         let mut evidence = self.client.write_evidence();
         evidence.import_retained(self.evidence.credentials())?;
         let acknowledged = self.acknowledged.attach(&evidence).ok()?;
+        if acknowledged.recheck(&evidence).ok()? != self.key.user_key_id {
+            return None;
+        }
         let mut sources = self.region_sources.sources(&evidence).ok()?;
         sources.extend(&acknowledged.sources());
         Some((evidence, sources))

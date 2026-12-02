@@ -1,5 +1,5 @@
 use super::*;
-use crate::pricing::EstimateStorage;
+use crate::pricing::{EstimateServer, EstimateStorage};
 use crate::wire::test_server::{Response, Server};
 use crate::{Config, ConfigOptions, CredentialsProvider, EndpointOverrides, Secret, Token};
 use serde_json::json;
@@ -17,14 +17,14 @@ macro_rules! fixture {
     };
 }
 
-struct Rotate(AtomicUsize);
+struct Rotate(AtomicUsize, usize);
 
 impl CredentialsProvider for Rotate {
     fn token<'a>(
         &'a self,
         _: &'a RequestContext,
     ) -> Pin<Box<dyn Future<Output = Result<Token, Error>> + Send + 'a>> {
-        let rotating = self.0.fetch_add(1, Ordering::Relaxed) >= 8;
+        let rotating = self.0.fetch_add(1, Ordering::Relaxed) >= self.1;
         Box::pin(async move {
             Ok(Token::new(
                 Secret::new(if rotating {
@@ -83,7 +83,7 @@ async fn storage_estimate(taint_region: bool, taint_type: bool) {
         ConfigOptions::default()
             .with_region("hcm-3".into())
             .with_clock(crate::testing::retry_clock())
-            .with_credentials_provider(Arc::new(Rotate(0.into())))
+            .with_credentials_provider(Arc::new(Rotate(0.into(), 8)))
             .with_endpoint_overrides(EndpointOverrides {
                 storage: Some(server.origin.clone()),
                 ..Default::default()
@@ -149,4 +149,54 @@ async fn estimate_rechecks_storage_region_header_source_across_items() {
 #[tokio::test]
 async fn estimate_rechecks_cached_storage_type_source_across_items() {
     storage_estimate(false, true).await;
+}
+
+#[tokio::test]
+async fn estimate_rechecks_selected_disks_before_encryption_and_image_lookups() {
+    for encrypted in [false, true] {
+        let mut types: Value = serde_json::from_str(fixture!("discovery_types")).unwrap();
+        types["volumeTypes"][0]["trace"] = LATER.into();
+        let server = Server::start(vec![
+            response(r#"{"data":[{"uuid":"HCM03-1C","isEnabled":true}]}"#),
+            response(fixture!("list_volume_type_zones")),
+            response(&types.to_string()),
+            response(if encrypted {
+                fixture!("discovery_encryption_types")
+            } else {
+                fixture!("discovery_os_images")
+            }),
+        ]);
+        let config = Config::new(
+            ConfigOptions::default()
+                .with_region("hcm-3".into())
+                .with_project_id("project-1".into())
+                .with_clock(crate::testing::retry_clock())
+                .with_credentials_provider(Arc::new(Rotate(0.into(), 3)))
+                .with_endpoint_overrides(EndpointOverrides {
+                    vserver: Some(server.origin.clone()),
+                    portal: Some(server.origin.clone()),
+                    ..Default::default()
+                }),
+        )
+        .unwrap();
+        config
+            .session()
+            .set_test_product_root(server.root_der.clone());
+        let mut row = EstimateServer::new("web", "HCM03-1C", "flav-1", "img-5", 1, 20, "vtype-1");
+        if encrypted {
+            row.root_disk_encryption_type_id = "toy-encryption-b".into();
+        }
+        let (ctx, _) = RequestContext::new();
+        let result = Client::new(&config)
+            .estimate(
+                &ctx,
+                EstimateInput {
+                    servers: vec![row],
+                    ..Default::default()
+                },
+            )
+            .await;
+        assert_eq!(server.requests(), 3, "encrypted={encrypted}");
+        assert!(result.is_err());
+    }
 }

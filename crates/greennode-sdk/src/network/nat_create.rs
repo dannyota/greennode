@@ -5,7 +5,7 @@ use http::{Method, StatusCode};
 use serde::Serialize;
 use serde_json::json;
 
-use crate::billing_resources::{self, AutoRenewInfo, RenewPeriod, Setting};
+use crate::billing_resources::{self, AutoRenewInfo, RenewPeriod, RenewalRejection, Setting};
 use crate::wire::product::{
     evidence::Evidence,
     guard::{SourceSet, guarded_poll},
@@ -448,13 +448,12 @@ impl Client {
             }
             Err(failure) => {
                 let error = failure.into_parts().0;
-                if let Some(acknowledgement) = billing_resources::renewal_acknowledgement(&error) {
-                    settlement_sources.extend(acknowledgement);
-                } else if error
-                    .api_error()
-                    .is_some_and(|api| api.code() == "AutoRenewRejected")
-                {
-                    return Err(error);
+                match billing_resources::renewal_rejection(&error) {
+                    Some(RenewalRejection::WithSource(acknowledgement)) => {
+                        settlement_sources.extend(acknowledgement)
+                    }
+                    Some(RenewalRejection::WithoutSource) => return Err(error),
+                    None => {}
                 }
                 Some(error)
             }
@@ -576,5 +575,55 @@ mod renewal_source_tests {
             );
             assert_eq!(auto_renew, observed);
         }
+    }
+    #[tokio::test]
+    async fn nat_renewal_requires_the_rejection_source_even_when_the_code_is_screened() {
+        let server = Server::start(
+            [
+                r#"{"code":200,"data":{"accountId":12580}}"#,
+                r#"{"code":200,"data":{"successAll":false,"errorAutoRenewResources":[]}}"#,
+                r#"{"code":200,"data":{"data":[]}}"#,
+            ]
+            .into_iter()
+            .map(|body| Response::Http {
+                status: "200 OK".into(),
+                headers: vec![("Content-Length".into(), body.len().to_string())],
+                body: body.as_bytes().to_vec(),
+            })
+            .collect(),
+        );
+        let options = ConfigOptions::default()
+            .with_region("hcm-3".into())
+            .with_static_token(Secret::new("AutoRenewRejected"));
+        let config =
+            Config::new(with_product_loopback(Product::Billing, options, &server)).unwrap();
+        let client = Client::new(&config);
+        let (ctx, _) = RequestContext::new();
+        let mut auto_renew = None;
+        let result = crate::wire::product::exit::scope(async {
+            let mut filler = Evidence::new();
+            for _ in 0..511 {
+                assert!(filler.keep_guard_for_test("test.occupy", b"{}"));
+            }
+            client
+                .disable_nat_renewal(
+                    &ctx,
+                    "nat-1",
+                    "nat.s-standard",
+                    3,
+                    (&mut auto_renew, &SourceSet::default()),
+                    &mut Evidence::for_write(),
+                )
+                .await
+        })
+        .await;
+        assert_eq!(server.requests(), 2);
+        assert!(auto_renew.is_none());
+        assert!(
+            result
+                .unwrap_err()
+                .api_error()
+                .is_some_and(|error| error.code().is_empty())
+        );
     }
 }

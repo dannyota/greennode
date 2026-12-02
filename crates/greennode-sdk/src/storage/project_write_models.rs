@@ -65,9 +65,10 @@ crate::wire::product::output::public_fields!(CreateProjectOutput {
 });
 crate::wire::product::output::public_fields!(DeleteProjectOutput {});
 
-pub(super) struct ProjectRecord {
-    pub(super) project: Project,
-    pub(super) fields: BTreeMap<String, Box<RawValue>>,
+pub(in crate::storage) struct ProjectRecord {
+    pub(in crate::storage) project: Project,
+    pub(in crate::storage) fields: BTreeMap<String, Box<RawValue>>,
+    pub(super) exact_quota: Option<i64>,
 }
 
 impl serde::Serialize for ProjectRecord {
@@ -93,12 +94,17 @@ impl std::fmt::Debug for ProjectRecord {
 }
 
 impl ProjectRecord {
-    pub(super) fn decode(raw: &RawValue) -> Option<Self> {
+    pub(in crate::storage) fn decode(raw: &RawValue) -> Option<Self> {
         let text = raw.get();
         validate_canonical_shape(text.as_bytes(), &PROJECT_FIELDS, text.len()).ok()?;
+        let fields: BTreeMap<String, Box<RawValue>> = serde_json::from_str(text).ok()?;
+        let exact_quota = fields
+            .get("totalQuota")
+            .and_then(|raw| exact_integer(raw.get()));
         Some(Self {
             project: serde_json::from_str(text).ok()?,
-            fields: serde_json::from_str(text).ok()?,
+            fields,
+            exact_quota,
         })
     }
 
@@ -123,11 +129,7 @@ impl ProjectRecord {
             && row.region_id == region
             && row.project_type == spec.project
             && row.purchase_type_id == spec.purchase
-            && self
-                .fields
-                .get("totalQuota")
-                .and_then(|raw| exact_integer(raw.get()))
-                == Some(spec.quota)
+            && self.exact_quota == Some(spec.quota)
     }
 }
 
@@ -156,7 +158,7 @@ const PROJECT_FIELDS: Shape<'static> = Shape::Object(&[
     member("redirectUrl"),
 ]);
 
-pub(super) fn exact_integer(raw: &str) -> Option<i64> {
+fn exact_integer(raw: &str) -> Option<i64> {
     if raw.len() > 128 || !matches!(raw.as_bytes().first(), Some(b'-' | b'0'..=b'9')) {
         return None;
     }

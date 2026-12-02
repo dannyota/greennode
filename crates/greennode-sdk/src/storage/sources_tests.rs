@@ -65,17 +65,22 @@ fn response(status: &str, body: &str) -> Response {
 }
 
 fn client(server: &Server, rotates_at: usize) -> Client {
-    let config = Config::new(
+    configured_client(
+        server,
         ConfigOptions::default()
-            .with_region("hcm-3".into())
             .with_clock(crate::testing::retry_clock())
-            .with_credentials_provider(Arc::new(Rotate(0.into(), rotates_at)))
-            .with_endpoint_overrides(EndpointOverrides {
-                storage: Some(server.origin.clone()),
-                billing: Some(server.origin.clone()),
-                ..Default::default()
-            }),
+            .with_credentials_provider(Arc::new(Rotate(0.into(), rotates_at))),
     )
+}
+
+fn configured_client(server: &Server, options: ConfigOptions) -> Client {
+    let config = Config::new(options.with_region("hcm-3".into()).with_endpoint_overrides(
+        EndpointOverrides {
+            storage: Some(server.origin.clone()),
+            billing: Some(server.origin.clone()),
+            ..Default::default()
+        },
+    ))
     .unwrap();
     config
         .session()
@@ -155,11 +160,26 @@ async fn storage_rechecks_sources_on_read_and_write_attempts() {
     }
 }
 
+const ACTIVE: &str = r#"{"success":true,"datas":[{"projectId":"project-1","projectName":"backups","regionId":"region-id-2","regionName":"HCM04","status":1,"enableAutoRenew":true,"autoRenewPeriod":1}]}"#;
+const AUTO: &str = r#"{"code":200,"data":{"data":[{"artifactId":"project-1","artifactType":"object-storage","product":"vstorage","renewType":"AUTO-RENEW","billingType":"PREPAID","channel":0,"endBillingTime":1890000000123,"renewPeriod":1}]}}"#;
+const ACCOUNT: &str = r#"{"code":200,"data":{"accountId":12580}}"#;
+const ACCEPTED: &str = r#"{"code":200,"data":{"successAll":true,"errorAutoRenewResources":[]}}"#;
+const REJECTED: &str = r#"{"code":200,"data":{"successAll":false,"errorAutoRenewResources":[]}}"#;
+
+fn disable_renewal() -> PutProjectAutoRenewInput {
+    PutProjectAutoRenewInput {
+        project_id: "project-1".into(),
+        region: String::new(),
+        enabled: Some(false),
+        period_months: None,
+        max_price: 0.0,
+    }
+}
+
+mod review;
+
 #[tokio::test]
 async fn storage_renewal_rechecks_rejection_before_reconciling() {
-    const ACTIVE: &str = r#"{"success":true,"datas":[{"projectId":"project-1","projectName":"backups","regionId":"region-id-2","regionName":"HCM04","status":1,"enableAutoRenew":true,"autoRenewPeriod":1}]}"#;
-    const AUTO: &str = r#"{"code":200,"data":{"data":[{"artifactId":"project-1","artifactType":"object-storage","product":"vstorage","renewType":"AUTO-RENEW","billingType":"PREPAID","channel":0,"endBillingTime":1890000000123,"renewPeriod":1}]}}"#;
-    const ACCOUNT: &str = r#"{"code":200,"data":{"accountId":12580}}"#;
     let (ctx, _) = RequestContext::new();
     for (trace, expected) in [("ordinary", 7), (LATER, 5)] {
         let rejection = serde_json::json!({"code":200,"data":{"successAll":false,"errorAutoRenewResources":[],"trace":trace}});
@@ -171,16 +191,7 @@ async fn storage_renewal_rechecks_rejection_before_reconciling() {
                 .collect(),
         );
         let failure = client(&server, 5)
-            .put_project_auto_renew(
-                &ctx,
-                PutProjectAutoRenewInput {
-                    project_id: "project-1".into(),
-                    region: String::new(),
-                    enabled: Some(false),
-                    period_months: None,
-                    max_price: 0.0,
-                },
-            )
+            .put_project_auto_renew(&ctx, disable_renewal())
             .await
             .unwrap_err();
         assert_eq!(server.requests(), expected);
@@ -191,4 +202,16 @@ async fn storage_renewal_rechecks_rejection_before_reconciling() {
         );
         assert!(!failure.partial().unwrap().changed);
     }
+}
+
+tokio::task_local! {
+    static WRITE_DECODE_BUDGETS: std::cell::RefCell<Vec<bool>>;
+}
+
+pub(super) fn record_write_decode_budget() {
+    let _ = WRITE_DECODE_BUDGETS.try_with(|budgets| {
+        budgets
+            .borrow_mut()
+            .push(crate::wire::product::response::active_budget().is_some());
+    });
 }
