@@ -208,6 +208,53 @@ async fn glb_guard_refusal_does_not_invent_an_ok_status() {
 }
 
 #[tokio::test]
+async fn listener_confirmation_rechecks_preflight_backend_eligibility() {
+    const BEARER: &str = "toy-listener-confirmation-bearer";
+    let mut unexpected = Vec::new();
+    for (source, success, expected_requests) in [
+        ("region", false, 9),
+        ("server", false, 9),
+        ("clean", true, 15),
+    ] {
+        let mut fixture = child_fixture();
+        if source == "region" {
+            fixture["regions"][0]["note"] = json!(BEARER);
+        }
+        if source == "server" {
+            fixture["server"]["note"] = json!(BEARER);
+        }
+        let mut replies = catalog(&fixture);
+        replies.push(empty());
+        replies.extend(chain(&fixture));
+        replies.extend([
+            accepted(&fixture["listener_accept"]),
+            ok(&fixture["listener"]),
+            ok(&json!([fixture["listener"]])),
+        ]);
+        replies.extend(chain(&fixture));
+        let (client, glb, regional) =
+            servers_with_auth(replies, placement(&fixture), true, rotating_at(13, BEARER));
+        let result = client
+            .create_listener(&RequestContext::new().0, listener_input())
+            .await
+            .map(|output| output.listener.id == "listener-1")
+            .map_err(|failure| failure.write_dispatch());
+        let expected = if success {
+            Ok(true)
+        } else {
+            Err(WriteDispatch::MayHaveBeenSent)
+        };
+        if result != expected || glb.requests() != expected_requests || regional.requests() != 3 {
+            unexpected.push((source, result, glb.requests(), regional.requests()));
+        }
+    }
+    assert!(
+        unexpected.is_empty(),
+        "unexpected peer traffic or outcome: {unexpected:?}"
+    );
+}
+
+#[tokio::test]
 async fn glb_pool_create_rechecks_acknowledgement_through_final_confirmation() {
     for (at, bearer, reflects, requests) in [
         (10, "pool-1", true, 6),

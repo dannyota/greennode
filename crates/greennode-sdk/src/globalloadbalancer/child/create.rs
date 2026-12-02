@@ -395,6 +395,9 @@ impl Client {
                     "the pool backend address does not match the server",
                 )));
             }
+            let mut confirmation = region.sources().map_err(preflight)?.clone();
+            confirmation.extend(chain.sources().map_err(preflight)?);
+            confirmation.extend(address.sources().map_err(preflight)?);
             let body = json!({"name": input.name, "protocol": TCP, "port": input.port,
                 "globalPoolId": pool, "allowedCidrs": cidr, "timeoutClient": CLIENT_TIMEOUT,
                 "timeoutConnection": CONNECTION_TIMEOUT, "timeoutMember": MEMBER_TIMEOUT});
@@ -429,12 +432,7 @@ impl Client {
                         None,
                     )
                 })?;
-            let mut confirmation = listener_id.sources();
-            confirmation.extend(
-                chain
-                    .sources()
-                    .map_err(|error| Failure::new(*error, None, WriteDispatch::MayHaveBeenSent))?,
-            );
+            confirmation.extend(&listener_id.sources());
             let wait = run.0.wait_context(ctx, CREATE_WAIT);
             let mut continuation = SourceSet::default();
             let reason = guarded_poll!(run.0.evidence, {

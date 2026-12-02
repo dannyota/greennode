@@ -1,6 +1,6 @@
 use super::request::GuardReply;
 use super::*;
-use crate::wire::product::guard::guarded_poll;
+use crate::wire::product::{guard::guarded_poll, operation::RefusedGuard};
 use serde_json::json;
 
 const DELETE_POOL: &str = "globalloadbalancer.DeletePool";
@@ -230,7 +230,7 @@ impl Child<'_> {
         .await
         .map(drop)?;
         let wait = self.0.wait_context(ctx, DELETE_WAIT);
-        let mut continuation = SourceSet::default();
+        let mut continuation = DeleteContinuation::default();
         let (reason, cause) = guarded_poll!(self.0.evidence, {
             if self.0.interrupted(&wait) {
                 break ("delete confirmation interrupted", None);
@@ -242,13 +242,19 @@ impl Child<'_> {
                         break ("delete confirmation interrupted", None);
                     }
                     let out = result(self, true);
-                    let released = decide_with_sources(&self.0.evidence, &continuation, |_| {
+                    let evidence = &self.0.evidence;
+                    let released = decide_with_sources(evidence, &continuation.sources, |_| {
                         self.0.safe_output(&out).then_some(out)
                     });
                     match released {
                         Ok(Some(out)) => return Ok(out),
                         Ok(None) => break ("output withheld", None),
-                        Err(cause) => break ("delete absence could not be proven", Some(cause)),
+                        Err(cause) => {
+                            break (
+                                "delete absence could not be proven",
+                                Some(continuation.preserve_cause(evidence, cause)),
+                            );
+                        }
                     }
                 }
                 Err(CheckFailure { reason, cause }) => break (reason, cause),
@@ -266,7 +272,7 @@ impl Child<'_> {
         &mut self,
         ctx: &RequestContext,
         plan: &DeletePlan<'_>,
-        continuation: &mut SourceSet,
+        continuation: &mut DeleteContinuation,
     ) -> Result<bool, CheckFailure> {
         let interrupted = |cause| CheckFailure {
             reason: "delete confirmation interrupted",
@@ -277,53 +283,44 @@ impl Child<'_> {
             cause: Some(cause),
         };
         let mut request_sources = plan.sources.clone();
-        request_sources.extend(continuation);
-        let reads = match plan.kind {
-            Kind::Pool => {
-                let rows = self
-                    .pools(ctx, plan.glb, &request_sources)
+        request_sources.extend(&continuation.sources);
+        let mut reads = async {
+            match plan.kind {
+                Kind::Pool => {
+                    let rows = self.pools(ctx, plan.glb, &request_sources).await?;
+                    self.delete_reads(ctx, plan, (POOL, rows), &request_sources, |row| {
+                        (row.id, row.status)
+                    })
                     .await
-                    .map_err(interrupted)?;
-                self.delete_reads(ctx, plan, (POOL, rows), &request_sources, |row| {
-                    (row.id, row.status)
-                })
-                .await
-            }
-            Kind::Listener => {
-                let rows = self
-                    .listeners(ctx, plan.glb, &request_sources)
+                }
+                Kind::Listener => {
+                    let rows = self.listeners(ctx, plan.glb, &request_sources).await?;
+                    self.delete_reads(ctx, plan, (LISTENER, rows), &request_sources, |row| {
+                        (row.id, row.status)
+                    })
                     .await
-                    .map_err(interrupted)?;
-                self.delete_reads(ctx, plan, (LISTENER, rows), &request_sources, |row| {
-                    (row.id, row.status)
-                })
-                .await
+                }
             }
         }
-        .map_err(interrupted)?;
+        .await
+        .map_err(|cause| interrupted(continuation.preserve_cause(&self.0.evidence, cause)))?;
         let mut sources = plan.sources.clone();
-        sources.extend(&reads.sources);
-        let decision = decide_with_sources(&self.0.evidence, &sources, |_| reads.decision(plan.id))
-            .map_err(unproven)??;
+        sources.extend(&reads.continuation.sources);
+        let evidence = &self.0.evidence;
+        let decision = decide_with_sources(evidence, &sources, |_| reads.decision(plan.id))
+            .map_err(|cause| unproven(reads.continuation.preserve_cause(evidence, cause)))??;
         match decision {
             DeleteState::Pending => {
-                *continuation = reads.sources;
+                *continuation = reads.continuation;
                 Ok(false)
             }
             DeleteState::Absent => {
                 let survivors = self.survivors(ctx, plan, &sources).await.map_err(|cause| {
-                    let cause = if cause
-                        .detail::<crate::wire::product::operation::RefusedGuard>()
-                        .is_some()
-                    {
-                        reads.absence_error.unwrap_or(cause)
-                    } else {
-                        cause
-                    };
-                    unproven(cause)
+                    unproven(reads.continuation.preserve_cause(&self.0.evidence, cause))
                 })?;
                 sources.extend(&survivors);
-                *continuation = sources;
+                reads.continuation.sources = sources;
+                *continuation = reads.continuation;
                 Ok(true)
             }
         }
@@ -342,7 +339,7 @@ impl Child<'_> {
         let mut sources = proof.sources()?.clone();
         let mut request_sources = request_sources.clone();
         request_sources.extend(&sources);
-        let (detail, absence_error) = match self
+        let (detail, absence) = match self
             .read_guard_reply(ctx, template, &[plan.glb, plan.id], false, &request_sources)
             .await?
         {
@@ -355,14 +352,19 @@ impl Child<'_> {
                 sources: absent,
             } => {
                 sources.extend(&absent);
-                (None, Some(error))
+                (
+                    None,
+                    Some(DeleteAbsence {
+                        error,
+                        sources: absent,
+                    }),
+                )
             }
         };
         Ok(DeleteReads {
             listed,
             detail,
-            sources,
-            absence_error,
+            continuation: DeleteContinuation { sources, absence },
         })
     }
 
@@ -437,11 +439,36 @@ impl From<&'static str> for CheckFailure {
     }
 }
 
+#[derive(Default)]
+struct DeleteContinuation {
+    sources: SourceSet,
+    absence: Option<DeleteAbsence>,
+}
+
+struct DeleteAbsence {
+    error: Box<Error>,
+    sources: SourceSet,
+}
+
+impl DeleteContinuation {
+    fn preserve_cause(&mut self, evidence: &Evidence, cause: Box<Error>) -> Box<Error> {
+        if cause.class() == ErrorClass::InvalidInput
+            && cause.http_status().is_none()
+            && cause.detail::<RefusedGuard>().is_some()
+            && let Some(absence) = self
+                .absence
+                .take_if(|absence| decide_with_sources(evidence, &absence.sources, |_| ()).is_err())
+        {
+            return absence.error;
+        }
+        cause
+    }
+}
+
 struct DeleteReads {
     listed: bool,
     detail: Option<(String, String)>,
-    sources: SourceSet,
-    absence_error: Option<Box<Error>>,
+    continuation: DeleteContinuation,
 }
 
 enum DeleteState {
@@ -474,105 +501,5 @@ fn deleting(status: &str) -> bool {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::globalloadbalancer::child::retained_guards::{child, rotating_at};
-    use crate::globalloadbalancer::tests::{
-        child::{child_fixture, empty, ok, servers_with_auth},
-        response,
-    };
-
-    #[test]
-    fn deleting_uses_go_uppercase() {
-        assert!(deleting("deletıng"));
-        assert!(!deleting("deletßng"));
-    }
-
-    #[tokio::test]
-    async fn glb_pool_absence_rechecks_the_preflight_group_before_comparison() {
-        let fixture = child_fixture();
-        for (note, expected) in [("ordinary-note", true), ("toy-final-bearer", false)] {
-            let mut group = fixture["group"].clone();
-            group["note"] = json!(note);
-            let replies = vec![
-                ok(&json!([group])),
-                ok(&group),
-                empty(),
-                response("404 Not Found", "{}"),
-                ok(&fixture["parent"]),
-                empty(),
-            ];
-            let (client, glb, _) =
-                servers_with_auth(replies, vec![], true, rotating_at(6, "toy-final-bearer"));
-            let mut child = child(&client);
-            let ctx = RequestContext::new().0;
-            let group = child
-                .sole_group(&ctx, "glb-1", "pool-1", &SourceSet::default())
-                .await
-                .unwrap();
-            let sources = group.sources().unwrap();
-            let plan = DeletePlan {
-                kind: Kind::Pool,
-                glb: "glb-1",
-                id: "pool-1",
-                pool: "pool-1",
-                group: &group,
-                sources,
-            };
-            assert_eq!(
-                child
-                    .check_delete(&ctx, &plan, &mut SourceSet::default())
-                    .await
-                    .is_ok_and(|settled| settled),
-                expected
-            );
-            assert_eq!(glb.requests(), if expected { 6 } else { 5 });
-        }
-    }
-
-    #[tokio::test]
-    async fn glb_final_survivor_read_rechecks_the_original_absence_reply() {
-        let fixture = child_fixture();
-        for (body, expected) in [
-            (json!({"code":"internal_error"}), Ok(true)),
-            (
-                json!({"code":"internal_error", "note":"toy-final-bearer"}),
-                Err("delete absence could not be proven"),
-            ),
-        ] {
-            let replies = vec![
-                ok(&json!([fixture["group"]])),
-                ok(&fixture["group"]),
-                empty(),
-                response("500 Internal Server Error", body.to_string()),
-                ok(&fixture["parent"]),
-                empty(),
-            ];
-            let (client, glb, _) =
-                servers_with_auth(replies, vec![], true, rotating_at(6, "toy-final-bearer"));
-            let ctx = RequestContext::new().0;
-            let mut child = child(&client);
-            let group = child
-                .sole_group(&ctx, "glb-1", "pool-1", &SourceSet::default())
-                .await
-                .unwrap();
-            let sources = group.sources().unwrap();
-            let plan = DeletePlan {
-                kind: Kind::Pool,
-                glb: "glb-1",
-                id: "pool-1",
-                pool: "pool-1",
-                group: &group,
-                sources,
-            };
-            assert_eq!(
-                child
-                    .check_delete(&ctx, &plan, &mut SourceSet::default())
-                    .await
-                    .map_err(|error| error.reason),
-                expected
-            );
-            assert_eq!(glb.requests(), if expected.is_ok() { 6 } else { 5 });
-        }
-    }
-}
+#[path = "../tests/child/delete.rs"]
+mod tests;
