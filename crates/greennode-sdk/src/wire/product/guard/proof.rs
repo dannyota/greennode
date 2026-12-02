@@ -28,6 +28,7 @@ pub(in crate::wire::product) struct Proof {
     body: Bytes,
     not_found_stream: bool,
     discovery_stream: bool,
+    billing_history: bool,
     classified_mode: Option<ClassifiedMode>,
     pub(super) request: Option<RequestIdentity>,
     price: OnceLock<DecisionPrice>,
@@ -46,6 +47,7 @@ impl Proof {
             body: Bytes::from_owner(zeroize::Zeroizing::new(body.to_vec())),
             not_found_stream: clean.not_found_stream,
             discovery_stream: false,
+            billing_history: false,
             classified_mode: None,
             request: None,
             price: OnceLock::new(),
@@ -58,6 +60,10 @@ impl Proof {
 
     pub(in crate::wire::product) fn discovery_stream(&mut self) {
         self.discovery_stream = true;
+    }
+
+    pub(super) fn billing_history(&mut self) {
+        self.billing_history = true;
     }
 
     pub(in crate::wire::product) fn checked_retained_bytes(&self) -> Option<usize> {
@@ -137,6 +143,8 @@ impl Proof {
             Evidence::screen_peer_with(matcher, &self.body, true)
         };
         (!screen.is_clean()
+            || (self.billing_history
+                && !Evidence::screen_history_with(matcher, &self.body).is_clean())
             || self
                 .request
                 .as_ref()
@@ -148,7 +156,7 @@ impl Proof {
             || self
                 .operands
                 .get()
-                .is_some_and(|fields| !fields.screen(matcher).is_clean()))
+                .is_some_and(|fields| !fields.screen(matcher, self.billing_history).is_clean()))
         .then(|| self.refusal())
     }
 }

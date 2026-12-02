@@ -592,6 +592,23 @@ impl Evidence {
         })
     }
 
+    pub(super) fn screen_history_with(matcher: &response::BodyMatcher<'_>, body: &[u8]) -> Screen {
+        if !matcher.budget().charge(body.len().saturating_mul(2)) {
+            return Screen::Indeterminate;
+        }
+        let text = crate::model::wire::go_json(body);
+        peer::history_decoded_reflects(matcher, text.as_bytes())
+    }
+
+    pub(super) fn screen_history_text(matcher: &response::BodyMatcher<'_>, text: &str) -> Screen {
+        use response::index::HistoryMatch;
+        match matcher.history_spans(text) {
+            Some(HistoryMatch::Spans(spans)) if spans.is_empty() => Screen::Clean,
+            Some(_) => Screen::Reflected,
+            None => Screen::Indeterminate,
+        }
+    }
+
     pub(crate) fn output_number_reflects(&self, amount: f64, include_sdk_json: bool) -> bool {
         crate::output_number::reflects(amount, &self.credentials, include_sdk_json)
     }
