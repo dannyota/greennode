@@ -1,9 +1,9 @@
 use super::*;
+use crate::wire::product::guard::decide_with_sources;
 
-#[derive(Debug)]
-pub(super) struct RepositoryAbsentFromInventory;
+pub(super) struct RepositoryAbsentFromInventory(pub(super) SourceSet);
 
-impl crate::error::DetailValue for RepositoryAbsentFromInventory {}
+impl crate::error::ReceiptDetail for RepositoryAbsentFromInventory {}
 
 /// Filters and selects a page of registry users.
 #[derive(Clone, Default)]
@@ -211,7 +211,7 @@ const USER: Shape<'static> = Shape::Object(&[
     },
 ]);
 
-#[derive(Default, Deserialize)]
+#[derive(Default, Deserialize, Serialize)]
 #[serde(default, rename_all = "camelCase")]
 pub(super) struct Users {
     data: Option<Vec<User>>,
@@ -223,6 +223,19 @@ pub(super) struct Users {
     total_page: Option<i64>,
     total_item: Option<i64>,
 }
+crate::error::debug_record!(Users unit);
+
+impl PublicOutput for Users {
+    fn public_reflects(&self, scan: &FieldScan<'_>, identifier: bool) -> bool {
+        self.data.public_reflects(scan, identifier)
+            || self.list_data.public_reflects(scan, identifier)
+            || self.page.public_reflects(scan, identifier)
+            || self.page_size.public_reflects(scan, identifier)
+            || self.total_page.public_reflects(scan, identifier)
+            || self.total_item.public_reflects(scan, identifier)
+    }
+}
+
 impl Output for Users {
     const SCHEMA: Shape<'static> = Shape::Object(&[
         ShapeField {
@@ -365,78 +378,82 @@ impl Client {
         input: GetRepositoryInput,
     ) -> Result<GetRepositoryOutput, Failure<GetRepositoryOutput>> {
         crate::wire::product::exit::finish!("containerregistry.GetRepository", async {
-            let result = self
-                .get_repository_evidenced(ctx, &input.repository_id, &mut Evidence::new())
+            let no_sources = SourceSet::default();
+            let result: RepositoryRead = self
+                .repository_detail(ctx, &input.repository_id, &no_sources, &mut Evidence::new())
                 .await?;
+            let result = result.checked_identity(&input.repository_id)?;
             Ok(GetRepositoryOutput {
                 repository: result.repository,
             })
         })
     }
 
-    pub(super) async fn get_repository_evidenced<O>(
+    pub(super) async fn repository_detail<T: Output, O>(
         &self,
         ctx: &RequestContext,
         id: &str,
+        parents: &SourceSet,
         evidence: &mut Evidence,
-    ) -> Result<RepositoryRead, Failure<O>> {
+    ) -> Result<T, Failure<O>> {
         if !valid_id(id) {
             return Err(failure(Error::new(ErrorClass::InvalidInput).with_detail("vngcloud: invalid input: containerregistry.GetRepository requires RepositoryID to match ^[A-Za-z0-9-]+$")));
         }
-        let get = read_operation("containerregistry.GetRepository", "v1/repository/{}");
-        let result: Result<RepositoryRead, Failure<O>> = self
-            .request(ctx, &get, &[id], &[], bytes::Bytes::new(), evidence)
+        let get = read_operation(GET_REPOSITORY, REPOSITORY_DETAIL);
+        let result = self
+            .request_with_options(
+                ctx,
+                &get,
+                &[id],
+                &[],
+                (bytes::Bytes::new(), source_options(parents)),
+                evidence,
+            )
             .await;
-        match result {
-            Ok(read) if read.repository.id == id => Ok(read),
-            Ok(_) => Err(failure(Error::new(ErrorClass::Api).with_detail(
-                "containerregistry.GetRepository: repository identity is unproven",
-            ))),
-            Err(original)
-                if original
-                    .error()
-                    .api_error()
-                    .and_then(crate::ApiError::observed_status)
-                    .is_some_and(|status| (500..600).contains(&status)) =>
-            {
-                let result = self
-                    .fallback_inventory::<Repositories, O>(
-                        ctx,
-                        "containerregistry.repositoryFoundAfterServerError",
-                        "v1/repository",
-                        &[("accessLevel", "ALL"), ("name", ""), ("size", "10000")],
-                        evidence,
-                    )
-                    .await;
-                if result.is_ok_and(|receipt| {
-                    complete_absence(
-                        receipt,
-                        evidence,
-                        id,
-                        |list| {
-                            if list.page < 0 || list.page_size < 0 {
-                                return None;
-                            }
-                            let items = match (list.data, list.list_data) {
-                                (Some(items), None) | (None, Some(items)) => items,
-                                _ => return None,
-                            };
-                            Some((items, list.total_page?, list.total_item?))
-                        },
-                        |item| &item.id,
-                    )
-                }) {
-                    evidence
-                        .recheck_read_proofs()
-                        .map_err(|error| failure(*error))?;
-                    return Err(failure(Error::new(ErrorClass::NotFound).with_detail(
-                        "vngcloud: resource not found: containerregistry.GetRepository: repository absent",
-                    ).with_outer_detail(RepositoryAbsentFromInventory)));
-                }
-                Err(redact_failure(original, evidence))
-            }
-            Err(original) => Err(original),
+        let Err(original) = result else {
+            return result;
+        };
+        let Some(trigger) = self.fallback_sources(original.error(), &get, id) else {
+            return Err(original);
+        };
+        let mut request_sources = parents.clone();
+        request_sources.extend(&trigger);
+        let inventory = self
+            .fallback_inventory::<Repositories, O>(
+                ctx,
+                (
+                    "containerregistry.repositoryFoundAfterServerError",
+                    "v1/repository",
+                ),
+                &[("accessLevel", "ALL"), ("name", ""), ("size", "10000")],
+                evidence,
+                &request_sources,
+            )
+            .await;
+        if let Ok(receipt) = inventory
+            && let Some(sources) = complete_absence(
+                receipt,
+                evidence,
+                (trigger, parents),
+                id,
+                |list| {
+                    if list.page < 0 || list.page_size < 0 {
+                        return None;
+                    }
+                    let items = match (list.data, list.list_data) {
+                        (Some(items), None) | (None, Some(items)) => items,
+                        _ => return None,
+                    };
+                    Some((items, list.total_page?, list.total_item?))
+                },
+                |item| &item.id,
+            )
+        {
+            return Err(failure(Error::new(ErrorClass::NotFound).with_detail(
+                "vngcloud: resource not found: containerregistry.GetRepository: repository absent",
+            ).with_receipt_detail(RepositoryAbsentFromInventory(sources))));
         }
+        Err(redact_failure(original, evidence))
     }
 }
 
@@ -471,32 +488,61 @@ impl Users {
 }
 
 pub(super) fn complete_absence<I, T>(
-    receipt: crate::wire::product::guard::Guarded<I>,
+    receipt: Guarded<I>,
     evidence: &Evidence,
+    (mut sources, parents): (SourceSet, &SourceSet),
     target: &str,
     page: impl FnOnce(I) -> Option<(Vec<T>, i64, i64)>,
     id: impl Fn(&T) -> &str,
-) -> bool {
-    let Some((items, pages, total)) = receipt.into_checked(evidence).ok().and_then(page) else {
-        return false;
-    };
-    let mut ids = std::collections::HashSet::new();
-    (0..=1).contains(&pages)
-        && (pages != 0 || total == 0)
-        && i64::try_from(items.len()).ok() == Some(total)
-        && items
-            .iter()
-            .map(&id)
-            .all(|id| valid_id(id) && ids.insert(id))
-        && !ids.contains(target)
+) -> Option<SourceSet> {
+    sources.extend(receipt.sources().ok()?);
+    let inventory = receipt.into_checked(evidence).ok()?;
+    let mut decision_sources = parents.clone();
+    decision_sources.extend(&sources);
+    let absent = decide_with_sources(evidence, &decision_sources, |_| {
+        let Some((items, pages, total)) = page(inventory) else {
+            return false;
+        };
+        let mut ids = std::collections::HashSet::new();
+        (0..=1).contains(&pages)
+            && (pages != 0 || total == 0)
+            && i64::try_from(items.len()).ok() == Some(total)
+            && items
+                .iter()
+                .map(id)
+                .all(|id| valid_id(id) && ids.insert(id))
+            && !ids.contains(target)
+    })
+    .ok()?;
+    absent.then_some(sources)
 }
 
-#[derive(Default, Deserialize)]
+#[derive(Default, Deserialize, Serialize)]
 #[serde(transparent)]
 pub(super) struct RepositoryRead {
     pub(super) repository: Repository,
     #[serde(skip)]
     pub(super) image_count_known: bool,
+}
+
+crate::error::debug_record!(RepositoryRead unit);
+
+impl PublicOutput for RepositoryRead {
+    fn public_reflects(&self, scan: &FieldScan<'_>, identifier: bool) -> bool {
+        self.repository.public_reflects(scan, identifier)
+    }
+}
+
+impl RepositoryRead {
+    #[expect(clippy::result_large_err, reason = "SDK errors are returned by value")]
+    pub(super) fn checked_identity<O>(self, id: &str) -> Result<Self, Failure<O>> {
+        if self.repository.id != id {
+            return Err(failure(Error::new(ErrorClass::Api).with_detail(
+                "containerregistry.GetRepository: repository identity is unproven",
+            )));
+        }
+        Ok(self)
+    }
 }
 
 impl Output for RepositoryRead {
@@ -590,38 +636,45 @@ mod tests {
         assert_eq!(result.items[0].repositories[0].policies[0].id, "policy-1");
     }
     #[tokio::test]
-    async fn repository_lookup_confirms_absence_from_screened_and_oversized_server_errors() {
-        let mut mismatches = Vec::new();
-        for (oversized, refusal) in [
-            (
-                false,
-                Response::Http {
-                    status: "500 Internal Server Error".into(),
-                    headers: vec![("Content-Length".into(), "2".into())],
-                    body: b"{}".to_vec(),
-                },
-            ),
-            (true, Server::oversized("500 Internal Server Error")),
-        ] {
-            let server = Server::start(vec![
-                refusal,
-                response(br#"{"data":[],"totalPage":0,"totalItem":0}"#),
-            ]);
-            let options = ConfigOptions::default()
-                .with_static_token(Secret::new("500"))
-                .with_cdn_api_key(Secret::new("ServerError"));
-            let failure = client_with_options(&server, options)
-                .get_repository(&RequestContext::new().0, GetRepositoryInput::new("repo-1"))
-                .await
-                .unwrap_err();
-            if !failure.error().has_identity(ErrorClass::NotFound) || server.requests() != 2 {
-                mismatches.push((oversized, failure.error().class(), server.requests()));
-            }
-        }
-        assert!(
-            mismatches.is_empty(),
-            "server refusal did not reach absence lookup: {mismatches:?}"
-        );
+    async fn repository_lookup_confirms_absence_from_clean_server_error() {
+        let server = Server::start(vec![
+            Response::Http {
+                status: "500 Internal Server Error".into(),
+                headers: vec![("Content-Length".into(), "2".into())],
+                body: b"{}".to_vec(),
+            },
+            response(br#"{"data":[],"totalPage":0,"totalItem":0}"#),
+        ]);
+        let options = ConfigOptions::default()
+            .with_static_token(Secret::new("500"))
+            .with_cdn_api_key(Secret::new("ServerError"));
+        let failure = client_with_options(&server, options)
+            .get_repository(&RequestContext::new().0, GetRepositoryInput::new("repo-1"))
+            .await
+            .unwrap_err();
+        assert!(failure.error().has_identity(ErrorClass::NotFound));
+        assert_eq!(server.requests(), 2);
+    }
+
+    #[tokio::test]
+    async fn repository_lookup_keeps_oversized_server_error_without_inventory() {
+        let server = Server::start(vec![
+            Server::oversized("500 Internal Server Error"),
+            response(br#"{"data":[],"totalPage":0,"totalItem":0}"#),
+        ]);
+        let options = ConfigOptions::default()
+            .with_static_token(Secret::new("500"))
+            .with_cdn_api_key(Secret::new("ServerError"));
+        let failure = client_with_options(&server, options)
+            .get_repository(&RequestContext::new().0, GetRepositoryInput::new("repo-1"))
+            .await
+            .unwrap_err();
+        assert_eq!(server.requests(), 1);
+        assert!(!failure.error().has_identity(ErrorClass::NotFound));
+        let api = failure.error().api_error().unwrap();
+        assert_eq!(api.observed_status(), Some(500));
+        assert_eq!(api.status(), None);
+        assert!(api.code().is_empty());
     }
 
     #[tokio::test]

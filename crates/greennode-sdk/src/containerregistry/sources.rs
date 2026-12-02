@@ -1,0 +1,123 @@
+use super::*;
+
+crate::error::debug_record!(Permissions unit);
+
+impl PublicOutput for Permissions {
+    fn public_reflects(&self, scan: &FieldScan<'_>, identifier: bool) -> bool {
+        self.0.public_reflects(scan, identifier)
+    }
+}
+crate::error::debug_record!(Repositories unit);
+
+impl PublicOutput for Repositories {
+    fn public_reflects(&self, scan: &FieldScan<'_>, identifier: bool) -> bool {
+        self.data.public_reflects(scan, identifier)
+            || self.list_data.public_reflects(scan, identifier)
+            || self.page.public_reflects(scan, identifier)
+            || self.page_size.public_reflects(scan, identifier)
+            || self.total_page.public_reflects(scan, identifier)
+            || self.total_item.public_reflects(scan, identifier)
+    }
+}
+
+#[derive(Default, Deserialize)]
+pub(super) struct SourceResponse<T> {
+    #[serde(skip)]
+    proof: Option<Guarded<T>>,
+}
+
+impl<T: Output + Serialize + PublicOutput> Output for SourceResponse<T> {
+    const SCHEMA: Shape<'static> = T::SCHEMA;
+
+    fn decode_response(op: &Operation, response: &Response) -> Result<Self, Box<Error>> {
+        let value = T::decode_response(op, response)?;
+        if response.clean_receipt().is_none() {
+            return Err(Box::new(operation::unsafe_guard_response(op.id)));
+        }
+        let evidence = Evidence::from_credentials(&response.credentials);
+        let proof = response.decode_source(&evidence, |_| Ok(value))?;
+        Ok(Self { proof: Some(proof) })
+    }
+}
+
+impl<T> SourceResponse<T> {
+    #[expect(clippy::result_large_err, reason = "SDK errors are returned by value")]
+    pub(super) fn into_source<O>(self, id: &'static str) -> Result<Guarded<T>, Failure<O>> {
+        self.proof
+            .ok_or_else(|| failure(operation::unsafe_guard_response(id)))
+    }
+}
+
+#[expect(clippy::result_large_err, reason = "SDK errors are returned by value")]
+impl Client {
+    pub(super) async fn read_source<T: Output + Serialize + PublicOutput, O>(
+        &self,
+        ctx: &RequestContext,
+        operation: &Operation,
+        (path, query): (&[&str], &[(&str, &str)]),
+        evidence: &mut Evidence,
+        options: Options<'_>,
+    ) -> Result<Guarded<T>, Failure<O>> {
+        let operation = operation::GuardOperation::new(operation.clone());
+        let response: SourceResponse<T> = self
+            .request_with_options(
+                ctx,
+                &operation,
+                path,
+                query,
+                (bytes::Bytes::new(), options),
+                evidence,
+            )
+            .await?;
+        response.into_source(operation.id)
+    }
+
+    pub(super) fn fallback_sources(
+        &self,
+        error: &Error,
+        operation: &Operation,
+        id: &str,
+    ) -> Option<SourceSet> {
+        let classified = error.classified_source()?;
+        let status = StatusCode::from_u16(status(error)?).ok()?;
+        if !status.is_server_error() {
+            return None;
+        }
+        let base = self.session.endpoints().container_registry.as_ref()?;
+        let (prefix, suffix) = operation.template.split_once("{}")?;
+        let route = base.route(&format!("{prefix}{id}{suffix}"), &[]).ok()?;
+        let target = url::Url::parse(&route).ok()?;
+        let receipt = classified.for_target(
+            status,
+            operation.id,
+            operation.method.as_str(),
+            operation.template,
+            &target,
+        )?;
+        receipt.sources().ok().cloned()
+    }
+}
+
+pub(super) fn classify_fallback(op: &Operation, response: &Response) -> Option<Box<Error>> {
+    if !matches!(op.id, GET_REPOSITORY | DELETE_USER) || !response.status.is_server_error() {
+        return None;
+    }
+    let evidence = Evidence::from_credentials(&response.credentials);
+    let error = response
+        .classify_with_source(
+            op.id,
+            op.success,
+            (true, op.sensitive, op.retry),
+            &[response.status],
+            &evidence,
+        )
+        .err()?;
+    error.classified_source().is_some().then_some(error)
+}
+
+pub(super) fn source_options(sources: &SourceSet) -> Options<'_> {
+    Options {
+        sources: Sources::Declared(sources),
+        ..Options::DEFAULT
+    }
+}

@@ -66,10 +66,10 @@ async fn lone_folded_collection_is_an_invalid_guard_response() {
             registry
                 .fallback_inventory::<super::reads::Users, ()>(
                     &ctx,
-                    "test",
-                    "v1/user",
+                    ("test", "v1/user"),
                     &[],
                     &mut evidence,
+                    &SourceSet::default(),
                 )
                 .await
                 .err()
@@ -78,10 +78,10 @@ async fn lone_folded_collection_is_an_invalid_guard_response() {
             registry
                 .fallback_inventory::<Repositories, ()>(
                     &ctx,
-                    "test",
-                    "v1/repository",
+                    ("test", "v1/repository"),
                     &[],
                     &mut evidence,
+                    &SourceSet::default(),
                 )
                 .await
                 .err()

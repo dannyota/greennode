@@ -3,14 +3,16 @@ use super::*;
 use crate::Secret;
 use crate::error::SafeText;
 use crate::wire::product::{
-    options::AttemptCheck, response::reflects_credential_forms, sender::SentCredentials,
+    guard::{ReceiptClass, decide_with_sources},
+    options::AttemptCheck,
+    response::reflects_credential_forms,
+    sender::SentCredentials,
 };
 use bytes::Bytes;
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, HashSet};
 
 const CREATE: &str = "containerregistry.CreateUser";
-const DELETE: &str = "containerregistry.DeleteUser";
 const FIND: &str = "containerregistry.listUsersExactMatch";
 const MAX_USER_LIST_PAGES: i64 = 100;
 
@@ -180,19 +182,26 @@ impl Client {
         crate::wire::product::exit::finish!("containerregistry.CreateUser", async {
             validate_create(&input)?;
             let mut evidence = Evidence::for_write();
-            let permissions: Permissions = self
-                .request::<_, ()>(
+            let no_sources = SourceSet::default();
+            let permissions = self
+                .read_source::<Permissions, ()>(
                     ctx,
                     &private_read(CREATE, "v1/user/permissions"),
-                    &[],
-                    &[],
-                    Bytes::new(),
+                    (&[], &[]),
                     &mut evidence,
+                    source_options(&no_sources),
                 )
                 .await
                 .map_err(before_write)?;
+            let mut sources = permissions
+                .sources()
+                .map_err(|error| not_sent(*error))?
+                .clone();
+            let permissions = permissions
+                .into_checked(&evidence)
+                .map_err(|error| not_sent(*error))?;
             let (body, ids) = create_body(&input, &permissions.0, &evidence)?;
-            let found = self.find_user_name(ctx, &input.name, &mut evidence).await.map_err(|failure| {
+            let (found, name_sources) = self.find_user_name(ctx, &input.name, &mut evidence).await.map_err(|failure| {
                 let (error, _, _) = failure.into_parts();
                 let Some(api) = error.api_error() else {
                     return not_sent(error);
@@ -205,6 +214,8 @@ impl Client {
                     "containerregistry.CreateUser: requested name already exists; check list-users --name",
                 ));
             }
+            sources.extend(&name_sources);
+            drop(name_sources);
             let check_ids = |credentials: &SentCredentials| {
                 ids.iter()
                     .any(|id| credentials.id_reflects(id))
@@ -212,7 +223,7 @@ impl Client {
             };
             let options = Options {
                 attempt_check: Some(AttemptCheck(&check_ids)),
-                ..Options::DEFAULT
+                ..source_options(&sources)
             };
             let issued: IssuedSecret = self.request_with_options(
                 ctx, &Operation { allow_empty: true, sensitive: true, reflection: crate::wire::product::operation::Reflection::PrivateDelivery(&["secretKey"]), ..write_operation(
@@ -223,6 +234,7 @@ impl Client {
                 "containerregistry.CreateUser: create may have already reached the server; ",
                 "check list-users --name and reconcile ownership before any cleanup",
             )))?;
+            drop(sources);
             let secret_key = Secret::new(issued.secret_key);
             if secret_key.expose_secret().is_empty()
                 || evidence.text_reflects(secret_key.expose_secret())
@@ -306,59 +318,64 @@ impl Client {
                 ));
             }
             let mut evidence = Evidence::for_write();
+            let delete = Operation {
+                allow_empty: true,
+                no_output: true,
+                reflection: operation::Reflection::Redact,
+                ..write_operation(DELETE_USER, Method::DELETE, USER_DETAIL, &[StatusCode::OK])
+            };
+            let no_sources = SourceSet::default();
             let result = self
-                .request(
+                .request_with_options(
                     ctx,
-                    &Operation {
-                        allow_empty: true,
-                        no_output: true,
-                        reflection: crate::wire::product::operation::Reflection::Redact,
-                        ..write_operation(DELETE, Method::DELETE, "v1/user/{}", &[StatusCode::OK])
-                    },
+                    &delete,
                     &[id],
                     &[],
-                    Bytes::new(),
+                    (Bytes::new(), source_options(&no_sources)),
                     &mut evidence,
                 )
                 .await;
-            match result {
-                Err(original) if is_server_error(original.error()) => {
-                    let result = self
-                        .fallback_inventory::<Users, ()>(
-                            ctx,
-                            "containerregistry.userFoundAfterServerError",
-                            "v1/user",
-                            &[("name", ""), ("size", "10000")],
-                            &mut evidence,
-                        )
-                        .await;
-                    if result.is_ok_and(|receipt| {
-                        complete_absence(
-                            receipt,
-                            &evidence,
-                            id,
-                            |list| {
-                                let page = list.into_page()?;
-                                Some((page.items, page.total_page, page.total_item))
-                            },
-                            |item| &item.id,
-                        )
-                    }) {
-                        return Err(Failure::new(
-                            Error::new(ErrorClass::NotFound).with_cause(registry_error(
-                                "",
-                                None,
-                                "",
-                                "containerregistry.DeleteUser: user not found",
-                            )),
-                            None,
-                            original.write_dispatch(),
-                        ));
-                    }
-                    Err(redact_failure(original, &evidence))
-                }
-                other => other,
+            let Err(original) = result else {
+                return result;
+            };
+            let Some(trigger) = self.fallback_sources(original.error(), &delete, id) else {
+                return Err(original);
+            };
+            let inventory = self
+                .fallback_inventory::<Users, ()>(
+                    ctx,
+                    ("containerregistry.userFoundAfterServerError", "v1/user"),
+                    &[("name", ""), ("size", "10000")],
+                    &mut evidence,
+                    &trigger,
+                )
+                .await;
+            if let Ok(receipt) = inventory
+                && complete_absence(
+                    receipt,
+                    &evidence,
+                    (trigger, &no_sources),
+                    id,
+                    |list| {
+                        let page = list.into_page()?;
+                        Some((page.items, page.total_page, page.total_item))
+                    },
+                    |item| &item.id,
+                )
+                .is_some()
+            {
+                return Err(Failure::new(
+                    Error::new(ErrorClass::NotFound).with_cause(registry_error(
+                        "",
+                        None,
+                        "",
+                        "containerregistry.DeleteUser: user not found",
+                    )),
+                    None,
+                    original.write_dispatch(),
+                ));
             }
+            Err(redact_failure(original, &evidence))
         })
     }
 
@@ -367,28 +384,38 @@ impl Client {
         ctx: &RequestContext,
         name: &str,
         evidence: &mut Evidence,
-    ) -> Result<bool, Failure<()>> {
+    ) -> Result<(bool, SourceSet), Failure<()>> {
         if evidence.credentials().reflects(name.as_bytes()) {
             return Err(name_evidence_error("unsafe lookup identity"));
         }
         let mut seen = HashSet::new();
         let mut totals = None;
         let mut found = false;
+        let mut sources = SourceSet::default();
         for page in 1..=MAX_USER_LIST_PAGES {
-            let value: Users = self
-                .request(
+            let receipt = self
+                .read_source::<Users, ()>(
                     ctx,
                     &private_read(FIND, "v1/user"),
-                    &[],
-                    &[
-                        ("name", name),
-                        ("page", &page.to_string()),
-                        ("size", "10000"),
-                    ],
-                    Bytes::new(),
+                    (
+                        &[],
+                        &[
+                            ("name", name),
+                            ("page", &page.to_string()),
+                            ("size", "10000"),
+                        ],
+                    ),
                     evidence,
+                    Options {
+                        receipt_class: ReceiptClass::Page,
+                        ..source_options(&sources)
+                    },
                 )
                 .await?;
+            sources.extend(receipt.sources().map_err(|error| failure(*error))?);
+            let value = receipt
+                .into_checked(evidence)
+                .map_err(|error| failure(*error))?;
             let value = value
                 .into_page()
                 .ok_or_else(|| name_evidence_error("invalid list metadata"))?;
@@ -415,7 +442,9 @@ impl Client {
                 ));
             }
             if page >= value.total_page {
-                return Ok(found);
+                return decide_with_sources(evidence, &sources, |_| found)
+                    .map(|found| (found, sources))
+                    .map_err(|error| failure(*error));
             }
         }
         Err(name_evidence_error(
