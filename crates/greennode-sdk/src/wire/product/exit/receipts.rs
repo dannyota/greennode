@@ -422,7 +422,7 @@ impl SourceSet {
         }
     }
 
-    pub(in crate::wire::product) fn extend(&mut self, other: &Self) {
+    pub(crate) fn extend(&mut self, other: &Self) {
         if self.invalid
             || other.invalid
             || self
