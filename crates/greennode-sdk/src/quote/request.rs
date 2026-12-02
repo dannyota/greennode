@@ -262,6 +262,32 @@ pub(crate) async fn exchange_with_attempt(
     .map(|(raw, _)| raw)
 }
 
+pub(crate) async fn exchange_with_sources(
+    session: &Session,
+    ctx: &RequestContext,
+    evidence: &mut Evidence,
+    req: Request<'_>,
+    sources: &SourceSet,
+) -> Result<Box<RawValue>, Box<Error>> {
+    let operation = req.operation;
+    exchange_validated_with_attempt(
+        session,
+        ctx,
+        evidence,
+        req,
+        None,
+        (
+            operation,
+            |_| Ok(()),
+            Some(CatalogueGuard::Projected(sources)),
+        ),
+        None,
+    )
+    .await
+    .and_then(ExchangeDocument::projection)
+    .map(|(raw, _)| raw)
+}
+
 pub(super) async fn exchange_validated(
     session: &Session,
     ctx: &RequestContext,
@@ -291,6 +317,7 @@ pub(super) enum CatalogueGuard<'a> {
     Legacy,
     Retained,
     Declared(&'a SourceSet),
+    Projected(&'a SourceSet),
 }
 
 async fn exchange_validated_with_attempt(
@@ -344,9 +371,11 @@ async fn exchange_validated_with_attempt(
         response_guard: (!direct && !vnetwork).then_some(guard_catalogue),
         catalogue_stream: !direct && !vnetwork,
         recheck_guards: !direct,
-        keep_catalogue_receipt: guard.is_some(),
+        keep_catalogue_receipt: bound_catalogue || matches!(guard, Some(CatalogueGuard::Legacy)),
         sources: match guard {
-            Some(CatalogueGuard::Declared(sources)) => Sources::Declared(sources),
+            Some(CatalogueGuard::Declared(sources) | CatalogueGuard::Projected(sources)) => {
+                Sources::Declared(sources)
+            }
             _ => Sources::Legacy,
         },
         identifier_paths: if matches!(req.product, Product::Storage(_)) && req.body.is_some() {

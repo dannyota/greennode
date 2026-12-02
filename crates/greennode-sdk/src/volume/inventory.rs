@@ -2,7 +2,11 @@ use crate::wire::strict_json::FieldNames;
 use serde::Serialize;
 use serde_json::value::RawValue;
 
-use crate::wire::product::{evidence::Evidence, options::PathIds};
+use crate::wire::product::{
+    evidence::Evidence,
+    guard::{Guarded, ReceiptClass, SourceSet},
+    options::PathIds,
+};
 use crate::{Error, Failure, List, PagedList, RequestContext};
 
 use super::wire::{DETAIL_SHAPE, FromWire, Object, PAGE_SHAPE, Redact, ShapeResult, api, screen};
@@ -122,7 +126,30 @@ impl Client {
             &[&project],
             &[("name", &input.name), ("page", &page), ("size", &size)],
             evidence,
-            |raw, names| paged(raw, names, "listData", "totalPage", "totalItem"),
+            volume_page,
+        )
+        .await
+    }
+
+    pub(super) async fn volumes_source(
+        &self,
+        ctx: &RequestContext,
+        page: i64,
+        evidence: &mut Evidence,
+        sources: &SourceSet,
+    ) -> Result<Guarded<ListVolumesOutput>, Box<Error>> {
+        let project = self.project(ctx, evidence).await?;
+        let (page, size) = page_query(page, 0);
+        self.read_source(
+            ctx,
+            VOLUMES,
+            (
+                &[&project],
+                &[("name", ""), ("page", &page), ("size", &size)],
+            ),
+            evidence,
+            (sources, ReceiptClass::Page),
+            volume_page,
         )
         .await
     }
@@ -173,36 +200,35 @@ impl Client {
         let project = self.project(ctx, evidence).await?;
         let (volume, attachment_known) = self
             .read_value(ctx, VOLUME, &[&project, id], &[], evidence, |raw, names| {
-                let raw = Object::parse(raw, names)?
-                    .get("data")?
-                    .ok_or(super::wire::ShapeIssue::Invalid)?;
-                let volume = Volume::from_wire(raw, names)?;
-                let fields = Object::parse(raw, names)?;
-                let attachment_known = fields.entry("serverId")?.is_some()
-                    && volume.server_id.is_empty()
-                    && volume.server_id_list.as_ref().is_some_and(Vec::is_empty)
-                    && volume.server_name_list.as_ref().is_none_or(Vec::is_empty);
-                if volume.uuid != id {
-                    return Err(super::wire::ShapeIssue::Invalid);
-                }
-                Ok((volume, attachment_known))
+                decode_volume_detail(raw, names, id)
             })
             .await?;
-        if volume.status.trim().is_empty() {
-            return Err(Box::new(
-                api(
-                    VOLUME.id,
-                    Some(200),
-                    "InvalidResponse",
-                    "volume status is missing; body withheld",
-                )
-                .with_detail(UnexpectedStatus),
-            ));
-        }
+        require_status(&volume)?;
         if matches!(evidence.field_names(), FieldNames::Canonical) {
             evidence.keep_decoded_operands(VOLUME.id, &volume)?;
         }
         Ok((volume, attachment_known))
+    }
+
+    pub(super) async fn volume_source(
+        &self,
+        ctx: &RequestContext,
+        id: &str,
+        evidence: &mut Evidence,
+    ) -> Result<Guarded<Volume>, Box<Error>> {
+        let project = self.project(ctx, evidence).await?;
+        let current = self
+            .read_source(
+                ctx,
+                VOLUME,
+                (&[&project, id], &[]),
+                evidence,
+                (&SourceSet::default(), ReceiptClass::Ordinary),
+                |raw, names| decode_volume_detail(raw, names, id).map(|(volume, _)| volume),
+            )
+            .await?;
+        require_status(current.recheck(evidence)?)?;
+        Ok(current)
     }
 
     /// Reads the backing volume mapping.
@@ -284,6 +310,45 @@ impl Client {
         )
         .await
     }
+}
+
+fn volume_page(raw: &RawValue, names: FieldNames) -> ShapeResult<ListVolumesOutput> {
+    paged(raw, names, "listData", "totalPage", "totalItem")
+}
+
+fn decode_volume_detail(
+    raw: &RawValue,
+    names: FieldNames,
+    id: &str,
+) -> ShapeResult<(Volume, bool)> {
+    let raw = Object::parse(raw, names)?
+        .get("data")?
+        .ok_or(super::wire::ShapeIssue::Invalid)?;
+    let volume = Volume::from_wire(raw, names)?;
+    let fields = Object::parse(raw, names)?;
+    let attachment_known = fields.entry("serverId")?.is_some()
+        && volume.server_id.is_empty()
+        && volume.server_id_list.as_ref().is_some_and(Vec::is_empty)
+        && volume.server_name_list.as_ref().is_none_or(Vec::is_empty);
+    if volume.uuid != id {
+        return Err(super::wire::ShapeIssue::Invalid);
+    }
+    Ok((volume, attachment_known))
+}
+
+fn require_status(volume: &Volume) -> Result<(), Box<Error>> {
+    if volume.status.trim().is_empty() {
+        return Err(Box::new(
+            api(
+                VOLUME.id,
+                Some(200),
+                "InvalidResponse",
+                "volume status is missing; body withheld",
+            )
+            .with_detail(UnexpectedStatus),
+        ));
+    }
+    Ok(())
 }
 
 pub(super) fn paged<T: FromWire + Default>(

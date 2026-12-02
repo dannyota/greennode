@@ -1,10 +1,15 @@
 use super::{
     Catalog, ENCRYPTIONS, PARENTS, TYPES, array, catalogue_operands, exact, unique, wire_field,
 };
+use crate::wire::product::guard::{Guarded, SourceSet};
 use crate::{Error, quote::request::invalid, wire::product::options::PathIds};
 use serde::Deserialize;
 use serde_json::Value;
 use std::collections::HashMap;
+
+const PARENTS_ROUTE: &str = "v1/{}/volume_type_zones";
+const TYPES_ROUTE: &str = "v1/{}/{}/volume_types";
+const ENCRYPTIONS_ROUTE: &str = "v1/{}/volumes/encryption_types";
 
 #[derive(Clone, Debug, Default, Deserialize, serde::Serialize)]
 #[serde(default, rename_all = "camelCase")]
@@ -153,7 +158,7 @@ impl Catalog<'_> {
         self.guard_catalogue(
             super::Request {
                 operation: PARENTS,
-                template: "v1/{}/volume_type_zones",
+                template: PARENTS_ROUTE,
                 product: super::Product::Regional,
                 path: &[project],
                 query: &[],
@@ -167,6 +172,28 @@ impl Catalog<'_> {
         .into_checked(&self.evidence)
     }
 
+    pub(crate) async fn volume_parents_source(
+        &mut self,
+        project: &str,
+        validation_op: &'static str,
+        sources: &SourceSet,
+    ) -> Result<Guarded<Vec<VolumeParent>>, Box<Error>> {
+        self.guard_source(
+            super::Request {
+                operation: PARENTS,
+                template: PARENTS_ROUTE,
+                product: super::Product::Regional,
+                path: &[project],
+                query: &[],
+                body: None,
+            },
+            validation_op,
+            sources,
+            |raw| decode_volume_parents(validation_op, raw),
+        )
+        .await
+    }
+
     pub(crate) async fn volume_types(
         &mut self,
         project: &str,
@@ -175,46 +202,40 @@ impl Catalog<'_> {
         validation_op: &'static str,
     ) -> Result<Vec<VolumeType>, Box<Error>> {
         let raw = self
-            .regional(
-                TYPES,
-                validation_op,
-                "v1/{}/{}/volume_types",
-                &[project, parent],
-                &[],
-            )
+            .regional(TYPES, validation_op, TYPES_ROUTE, &[project, parent], &[])
             .await?;
-        let rows: Vec<VolumeType> = array(
-            validation_op,
-            &raw,
-            Some("volumeTypes"),
-            &[
-                "id",
-                "volumeTypeId",
-                "name",
-                "iops",
-                "minSize",
-                "maxSize",
-                "throughPut",
-                "zoneId",
-                "volumeTypeZoneId",
-            ],
-        )?;
-        unique(
-            validation_op,
-            rows.iter().map(VolumeType::quote_id),
-            PathIds::Strict,
-        )?;
-        if rows.iter().any(|row| {
-            row.min_size <= 0
-                || row.max_size < row.min_size
-                || (!row.volume_type_zone_id.is_empty() && row.volume_type_zone_id != parent)
-                || (details && (row.name.is_empty() || row.iops < 0))
-        }) {
-            return Err(invalid(validation_op, 200));
-        }
+        let rows = decode_volume_types(validation_op, &raw, parent, details)?;
         self.rows(rows.len())?;
         self.retain_operands(TYPES, &rows)?;
         Ok(rows)
+    }
+
+    pub(crate) async fn volume_types_source(
+        &mut self,
+        project: &str,
+        parent: &str,
+        validation_op: &'static str,
+        sources: &SourceSet,
+    ) -> Result<Guarded<Vec<VolumeType>>, Box<Error>> {
+        self.guard_source(
+            super::Request {
+                operation: TYPES,
+                template: TYPES_ROUTE,
+                product: super::Product::Regional,
+                path: &[project, parent],
+                query: &[],
+                body: None,
+            },
+            validation_op,
+            sources,
+            |raw| {
+                let raw = super::value(validation_op, raw)?;
+                let rows = decode_volume_types(validation_op, &raw, parent, true)?;
+                let count = rows.len();
+                Ok((rows, count))
+            },
+        )
+        .await
     }
 
     pub(crate) async fn volume_catalog(
@@ -247,32 +268,104 @@ impl Catalog<'_> {
             .regional(
                 ENCRYPTIONS,
                 validation_op,
-                "v1/{}/volumes/encryption_types",
+                ENCRYPTIONS_ROUTE,
                 &[project],
                 &[],
             )
             .await?;
-        let rows: Vec<Encryption> = array(
-            validation_op,
-            &raw,
-            None,
-            &["id", "name", "value", "displayKey", "key", "description"],
-        )?;
-        unique(
-            validation_op,
-            rows.iter().map(|row| row.key.as_str()),
-            PathIds::WithUnderscore,
-        )?;
-        if rows
-            .iter()
-            .any(|row| matches!(row.key.as_str(), "none" | "all"))
-        {
-            return Err(invalid(validation_op, 200));
-        }
+        let rows = decode_encryptions(validation_op, &raw)?;
         self.rows(rows.len())?;
         self.retain_operands(ENCRYPTIONS, &rows)?;
         Ok(rows)
     }
+
+    pub(crate) async fn encryptions_source(
+        &mut self,
+        project: &str,
+        validation_op: &'static str,
+        sources: &SourceSet,
+    ) -> Result<Guarded<Vec<Encryption>>, Box<Error>> {
+        self.guard_source(
+            super::Request {
+                operation: ENCRYPTIONS,
+                template: ENCRYPTIONS_ROUTE,
+                product: super::Product::Regional,
+                path: &[project],
+                query: &[],
+                body: None,
+            },
+            validation_op,
+            sources,
+            |raw| {
+                let rows = decode_encryptions(validation_op, &super::value(validation_op, raw)?)?;
+                let count = rows.len();
+                Ok((rows, count))
+            },
+        )
+        .await
+    }
+}
+
+fn decode_volume_types(
+    validation_op: &'static str,
+    raw: &Value,
+    parent: &str,
+    details: bool,
+) -> Result<Vec<VolumeType>, Box<Error>> {
+    let rows: Vec<VolumeType> = array(
+        validation_op,
+        raw,
+        Some("volumeTypes"),
+        &[
+            "id",
+            "volumeTypeId",
+            "name",
+            "iops",
+            "minSize",
+            "maxSize",
+            "throughPut",
+            "zoneId",
+            "volumeTypeZoneId",
+        ],
+    )?;
+    unique(
+        validation_op,
+        rows.iter().map(VolumeType::quote_id),
+        PathIds::Strict,
+    )?;
+    if rows.iter().any(|row| {
+        row.min_size <= 0
+            || row.max_size < row.min_size
+            || (!row.volume_type_zone_id.is_empty() && row.volume_type_zone_id != parent)
+            || (details && (row.name.is_empty() || row.iops < 0))
+    }) {
+        return Err(invalid(validation_op, 200));
+    }
+    Ok(rows)
+}
+
+fn decode_encryptions(
+    validation_op: &'static str,
+    raw: &Value,
+) -> Result<Vec<Encryption>, Box<Error>> {
+    let rows: Vec<Encryption> = array(
+        validation_op,
+        raw,
+        None,
+        &["id", "name", "value", "displayKey", "key", "description"],
+    )?;
+    unique(
+        validation_op,
+        rows.iter().map(|row| row.key.as_str()),
+        PathIds::WithUnderscore,
+    )?;
+    if rows
+        .iter()
+        .any(|row| matches!(row.key.as_str(), "none" | "all"))
+    {
+        return Err(invalid(validation_op, 200));
+    }
+    Ok(rows)
 }
 
 catalogue_operands!(ParentZone {

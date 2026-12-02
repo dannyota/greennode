@@ -1,7 +1,11 @@
 use crate::wire::strict_json::FieldNames;
 use serde::Serialize;
 
-use crate::wire::product::evidence::Evidence;
+use crate::wire::product::{
+    evidence::Evidence,
+    guard::{ReceiptClass, SourceSet},
+    options::{Options, Sources},
+};
 use crate::{Error, ErrorClass, Failure, List, RequestContext};
 
 use super::wire::{FromWire, Object, Redact, SNAPSHOT_SHAPE, invalid, screen};
@@ -141,12 +145,8 @@ impl Client {
         } else {
             &zone[..]
         };
-        self.read(ctx, ZONES, &[&project], query, evidence, |raw, names| {
-            Ok(List {
-                items: Object::parse(raw, names)?.value("volumeTypeZones")?,
-            })
-        })
-        .await
+        self.read(ctx, ZONES, &[&project], query, evidence, type_zone_list)
+            .await
     }
 
     /// Lists project-wide types, types in one volume-type zone, or types across a network zone.
@@ -174,15 +174,37 @@ impl Client {
             ));
         }
         let mut evidence = Evidence::new();
-        let parents = if input.zone_id.is_empty() {
-            vec![input.volume_type_zone_id.clone()]
+        let (parents, sources) = if input.zone_id.is_empty() {
+            (
+                vec![input.volume_type_zone_id.clone()],
+                SourceSet::default(),
+            )
         } else {
-            let rows = self.type_zones(ctx, &input.zone_id, &mut evidence).await?;
-            rows.items
-                .into_iter()
-                .filter(|row| row.zone.uuid == input.zone_id)
-                .map(|row| row.id)
-                .collect()
+            let project = self.project(ctx, &mut evidence).await?;
+            let zones = self
+                .read_source(
+                    ctx,
+                    ZONES,
+                    (&[&project], &[("zoneId", &input.zone_id)]),
+                    &mut evidence,
+                    (&SourceSet::default(), ReceiptClass::Ordinary),
+                    type_zone_list,
+                )
+                .await?;
+            let parents = zones.try_map(&evidence, |rows| {
+                Ok(rows
+                    .items
+                    .into_iter()
+                    .filter(|row| row.zone.uuid == input.zone_id)
+                    .map(|row| row.id)
+                    .collect())
+            })?;
+            let sources = parents.sources()?.clone();
+            (parents.into_checked(&evidence)?, sources)
+        };
+        let options = Options {
+            sources: Sources::Declared(&sources),
+            ..Options::DEFAULT
         };
         let mut items = Vec::new();
         for parent in parents {
@@ -197,9 +219,14 @@ impl Client {
                 (TYPES_IN_ZONE, &path[..])
             };
             let rows: Vec<VolumeType> = self
-                .read(ctx, read, path, &[], &mut evidence, |raw, names| {
-                    Object::parse(raw, names)?.value("volumeTypes")
-                })
+                .read_output(
+                    ctx,
+                    read,
+                    (path, &[]),
+                    &mut evidence,
+                    &options,
+                    |raw, names| Object::parse(raw, names)?.value("volumeTypes"),
+                )
                 .await?;
             for mut row in rows
                 .into_iter()
@@ -326,6 +353,15 @@ impl Client {
             )
         })
     }
+}
+
+fn type_zone_list(
+    raw: &serde_json::value::RawValue,
+    names: FieldNames,
+) -> super::wire::ShapeResult<ListVolumeTypeZonesOutput> {
+    Ok(List {
+        items: Object::parse(raw, names)?.value("volumeTypeZones")?,
+    })
 }
 
 fn output_screen(
