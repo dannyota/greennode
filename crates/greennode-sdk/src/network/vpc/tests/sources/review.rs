@@ -1,0 +1,254 @@
+use super::*;
+
+#[tokio::test]
+async fn subnet_delete_rechecks_classified_5xx_before_inventory() {
+    for (after, extra, requests) in [(6, ORDINARY, 7), (6, LATE, 6), (5, LATE, 6)] {
+        let server = Server::start(vec![
+            reply("200 OK", SUBNET),
+            reply("200 OK", "[]"),
+            reply("200 OK", EMPTY),
+            reply("200 OK", EMPTY),
+            reply("200 OK", EMPTY),
+            reply(
+                "500 Internal Server Error",
+                &json!({"code":"E500","message":"service error","ignored":extra}).to_string(),
+            ),
+            reply("200 OK", "[]"),
+        ]);
+        let mut input = DeleteSubnetInput::new("vpc-1", "subnet-1");
+        input.no_wait = true;
+        let result = rotating(&server, after)
+            .delete_subnet(&RequestContext::new().0, input)
+            .await;
+        assert_eq!(server.requests(), requests);
+        assert!(
+            server.heads()[5].starts_with(b"DELETE /v2/proj-1/networks/vpc-1/subnets/subnet-1 ")
+        );
+        if extra == ORDINARY {
+            assert!(server.heads()[6].starts_with(b"GET /v2/proj-1/networks/vpc-1/subnets "));
+            assert!(result.is_ok());
+        } else {
+            let failure = result.unwrap_err();
+            assert_eq!(failure.write_dispatch(), WriteDispatch::MayHaveBeenSent);
+            let api = failure.error().api_error().unwrap();
+            assert_eq!(api.status(), Some(500));
+            assert_eq!(api.code(), "E500");
+            assert!(failure.partial().is_none());
+            assert!(!format!("{failure:?}").contains(LATE));
+        }
+    }
+}
+
+#[tokio::test]
+async fn create_polls_withhold_partial_from_an_unsafe_pending_reply() {
+    use crate::network::{CreateSecurityGroupInput, CreateVirtualIpAddressInput};
+    let mut outcomes = Vec::new();
+    let (ctx, _) = RequestContext::new();
+    for extra in [ORDINARY, LATE] {
+        let group = Server::start(vec![
+            reply(
+                "201 Created",
+                r#"{"data":{"id":10,"uuid":"group-1","secgroupName":"test"}}"#,
+            ),
+            reply(
+                "200 OK",
+                &json!({"data":{"id":"group-1","status":"PENDING","ignored":extra}}).to_string(),
+            ),
+            reply("400 Bad Request", "{}"),
+        ]);
+        let vip = Server::start(vec![
+            reply(
+                "201 Created",
+                r#"{"data":{"uuid":"vip-1","status":"PENDING"}}"#,
+            ),
+            reply(
+                "200 OK",
+                &json!({"data":{"uuid":"vip-1","status":"PENDING","ignored":extra}}).to_string(),
+            ),
+            reply("400 Bad Request", "{}"),
+        ]);
+        let group_error = rotating(&group, 2)
+            .create_security_group(&ctx, CreateSecurityGroupInput::new("test"))
+            .await
+            .unwrap_err();
+        let vip_error = rotating(&vip, 2)
+            .create_virtual_ip_address(
+                &ctx,
+                CreateVirtualIpAddressInput::new("subnet-1", "test", "Active/Active"),
+            )
+            .await
+            .unwrap_err();
+        assert!(!format!("{group_error:?}{vip_error:?}").contains(LATE));
+        outcomes.extend([
+            (
+                group.requests(),
+                group_error.partial().is_some(),
+                group_error.write_dispatch(),
+            ),
+            (
+                vip.requests(),
+                vip_error.partial().is_some(),
+                vip_error.write_dispatch(),
+            ),
+        ]);
+    }
+    assert_eq!(
+        outcomes,
+        [
+            (3, true, WriteDispatch::MayHaveBeenSent),
+            (3, true, WriteDispatch::MayHaveBeenSent),
+            (2, false, WriteDispatch::MayHaveBeenSent),
+            (2, false, WriteDispatch::MayHaveBeenSent),
+        ]
+    );
+}
+
+#[tokio::test]
+async fn create_polls_declare_acknowledgement_to_flow_check() {
+    use crate::network::{CreateSecurityGroupInput, CreateVirtualIpAddressInput};
+    use crate::testing::flow_check_scope;
+    let (ctx, _) = RequestContext::new();
+    let subnet = Server::start(vec![
+        reply("200 OK", &format!(r#"{{"data":{SUBNET}}}"#)),
+        reply("200 OK", SUBNET),
+    ]);
+    let group = Server::start(vec![
+        reply(
+            "201 Created",
+            r#"{"data":{"id":10,"uuid":"group-1","secgroupName":"test"}}"#,
+        ),
+        reply("200 OK", r#"{"data":{"id":"group-1","status":"ACTIVE"}}"#),
+    ]);
+    let vip = Server::start(vec![
+        reply(
+            "201 Created",
+            r#"{"data":{"uuid":"vip-1","status":"PENDING"}}"#,
+        ),
+        reply("200 OK", r#"{"data":{"uuid":"vip-1","status":"ACTIVE"}}"#),
+    ]);
+    let subnet_result = flow_check_scope(
+        "create_subnet_acknowledgement",
+        &[],
+        None,
+        client(&subnet).create_subnet(
+            &ctx,
+            CreateSubnetInput::new("vpc-1", "zone-1", "subnet", "192.0.2.0/24"),
+        ),
+    )
+    .await;
+    let group_result = flow_check_scope(
+        "create_group_acknowledgement",
+        &[],
+        None,
+        client(&group).create_security_group(&ctx, CreateSecurityGroupInput::new("test")),
+    )
+    .await;
+    let vip_result = flow_check_scope(
+        "create_vip_acknowledgement",
+        &[],
+        None,
+        client(&vip).create_virtual_ip_address(
+            &ctx,
+            CreateVirtualIpAddressInput::new("subnet-1", "test", "Active/Active"),
+        ),
+    )
+    .await;
+    assert_eq!(
+        [
+            (
+                subnet.requests(),
+                subnet_result.ok().map(|out| out.subnet.status)
+            ),
+            (
+                group.requests(),
+                group_result.ok().map(|out| out.security_group.status)
+            ),
+            (
+                vip.requests(),
+                vip_result.ok().map(|out| out.virtual_ip_address.status)
+            ),
+        ],
+        [
+            (2, Some("ACTIVE".into())),
+            (2, Some("ACTIVE".into())),
+            (2, Some("ACTIVE".into()))
+        ]
+    );
+}
+
+#[tokio::test]
+async fn subnet_create_refuses_poll_when_the_acknowledgement_becomes_unsafe() {
+    let mut ack: serde_json::Value = serde_json::from_str(SUBNET).unwrap();
+    ack["ignored"] = json!(LATE);
+    let server = Server::start(vec![reply("200 OK", &json!({"data": ack}).to_string())]);
+    let (ctx, _) = RequestContext::new();
+    let client = rotating(&server, 1);
+    let failure = flow(
+        "subnet_rotated_acknowledgement",
+        client.create_subnet(
+            &ctx,
+            CreateSubnetInput::new("vpc-1", "zone-1", "subnet", "192.0.2.0/24"),
+        ),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(server.requests(), 1);
+    assert_eq!(failure.write_dispatch(), WriteDispatch::MayHaveBeenSent);
+    assert!(
+        failure
+            .error()
+            .detail::<crate::wire::product::operation::RefusedGuard>()
+            .is_some()
+    );
+    assert!(failure.partial().is_none());
+    assert!(!format!("{failure:?}").contains(LATE));
+}
+
+#[tokio::test]
+#[expect(clippy::result_large_err, reason = "SDK errors are returned by value")]
+async fn inventory_source_decode_shares_the_response_budget() {
+    use crate::network::inventory::{InventoryRead, InventoryStyle, Selection, bind_response};
+    use crate::wire::product::{exit, guard::ReceiptClass, response::ScanBudget};
+
+    let server = Server::start(vec![reply("200 OK", "{}"), reply("200 OK", "{}")]);
+    let client = client(&server);
+    let (ctx, _) = RequestContext::new();
+    exit::scope(async {
+        let mut evidence = client.request_evidence(&ctx).unwrap();
+        let base = client.vserver_inventory_base().unwrap();
+        let read = InventoryRead {
+            id: "test.inventory",
+            template: "v2/{}",
+            style: InventoryStyle::Plain,
+        };
+        for passes in [1, 2] {
+            let response = client
+                .inventory_response(
+                    &ctx,
+                    base,
+                    read,
+                    Selection::path(&["proj-1"]),
+                    &mut evidence,
+                )
+                .await
+                .unwrap();
+            let result = bind_response(
+                &response,
+                read.id,
+                ReceiptClass::Ordinary,
+                &evidence,
+                |_| {
+                    for _ in 0..passes {
+                        if !ScanBudget::for_decision(0).charge(48 << 10) {
+                            return Err(Error::new(ErrorClass::InvalidInput));
+                        }
+                    }
+                    Ok(())
+                },
+            );
+            assert_eq!(result.is_ok(), passes == 1);
+        }
+    })
+    .await;
+    assert_eq!(server.requests(), 2);
+}

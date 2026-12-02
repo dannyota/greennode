@@ -6,15 +6,19 @@ use crate::error::SafeText;
 use crate::model::wire::{Field, WireField, go_json};
 use crate::wire::product::{
     evidence::Evidence,
+    guard::{ReceiptClass, SourceSet},
     operation::{self, Operation, RouteAuth},
-    options::{Options, PathIds},
+    options::{Options, PathIds, Sources},
+    output::PublicOutput,
     redirect::{Classification, Retry},
     retry,
+    sender::Response,
 };
 use crate::wire::strict_json;
 use crate::{ApiError, Error, ErrorClass, PagedList, RequestContext, model};
 
 use super::Client;
+use super::inventory::{Selection, bind_response};
 use super::wire::Fields;
 
 #[cfg(test)]
@@ -242,6 +246,30 @@ impl Client {
         query: &[(&str, &str)],
         evidence: &mut Evidence,
     ) -> Result<Vec<u8>, Error> {
+        self.route_inventory_response(
+            ctx,
+            base,
+            read,
+            Selection {
+                path,
+                query,
+                options: Options::DEFAULT,
+            },
+            evidence,
+        )
+        .await?
+        .decode_projection(|body| Ok(body.to_vec()))
+        .map_err(|error| evidence.screen_error(*error))
+    }
+
+    pub(super) async fn route_inventory_response(
+        &self,
+        ctx: &RequestContext,
+        base: &Base,
+        read: InventoryRead,
+        selection: Selection<'_>,
+        evidence: &mut Evidence,
+    ) -> Result<Response, Error> {
         let mut jitter = || self.session.retry_jitter();
         let runtime = self
             .session
@@ -273,15 +301,15 @@ impl Client {
             } else {
                 PathIds::Strict
             },
-            ..Options::DEFAULT
+            ..selection.options
         };
         let response = operation::execute_raw(
             runtime,
             base,
             &operation,
             &options,
-            path,
-            query,
+            selection.path,
+            selection.query,
             RouteAuth::Bearer(self.session.bearer_source()),
             bytes::Bytes::new(),
             evidence,
@@ -329,9 +357,7 @@ impl Client {
             evidence.screen_error(error)
         })?;
         if response.status == StatusCode::OK {
-            return response
-                .decode_projection(|body| Ok(body.to_vec()))
-                .map_err(|error| evidence.screen_error(*error));
+            return Ok(response);
         }
         let status = response.status;
         response
@@ -341,7 +367,7 @@ impl Client {
                 (true, false, operation.retry),
                 false,
             )
-            .map(|()| Vec::new())
+            .map(|()| response)
             .map_err(|error| {
                 if read.kind == ResponseKind::Vpn {
                     let retryable = matches!(status.as_u16(), 429 | 502..=504);
@@ -374,41 +400,51 @@ impl Client {
         input: (&str, i64, i64),
         evidence: &mut Evidence,
     ) -> Result<(PagedList<T>, usize), Error> {
-        let (name, page, size) = input;
-        let page = if page > 0 { page } else { model::DEFAULT_PAGE }.to_string();
-        let size = if size > 0 {
-            size
-        } else {
-            model::DEFAULT_PAGE_SIZE
-        }
-        .to_string();
-        let query = [
-            ("name", name),
-            ("page", page.as_str()),
-            ("size", size.as_str()),
-        ];
+        let (name, page, size) = page_query(input);
+        let query = [("name", name), ("page", &page), ("size", &size)];
         let base = self.vserver_inventory_base()?;
         let raw = self
             .read_route_inventory(ctx, base, read, &[project], &query, evidence)
             .await?;
-        let text = go_json(&raw);
-        let fields = read.fields(&text, evidence)?;
-        let output = (|| {
-            let items = if read.id == "network.ListVirtualIPAddresses" {
-                crate::model::wire::decode_lenient(|| field(&fields, "listData"))?
-            } else {
-                field(&fields, "listData")?
-            };
-            Ok(PagedList {
-                items,
-                page: field(&fields, "page")?,
-                page_size: field(&fields, "pageSize")?,
-                total_page: field(&fields, "totalPage")?,
-                total_item: field(&fields, "totalItem")?,
-            })
-        })()
-        .map_err(|()| read.invalid(evidence))?;
-        Ok((output, raw.len()))
+        Ok((parse_inventory_page(read, &raw, evidence)?, raw.len()))
+    }
+
+    pub(super) async fn inventory_guarded_page<T: WireField + serde::Serialize + PublicOutput>(
+        &self,
+        ctx: &RequestContext,
+        read: InventoryRead,
+        project: &str,
+        evidence: &mut Evidence,
+    ) -> Result<(PagedList<T>, usize, SourceSet), Error> {
+        let (name, page, size) = page_query(("", 0, 0));
+        let query = [("name", name), ("page", &page), ("size", &size)];
+        let sources = SourceSet::default();
+        let scope = evidence.guard_reads();
+        let response = self
+            .route_inventory_response(
+                ctx,
+                self.vserver_inventory_base()?,
+                read,
+                Selection {
+                    path: &[project],
+                    query: &query,
+                    options: Options {
+                        sources: Sources::Declared(&sources),
+                        receipt_class: ReceiptClass::Page,
+                        ..Options::DEFAULT
+                    },
+                },
+                evidence,
+            )
+            .await?;
+        drop(scope);
+        let mut bytes = 0;
+        let (page_data, proof) =
+            bind_response(&response, read.id, ReceiptClass::Page, evidence, |body| {
+                bytes = body.len();
+                crate::model::wire::decode_guarded(|| parse_inventory_page(read, body, evidence))
+            })?;
+        Ok((page_data, bytes, proof))
     }
 
     pub(super) async fn list_route_inventory<T: WireField + serde::Serialize>(
@@ -429,10 +465,51 @@ impl Client {
     }
 }
 
+fn page_query((name, page, size): (&str, i64, i64)) -> (&str, String, String) {
+    let page = if page > 0 { page } else { model::DEFAULT_PAGE }.to_string();
+    let size = if size > 0 {
+        size
+    } else {
+        model::DEFAULT_PAGE_SIZE
+    }
+    .to_string();
+    (name, page, size)
+}
+
+#[expect(clippy::result_large_err, reason = "SDK errors are returned by value")]
+fn parse_inventory_page<T: WireField>(
+    read: InventoryRead,
+    raw: &[u8],
+    evidence: &Evidence,
+) -> Result<PagedList<T>, Error> {
+    let text = go_json(raw);
+    let fields = read.fields(&text, evidence)?;
+    let output = (|| {
+        let items = if read.id == "network.ListVirtualIPAddresses"
+            && !crate::model::wire::guarded_decoding()
+        {
+            crate::model::wire::decode_lenient(|| field(&fields, "listData"))?
+        } else {
+            field(&fields, "listData")?
+        };
+        Ok(PagedList {
+            items,
+            page: field(&fields, "page")?,
+            page_size: field(&fields, "pageSize")?,
+            total_page: field(&fields, "totalPage")?,
+            total_item: field(&fields, "totalItem")?,
+        })
+    })();
+    output.map_err(|()| read.invalid(evidence))
+}
+
 pub(super) fn field<T: WireField>(fields: &Fields<'_>, name: &str) -> Result<T, ()> {
-    fields
-        .output_raw(name)?
-        .map(|raw| serde_json::from_str::<Field<T>>(raw.get()).map_err(|_| ()))
+    let raw = if crate::model::wire::guarded_decoding() {
+        fields.raw(name)?
+    } else {
+        fields.output_raw(name)?
+    };
+    raw.map(|raw| serde_json::from_str::<Field<T>>(raw.get()).map_err(|_| ()))
         .transpose()
         .map(|field| field.map_or_else(T::default, |field| field.0))
 }

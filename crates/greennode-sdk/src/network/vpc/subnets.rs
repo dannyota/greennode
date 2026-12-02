@@ -1,4 +1,5 @@
-use crate::model::wire::model;
+use crate::model::wire::{Field, model};
+use crate::wire::product::guard::SourceSet;
 use crate::{Failure, List, RequestContext};
 
 use super::super::{Client, failure};
@@ -163,8 +164,14 @@ impl Client {
     ) -> Result<ListSubnetsOutput, Failure<ListSubnetsOutput>> {
         crate::wire::product::exit::finish!("network.ListSubnets", async {
             let mut reads = Reads::new(self, ctx).map_err(failure)?;
-            let vpcs = reads
-                .page::<Vpc>(LIST_VPCS, "", 0, 0)
+            let (vpcs, sources) = reads
+                .guarded_page::<Vpc>(
+                    ctx,
+                    LIST_VPCS,
+                    crate::DEFAULT_PAGE,
+                    (&SourceSet::default(), None),
+                    |_| Ok(()),
+                )
                 .await
                 .map_err(failure)?;
             if vpcs.items.len() > crate::DEFAULT_PAGE_SIZE as usize {
@@ -174,8 +181,14 @@ impl Client {
             let mut retained = 0;
             for vpc in vpcs.items {
                 BY_VPC.path("VPCID", &vpc.uuid).map_err(failure)?;
-                let rows: Vec<SubnetWire> =
-                    reads.get(BY_VPC, &[&vpc.uuid]).await.map_err(failure)?;
+                let rows: Vec<SubnetWire> = reads
+                    .decode_with_sources(BY_VPC, &[&vpc.uuid], &sources, |raw| {
+                        serde_json::from_str::<Field<Vec<SubnetWire>>>(raw)
+                            .map(|field| field.0)
+                            .map_err(|_| ())
+                    })
+                    .await
+                    .map_err(failure)?;
                 reads
                     .append_bounded(
                         BY_VPC,

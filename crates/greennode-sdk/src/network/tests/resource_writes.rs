@@ -372,7 +372,7 @@ fn update_confirmation_deadline_reports_the_confirmation_timeout() {
 }
 
 #[tokio::test]
-async fn group_delete_rechecks_an_earlier_guard_with_the_final_read_credential() {
+async fn group_delete_rechecks_its_guard_before_reading_servers() {
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::{future::Future, pin::Pin, sync::Arc};
 
@@ -423,7 +423,7 @@ async fn group_delete_rechecks_an_earlier_guard_with_the_final_read_credential()
         failure.error().api_error().unwrap().code(),
         "InvalidResponse"
     );
-    assert_eq!(server.requests(), 2);
+    assert_eq!(server.requests(), 1);
 }
 
 #[tokio::test]
