@@ -165,7 +165,7 @@ impl EndpointQuote<'_> {
             |evidence| price.invalid(evidence),
             |body, evidence| decode_price(price, offer, &go_json(body), evidence),
             |quote, evidence| {
-                if evidence.guards_reads() && quote.monthly_price != 0.0 {
+                if quote.monthly_price != 0.0 {
                     super::mutations::check_quote(
                         price.id,
                         "quote",

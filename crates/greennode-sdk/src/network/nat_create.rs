@@ -8,7 +8,7 @@ use serde_json::json;
 use crate::billing_resources::{self, AutoRenewInfo, RenewPeriod, Setting};
 use crate::wire::product::{
     evidence::Evidence,
-    guard::{ReceiptClass, SourceSet, guarded_poll},
+    guard::{SourceSet, guarded_poll},
     options::{Options, Sources},
 };
 use crate::{Error, ErrorClass, Failure, RequestContext, WriteDispatch};
@@ -140,7 +140,6 @@ impl Client {
             let order_error = match order {
                 Ok(reply) => bind_source(
                     &reply,
-                    ReceiptClass::Ordinary,
                     &evidence,
                     || invalid(OP, &evidence),
                     |body| nat_ack(OP, body, &evidence),

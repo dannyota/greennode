@@ -7,7 +7,7 @@ use crate::endpoint::{Base, vnetwork_regional_gateway};
 use crate::model::wire::{Field, WireField, go_json};
 use crate::wire::product::{
     evidence::Evidence,
-    guard::{Guarded, ReceiptClass, SourceSet},
+    guard::{Guarded, SourceSet},
     options::PathIds,
 };
 use crate::{Error, ErrorClass, Failure, List, RequestContext};
@@ -370,7 +370,6 @@ impl Client {
             .await?;
         bind_source(
             &reply,
-            ReceiptClass::Ordinary,
             evidence,
             || read.invalid(evidence),
             |raw| self.select_nat_zone(raw, evidence),

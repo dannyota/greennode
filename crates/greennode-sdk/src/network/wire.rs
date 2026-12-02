@@ -5,7 +5,7 @@ use crate::error::SafeText;
 use crate::model::wire::go_json;
 use crate::wire::product::{
     evidence::Evidence,
-    guard::{Guarded, ReceiptClass, SourceSet},
+    guard::{Guarded, SourceSet},
     operation::{self, Operation, RouteAuth},
     options::{Options, PathIds, Sources},
     redirect::{Classification, Retry},
@@ -623,7 +623,6 @@ impl Client {
             .await?;
         bind_source(
             &reply,
-            ReceiptClass::Ordinary,
             evidence,
             || read.invalid(evidence),
             |raw| self.select_project(read, raw, evidence),

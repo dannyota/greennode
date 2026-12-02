@@ -236,17 +236,14 @@ impl Client {
                 decode_quote(&go_json(body), evidence).map_err(|error| screen(error, evidence))
             },
             |quote, evidence| {
-                if evidence.guards_reads() {
-                    super::mutations::check_quote(
-                        operation,
-                        "total",
-                        quote.total_price,
-                        input.max_price,
-                        evidence,
-                        &[quote.monthly_price],
-                    )?;
-                }
-                Ok(())
+                super::mutations::check_quote(
+                    operation,
+                    "total",
+                    quote.total_price,
+                    input.max_price,
+                    evidence,
+                    &[quote.monthly_price],
+                )
             },
         )?;
         scope
@@ -279,7 +276,6 @@ impl Client {
             .await?;
         let enabled = bind_source(
             &reply,
-            ReceiptClass::Ordinary,
             evidence,
             || catalog_invalid(read, evidence),
             |body| {
@@ -392,7 +388,6 @@ impl Client {
                 .await?;
             let source = bind_source(
                 &reply,
-                ReceiptClass::Page,
                 evidence,
                 || catalog_invalid(PRICE, evidence),
                 |body| {

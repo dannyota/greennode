@@ -6,7 +6,7 @@ use crate::endpoint::{Base, vnetwork_regional_gateway};
 use crate::model::wire::{Field, go_json};
 use crate::wire::product::{
     evidence::Evidence,
-    guard::{ReceiptClass, SourceSet},
+    guard::SourceSet,
     options::{Options, PathIds, Sources},
 };
 use crate::{Error, ErrorClass, Failure, List, PagedList, RequestContext};
@@ -407,7 +407,6 @@ impl Client {
         let reply = reply?;
         let source = bind_source(
             &reply,
-            ReceiptClass::Ordinary,
             evidence,
             || REGIONS.shape(evidence),
             |body| {

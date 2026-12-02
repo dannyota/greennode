@@ -5,7 +5,7 @@ use crate::endpoint::{Base, vnetwork_regional_gateway};
 use crate::model::wire::go_json;
 use crate::wire::product::{
     evidence::Evidence,
-    guard::{Guarded, ReceiptClass, SourceSet},
+    guard::{Guarded, SourceSet},
 };
 use crate::{Error, ErrorClass, RequestContext};
 
@@ -423,7 +423,6 @@ async fn read_scope_id(
         .await?;
     bind_source(
         &reply,
-        ReceiptClass::Ordinary,
         evidence,
         || read.invalid(evidence),
         |body| select(&go_json(body), evidence).map(|uuid| SelectedId { uuid }),

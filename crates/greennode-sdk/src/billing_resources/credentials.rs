@@ -72,20 +72,20 @@ pub(super) fn resources_reflect(output: &ListResourcesOutput, evidence: &Evidenc
 }
 
 #[derive(Serialize)]
-pub(super) struct AccountOperand<'a> {
+pub(super) struct AccountOperand<T> {
     #[serde(rename = "accountId")]
-    pub(super) id: &'a str,
+    pub(super) id: T,
 }
 
-impl std::fmt::Debug for AccountOperand<'_> {
+impl<T> std::fmt::Debug for AccountOperand<T> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str("AccountOperand([redacted])")
     }
 }
 
-impl PublicOutput for AccountOperand<'_> {
+impl<T: AsRef<str>> PublicOutput for AccountOperand<T> {
     fn public_reflects(&self, scan: &FieldScan<'_>, _: bool) -> bool {
-        scan.field(self.id, true, "accountId", "portal-user-id")
+        scan.field(self.id.as_ref(), true, "accountId", "portal-user-id")
     }
 }
 

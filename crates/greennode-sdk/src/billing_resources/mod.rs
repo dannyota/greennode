@@ -12,7 +12,7 @@ use crate::config::Session;
 use crate::error::SafeText;
 use crate::wire::product::{
     evidence::Evidence,
-    guard::{Guarded, ReceiptClass, SourceSet},
+    guard::{Guarded, SourceSet},
     lossy,
     operation::{self, Operation, Reflection, RouteAuth},
     options::{AttemptCheck, Options, Sources},
@@ -134,7 +134,7 @@ async fn list_with_options(
     let receipt = reply
         .clean_receipt()
         .ok_or_else(|| invalid(&op, evidence))?;
-    let (projection, renew_periods) = receipt.decode(|body| {
+    let decode = |body: &[u8]| {
         let (projection, periods) = lossy::with_normalized(body, |text| {
             let data = decode_data(&op, text, evidence)?;
             decode::list(data).map_err(|()| invalid(&op, evidence))
@@ -142,22 +142,26 @@ async fn list_with_options(
         if credentials::resources_reflect(&projection, evidence) {
             return Err(invalid(&op, evidence));
         }
-        #[cfg(any(test, feature = "test-support"))]
-        if declared {
-            reply.record_projection(&projection);
-        }
         Ok((projection, periods))
-    })?;
-    let receipt = if declared {
-        receipt
-            .guard_source(&projection, ReceiptClass::Ordinary, evidence)?
-            .try_map(evidence, |_| Ok(()))?
-    } else if evidence.guards_reads() {
-        evidence.keep_decoded_operands(op.id, &projection)?;
-        reply.accept_read();
-        Guarded::latest_direct((), evidence, op.id)?
+    };
+    let (projection, renew_periods, receipt) = if declared {
+        let mut renew_periods = Vec::new();
+        let guarded = reply.decode_source(evidence, |body| {
+            let (projection, periods) = decode(body)?;
+            renew_periods = periods;
+            Ok(projection)
+        })?;
+        let (projection, receipt) = guarded.into_checked_parts(evidence)?;
+        (projection, renew_periods, receipt)
     } else {
-        receipt.guard(())?
+        let (projection, renew_periods) = reply.decode_projection(decode)?;
+        let receipt = if evidence.guards_reads() {
+            evidence.keep_decoded_operands(op.id, &projection)?;
+            Guarded::latest_direct((), evidence, op.id)?
+        } else {
+            receipt.guard(())?
+        };
+        (projection, renew_periods, receipt)
     };
     Ok(ResourceList {
         projection,
@@ -216,7 +220,7 @@ async fn account_with_options(
         .clean_receipt()
         .ok_or_else(|| invalid(&op, evidence))?;
     let declared = matches!(options.sources, Sources::Declared(_));
-    let id = receipt.decode(|body| {
+    let decode = |body: &[u8]| {
         let id = lossy::with_normalized(body, |text| {
             let data = decode_data(&op, text, evidence)?;
             decode::account(data).map_err(|()| invalid(&op, evidence))
@@ -224,23 +228,20 @@ async fn account_with_options(
         if evidence.id_reflects(&id) {
             return Err(invalid(&op, evidence));
         }
-        #[cfg(any(test, feature = "test-support"))]
-        if declared {
-            reply.record_projection(&AccountOperand { id: &id });
-        }
         Ok(id)
-    })?;
-    let operand = AccountOperand { id: &id };
-    let receipt = if declared {
-        receipt
-            .guard_source(operand, ReceiptClass::Ordinary, evidence)?
-            .try_map(evidence, |_| Ok(()))?
+    };
+    let (id, receipt) = if declared {
+        let guarded = reply.decode_source(evidence, |body| {
+            decode(body).map(|id| AccountOperand { id })
+        })?;
+        let (operand, receipt) = guarded.into_checked_parts(evidence)?;
+        (operand.id, receipt)
     } else {
-        evidence.keep_decoded_operands(op.id, &operand)?;
+        let id = reply.decode_projection(decode)?;
+        evidence.keep_decoded_operands(op.id, &AccountOperand { id: id.as_str() })?;
         let receipt = receipt.guard(())?;
         receipt.recheck(evidence)?;
-        reply.accept_read();
-        receipt
+        (id, receipt)
     };
     Ok(AccountId {
         id: Secret::new(id),

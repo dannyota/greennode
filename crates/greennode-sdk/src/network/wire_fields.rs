@@ -125,23 +125,26 @@ pub(super) fn use_selected_id(
 #[expect(clippy::result_large_err, reason = "SDK errors are returned by value")]
 pub(super) fn bind_source<T: Serialize + PublicOutput>(
     reply: &Response,
-    class: ReceiptClass,
     evidence: &Evidence,
     invalid: impl FnOnce() -> Error,
     decode: impl FnOnce(&[u8]) -> Result<T, Error>,
 ) -> Result<Guarded<T>, Error> {
-    let receipt = reply.clean_receipt().ok_or_else(invalid)?;
-    let value = receipt.decode(|body| {
-        let value = decode(body)?;
-        #[cfg(any(test, feature = "test-support"))]
-        reply.record_projection(&value);
-        Ok::<_, Error>(value)
-    })?;
-    let guarded = receipt
-        .guard_source(value, class, evidence)
+    require_clean_receipt(reply, invalid)?;
+    let guarded = reply
+        .decode_source(evidence, |body| decode(body).map_err(Box::new))
         .map_err(|error| *error)?;
     guarded.recheck(evidence).map_err(|error| *error)?;
     Ok(guarded)
+}
+
+#[expect(clippy::result_large_err, reason = "SDK errors are returned by value")]
+fn require_clean_receipt(reply: &Response, invalid: impl FnOnce() -> Error) -> Result<(), Error> {
+    if reply.clean_receipt().is_some() {
+        return Ok(());
+    }
+    #[cfg(any(test, feature = "test-support"))]
+    reply.discard_flow();
+    Err(invalid())
 }
 
 #[expect(clippy::result_large_err, reason = "SDK errors are returned by value")]
@@ -154,19 +157,28 @@ pub(super) fn check_sources(evidence: &Evidence, sources: &SourceSet) -> Result<
 pub(super) fn bind_price_source<T: Serialize + PublicOutput>(
     reply: &Response,
     evidence: &mut Evidence,
-    invalid: impl FnOnce(&Evidence) -> Error,
+    invalid: impl Fn(&Evidence) -> Error,
     decode: impl FnOnce(&[u8], &Evidence) -> Result<T, Error>,
     authorize: impl FnOnce(&T, &mut Evidence) -> Result<(), Error>,
 ) -> Result<Guarded<T>, Error> {
+    require_clean_receipt(reply, || invalid(evidence))?;
+    let value = reply
+        .decode_accepted_projection(|body| decode(body, evidence).map_err(Box::new))
+        .map_err(|error| *error)?;
     let receipt = reply.clean_receipt().ok_or_else(|| invalid(evidence))?;
-    let value = receipt.decode(|body| {
-        let value = decode(body, evidence)?;
-        #[cfg(any(test, feature = "test-support"))]
-        reply.record_projection(&value);
-        Ok::<_, Error>(value)
-    })?;
-    authorize(&value, evidence)?;
-    let guarded = receipt
+    if evidence.guards_reads() {
+        let checkpoint = evidence.guard_checkpoint();
+        receipt
+            .guard(())
+            .and_then(|proof| proof.retain(evidence))
+            .map_err(|error| *error)?;
+        let result = authorize(&value, evidence);
+        evidence.discard_guards_after(checkpoint);
+        result?;
+    }
+    let guarded = reply
+        .clean_receipt()
+        .ok_or_else(|| invalid(evidence))?
         .guard_source(value, ReceiptClass::Ordinary, evidence)
         .map_err(|error| *error)?;
     guarded.recheck(evidence).map_err(|error| *error)?;

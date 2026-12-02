@@ -144,7 +144,6 @@ impl Client {
             let send_error = match sent {
                 Ok(raw) => bind_source(
                     &raw,
-                    ReceiptClass::Ordinary,
                     &evidence,
                     || invalid(op, &evidence),
                     |body| nat_ack(op, body, &evidence),
@@ -280,7 +279,7 @@ impl Client {
                 )
                 .await?;
             let invalid_page = || invalid(read.id, evidence);
-            let source = bind_source(&reply, ReceiptClass::Page, evidence, invalid_page, |raw| {
+            let source = bind_source(&reply, evidence, invalid_page, |raw| {
                 retained = retained.saturating_add(raw.len());
                 if retained > 4 << 20 {
                     return Err(invalid_page());

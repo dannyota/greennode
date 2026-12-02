@@ -362,7 +362,6 @@ impl Client {
             .await?;
         bind_source(
             &reply,
-            ReceiptClass::Ordinary,
             evidence,
             || catalog_invalid(read, evidence),
             |body| {
@@ -412,7 +411,6 @@ impl Client {
             .await?;
         bind_source(
             &reply,
-            ReceiptClass::Ordinary,
             evidence,
             || catalog_invalid(read, evidence),
             |body| {

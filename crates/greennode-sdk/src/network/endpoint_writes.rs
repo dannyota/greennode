@@ -326,28 +326,20 @@ impl Client {
             };
             let acceptance = match result {
                 Ok(raw) => {
-                    let receipt = raw
-                        .clean_receipt()
-                        .ok_or_else(|| Box::new(invalid(DELETE.id, scope.evidence)));
-                    let accepted = receipt.and_then(|receipt| {
-                        receipt
-                            .decode(|body| {
-                                checked_response(DELETE.id, &go_json(body), scope.evidence)
-                                    .map(drop)
-                            })
-                            .map_err(Box::new)?;
-                        receipt.guard_source(
-                            (),
-                            crate::wire::product::guard::ReceiptClass::Ordinary,
-                            scope.evidence,
-                        )
-                    });
+                    let accepted = super::wire::bind_source(
+                        &raw,
+                        scope.evidence,
+                        || invalid(DELETE.id, scope.evidence),
+                        |body| {
+                            checked_response(DELETE.id, &go_json(body), scope.evidence).map(drop)
+                        },
+                    );
                     match accepted {
                         Ok(acceptance) => acceptance,
                         Err(error) => {
                             return Err(endpoint_failure(
                                 DELETE.id,
-                                Some(*error),
+                                Some(error),
                                 output,
                                 scope.evidence,
                             ));
