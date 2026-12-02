@@ -139,7 +139,7 @@ struct IssuedSecret {
     #[serde(default, deserialize_with = "null_default")]
     secret_key: String,
     #[serde(skip)]
-    field_only: bool,
+    acknowledgement: Option<Result<SourceSet, Box<Error>>>,
 }
 
 impl Output for IssuedSecret {
@@ -155,10 +155,18 @@ impl Output for IssuedSecret {
         {
             return Ok(Self {
                 secret_key: secret.expose_secret().to_owned(),
-                field_only: true,
+                acknowledgement: None,
             });
         }
-        crate::wire::product::operation::decode_response(op, response)
+        let mut issued: Self = operation::decode_response(op, response)?;
+        if !issued.secret_key.is_empty() {
+            let evidence = Evidence::from_credentials(&response.credentials);
+            let acknowledgement = response
+                .decode_source(&evidence, |_| Ok(()))
+                .and_then(|receipt| receipt.sources().cloned());
+            issued.acknowledgement = Some(acknowledgement);
+        }
+        Ok(issued)
     }
 }
 
@@ -193,7 +201,7 @@ impl Client {
                 )
                 .await
                 .map_err(before_write)?;
-            let mut sources = permissions
+            let sources = permissions
                 .sources()
                 .map_err(|error| not_sent(*error))?
                 .clone();
@@ -201,7 +209,7 @@ impl Client {
                 .into_checked(&evidence)
                 .map_err(|error| not_sent(*error))?;
             let (body, ids) = create_body(&input, &permissions.0, &evidence)?;
-            let (found, name_sources) = self.find_user_name(ctx, &input.name, &mut evidence).await.map_err(|failure| {
+            let (found, sources) = self.find_user_name(ctx, &input.name, sources, &mut evidence).await.map_err(|failure| {
                 let (error, _, _) = failure.into_parts();
                 let Some(api) = error.api_error() else {
                     return not_sent(error);
@@ -214,8 +222,6 @@ impl Client {
                     "containerregistry.CreateUser: requested name already exists; check list-users --name",
                 ));
             }
-            sources.extend(&name_sources);
-            drop(name_sources);
             let check_ids = |credentials: &SentCredentials| {
                 ids.iter()
                     .any(|id| credentials.id_reflects(id))
@@ -257,10 +263,13 @@ impl Client {
                     WriteDispatch::MayHaveBeenSent,
                 ));
             }
-            let lookup = if issued.field_only {
-                None
-            } else {
-                Some(self.find_user_name(ctx, &input.name, &mut evidence).await)
+            let lookup = match issued.acknowledgement {
+                None => None,
+                Some(Ok(sources)) => Some(
+                    self.find_user_name(ctx, &input.name, sources, &mut evidence)
+                        .await,
+                ),
+                Some(Err(error)) => Some(Err(failure(*error))),
             };
             let (message, cause) = match lookup {
                 None | Some(Ok(_)) => (
@@ -383,6 +392,7 @@ impl Client {
         &self,
         ctx: &RequestContext,
         name: &str,
+        mut sources: SourceSet,
         evidence: &mut Evidence,
     ) -> Result<(bool, SourceSet), Failure<()>> {
         if evidence.credentials().reflects(name.as_bytes()) {
@@ -391,7 +401,6 @@ impl Client {
         let mut seen = HashSet::new();
         let mut totals = None;
         let mut found = false;
-        let mut sources = SourceSet::default();
         for page in 1..=MAX_USER_LIST_PAGES {
             let receipt = self
                 .read_source::<Users, ()>(

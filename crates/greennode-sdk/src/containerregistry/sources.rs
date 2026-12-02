@@ -30,12 +30,12 @@ impl<T: Output + Serialize + PublicOutput> Output for SourceResponse<T> {
     const SCHEMA: Shape<'static> = T::SCHEMA;
 
     fn decode_response(op: &Operation, response: &Response) -> Result<Self, Box<Error>> {
-        let value = T::decode_response(op, response)?;
+        response.classify(op.id, op.success, (true, op.sensitive, op.retry), false)?;
         if response.clean_receipt().is_none() {
             return Err(Box::new(operation::unsafe_guard_response(op.id)));
         }
         let evidence = Evidence::from_credentials(&response.credentials);
-        let proof = response.decode_source(&evidence, |_| Ok(value))?;
+        let proof = response.decode_source(&evidence, |_| T::decode_response(op, response))?;
         Ok(Self { proof: Some(proof) })
     }
 }

@@ -234,11 +234,12 @@ impl Client {
                 )
                 .await;
             if let Err(error) = acknowledged.recheck(&evidence) {
-                return Err(Failure::new(
-                    Error::new(ErrorClass::NotSettled).with_cause(*error),
-                    None,
-                    WriteDispatch::MayHaveBeenSent,
-                ));
+                let error = Error::new(ErrorClass::NotSettled).with_cause(*error);
+                let error = match result {
+                    Err(failure) => error.with_cause(failure.into_parts().0),
+                    Ok(_) => error,
+                };
+                return Err(Failure::new(error, None, WriteDispatch::MayHaveBeenSent));
             }
             match result {
                 Ok(Some(read)) => Ok(CreateRepositoryOutput::new(read, &evidence)),
@@ -348,6 +349,7 @@ impl Client {
             crate::wire::product::guard::ConfirmationTarget::Explicit(_) => SourceSet::default(),
         };
         let mut carried = SourceSet::default();
+        let mut fallback_error = None;
         guarded_poll!(evidence, {
             if let Some(end) = ctx.check(clock) {
                 return Err(failure(end.into()));
@@ -361,6 +363,13 @@ impl Client {
                     &ctx, id, &parents, evidence,
                 )
                 .await;
+            if read.is_err()
+                && fallback_error.is_some()
+                && decide_with_sources(evidence, &carried, |_| ()).is_err()
+                && let Some(error) = fallback_error.take()
+            {
+                return Err(failure(evidence.screen_error(Error::from_api(error))));
+            }
             target.checked(evidence).map_err(refused)?;
             if let Some(end) = ctx.check(clock) {
                 return Err(failure(end.into()));
@@ -379,6 +388,7 @@ impl Client {
                         return Ok(Some(result.repository));
                     }
                     carried = current;
+                    fallback_error = None;
                 }
                 Err(error) => {
                     if let Some(inventory) = error
@@ -388,7 +398,8 @@ impl Client {
                         if absent {
                             return Ok(None);
                         }
-                        carried = inventory.0.clone();
+                        carried = inventory.sources.clone();
+                        fallback_error = Some(inventory.original.clone());
                     } else {
                         let Some(proofs) = error.error().absence_sources(
                             AbsenceRoute::global(GET_REPOSITORY, "GET", REPOSITORY_DETAIL),
@@ -402,6 +413,7 @@ impl Client {
                             return Ok(None);
                         }
                         carried = proofs;
+                        fallback_error = None;
                     }
                 }
             }

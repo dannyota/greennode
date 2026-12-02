@@ -1,7 +1,10 @@
 use super::*;
 use crate::wire::product::guard::decide_with_sources;
 
-pub(super) struct RepositoryAbsentFromInventory(pub(super) SourceSet);
+pub(super) struct RepositoryAbsentFromInventory {
+    pub(super) sources: SourceSet,
+    pub(super) original: crate::ApiError,
+}
 
 impl crate::error::ReceiptDetail for RepositoryAbsentFromInventory {}
 
@@ -406,14 +409,23 @@ impl Client {
                 &get,
                 &[id],
                 &[],
-                (bytes::Bytes::new(), source_options(parents)),
+                (
+                    bytes::Bytes::new(),
+                    Options {
+                        terminal_redirect: true,
+                        ..source_options(parents)
+                    },
+                ),
                 evidence,
             )
             .await;
         let Err(original) = result else {
             return result;
         };
-        let Some(trigger) = self.fallback_sources(original.error(), &get, id) else {
+        let Some((trigger, original_api)) = self
+            .fallback_sources(original.error(), &get, id)
+            .zip(original.error().api_error())
+        else {
             return Err(original);
         };
         let mut request_sources = parents.clone();
@@ -451,7 +463,10 @@ impl Client {
         {
             return Err(failure(Error::new(ErrorClass::NotFound).with_detail(
                 "vngcloud: resource not found: containerregistry.GetRepository: repository absent",
-            ).with_receipt_detail(RepositoryAbsentFromInventory(sources))));
+            ).with_receipt_detail(RepositoryAbsentFromInventory {
+                sources,
+                original: original_api.clone(),
+            })));
         }
         Err(redact_failure(original, evidence))
     }

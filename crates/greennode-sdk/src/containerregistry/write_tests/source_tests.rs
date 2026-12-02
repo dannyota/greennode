@@ -76,3 +76,195 @@ async fn create_user_rechecks_earlier_name_page_before_continuing() {
     assert_eq!(failure.write_dispatch(), WriteDispatch::NotSent);
     assert_eq!(server.requests(), 2);
 }
+
+const PERMISSIONS: &str = r#"[{"uuid":"policy-1","action":"pull"}]"#;
+const EMPTY_USERS: &str = r#"{"data":[],"totalPage":0,"totalItem":0}"#;
+const ISSUED: &str = "synthetic-issued-secret";
+
+fn with_rotating_bearer(server: &Server) -> Client {
+    client_with(
+        server,
+        ConfigOptions::default()
+            .with_clock(crate::testing::retry_clock())
+            .with_credentials_provider(Arc::new(SequenceProvider::default())),
+    )
+}
+
+fn new_user() -> CreateUserInput {
+    CreateUserInput::new(
+        "app-ci",
+        vec![UserPermission::new("repo-1", vec!["pull".into()])],
+    )
+}
+
+#[tokio::test]
+async fn create_user_rechecks_permissions_before_first_name_lookup() {
+    let server = Server::start(vec![
+        response(
+            "200 OK",
+            r#"[{"uuid":"policy-1","action":"pull","metadata":"synthetic-bearer-1"}]"#,
+        ),
+        response("200 OK", EMPTY_USERS),
+        response("200 OK", "{}"),
+    ]);
+    let failure = with_rotating_bearer(&server)
+        .create_user(&RequestContext::new().0, new_user())
+        .await
+        .unwrap_err();
+    assert_eq!(server.requests(), 1);
+    assert_eq!(failure.write_dispatch(), WriteDispatch::NotSent);
+    assert!(!format!("{failure:?}").contains("synthetic-bearer-1"));
+}
+
+#[tokio::test]
+async fn create_user_rechecks_acknowledgement_before_candidate_lookup() {
+    let server = Server::start(vec![
+        response("200 OK", PERMISSIONS),
+        response("200 OK", EMPTY_USERS),
+        response(
+            "200 OK",
+            &format!(r#"{{"secretKey":"{ISSUED}","metadata":"synthetic-bearer-3"}}"#),
+        ),
+        response("200 OK", EMPTY_USERS),
+    ]);
+    let failure = with_rotating_bearer(&server)
+        .create_user(&RequestContext::new().0, new_user())
+        .await
+        .unwrap_err();
+    assert_eq!(server.requests(), 3);
+    assert_eq!(failure.write_dispatch(), WriteDispatch::MayHaveBeenSent);
+    assert_eq!(
+        failure.error().detail::<ErrorDetail>(),
+        Some(&ErrorDetail::UserNotFound)
+    );
+    assert!(issued_user_secret(&failure).is_some_and(|key| key.expose_secret() == ISSUED));
+    assert!(!format!("{failure:?}").contains("synthetic-bearer-3"));
+}
+
+#[tokio::test]
+async fn create_user_post_rechecks_permissions_and_name_page_independently() {
+    for reflect_permission in [false, true] {
+        let (permissions, names) = if reflect_permission {
+            (
+                r#"[{"uuid":"policy-1","action":"pull","metadata":"synthetic-bearer-2"}]"#,
+                EMPTY_USERS,
+            )
+        } else {
+            (
+                PERMISSIONS,
+                r#"{"data":[{"uuid":"user-1","name":"someone-else","description":"synthetic-bearer-2"}],"totalPage":1,"totalItem":1}"#,
+            )
+        };
+        let server = Server::start(vec![
+            response("200 OK", permissions),
+            response("200 OK", names),
+            response("200 OK", "{}"),
+        ]);
+        let provider = Arc::new(SequenceProvider::default());
+        let client = client_with(
+            &server,
+            ConfigOptions::default().with_credentials_provider(provider.clone()),
+        );
+        let failure = client
+            .create_user(&RequestContext::new().0, new_user())
+            .await
+            .unwrap_err();
+        assert_eq!(provider.calls.load(std::sync::atomic::Ordering::Relaxed), 3);
+        assert_eq!(
+            server.requests(),
+            2,
+            "permission source: {reflect_permission}"
+        );
+        assert_eq!(failure.write_dispatch(), WriteDispatch::NotSent);
+        assert!(!format!("{failure:?}").contains("synthetic-bearer-2"));
+    }
+}
+
+#[tokio::test]
+async fn repository_detail_stops_at_first_redirect() {
+    let server = Server::start(vec![
+        Response::Raw(b"HTTP/1.1 307 Temporary Redirect\r\nLocation: /v1/repository/other-1\r\nContent-Length: 0\r\n\r\n".to_vec()),
+        response("500 Internal Server Error", "{}"),
+    ]);
+    let failure = client(&server)
+        .get_repository(&RequestContext::new().0, GetRepositoryInput::new("repo-1"))
+        .await
+        .unwrap_err();
+    assert_eq!(server.requests(), 1);
+    assert!(operation::TerminalGuardRedirect::is_in(failure.error()));
+}
+
+#[tokio::test]
+async fn repository_settlement_keeps_original_error_when_trigger_later_reflects() {
+    let server = Server::start(vec![
+        response("202 Accepted", r#"{"uuid":"repo-1","name":"images"}"#),
+        response(
+            "500 Internal Server Error",
+            r#"{"code":"FixtureServerError","message":"synthetic-bearer-3"}"#,
+        ),
+        response("200 OK", r#"{"data":[],"totalPage":0,"totalItem":0}"#),
+        response("200 OK", r#"{"uuid":"repo-1","name":"images"}"#),
+    ]);
+    let failure = with_rotating_bearer(&server)
+        .create_repository(
+            &RequestContext::new().0,
+            CreateRepositoryInput::new("images", 4),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(server.requests(), 3);
+    assert_eq!(failure.write_dispatch(), WriteDispatch::MayHaveBeenSent);
+    assert_eq!(failure.error().class(), ErrorClass::NotSettled);
+    assert!(failure.error().chain().any(|layer| {
+        layer
+            .api_error()
+            .is_some_and(|api| api.observed_status() == Some(500))
+    }));
+    assert!(!format!("{failure:?}").contains("synthetic-bearer-3"));
+}
+
+#[tokio::test]
+async fn registry_source_decoder_shares_the_response_budget() {
+    #[derive(Debug, Default, Deserialize, Serialize)]
+    struct BudgetProbe {}
+
+    impl PublicOutput for BudgetProbe {
+        fn public_reflects(&self, _: &FieldScan<'_>, _: bool) -> bool {
+            false
+        }
+    }
+
+    impl Output for BudgetProbe {
+        const SCHEMA: Shape<'static> = Shape::Any;
+
+        fn decode_response(
+            op: &Operation,
+            response: &super::super::Response,
+        ) -> Result<Self, Box<Error>> {
+            let result = operation::decode_response(op, response)?;
+            use crate::wire::product::response::ScanBudget;
+            for _ in 0..2 {
+                if !ScanBudget::for_decision(0).charge(48 << 10) {
+                    return Err(Box::new(Error::new(ErrorClass::Api)));
+                }
+            }
+            Ok(result)
+        }
+    }
+
+    let server = Server::start(vec![response("200 OK", "{}")]);
+    crate::wire::product::exit::scope(async {
+        let result = client(&server)
+            .read_source::<BudgetProbe, ()>(
+                &RequestContext::new().0,
+                &read_operation("test.registrySourceBudget", "v1/user"),
+                (&[], &[]),
+                &mut Evidence::new(),
+                source_options(&SourceSet::default()),
+            )
+            .await;
+        assert!(result.is_err());
+    })
+    .await;
+    assert_eq!(server.requests(), 1);
+}
