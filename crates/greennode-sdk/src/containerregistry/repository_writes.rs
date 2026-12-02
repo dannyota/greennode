@@ -1,6 +1,9 @@
 use super::reads::{RepositoryAbsentFromInventory, RepositoryRead, valid_id};
 use super::*;
-use crate::wire::product::guard::{Guarded, guarded_poll};
+use crate::wire::product::{
+    absence::AbsenceRoute,
+    guard::{decide_with_sources, guarded_poll},
+};
 use bytes::Bytes;
 use serde_json::{Value, json};
 use std::time::Duration;
@@ -231,11 +234,12 @@ impl Client {
                 )
                 .await;
             if let Err(error) = acknowledged.recheck(&evidence) {
-                return Err(Failure::new(
-                    Error::new(ErrorClass::NotSettled).with_cause(*error),
-                    None,
-                    WriteDispatch::MayHaveBeenSent,
-                ));
+                let error = Error::new(ErrorClass::NotSettled).with_cause(*error);
+                let error = match result {
+                    Err(failure) => error.with_cause(failure.into_parts().0),
+                    Ok(_) => error,
+                };
+                return Err(Failure::new(error, None, WriteDispatch::MayHaveBeenSent));
             }
             match result {
                 Ok(Some(read)) => Ok(CreateRepositoryOutput::new(read, &evidence)),
@@ -267,16 +271,20 @@ impl Client {
                 ));
             }
             let mut evidence = Evidence::for_write();
-            let current = Guarded::read_preflight(
-                &mut evidence,
-                async |evidence| self.get_repository_evidenced::<()>(ctx, id, evidence).await,
-                |error| failure(*error),
-            )
-            .await
-            .map_err(before_write)?;
+            let no_sources = SourceSet::default();
+            let current: SourceResponse<RepositoryRead> = self
+                .repository_detail::<_, ()>(ctx, id, &no_sources, &mut evidence)
+                .await
+                .map_err(before_write)?;
             let current = current
-                .recheck(&evidence)
-                .map_err(|error| not_sent(*error))?;
+                .into_source::<()>(GET_REPOSITORY)
+                .map_err(before_write)?;
+            let sources = current.sources().map_err(|error| not_sent(*error))?.clone();
+            let current = current
+                .into_checked(&evidence)
+                .map_err(|error| not_sent(*error))?
+                .checked_identity::<()>(id)
+                .map_err(before_write)?;
             match (current.image_count_known, current.repository.image_count) {
                 (true, 0) => (),
                 (true, count) if count > 0 => return Err(not_sent(registry_error(
@@ -286,7 +294,7 @@ impl Client {
                     "", None, "", "containerregistry.DeleteRepository: the read did not report a valid image count; refusing to delete without confirming it holds no images",
                 ).with_detail(ErrorDetail::ImageCountUnknown))),
             }
-            self.request::<Repository, _>(
+            self.request_with_options::<Repository, _>(
                 ctx,
                 &Operation {
                     allow_empty: true,
@@ -300,10 +308,11 @@ impl Client {
                 },
                 &[id],
                 &[],
-                Bytes::new(),
+                (Bytes::new(), source_options(&sources)),
                 &mut evidence,
             )
             .await?;
+            drop(sources);
             let output = DeleteRepositoryOutput {};
             if !input.no_wait
                 && let Err(error) = self
@@ -335,41 +344,80 @@ impl Client {
     ) -> Result<Option<Repository>, Failure<()>> {
         let clock = self.session.clock();
         let ctx = ctx.child_with_deadline(clock.monotonic_now() + POLL_BOUND);
+        let acknowledged = match target {
+            crate::wire::product::guard::ConfirmationTarget::Acknowledged(id) => id.sources(),
+            crate::wire::product::guard::ConfirmationTarget::Explicit(_) => SourceSet::default(),
+        };
+        let mut carried = SourceSet::default();
+        let mut fallback_error = None;
         guarded_poll!(evidence, {
             if let Some(end) = ctx.check(clock) {
                 return Err(failure(end.into()));
             }
             let refused = |error: Box<Error>| failure(*error);
             let id = target.checked(evidence).map_err(refused)?;
-            let read = self.get_repository_evidenced(&ctx, id, evidence).await;
+            let mut parents = acknowledged.clone();
+            parents.extend(&carried);
+            let read = self
+                .repository_detail::<SourceResponse<RepositoryRead>, ()>(
+                    &ctx, id, &parents, evidence,
+                )
+                .await;
+            if read.is_err()
+                && fallback_error.is_some()
+                && decide_with_sources(evidence, &carried, |_| ()).is_err()
+                && let Some(error) = fallback_error.take()
+            {
+                return Err(failure(evidence.screen_error(Error::from_api(error))));
+            }
             target.checked(evidence).map_err(refused)?;
             if let Some(end) = ctx.check(clock) {
                 return Err(failure(end.into()));
             }
             match read {
-                Ok(RepositoryRead { repository, .. }) if !absent => return Ok(Some(repository)),
-                Err(error)
-                    if !evidence
-                        .use_absence(
-                            error.error(),
-                            crate::wire::product::absence::AbsenceRoute::global(
-                                "containerregistry.GetRepository",
-                                "GET",
-                                "v1/repository/{}",
-                            ),
-                            &[id],
-                        )
-                        .map_err(refused)?
-                        && error
-                            .error()
-                            .internal_detail::<RepositoryAbsentFromInventory>()
-                            .is_none() =>
-                {
-                    return Err(error);
+                Ok(read) => {
+                    let read = read.into_source::<()>(GET_REPOSITORY)?;
+                    let current = read.sources().map_err(refused)?.clone();
+                    parents.extend(&current);
+                    let read = read.into_checked(evidence).map_err(refused)?;
+                    let result = decide_with_sources(evidence, &parents, |_| {
+                        read.checked_identity::<()>(id)
+                    })
+                    .map_err(refused)??;
+                    if !absent {
+                        return Ok(Some(result.repository));
+                    }
+                    carried = current;
+                    fallback_error = None;
                 }
-                Err(_) if absent => return Ok(None),
-                _ => (),
+                Err(error) => {
+                    if let Some(inventory) = error
+                        .error()
+                        .receipt_detail::<RepositoryAbsentFromInventory>()
+                    {
+                        if absent {
+                            return Ok(None);
+                        }
+                        carried = inventory.sources.clone();
+                        fallback_error = Some(inventory.original.clone());
+                    } else {
+                        let Some(proofs) = error.error().absence_sources(
+                            AbsenceRoute::global(GET_REPOSITORY, "GET", REPOSITORY_DETAIL),
+                            &[id],
+                        ) else {
+                            return Err(error);
+                        };
+                        parents.extend(&proofs);
+                        decide_with_sources(evidence, &parents, |_| ()).map_err(refused)?;
+                        if absent {
+                            return Ok(None);
+                        }
+                        carried = proofs;
+                        fallback_error = None;
+                    }
+                }
             }
+
             ctx.child_with_deadline(clock.monotonic_now() + POLL_INTERVAL)
                 .wait(clock)
                 .await;

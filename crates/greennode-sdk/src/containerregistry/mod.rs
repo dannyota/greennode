@@ -2,6 +2,7 @@
 
 mod collection_keys;
 mod reads;
+mod sources;
 pub use reads::*;
 
 mod repository_writes;
@@ -12,8 +13,10 @@ pub use user_writes::*;
 use crate::config::Session;
 use crate::wire::product::{
     evidence::Evidence,
+    guard::{Guarded, SourceSet},
     operation::{self, Operation, Output},
-    options::Options,
+    options::{Options, Sources},
+    output::{FieldScan, PublicOutput},
     redirect::{Classification, Retry},
     retry,
     sender::Response,
@@ -23,6 +26,13 @@ use crate::{Config, Error, ErrorClass, Failure, List, PagedList, RequestContext,
 use http::{Method, StatusCode};
 use serde::{Deserialize, Deserializer, Serialize};
 use std::sync::Arc;
+
+use self::sources::{SourceResponse, source_options};
+
+const GET_REPOSITORY: &str = "containerregistry.GetRepository";
+const REPOSITORY_DETAIL: &str = "v1/repository/{}";
+const DELETE_USER: &str = "containerregistry.DeleteUser";
+const USER_DETAIL: &str = "v1/user/{}";
 
 /// Client for token-scoped container registry operations.
 #[derive(Clone)]
@@ -165,14 +175,15 @@ const REPOSITORY: Shape<'static> = Shape::Object(&[
 ]);
 const PERMISSION: Shape<'static> = Shape::Object(&[field("uuid"), field("action")]);
 
-#[derive(Default, Deserialize)]
+#[derive(Default, Deserialize, Serialize)]
 #[serde(transparent)]
 struct Permissions(Vec<Permission>);
+
 impl Output for Permissions {
     const SCHEMA: Shape<'static> = Shape::Array(&PERMISSION);
 }
 
-#[derive(Default, Deserialize)]
+#[derive(Default, Deserialize, Serialize)]
 #[serde(default, rename_all = "camelCase")]
 struct Repositories {
     data: Option<Vec<Repository>>,
@@ -369,24 +380,25 @@ impl Client {
         .await
     }
 
-    async fn fallback_inventory<T: Output, O>(
+    async fn fallback_inventory<T: Output + Serialize + PublicOutput, O>(
         &self,
         ctx: &RequestContext,
-        operation: &'static str,
-        route: &'static str,
+        (operation, route): (&'static str, &'static str),
         query: &[(&str, &str)],
         evidence: &mut Evidence,
-    ) -> Result<crate::wire::product::guard::Guarded<T>, Failure<O>> {
-        let op = crate::wire::product::guard::GuardOperation::new(Operation {
-            cap: 4 << 20,
-            ..read_operation(operation, route)
-        });
-        let inventory: InventoryReceipt<T> = self
-            .request(ctx, &op, &[], query, bytes::Bytes::new(), evidence)
-            .await?;
-        inventory
-            .proof
-            .ok_or_else(|| failure(operation::unsafe_guard_response(op.id)))
+        sources: &SourceSet,
+    ) -> Result<Guarded<T>, Failure<O>> {
+        self.read_source(
+            ctx,
+            &Operation {
+                cap: 4 << 20,
+                ..read_operation(operation, route)
+            },
+            (&[], query),
+            evidence,
+            source_options(sources),
+        )
+        .await
     }
 
     async fn request_with_options<T: Output, O>(
@@ -458,26 +470,6 @@ impl Client {
 }
 
 #[derive(Default, Deserialize)]
-struct InventoryReceipt<T> {
-    #[serde(skip)]
-    proof: Option<crate::wire::product::guard::Guarded<T>>,
-}
-
-impl<T: Output> Output for InventoryReceipt<T> {
-    const SCHEMA: Shape<'static> = T::SCHEMA;
-
-    fn decode_response(op: &Operation, response: &Response) -> Result<Self, Box<Error>> {
-        let data = T::decode_response(op, response)?;
-        let receipt = response
-            .clean_receipt()
-            .ok_or_else(|| Box::new(operation::unsafe_guard_response(op.id)))?;
-        Ok(Self {
-            proof: Some(receipt.guard(data)?),
-        })
-    }
-}
-
-#[derive(Default, Deserialize)]
 #[serde(transparent)]
 struct RegistryResponse<T>(T);
 
@@ -501,6 +493,9 @@ impl<T: Output> Output for RegistryResponse<T> {
     }
 
     fn decode_response(op: &Operation, response: &Response) -> Result<Self, Box<Error>> {
+        if let Some(classified) = sources::classify_fallback(op, response) {
+            return Err(classified);
+        }
         if matches!(op.class, Classification::Read) && !op.sensitive {
             return T::decode_response(op, response).map(Self);
         }
@@ -660,10 +655,6 @@ fn write_operation(
 
 fn status(error: &Error) -> Option<u16> {
     error.api_error().and_then(crate::ApiError::observed_status)
-}
-
-fn is_server_error(error: &Error) -> bool {
-    status(error).is_some_and(|status| (500..600).contains(&status))
 }
 
 fn create_failure<T>(failure: Failure<T>, message: &'static str) -> Failure<T> {
