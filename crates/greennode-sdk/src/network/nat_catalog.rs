@@ -1,21 +1,24 @@
-use serde::Serialize;
-use serde_json::value::RawValue;
-
 use crate::endpoint::Base;
-use crate::model::wire::{Field, WireField, go_json};
+use crate::model::wire::go_json;
 use crate::wire::product::{
     evidence::Evidence,
+    guard::{Guarded, ReceiptClass, SourceSet},
     options::{Options, PathIds},
-    response,
+    sender::Response,
 };
-use crate::{ApiError, Error, ErrorClass, Failure, List, PagedList, RequestContext};
+use crate::{Error, ErrorClass, Failure, List, PagedList, RequestContext};
 
 use super::inventory::{Selection, screen};
 use super::nat::failure;
-use super::wire::{Fields, Read, Style};
+pub(super) use super::nat_catalog_decode::{
+    catalog_data, catalog_invalid, check_nulls, decode_guard_instances, decode_rows, numeric_code,
+    reflects,
+};
+use super::nat_catalog_decode::{decode_instances, require_nonnull};
+use super::wire::{Read, Style, bind_source, use_selected_id};
 use super::{Client, NatAvailabilityZone, NatInstance, NatPackageOffer};
 
-const INSTANCES: Read = Read::new(
+pub(super) const INSTANCES: Read = Read::new(
     "network.ListNATInstances",
     "vnetwork/v1/{}/{}/nats",
     Style::NatList,
@@ -91,6 +94,7 @@ impl ListNatPackagesInput {
 pub type ListNatPackagesOutput = List<NatPackageOffer>;
 
 pub(super) struct NatScope {
+    pub(super) sources: SourceSet,
     pub(super) base: Base,
     pub(super) project: String,
     pub(super) zone: String,
@@ -160,6 +164,9 @@ impl Client {
                 .nat_zones(ctx, ZONES.id, &scope, &mut evidence)
                 .await
                 .map_err(failure)?;
+            let items = items
+                .into_checked(&evidence)
+                .map_err(|error| failure(*error))?;
             Ok(List { items })
         })
     }
@@ -200,6 +207,9 @@ impl Client {
                 )
                 .await
                 .map_err(failure)?;
+            let items = items
+                .into_checked(&evidence)
+                .map_err(|error| failure(*error))?;
             Ok(List { items })
         })
     }
@@ -224,6 +234,7 @@ impl Client {
             }
         }
         let base = self.nat_base(evidence)?;
+        let mut sources = SourceSet::default();
         let project = match configured {
             Some(project) => project,
             None if use_shared_project => self
@@ -243,19 +254,21 @@ impl Client {
                     .vserver
                     .as_ref()
                     .ok_or_else(|| Error::new(ErrorClass::InvalidConfig))?;
-                self.discover_project(
-                    ctx,
-                    vserver,
-                    read.at("v1/projects", Style::NatCatalogProject),
-                    evidence,
-                )
-                .await
-                .map_err(|error| read.nat_safe_error(error, evidence))?
+                let selected = self
+                    .discover_project(
+                        ctx,
+                        vserver,
+                        read.at("v1/projects", Style::NatCatalogProject),
+                        evidence,
+                    )
+                    .await
+                    .map_err(|error| read.nat_safe_error(error, evidence))?;
+                use_selected_id(selected, &mut sources, evidence)?
             }
         };
         read.nat_path("ProjectID", &project, evidence)?;
         if zone.is_empty() {
-            zone = self
+            let selected = self
                 .nat_zone(ctx, &base, Style::NatCatalogRegion, evidence)
                 .await
                 .map_err(|error| {
@@ -265,6 +278,7 @@ impl Client {
                         read.nat_safe_error(error, evidence)
                     }
                 })?;
+            zone = use_selected_id(selected, &mut sources, evidence)?;
         }
         if evidence.id_reflects(&project) || evidence.id_reflects(&zone) {
             return Err(catalog_invalid(read, evidence));
@@ -273,6 +287,7 @@ impl Client {
             base,
             project,
             zone,
+            sources,
         })
     }
 
@@ -291,8 +306,36 @@ impl Client {
             Selection {
                 path: &[&scope.zone, &scope.project],
                 query,
-                options: Options { ..Options::DEFAULT },
-            },
+                options: Options::DEFAULT,
+            }
+            .with_sources(&scope.sources),
+            evidence,
+        )
+        .await
+    }
+
+    pub(super) async fn nat_catalog_response(
+        &self,
+        ctx: &RequestContext,
+        read: Read,
+        scope: &NatScope,
+        query: &[(&str, &str)],
+        (sources, receipt_class): (&SourceSet, ReceiptClass),
+        evidence: &mut Evidence,
+    ) -> Result<Response, Error> {
+        self.read_response(
+            ctx,
+            &scope.base,
+            read,
+            Selection {
+                path: &[&scope.zone, &scope.project],
+                query,
+                options: Options {
+                    receipt_class,
+                    ..Options::DEFAULT
+                },
+            }
+            .with_sources(sources),
             evidence,
         )
         .await
@@ -304,33 +347,46 @@ impl Client {
         op: &'static str,
         scope: &NatScope,
         evidence: &mut Evidence,
-    ) -> Result<Vec<NatAvailabilityZone>, Error> {
+    ) -> Result<Guarded<Vec<NatAvailabilityZone>>, Error> {
         let read = Read { id: op, ..ZONES };
         let params = params(1, 1000);
-        let body = self
-            .nat_catalog_request(ctx, read, scope, &[("params", &params)], evidence)
+        let reply = self
+            .nat_catalog_response(
+                ctx,
+                read,
+                scope,
+                &[("params", &params)],
+                (&scope.sources, ReceiptClass::Ordinary),
+                evidence,
+            )
             .await?;
-        let text = go_json(&body);
-        let invalid = || catalog_invalid(read, evidence);
-        let raw = catalog_data(&text, 200, evidence).map_err(|()| invalid())?;
-        let rows = decode_rows(
-            raw,
-            &["uuid", "zoneType", "isEnabled", "isDefault"],
-            |row, item: &NatAvailabilityZone| {
-                check_nulls(row, &["name", "description"])?;
-                if PathIds::WithUnderscore.allows(&item.uuid)
-                    && !evidence.id_reflects(&item.uuid)
-                    && !item.zone_type.is_empty()
-                {
-                    Ok(())
-                } else {
-                    Err(())
-                }
-            },
+        bind_source(
+            &reply,
             evidence,
+            || catalog_invalid(read, evidence),
+            |body| {
+                let text = go_json(body);
+                let invalid = || catalog_invalid(read, evidence);
+                let raw = catalog_data(&text, 200, evidence).map_err(|()| invalid())?;
+                decode_rows(
+                    raw,
+                    &["uuid", "zoneType", "isEnabled", "isDefault"],
+                    |row, item: &NatAvailabilityZone| {
+                        check_nulls(row, &["name", "description"])?;
+                        if PathIds::WithUnderscore.allows(&item.uuid)
+                            && !evidence.id_reflects(&item.uuid)
+                            && !item.zone_type.is_empty()
+                        {
+                            Ok(())
+                        } else {
+                            Err(())
+                        }
+                    },
+                    evidence,
+                )
+                .map_err(|()| invalid())
+            },
         )
-        .map_err(|()| invalid())?;
-        super::mutations::guard_operands(read.id, rows, evidence)
     }
 
     pub(super) async fn nat_packages(
@@ -340,357 +396,70 @@ impl Client {
         scope: &NatScope,
         az: &str,
         evidence: &mut Evidence,
-    ) -> Result<Vec<NatPackageOffer>, Error> {
+    ) -> Result<Guarded<Vec<NatPackageOffer>>, Error> {
         let read = Read { id: op, ..PACKAGES };
         let params = params(1, 1000);
-        let body = self
-            .nat_catalog_request(
+        let reply = self
+            .nat_catalog_response(
                 ctx,
                 read,
                 scope,
                 &[("params", &params), ("zoneUuid", az)],
+                (&scope.sources, ReceiptClass::Ordinary),
                 evidence,
             )
             .await?;
-        let text = go_json(&body);
-        let invalid = || catalog_invalid(read, evidence);
-        let raw = catalog_data(&text, 200, evidence).map_err(|()| invalid())?;
-        let rows = decode_rows(
-            raw,
-            &[
-                "uuid",
-                "billingSku",
-                "currencyUnit",
-                "isDefault",
-                "monthlyPrice",
-                "price",
-            ],
-            |row, item: &NatPackageOffer| {
-                check_nulls(
-                    row,
-                    &[
-                        "name",
-                        "packageId",
-                        "resourceServiceId",
-                        "serviceName",
-                        "createdAt",
-                    ],
-                )?;
-                require_nonnull(
-                    &row.required("price")?,
-                    &[
-                        "optimumPrice",
-                        "originalPrice",
-                        "discountPrice",
-                        "discountPercent",
-                    ],
-                )?;
-                if PathIds::WithUnderscore.allows(&item.uuid)
-                    && !evidence.id_reflects(&item.uuid)
-                    && !item.billing_sku.is_empty()
-                {
-                    Ok(())
-                } else {
-                    Err(())
-                }
-            },
+        bind_source(
+            &reply,
             evidence,
-        )
-        .map_err(|()| invalid())?;
-        super::mutations::guard_operands(read.id, rows, evidence)
-    }
-}
-
-pub(super) fn catalog_invalid(read: Read, evidence: &Evidence) -> Error {
-    read.invalid_as(evidence, "NAT response had invalid structure")
-}
-
-pub(super) fn catalog_data<'a>(
-    text: &'a str,
-    expected_code: i64,
-    evidence: &Evidence,
-) -> Result<&'a RawValue, ()> {
-    if reflects(text, evidence) {
-        return Err(());
-    }
-    let fields = Fields::decode(text)?;
-    let code: &RawValue = fields.required("code")?;
-    if !fields.required::<bool>("success")? || !numeric_code(code.get(), expected_code) {
-        return Err(());
-    }
-    fields
-        .raw("data")?
-        .filter(|raw| raw.get() != "null")
-        .ok_or(())
-}
-
-pub(super) fn numeric_code(raw: &str, expected: i64) -> bool {
-    if raw.len() > 128 || !matches!(raw.as_bytes().first(), Some(b'-' | b'0'..=b'9')) {
-        return false;
-    }
-    let (mantissa, exponent) = raw.split_once(['e', 'E']).unwrap_or((raw, "0"));
-    let fraction = mantissa
-        .split_once('.')
-        .map_or(0, |(_, fraction)| fraction.len());
-    let mut digits = mantissa.replace('.', "");
-    if expected == 0 {
-        return digits
-            .trim_start_matches('-')
-            .bytes()
-            .all(|byte| byte == b'0');
-    }
-    if digits.starts_with('-') {
-        return false;
-    }
-    let significant = digits.trim_end_matches('0').len();
-    let zeros = digits.len() - significant;
-    digits.truncate(significant);
-    digits.trim_start_matches('0') == "2"
-        && exponent.parse::<i64>().is_ok_and(|exp| {
-            exp == 2 + i64::try_from(fraction).unwrap_or_default()
-                - i64::try_from(zeros).unwrap_or_default()
-        })
-}
-
-pub(super) fn decode_rows<T: WireField + Serialize>(
-    raw: &RawValue,
-    required: &[&str],
-    validate: impl Fn(&Fields<'_>, &T) -> Result<(), ()>,
-    evidence: &Evidence,
-) -> Result<Vec<T>, ()> {
-    let raw_rows: Vec<&RawValue> = serde_json::from_str(raw.get()).map_err(|_| ())?;
-    raw_rows
-        .into_iter()
-        .map(|raw| {
-            let fields: Fields<'_> = serde_json::from_str(raw.get()).map_err(|_| ())?;
-            require_nonnull(&fields, required)?;
-            let mut row: T = serde_json::from_str(raw.get()).map_err(|_| ())?;
-            validate(&fields, &row)?;
-            if reflects(&serde_json::to_string(&row).map_err(|_| ())?, evidence)
-                || !row.redact(evidence)
-            {
-                return Err(());
-            }
-            Ok(row)
-        })
-        .collect()
-}
-
-fn require_nonnull(fields: &Fields<'_>, names: &[&str]) -> Result<(), ()> {
-    for name in names {
-        if fields.raw(name)?.is_none_or(|raw| raw.get() == "null") {
-            return Err(());
-        }
-    }
-    Ok(())
-}
-
-pub(super) fn check_nulls(fields: &Fields<'_>, names: &[&str]) -> Result<(), ()> {
-    for name in names {
-        if fields.raw(name)?.is_some_and(|raw| raw.get() == "null") {
-            return Err(());
-        }
-    }
-    Ok(())
-}
-
-fn check_null_elements(fields: &Fields<'_>, name: &str) -> Result<(), ()> {
-    let Some(raw) = fields.raw(name)? else {
-        return Ok(());
-    };
-    match serde_json::from_str::<Vec<Option<serde::de::IgnoredAny>>>(raw.get()) {
-        Ok(items) if items.iter().any(Option::is_none) => Err(()),
-        _ => Ok(()),
-    }
-}
-
-pub(super) fn reflects(text: &str, evidence: &Evidence) -> bool {
-    !evidence.peer_body_screen(text.as_bytes()).is_clean()
-        || response::reflects_credential_forms(text, evidence.credentials())
-}
-
-#[expect(clippy::result_large_err, reason = "SDK errors are returned by value")]
-fn decode_instances(text: &str, evidence: &Evidence) -> Result<ListNatInstancesOutput, Error> {
-    decode_instances_with_policy(text, evidence, false)
-}
-
-#[expect(clippy::result_large_err, reason = "SDK errors are returned by value")]
-pub(super) fn decode_guard_instances(
-    text: &str,
-    evidence: &Evidence,
-) -> Result<ListNatInstancesOutput, Error> {
-    decode_instances_with_policy(text, evidence, true)
-}
-
-#[expect(clippy::result_large_err, reason = "SDK errors are returned by value")]
-fn decode_instances_with_policy(
-    text: &str,
-    evidence: &Evidence,
-    guard: bool,
-) -> Result<ListNatInstancesOutput, Error> {
-    let invalid = |message| INSTANCES.invalid_as(evidence, message);
-    if reflects(text, evidence) {
-        return Err(invalid("invalid list envelope"));
-    }
-    let fields = Fields::decode(text).map_err(|()| invalid("invalid list envelope"))?;
-    let success = fields
-        .optional::<Option<bool>>("success")
-        .map_err(|()| invalid("invalid list envelope"))?
-        .flatten();
-    let code = if guard {
-        fields
-            .raw("code")
-            .map_err(|()| invalid("invalid list envelope"))?;
-        String::new()
-    } else {
-        fields
-            .optional::<Field<String>>("code")
-            .map_err(|()| invalid("invalid list envelope"))?
-            .map_or_else(String::new, |field| field.0)
-    };
-    let message = fields
-        .optional::<Field<String>>("message")
-        .map_err(|()| invalid("invalid list envelope"))?
-        .map_or_else(String::new, |field| field.0);
-    match success {
-        None => return Err(invalid("missing success")),
-        Some(false) => {
-            return Err(screen(
-                Error::from_api(ApiError::without_fallback(
-                    INSTANCES.id,
-                    Some(200),
-                    response::sanitize_error_text(&code, evidence.credentials()),
-                    response::sanitize_error_text(&message, evidence.credentials()),
-                    false,
-                )),
-                evidence,
-            ));
-        }
-        Some(true) => (),
-    }
-    let count = |name, minimum| -> Result<i64, Error> {
-        fields
-            .optional::<Field<Option<i64>>>(name)
-            .map_err(|()| invalid("invalid list envelope"))?
-            .and_then(|field| field.0)
-            .filter(|&value| value >= minimum && !evidence.text_reflects(&value.to_string()))
-            .ok_or_else(|| invalid("invalid page metadata"))
-    };
-    let page = count("page", 1)?;
-    let page_size = count("size", 1)?;
-    let total_page = count("totalPage", 0)?;
-    let total_item = count("total", 0)?;
-    let items = match fields
-        .raw("data")
-        .map_err(|()| invalid("invalid list envelope"))?
-    {
-        None if total_page == 0 && total_item == 0 => Vec::new(),
-        None => return Err(invalid("missing data for nonempty list")),
-        Some(data) if data.get() == "null" => return Err(invalid("null data")),
-        Some(data) => decode_rows(
-            data,
-            &[],
-            |fields, _: &NatInstance| {
-                if let Some(package) = fields.optional::<Fields<'_>>("natPackage")? {
-                    check_nulls(
-                        &package,
-                        &[
-                            "id",
-                            "uuid",
-                            "name",
-                            "createdAt",
-                            "packageId",
-                            "default",
-                            "image",
-                        ],
-                    )?;
-                    if let Some(image) = package.optional::<Fields<'_>>("image")? {
-                        check_nulls(
-                            &image,
-                            &[
-                                "id",
-                                "uuid",
-                                "imageType",
-                                "imageVersion",
-                                "licence",
-                                "flavorZoneIds",
-                                "packageLimit",
-                            ],
-                        )?;
-                        check_null_elements(&image, "flavorZoneIds")?;
-                        if let Some(limit) = image.optional::<Fields<'_>>("packageLimit")? {
-                            check_nulls(&limit, &["cpu", "memory", "diskSize"])?;
-                        }
-                    }
-                }
-                if let Some(vpc) = fields.optional::<Fields<'_>>("vpc")? {
-                    check_nulls(
-                        &vpc,
-                        &[
-                            "uuid",
-                            "name",
-                            "cidr",
-                            "status",
-                            "regionId",
-                            "projectId",
-                            "lastSyncTime",
-                            "dnsStatus",
-                        ],
-                    )?;
-                }
-                check_nulls(
-                    fields,
+            || catalog_invalid(read, evidence),
+            |body| {
+                let text = go_json(body);
+                let invalid = || catalog_invalid(read, evidence);
+                let raw = catalog_data(&text, 200, evidence).map_err(|()| invalid())?;
+                decode_rows(
+                    raw,
                     &[
                         "uuid",
-                        "natName",
-                        "status",
-                        "createdAt",
-                        "updatedAt",
-                        "projectUuid",
-                        "zoneUuid",
-                        "natPackage",
-                        "vpc",
+                        "billingSku",
+                        "currencyUnit",
+                        "isDefault",
+                        "monthlyPrice",
+                        "price",
                     ],
+                    |row, item: &NatPackageOffer| {
+                        check_nulls(
+                            row,
+                            &[
+                                "name",
+                                "packageId",
+                                "resourceServiceId",
+                                "serviceName",
+                                "createdAt",
+                            ],
+                        )?;
+                        require_nonnull(
+                            &row.required("price")?,
+                            &[
+                                "optimumPrice",
+                                "originalPrice",
+                                "discountPrice",
+                                "discountPercent",
+                            ],
+                        )?;
+                        if PathIds::WithUnderscore.allows(&item.uuid)
+                            && !evidence.id_reflects(&item.uuid)
+                            && !item.billing_sku.is_empty()
+                        {
+                            Ok(())
+                        } else {
+                            Err(())
+                        }
+                    },
+                    evidence,
                 )
+                .map_err(|()| invalid())
             },
-            evidence,
         )
-        .map_err(|()| invalid("invalid NAT rows"))?,
-    };
-    for item in &items {
-        if !PathIds::WithUnderscore.allows(&item.uuid) || evidence.id_reflects(&item.uuid) {
-            return Err(invalid("missing NAT uuid"));
-        }
-        if nat_ids_reflect(item, evidence) {
-            return Err(invalid("invalid NAT identifier"));
-        }
     }
-    Ok(PagedList {
-        items,
-        page,
-        page_size,
-        total_page,
-        total_item,
-    })
-}
-
-pub(super) fn nat_ids_reflect(item: &NatInstance, evidence: &Evidence) -> bool {
-    let package = &item.nat_package;
-    let image = &package.image;
-    [
-        &item.uuid,
-        &item.project_uuid,
-        &item.zone_uuid,
-        &package.id,
-        &package.uuid,
-        &package.package_id,
-        &image.id,
-        &image.uuid,
-        &item.vpc.uuid,
-        &item.vpc.region_id,
-        &item.vpc.project_id,
-    ]
-    .into_iter()
-    .chain(&image.flavor_zone_ids)
-    .any(|id| evidence.id_reflects(id))
 }

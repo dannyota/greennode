@@ -5,6 +5,7 @@ mod connectivity;
 mod endpoint_filters;
 mod endpoint_models;
 mod endpoint_quote;
+mod endpoint_quote_scan;
 mod endpoint_quote_scope;
 mod endpoint_writes;
 mod endpoints;
@@ -12,6 +13,7 @@ mod inventory;
 mod mutations;
 mod nat;
 mod nat_catalog;
+mod nat_catalog_decode;
 mod nat_create;
 mod nat_models;
 mod nat_quote;
@@ -26,6 +28,7 @@ mod virtual_ip_writes;
 mod vpc;
 mod vpn;
 mod wire;
+mod wire_fields;
 
 pub use crate::model::server::Zone;
 pub use bandwidth::{BandwidthPackage, ListBandwidthPackagesInput, ListBandwidthPackagesOutput};
@@ -81,41 +84,11 @@ use crate::{Config, Error, Failure, WriteDispatch};
 pub struct Client {
     session: Arc<Session>,
     region: String,
-    endpoint_zone: Arc<OnceLock<EndpointZone>>,
-    endpoint_verified_zone: Arc<OnceLock<EndpointZone>>,
+    endpoint_zone: Arc<OnceLock<Arc<EndpointZone>>>,
+    endpoint_verified_zone: Arc<OnceLock<Arc<EndpointZone>>>,
 }
 
-#[derive(Clone)]
-struct EndpointZone {
-    value: String,
-    #[cfg(any(test, feature = "test-support"))]
-    flow: crate::wire::product::exit::flow::CachedIdentifier,
-    #[cfg(test)]
-    proof: Option<crate::wire::product::guard::CachedProof>,
-}
-
-impl EndpointZone {
-    fn new(value: String, _operation: &'static str) -> Self {
-        Self {
-            value,
-            #[cfg(any(test, feature = "test-support"))]
-            flow: crate::wire::product::exit::flow::CachedIdentifier::new(_operation),
-            #[cfg(test)]
-            proof: None,
-        }
-    }
-
-    fn get(&self) -> &String {
-        #[cfg(test)]
-        if let Some(proof) = &self.proof {
-            proof.register_flow();
-            return &self.value;
-        }
-        #[cfg(any(test, feature = "test-support"))]
-        self.flow.register(&self.value);
-        &self.value
-    }
-}
+type EndpointZone = crate::wire::product::guard::CachedValue<wire::SelectedId>;
 
 impl Client {
     /// Shares the configuration's session without performing I/O.

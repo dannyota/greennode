@@ -40,6 +40,22 @@ impl Guarded<()> {
     }
 }
 
+impl<T> Guarded<T> {
+    pub(crate) fn into_cached(self) -> Result<CachedValue<T>, Box<Error>> {
+        let mut proofs = self.sources.receipts();
+        let proof = proofs.next().ok_or_else(|| guard_refusal(""))?;
+        if !self.proofs.is_empty() || proofs.next().is_some() {
+            return Err(proof.refusal());
+        }
+        let [receipt] = self
+            .sources
+            .detach()
+            .and_then(|receipts| receipts.try_into().ok())
+            .ok_or_else(|| proof.refusal())?;
+        Ok(CachedValue::new(self.value, CachedProof(receipt)))
+    }
+}
+
 impl CachedProof {
     #[cfg(any(test, feature = "test-support"))]
     pub(crate) fn register_flow(&self) {
@@ -83,7 +99,6 @@ impl CachedProof {
         self.0.proof().input_bytes()
     }
 
-    #[cfg(test)]
     pub(crate) fn sources(&self, evidence: &Evidence) -> Result<super::SourceSet, Box<Error>> {
         super::SourceSet::import(std::slice::from_ref(&self.0), evidence)
     }
@@ -126,5 +141,22 @@ impl CachedProof {
         let proof = self.attach(credentials.index_owner().receipt_pool())?;
         super::check_proofs_with(std::slice::from_ref(&proof), credentials, budget)
             .map_or(Ok(()), Err)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cache_refuses_zero_or_multiple_declared_receipts() {
+        let mut evidence = Evidence::new();
+        assert!(evidence.keep_guard_for_test("test.first", b"{}"));
+        let first = Guarded::declared((), evidence.last_guard().unwrap());
+        assert!(evidence.keep_guard_for_test("test.second", b"{}"));
+        let second = Guarded::declared((), evidence.last_guard().unwrap());
+        assert!(Guarded::legacy((), Vec::new()).into_cached().is_err());
+        assert!(first.clone().with_proofs_of(&second).into_cached().is_err());
+        assert!(first.into_cached().is_ok());
     }
 }

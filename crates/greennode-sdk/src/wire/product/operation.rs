@@ -523,6 +523,7 @@ async fn send_route<T>(
             discovery_rechecked,
             sources,
             catalogue_guard: options.keep_catalogue_receipt,
+            terminal_redirect: options.terminal_redirect,
             #[cfg(any(test, feature = "test-support"))]
             flow_request: super::exit::flow::request(operation.id, sources.is_some()),
         },

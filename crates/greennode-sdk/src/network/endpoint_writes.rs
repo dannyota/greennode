@@ -15,8 +15,8 @@ use crate::{error::SafeText, model::wire::go_json};
 use super::endpoint_quote::{self, check_input};
 use super::endpoint_quote_scope::{EndpointQuote, Offer, hex24, uuid};
 use super::mutations::{
-    Destination, Mutation, api, check_context, check_quote, input_error, not_sent, safe_output,
-    screen, tick, typed_error,
+    Destination, Mutation, api, check_context, input_error, not_sent, safe_output, screen, tick,
+    typed_error,
 };
 use super::nat_catalog::numeric_code;
 use super::wire::Fields;
@@ -132,7 +132,9 @@ impl Client {
                 .check_placement(&input, &offer)
                 .await
                 .map_err(|error| not_sent(scope_error(CREATE.id, error, scope.evidence)))?;
-            let before = endpoint_rows(&mut scope, true).await.map_err(not_sent)?;
+            let (before, inventory_sources) =
+                endpoint_rows(&mut scope, true).await.map_err(not_sent)?;
+            scope.sources.extend(&inventory_sources);
             if before
                 .iter()
                 .any(|row| row.name == input.name && row.vpc == input.vpc_id)
@@ -147,15 +149,7 @@ impl Client {
                 .await
                 .map_err(|error| not_sent(scope_error(CREATE.id, error, scope.evidence)))?;
             let price = quote.monthly_price;
-            check_quote(
-                CREATE.id,
-                "quote",
-                price,
-                input.max_price,
-                scope.evidence,
-                &[price],
-            )
-            .map_err(not_sent)?;
+
             let mut body = scope.purchase_body(&input, &offer);
             if let Some(fields) = body.as_object_mut() {
                 fields.insert("tagDetails".into(), json!([]));
@@ -164,7 +158,10 @@ impl Client {
             let target = Destination {
                 base: &scope.base,
                 path: &path,
-                options: Options::DEFAULT,
+                options: Options {
+                    sources: crate::wire::product::options::Sources::Declared(&scope.sources),
+                    ..Options::DEFAULT
+                },
             };
             let result = self
                 .mutate(ctx, &CREATE, target, Some(&body), scope.evidence)
@@ -205,6 +202,19 @@ impl Client {
             let acknowledged = match accepted.map_err(|error| *error).and_then(|id| {
                 let acknowledged =
                     super::mutations::bind_acknowledgement(&CREATE, &result, &id, scope.evidence)?;
+                let receipt = result
+                    .clean_receipt()
+                    .ok_or_else(|| invalid(CREATE.id, scope.evidence))?;
+                let proof = receipt
+                    .guard_source(
+                        (),
+                        crate::wire::product::guard::ReceiptClass::Ordinary,
+                        scope.evidence,
+                    )
+                    .map_err(|error| *error)?;
+                scope
+                    .sources
+                    .extend(proof.sources().map_err(|error| *error)?);
                 output.endpoint_id = id;
                 Ok(acknowledged)
             }) {
@@ -275,7 +285,9 @@ impl Client {
                 Ok(scope) => scope,
                 Err(error) => return Err(not_sent(scope_error(DELETE.id, error, &evidence))),
             };
-            let before = endpoint_rows(&mut scope, false).await.map_err(not_sent)?;
+            let (before, inventory_sources) =
+                endpoint_rows(&mut scope, false).await.map_err(not_sent)?;
+            scope.sources.extend(&inventory_sources);
             let Some(row) = before.iter().find(|row| row.id == input.endpoint_id) else {
                 return Err(not_sent(typed_error(
                     ErrorClass::NotFound,
@@ -300,7 +312,10 @@ impl Client {
             let target = Destination {
                 base: &scope.base,
                 path: &path,
-                options: Options::DEFAULT,
+                options: Options {
+                    sources: crate::wire::product::options::Sources::Declared(&scope.sources),
+                    ..Options::DEFAULT
+                },
             };
             let result = self
                 .mutate(ctx, &DELETE, target, Some(&body), scope.evidence)
@@ -311,24 +326,20 @@ impl Client {
             };
             let acceptance = match result {
                 Ok(raw) => {
-                    let receipt = raw
-                        .clean_receipt()
-                        .ok_or_else(|| Box::new(invalid(DELETE.id, scope.evidence)));
-                    let accepted = receipt.and_then(|receipt| {
-                        receipt
-                            .decode(|body| {
-                                checked_response(DELETE.id, &go_json(body), scope.evidence)
-                                    .map(drop)
-                            })
-                            .map_err(Box::new)?;
-                        receipt.guard(())
-                    });
+                    let accepted = super::wire::bind_source(
+                        &raw,
+                        scope.evidence,
+                        || invalid(DELETE.id, scope.evidence),
+                        |body| {
+                            checked_response(DELETE.id, &go_json(body), scope.evidence).map(drop)
+                        },
+                    );
                     match accepted {
                         Ok(acceptance) => acceptance,
                         Err(error) => {
                             return Err(endpoint_failure(
                                 DELETE.id,
-                                Some(*error),
+                                Some(error),
                                 output,
                                 scope.evidence,
                             ));
@@ -345,15 +356,21 @@ impl Client {
                     ));
                 }
             };
+            scope.sources.extend(acceptance.sources().map_err(|error| {
+                endpoint_failure(DELETE.id, Some(*error), output.clone(), scope.evidence)
+            })?);
             let clock = self.session.clock();
             let wait = ctx.child_with_deadline(clock.monotonic_now() + Duration::from_secs(600));
             scope.ctx = &wait;
             let result = async {
+                let stable = scope.sources.clone();
                 guarded_poll!(scope.evidence, {
                     check_context(&wait, clock)?;
                     let rows = endpoint_rows(&mut scope, false).await;
                     acceptance.recheck(scope.evidence).map_err(|error| *error)?;
-                    let rows = rows?;
+                    let (rows, sources) = rows?;
+                    scope.sources.extend(&sources);
+                    super::wire::check_sources(scope.evidence, &scope.sources)?;
                     check_context(&wait, clock)?;
                     let Some(row) = rows.iter().find(|row| row.id == output.endpoint_id) else {
                         return Ok(());
@@ -361,6 +378,8 @@ impl Client {
                     if !matches!(row.status.as_str(), "ACTIVE" | "DELETING") {
                         return Err(invalid(DELETE.id, scope.evidence));
                     }
+                    scope.sources = stable.clone();
+                    scope.sources.extend(&sources);
                     tick(&wait, clock, Duration::from_secs(5)).await?;
                 })
             }
@@ -392,6 +411,7 @@ async fn wait_for_create(
 ) -> Result<(), Error> {
     let ctx = scope.ctx;
     let clock = scope.client.session.clock();
+    let stable = scope.sources.clone();
     guarded_poll!(scope.evidence, {
         check_context(ctx, clock)?;
         let rows = endpoint_rows(scope, true).await;
@@ -400,7 +420,9 @@ async fn wait_for_create(
             output.status.clear();
             return Err(*error);
         }
-        let rows = rows?;
+        let (rows, sources) = rows?;
+        scope.sources.extend(&sources);
+        super::wire::check_sources(scope.evidence, &scope.sources)?;
         check_context(ctx, clock)?;
         if let Some(row) = rows.into_iter().find(|row| row.id == output.endpoint_id) {
             if row.vpc != input.vpc_id
@@ -422,6 +444,8 @@ async fn wait_for_create(
                 _ => return Err(invalid(CREATE.id, scope.evidence)),
             }
         }
+        scope.sources = stable.clone();
+        scope.sources.extend(&sources);
         tick(ctx, clock, Duration::from_secs(5)).await?;
     })
 }
@@ -430,16 +454,16 @@ async fn wait_for_create(
 async fn endpoint_rows(
     scope: &mut EndpointQuote<'_>,
     create: bool,
-) -> Result<Vec<EndpointRow>, Error> {
-    scope
-        .endpoint_inventory()
-        .await?
+) -> Result<(Vec<EndpointRow>, crate::wire::product::guard::SourceSet), Error> {
+    let (rows, sources) = scope.endpoint_inventory().await?;
+    let rows = rows
         .iter()
         .map(|raw| {
             parse_row(raw, &scope.project, create, scope.evidence)
                 .map_err(|()| invalid(scope.operation, scope.evidence))
         })
-        .collect()
+        .collect::<Result<_, _>>()?;
+    Ok((rows, sources))
 }
 
 fn parse_row(
@@ -567,6 +591,9 @@ fn invalid(op: &'static str, evidence: &Evidence) -> Error {
 }
 
 fn scope_error(op: &'static str, error: Error, evidence: &Evidence) -> Error {
+    if error.has_class(ErrorClass::PriceAboveMax) {
+        return error;
+    }
     let Some(detail) = error.api_error() else {
         return screen(error, evidence);
     };

@@ -8,18 +8,18 @@ use serde_json::json;
 use crate::billing_resources::{self, AutoRenewInfo, RenewPeriod, Setting};
 use crate::wire::product::{
     evidence::Evidence,
-    guard::{Guarded, guarded_poll},
-    options::Options,
+    guard::{SourceSet, guarded_poll},
+    options::{Options, Sources},
 };
 use crate::{Error, ErrorClass, Failure, RequestContext, WriteDispatch};
 
 use super::mutations::{
-    Destination, Mutation, check_context, check_quote, input_error, not_sent, tick, typed_error,
+    Destination, Mutation, check_context, input_error, not_sent, tick, typed_error,
 };
 use super::nat_catalog::NatScope;
 use super::nat_quote::{self, nat_purchase_body};
 use super::nat_writes::{definite_refusal, invalid, nat_ack, nat_error, nat_failure};
-use super::wire::{Read, Style};
+use super::wire::{Read, Style, bind_source, check_sources};
 use super::{Client, NatInstance, QuoteCreateNatInstanceInput};
 
 const OP: &str = "network.CreateNATInstance";
@@ -73,7 +73,6 @@ struct Purchase {
     baseline: HashSet<String>,
 }
 
-#[derive(Clone, Copy)]
 struct BillingState {
     channel: i64,
     auto_renew: bool,
@@ -94,28 +93,21 @@ impl Client {
             self.nat_write_auth(OP, &evidence).map_err(not_sent)?;
             nat_quote::check_input(&input, &evidence)
                 .map_err(|error| not_sent(nat_error(OP, error, &evidence)))?;
-            let purchase = Guarded::read_preflight(
-                &mut evidence,
-                async |evidence| self.nat_purchase(ctx, &input, evidence).await,
-                |error| *error,
-            )
-            .await
-            .map_err(|error| not_sent(nat_error(OP, error, &evidence)))?
-            .into_checked(&evidence)
-            .map_err(|error| not_sent(*error))?;
-            let quote = self
-                .nat_purchase_price(ctx, &purchase.scope, &input, OP, &mut evidence)
+            let mut purchase = self
+                .nat_purchase(ctx, &input, &mut evidence)
                 .await
                 .map_err(|error| not_sent(nat_error(OP, error, &evidence)))?;
-            check_quote(
-                OP,
-                "total",
-                quote.total_price,
-                input.max_price,
-                &mut evidence,
-                &[quote.monthly_price],
-            )
-            .map_err(not_sent)?;
+            let quote = self
+                .nat_purchase_price(ctx, &mut purchase.scope, &input, OP, &mut evidence)
+                .await
+                .map_err(|error| {
+                    not_sent(if error.has_class(ErrorClass::PriceAboveMax) {
+                        error
+                    } else {
+                        nat_error(OP, error, &evidence)
+                    })
+                })?;
+
             let mut output = CreateNatInstanceOutput {
                 nat_instance: None,
                 order_id: String::new(),
@@ -136,43 +128,59 @@ impl Client {
                     Destination {
                         base: &scope.base,
                         path: &[&scope.zone, &scope.project],
-                        options: Options::DEFAULT,
+                        options: Options {
+                            sources: Sources::Declared(&scope.sources),
+                            ..Options::DEFAULT
+                        },
                     },
                     Some(&body),
                     &mut evidence,
                 )
                 .await;
             let order_error = match order {
-                Ok(reply) => reply
-                    .decode_projection(|body| nat_ack(OP, body, &evidence).map_err(Box::new))
-                    .and_then(|()| {
-                        let receipt = reply
-                            .clean_receipt()
-                            .ok_or_else(|| Box::new(invalid(OP, &evidence)))?;
-                        receipt.guard(())?.retain(&mut evidence)
-                    })
-                    .err()
-                    .map(|error| *error),
+                Ok(reply) => bind_source(
+                    &reply,
+                    &evidence,
+                    || invalid(OP, &evidence),
+                    |body| nat_ack(OP, body, &evidence),
+                )
+                .and_then(|proof| {
+                    purchase
+                        .scope
+                        .sources
+                        .extend(proof.sources().map_err(|error| *error)?);
+                    Ok(())
+                })
+                .err(),
                 Err(failure) if failure.write_dispatch() == WriteDispatch::NotSent => {
                     return Err(failure);
                 }
                 Err(failure) => Some(failure.into_parts().0),
             };
             let wait = ctx.child_with_deadline(clock.monotonic_now() + ORDER_WAIT);
+            let mut first_poll_sources = purchase.scope.sources.clone();
             if order_error.as_ref().is_some_and(definite_refusal) {
                 let checkpoint = evidence.guard_checkpoint();
                 let observed = self
-                    .nat_write_inventory(&wait, scope, READ, &mut evidence)
+                    .nat_write_inventory(
+                        &wait,
+                        &purchase.scope,
+                        READ,
+                        &purchase.scope.sources,
+                        &mut evidence,
+                    )
                     .await
-                    .and_then(|rows| {
+                    .and_then(|(rows, sources)| {
+                        check_sources(&evidence, &sources)?;
                         check_context(&wait, clock)?;
-                        Ok(rows.iter().any(|row| {
+                        let found = rows.iter().any(|row| {
                             row.nat_name == input.name && !purchase.baseline.contains(&row.uuid)
-                        }))
+                        });
+                        Ok((found, sources))
                     });
                 evidence.discard_guards_after(checkpoint);
                 match observed {
-                    Ok(false) => {
+                    Ok((false, _)) => {
                         if let Some(error) = order_error {
                             return Err(Failure::new(
                                 error,
@@ -181,7 +189,7 @@ impl Client {
                             ));
                         }
                     }
-                    Ok(true) => {}
+                    Ok((true, sources)) => first_poll_sources.extend(&sources),
                     Err(error) => {
                         return Err(nat_failure(OP, order_error, Some(error), output, &evidence));
                     }
@@ -193,7 +201,7 @@ impl Client {
                     &purchase,
                     &input,
                     &mut output,
-                    order_error.is_none(),
+                    (order_error.is_none(), first_poll_sources),
                     &mut evidence,
                 )
                 .await
@@ -215,15 +223,16 @@ impl Client {
         input: &CreateNatInstanceInput,
         evidence: &mut Evidence,
     ) -> Result<Purchase, Error> {
-        let scope = self
+        let mut scope = self
             .nat_scope(ctx, READ, input.zone_id.clone(), evidence, false)
             .await?;
         let offer = self
-            .check_nat_placement(ctx, &scope, input, OP, evidence)
+            .check_nat_placement(ctx, &mut scope, input, OP, evidence)
             .await?;
-        let rows = self
-            .nat_write_inventory(ctx, &scope, READ, evidence)
+        let (rows, inventory) = self
+            .nat_write_inventory(ctx, &scope, READ, &scope.sources, evidence)
             .await?;
+        scope.sources.extend(&inventory);
         if rows
             .iter()
             .any(|row| row.nat_name == input.name || row.vpc.uuid == input.vpc_id)
@@ -243,14 +252,15 @@ impl Client {
         purchase: &Purchase,
         input: &CreateNatInstanceInput,
         output: &mut CreateNatInstanceOutput,
-        accepted: bool,
+        (accepted, mut sources): (bool, SourceSet),
         evidence: &mut Evidence,
     ) -> Result<(), Error> {
         let clock = self.session.clock();
+        let mut candidate_sources = SourceSet::default();
         let (id, channel) = guarded_poll!(evidence, {
             check_context(ctx, clock)?;
             let result = self
-                .nat_write_inventory(ctx, &purchase.scope, READ, evidence)
+                .nat_write_inventory(ctx, &purchase.scope, READ, &sources, evidence)
                 .await;
             if result.as_ref().is_err_and(|error| {
                 error
@@ -259,7 +269,10 @@ impl Client {
             }) {
                 output.nat_instance = None;
             }
-            let rows = result?;
+            let (rows, inventory) = result?;
+            check_sources(evidence, &sources).inspect_err(|_| output.nat_instance = None)?;
+            sources = purchase.scope.sources.clone();
+            sources.extend(&inventory);
             let mut candidates = rows
                 .into_iter()
                 .filter(|row| row.nat_name == input.name && !purchase.baseline.contains(&row.uuid));
@@ -276,6 +289,7 @@ impl Client {
                     return Err(invalid(OP, evidence));
                 }
                 let row = output.nat_instance.insert(row);
+                candidate_sources = inventory;
                 check_context(ctx, clock)?;
                 if row.status == "ERROR" {
                     return Err(if accepted {
@@ -291,13 +305,15 @@ impl Client {
                 }
                 if row.status == "ACTIVE" {
                     let observed = self
-                        .nat_billing(ctx, &row.uuid, &purchase.sku, evidence)
+                        .nat_billing(ctx, &row.uuid, &purchase.sku, &sources, evidence)
                         .await;
-                    if let Err(error) = evidence.recheck_read_proofs() {
+                    if let Err(error) = check_sources(evidence, &sources) {
                         output.nat_instance = None;
-                        return Err(*error);
+                        return Err(error);
                     }
-                    if let Some(state) = observed? {
+                    let (state, inventory) = observed?;
+                    sources.extend(&inventory);
+                    if let Some(state) = state {
                         output.auto_renew = Some(state.auto_renew);
                         check_context(ctx, clock)?;
                         if !accepted {
@@ -310,6 +326,7 @@ impl Client {
                     }
                 }
             }
+            sources.extend(&candidate_sources);
             tick(ctx, clock, PROVISIONING_INTERVAL).await?;
         });
         self.disable_nat_renewal(
@@ -317,7 +334,7 @@ impl Client {
             &id,
             &purchase.sku,
             channel,
-            &mut output.auto_renew,
+            (&mut output.auto_renew, &sources),
             evidence,
         )
         .await
@@ -328,12 +345,14 @@ impl Client {
         ctx: &RequestContext,
         id: &str,
         sku: &str,
+        sources: &SourceSet,
         evidence: &mut Evidence,
-    ) -> Result<Option<BillingState>, Error> {
-        let resources = billing_resources::list(&self.session, ctx, evidence)
+    ) -> Result<(Option<BillingState>, SourceSet), Error> {
+        let resources = billing_resources::list_with_sources(&self.session, ctx, sources, evidence)
             .await
             .map_err(|error| *error)?;
-        evidence.recheck_read_proofs().map_err(|error| *error)?;
+        check_sources(evidence, sources)?;
+        let inventory = resources.sources().map_err(|error| *error)?;
         let mut matches = resources
             .rows(evidence)
             .map_err(|error| *error)?
@@ -341,7 +360,7 @@ impl Client {
                 row.product == "vserver" && row.artifact_type == "nat" && row.artifact_id == id
             });
         let Some((row, period)) = matches.next() else {
-            return Ok(None);
+            return Ok((None, inventory.clone()));
         };
         let [element] = row.billing_elements.as_slice() else {
             return Err(invalid(OP, evidence));
@@ -370,10 +389,13 @@ impl Client {
         {
             return Err(invalid(OP, evidence));
         }
-        Ok(Some(BillingState {
-            channel,
-            auto_renew,
-        }))
+        Ok((
+            Some(BillingState {
+                channel,
+                auto_renew,
+            }),
+            inventory.clone(),
+        ))
     }
 
     async fn disable_nat_renewal(
@@ -382,16 +404,17 @@ impl Client {
         id: &str,
         sku: &str,
         channel: i64,
-        auto_renew: &mut Option<bool>,
+        (auto_renew, sources): (&mut Option<bool>, &SourceSet),
         evidence: &mut Evidence,
     ) -> Result<(), Error> {
-        let account = billing_resources::account(&self.session, ctx, evidence)
-            .await
-            .map_err(|error| *error)?;
-        evidence.recheck_read_proofs().map_err(|error| *error)?;
+        let account =
+            billing_resources::account_with_sources(&self.session, ctx, sources, evidence)
+                .await
+                .map_err(|error| *error)?;
+        check_sources(evidence, sources)?;
         let clock = self.session.clock();
         check_context(ctx, clock)?;
-        let sent = billing_resources::put(
+        let sent = billing_resources::put_with_sources(
             &self.session,
             ctx,
             OP,
@@ -406,6 +429,7 @@ impl Client {
                     period: 43200,
                 },
             },
+            Some(sources),
             evidence,
         )
         .await;
@@ -416,15 +440,25 @@ impl Client {
                 .err()
                 .map_or_else(|| invalid(OP, evidence), |failure| failure.into_parts().0));
         }
-        let send_error = sent.err().map(|failure| failure.into_parts().0);
+        let mut settlement_sources = sources.clone();
+        let send_error = match sent {
+            Ok(acknowledgement) => {
+                settlement_sources.extend(&acknowledgement);
+                None
+            }
+            Err(failure) => Some(failure.into_parts().0),
+        };
         let confirm = ctx.child_with_deadline(clock.monotonic_now() + RENEWAL_WAIT);
         let result = async {
+            let mut parents = settlement_sources.clone();
             guarded_poll!(evidence, {
                 check_context(&confirm, clock)?;
-                let observed = self
-                    .nat_billing(&confirm, id, sku, evidence)
-                    .await?
-                    .ok_or_else(|| invalid(OP, evidence))?;
+                let (observed, inventory) = self
+                    .nat_billing(&confirm, id, sku, &parents, evidence)
+                    .await?;
+                let observed = observed.ok_or_else(|| invalid(OP, evidence))?;
+                parents = settlement_sources.clone();
+                parents.extend(&inventory);
                 *auto_renew = Some(observed.auto_renew);
                 if send_error.is_some() || !observed.auto_renew {
                     return check_context(&confirm, clock);
