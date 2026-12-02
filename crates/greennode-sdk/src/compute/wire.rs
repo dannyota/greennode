@@ -2,15 +2,19 @@ use std::{collections::BTreeMap, time::Duration};
 
 use bytes::Bytes;
 use http::{Method, StatusCode};
+use serde::Serialize;
 use serde_json::value::RawValue;
 
 use crate::model::wire::{Field, WireField, go_json};
 use crate::wire::product::{
     evidence::Evidence,
+    guard::{Guarded, ReceiptClass, SourceSet},
     operation::{self, GuardOperation, Operation, RouteAuth},
-    options::{AttemptCheck, Options, PathIds},
+    options::{AttemptCheck, Options, PathIds, Sources},
+    output::PublicOutput,
     redirect::{Classification, Retry},
     retry,
+    sender::Response,
 };
 use crate::wire::strict_json::{self, FieldNames, field_matches};
 use crate::{ApiError, Error, ErrorClass, Failure, RequestContext, error::SafeText};
@@ -26,6 +30,14 @@ pub(super) enum ReadStyle {
 }
 
 pub(super) struct GuardRead<'a>(pub(super) &'a Read);
+
+#[derive(Clone, Copy, Default)]
+struct ReadPolicy<'a> {
+    guard: bool,
+    attempt_check: Option<AttemptCheck<'a>>,
+    sources: Option<&'a SourceSet>,
+    receipt_class: ReceiptClass,
+}
 
 pub(super) struct Read {
     pub(super) id: &'static str,
@@ -222,19 +234,7 @@ impl Client {
         query: &[(&str, &str)],
         evidence: &mut Evidence,
     ) -> Result<Envelope, Failure<O>> {
-        self.read_with_policy(ctx, read, ids, query, evidence, (false, None))
-            .await
-    }
-
-    pub(super) async fn read_guard<O>(
-        &self,
-        ctx: &RequestContext,
-        guard: GuardRead<'_>,
-        ids: &[&str],
-        query: &[(&str, &str)],
-        evidence: &mut Evidence,
-    ) -> Result<Envelope, Failure<O>> {
-        self.read_with_policy(ctx, guard.0, ids, query, evidence, (true, None))
+        self.read_with_policy(ctx, read, ids, query, evidence, ReadPolicy::default())
             .await
     }
 
@@ -247,8 +247,18 @@ impl Client {
         evidence: &mut Evidence,
         attempt_check: Option<AttemptCheck<'_>>,
     ) -> Result<Envelope, Failure<O>> {
-        self.read_with_policy(ctx, read, ids, query, evidence, (false, attempt_check))
-            .await
+        self.read_with_policy(
+            ctx,
+            read,
+            ids,
+            query,
+            evidence,
+            ReadPolicy {
+                attempt_check,
+                ..ReadPolicy::default()
+            },
+        )
+        .await
     }
 
     pub(super) async fn read_guard_with_attempt<O>(
@@ -260,8 +270,70 @@ impl Client {
         evidence: &mut Evidence,
         attempt_check: Option<AttemptCheck<'_>>,
     ) -> Result<Envelope, Failure<O>> {
-        self.read_with_policy(ctx, guard.0, ids, query, evidence, (true, attempt_check))
-            .await
+        self.read_with_policy(
+            ctx,
+            guard.0,
+            ids,
+            query,
+            evidence,
+            ReadPolicy {
+                guard: true,
+                attempt_check,
+                ..ReadPolicy::default()
+            },
+        )
+        .await
+    }
+
+    pub(super) async fn read_with_sources<T: WireField + Serialize, O>(
+        &self,
+        ctx: &RequestContext,
+        read: &Read,
+        ids: &[&str],
+        field: &str,
+        evidence: &mut Evidence,
+        sources: &SourceSet,
+    ) -> Result<T, Failure<O>> {
+        let policy = ReadPolicy {
+            sources: Some(sources),
+            ..ReadPolicy::default()
+        };
+        let response = self
+            .read_response(ctx, read, ids, &[], evidence, policy)
+            .await?;
+        response
+            .decode_accepted_projection(|body| {
+                decode_envelope(body, read, evidence, policy)?
+                    .field::<T, O>(field, read, evidence)
+                    .map_err(|failure| Box::new(failure.into_parts().0))
+            })
+            .map_err(|error| failure(*error))
+    }
+
+    pub(super) async fn read_source<T: PublicOutput + Serialize, O>(
+        &self,
+        ctx: &RequestContext,
+        read: &Read,
+        query: &[(&str, &str)],
+        evidence: &mut Evidence,
+        (sources, receipt_class): (&SourceSet, ReceiptClass),
+        decode: impl FnOnce(Envelope, &Evidence) -> Result<T, Failure<O>>,
+    ) -> Result<Guarded<T>, Failure<O>> {
+        let policy = ReadPolicy {
+            guard: true,
+            sources: Some(sources),
+            receipt_class,
+            ..ReadPolicy::default()
+        };
+        let response = self
+            .read_response(ctx, read, &[], query, evidence, policy)
+            .await?;
+        response
+            .decode_source(evidence, |body| {
+                let envelope = decode_envelope(body, read, evidence, policy)?;
+                decode(envelope, evidence).map_err(|failure| Box::new(failure.into_parts().0))
+            })
+            .map_err(|error| failure(*error))
     }
 
     async fn read_with_policy<O>(
@@ -271,8 +343,25 @@ impl Client {
         ids: &[&str],
         query: &[(&str, &str)],
         evidence: &mut Evidence,
-        (guard, attempt_check): (bool, Option<AttemptCheck<'_>>),
+        policy: ReadPolicy<'_>,
     ) -> Result<Envelope, Failure<O>> {
+        let response = self
+            .read_response(ctx, read, ids, query, evidence, policy)
+            .await?;
+        response
+            .decode_projection(|body| decode_envelope(body, read, evidence, policy))
+            .map_err(|error| failure(*error))
+    }
+
+    async fn read_response<O>(
+        &self,
+        ctx: &RequestContext,
+        read: &Read,
+        ids: &[&str],
+        query: &[(&str, &str)],
+        evidence: &mut Evidence,
+        policy: ReadPolicy<'_>,
+    ) -> Result<Response, Failure<O>> {
         let session = &self.session;
         let mut jitter = || session.retry_jitter();
         let runtime = session
@@ -329,7 +418,7 @@ impl Client {
             retry_config: retry::Config::default(),
         };
         let guarded;
-        let operation = if guard {
+        let operation = if policy.guard {
             guarded = GuardOperation::new(operation);
             &*guarded
         } else {
@@ -340,7 +429,9 @@ impl Client {
             base,
             operation,
             &Options {
-                attempt_check,
+                attempt_check: policy.attempt_check,
+                sources: policy.sources.map_or(Sources::Legacy, Sources::Declared),
+                receipt_class: policy.receipt_class,
                 ..Options::DEFAULT
             },
             &path,
@@ -396,48 +487,55 @@ impl Client {
                 let error = response.with_absence(*error);
                 failure(evidence.screen_error(error))
             })?;
-        response
-            .decode_projection(|body| {
-                if body.is_empty() && !protected {
-                    return Ok(Envelope::default());
-                }
-                let text = go_json(body);
-                let raw = serde_json::from_str::<&RawValue>(&text).map_err(|_| {
-                    Box::new(
-                        if read.style == ReadStyle::Console
-                            || (read.style == ReadStyle::CreateInventory && body.is_empty())
-                        {
-                            read.invalid(evidence)
-                        } else {
-                            read.decode_error(evidence)
-                        },
-                    )
-                })?;
-                strict_json::validate(raw.get().as_bytes(), &[], raw.get().len())
-                    .map_err(|_| Box::new(read.invalid(evidence)))?;
-                let fields = serde_json::from_str::<Option<_>>(raw.get()).map_err(|_| {
-                    let error = read.invalid(evidence);
-                    let error = if evidence.guards_reads()
-                        && evidence.go_peer_body_screen(body).is_clean()
-                    {
-                        error.with_outer_detail(EnvelopeDecode)
-                    } else {
-                        error
-                    };
-                    Box::new(error)
-                })?;
-                Ok(Envelope {
-                    fields: fields.unwrap_or_default(),
-                    original: Bytes::copy_from_slice(body),
-                    names: if guard {
-                        FieldNames::Canonical
-                    } else {
-                        evidence.field_names()
-                    },
-                })
-            })
-            .map_err(|error| failure(*error))
+        Ok(response)
     }
+}
+
+fn decode_envelope(
+    body: &[u8],
+    read: &Read,
+    evidence: &Evidence,
+    policy: ReadPolicy<'_>,
+) -> Result<Envelope, Box<Error>> {
+    if body.is_empty() && read.style == ReadStyle::Plain {
+        return Ok(Envelope::default());
+    }
+    let text = go_json(body);
+    let raw = serde_json::from_str::<&RawValue>(&text).map_err(|_| {
+        Box::new(
+            if read.style == ReadStyle::Console
+                || (read.style == ReadStyle::CreateInventory && body.is_empty())
+            {
+                read.invalid(evidence)
+            } else {
+                read.decode_error(evidence)
+            },
+        )
+    })?;
+    strict_json::validate(raw.get().as_bytes(), &[], raw.get().len())
+        .map_err(|_| Box::new(read.invalid(evidence)))?;
+    let fields = serde_json::from_str::<Option<_>>(raw.get()).map_err(|_| {
+        let error = read.invalid(evidence);
+        let error = if evidence.guards_reads() && evidence.go_peer_body_screen(body).is_clean() {
+            error.with_outer_detail(EnvelopeDecode)
+        } else {
+            error
+        };
+        Box::new(error)
+    })?;
+    Ok(Envelope {
+        fields: fields.unwrap_or_default(),
+        original: if policy.guard && policy.sources.is_some() {
+            Bytes::new()
+        } else {
+            Bytes::copy_from_slice(body)
+        },
+        names: if policy.guard {
+            FieldNames::Canonical
+        } else {
+            evidence.field_names()
+        },
+    })
 }
 
 fn console_status(read: &Read, status: Option<u16>, evidence: &Evidence) -> Error {

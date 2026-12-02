@@ -13,7 +13,7 @@ impl ReceiptPolicy {
         let local = Source::Redaction.bit() | Source::Derived.bit();
         match self {
             Self::All => (0, u8::MAX),
-            Self::Guard => (1, !local),
+            Self::Guard | Self::BillingHistory => (1, !local),
             Self::Transport | Self::PrivateIssuance(_) => (2, !(local | Source::Issued.bit())),
         }
     }

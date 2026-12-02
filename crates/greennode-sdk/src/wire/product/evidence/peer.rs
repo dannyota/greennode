@@ -15,6 +15,16 @@ pub(super) fn decoded_reflects(matcher: &BodyMatcher<'_>, body: &[u8]) -> Screen
     )
 }
 
+pub(super) fn history_decoded_reflects(matcher: &BodyMatcher<'_>, body: &[u8]) -> Screen {
+    check_decoded(matcher, body, false, |_| false, &|text, _, number| {
+        if number {
+            Screen::Clean
+        } else {
+            super::Evidence::screen_history_text(matcher, text)
+        }
+    })
+}
+
 #[expect(
     clippy::disallowed_methods,
     reason = "Go net/http.NotFound uses an ASCII 404 body"

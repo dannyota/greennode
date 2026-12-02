@@ -16,8 +16,10 @@ use crate::config::Session;
 use crate::error::SafeText;
 use crate::wire::product::{
     evidence::Evidence,
-    operation::{self, Operation},
-    options::{Options, PathIds},
+    guard::{Guarded, SourceSet},
+    operation::{self, Operation, Output},
+    options::{Options, PathIds, Sources},
+    output::PublicOutput,
     redirect::{Classification, Retry},
     retry,
 };
@@ -25,7 +27,28 @@ use crate::{ApiError, Config, Error, ErrorClass, Failure, List, RequestContext, 
 use http::{Method, StatusCode};
 use serde::Serialize;
 use std::sync::Arc;
-use wire::{Data, Envelope, InstanceData, StorageData, valid_id};
+use wire::{Data, Envelope, InstanceData, SourcedEnvelope, StorageData, valid_id};
+
+const ENGINE_VERSIONS: (&str, &str) = (
+    "database.ListDatabaseEngineVersions",
+    "vdb-relational/v1/database-instances/datastore",
+);
+const ZONES: (&str, &str) = (
+    "database.ListDatabaseZones",
+    "vdb-relational/v1/database-instances/zones",
+);
+const FLAVORS: (&str, &str) = (
+    "database.ListDatabaseFlavors",
+    "vdb-relational/v1/database-instances/flavors",
+);
+const STORAGE_TYPES: (&str, &str) = (
+    "database.ListDatabaseStorageTypes",
+    "vdb-relational/v1/database-instances/volume/types",
+);
+const NETWORKS: (&str, &str) = (
+    "database.ListDatabaseNetworks",
+    "vdb-relational/v1/database-instances/networks/subnets",
+);
 
 /// Client for token-scoped relational database operations in `hcm-3`.
 #[derive(Clone)]
@@ -180,10 +203,7 @@ impl Client {
             items: self
                 .read_path(
                     ctx,
-                    &read_operation(
-                        "database.ListDatabaseEngineVersions",
-                        "vdb-relational/v1/database-instances/datastore",
-                    ),
+                    &read_operation(ENGINE_VERSIONS.0, ENGINE_VERSIONS.1),
                     &[],
                     &[],
                     evidence,
@@ -209,16 +229,7 @@ impl Client {
     ) -> Result<ListDatabaseZonesOutput, Failure<ListDatabaseZonesOutput>> {
         Ok(List {
             items: self
-                .read_path(
-                    ctx,
-                    &read_operation(
-                        "database.ListDatabaseZones",
-                        "vdb-relational/v1/database-instances/zones",
-                    ),
-                    &[],
-                    &[],
-                    evidence,
-                )
+                .read_path(ctx, &read_operation(ZONES.0, ZONES.1), &[], &[], evidence)
                 .await?,
         })
     }
@@ -239,23 +250,13 @@ impl Client {
         input: ListDatabaseFlavorsInput,
         evidence: &mut Evidence,
     ) -> Result<ListDatabaseFlavorsOutput, Failure<ListDatabaseFlavorsOutput>> {
-        if !valid_id(&input.engine) || input.engine_version.is_empty() || !valid_id(&input.zone_id)
-        {
-            return Err(failure(invalid_input()));
-        }
-        let query = [
-            ("type", input.engine.as_str()),
-            ("version", input.engine_version.as_str()),
-            ("zoneId", input.zone_id.as_str()),
-        ];
+        let query = flavor_query(&input.engine, &input.engine_version, &input.zone_id)
+            .ok_or_else(|| failure(invalid_input()))?;
         Ok(List {
             items: self
                 .read_path(
                     ctx,
-                    &read_operation(
-                        "database.ListDatabaseFlavors",
-                        "vdb-relational/v1/database-instances/flavors",
-                    ),
+                    &read_operation(FLAVORS.0, FLAVORS.1),
                     &[],
                     &query,
                     evidence,
@@ -286,10 +287,7 @@ impl Client {
         let data: StorageData = self
             .read_path(
                 ctx,
-                &read_operation(
-                    "database.ListDatabaseStorageTypes",
-                    "vdb-relational/v1/database-instances/volume/types",
-                ),
+                &read_operation(STORAGE_TYPES.0, STORAGE_TYPES.1),
                 &[],
                 &[("zoneId", &input.zone_id)],
                 evidence,
@@ -324,10 +322,7 @@ impl Client {
             items: self
                 .read_path(
                     ctx,
-                    &read_operation(
-                        "database.ListDatabaseNetworks",
-                        "vdb-relational/v1/database-instances/networks/subnets",
-                    ),
+                    &read_operation(NETWORKS.0, NETWORKS.1),
                     &[],
                     &[("zoneId", &input.zone_id)],
                     evidence,
@@ -424,6 +419,42 @@ impl Client {
         query: &[(&str, &str)],
         evidence: &mut Evidence,
     ) -> Result<T, Failure<O>> {
+        self.read_envelope::<Envelope<T>, O>(ctx, operation, path, query, evidence, Sources::Legacy)
+            .await
+            .map(|envelope| envelope.data)
+    }
+
+    async fn read_catalogue_source<T: Data + PublicOutput>(
+        &self,
+        ctx: &RequestContext,
+        (id, route): (&'static str, &'static str),
+        query: &[(&str, &str)],
+        evidence: &mut Evidence,
+        sources: &SourceSet,
+    ) -> Result<Guarded<T>, Failure<()>> {
+        let operation = read_operation(id, route);
+        self.read_envelope::<SourcedEnvelope<T>, ()>(
+            ctx,
+            &operation,
+            &[],
+            query,
+            evidence,
+            Sources::Declared(sources),
+        )
+        .await?
+        .guarded
+        .ok_or_else(|| failure(operation::unsafe_guard_response(operation.id)))
+    }
+
+    async fn read_envelope<T: Output, O>(
+        &self,
+        ctx: &RequestContext,
+        operation: &Operation,
+        path: &[&str],
+        query: &[(&str, &str)],
+        evidence: &mut Evidence,
+        sources: Sources<'_>,
+    ) -> Result<T, Failure<O>> {
         let base = self
             .session
             .endpoints()
@@ -436,12 +467,13 @@ impl Client {
             .session
             .runtime(ctx, &mut jitter)
             .map_err(|error| failure(*error))?;
-        operation::execute_with_evidence::<Envelope<T>>(
+        operation::execute_with_evidence::<T>(
             runtime,
             base,
             operation,
             &Options {
                 path_ids: PathIds::WithUnderscore,
+                sources,
                 ..Options::DEFAULT
             },
             path,
@@ -451,7 +483,7 @@ impl Client {
             evidence,
         )
         .await
-        .map(|(_, envelope)| envelope.data)
+        .map(|(_, envelope)| envelope)
         .map_err(|error| {
             let (error, _, dispatch) = error.into_parts();
             let error =
@@ -460,6 +492,18 @@ impl Client {
         })
     }
 }
+fn flavor_query<'a>(
+    engine: &'a str,
+    version: &'a str,
+    zone: &'a str,
+) -> Option<[(&'static str, &'a str); 3]> {
+    (valid_id(engine) && !version.is_empty() && valid_id(zone)).then_some([
+        ("type", engine),
+        ("version", version),
+        ("zoneId", zone),
+    ])
+}
+
 fn invalid_input() -> Error {
     Error::new(ErrorClass::InvalidInput).with_cause(Error::from_api(ApiError::without_fallback(
         "",

@@ -589,7 +589,7 @@ async fn send_route<T>(
         let receipt = response
             .clean_receipt()
             .ok_or_else(|| refused(unsafe_guard_response(operation.id)))?;
-        if accepted && !(catalogue_guard && sources.is_some()) {
+        if accepted && sources.is_none() {
             response.pending_read = Some(
                 evidence
                     .keep_read_receipt(receipt)

@@ -35,10 +35,16 @@ impl Operands {
             .sum()
     }
 
-    pub(super) fn screen(&self, matcher: &BodyMatcher<'_>) -> Screen {
+    pub(super) fn screen(&self, matcher: &BodyMatcher<'_>, history: bool) -> Screen {
         for field in &self.fields {
             let result = match field {
-                Operand::Text(text) => matcher.scan(text.as_bytes(), false),
+                Operand::Text(text) => matcher.scan(text.as_bytes(), false).then(|| {
+                    if history {
+                        Evidence::screen_history_text(matcher, text)
+                    } else {
+                        Screen::Clean
+                    }
+                }),
                 Operand::Identifier(id) => matcher.scan(id.as_bytes(), true),
             };
             if !result.is_clean() {
@@ -369,7 +375,7 @@ mod tests {
             assert_eq!(value.public_reflects(&scan, false), reflected);
             let operands = FieldScan::record(&value, 4096, &ScanBudget::new(0)).unwrap();
             let matcher = BodyMatcher::with_work(evidence.credentials(), 4096);
-            assert_eq!(!operands.screen(&matcher).is_clean(), reflected);
+            assert_eq!(!operands.screen(&matcher, false).is_clean(), reflected);
         };
         for value in [
             &403_i64 as &dyn PublicOutput,

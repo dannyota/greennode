@@ -151,7 +151,7 @@ pub(super) fn check_proofs_with(
         proof.policies().find_map(|policy| {
             let matcher = match policy {
                 ReceiptPolicy::All => &all,
-                ReceiptPolicy::Guard => &guard,
+                ReceiptPolicy::Guard | ReceiptPolicy::BillingHistory => &guard,
                 ReceiptPolicy::Transport | ReceiptPolicy::PrivateIssuance(_) => &transport,
             };
             proof.check(matcher)
