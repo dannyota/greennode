@@ -625,6 +625,32 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn redirected_repository_inventory_cannot_confirm_absence() {
+        let server = Server::start(vec![
+            Response::Raw(b"HTTP/1.1 500 Internal Server Error\r\nContent-Length: 2\r\n\r\n{}".to_vec()),
+            Response::Raw(
+                b"HTTP/1.1 307 Temporary Redirect\r\nLocation: /v1/repository?name=other\r\nContent-Length: 0\r\n\r\n"
+                    .to_vec(),
+            ),
+            response(br#"{"data":[],"totalPage":0,"totalItem":0}"#),
+        ]);
+        let failure = client(&server)
+            .get_repository(&RequestContext::new().0, GetRepositoryInput::new("repo-1"))
+            .await
+            .unwrap_err();
+        assert_eq!(
+            failure.error().api_error().and_then(|api| api.status()),
+            Some(500)
+        );
+        assert!(!failure.error().has_identity(ErrorClass::NotFound));
+        assert_eq!(failure.write_dispatch(), WriteDispatch::NotAWrite);
+        assert_eq!(server.requests(), 2);
+        let heads = server.heads();
+        assert!(heads[0].starts_with(b"GET /v1/repository/repo-1 "));
+        assert!(heads[1].starts_with(b"GET /v1/repository?accessLevel=ALL&name=&size=10000 "));
+    }
+
+    #[tokio::test]
     async fn truncated_refusal_and_oversized_confirmation_never_prove_absence() {
         let big_confirmation = format!(
             "{{\"data\":[],\"totalPage\":0,\"totalItem\":0,\"padding\":\"{}\"}}",

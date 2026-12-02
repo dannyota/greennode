@@ -485,8 +485,13 @@ impl Client {
         .await
         .map_err(|error: Failure<()>| {
             let error = error.into_parts().0;
+            let terminal = operation::TerminalGuardRedirect::is_in(&error);
             if read.style.is_nat() {
-                return screen(read.nat_wire_error(error, evidence), evidence);
+                let error = operation::TerminalGuardRedirect::mark(
+                    read.nat_wire_error(error, evidence),
+                    terminal,
+                );
+                return screen(error, evidence);
             }
             if read.style == Style::EndpointQuote
                 && let Some(interruption) =
@@ -517,7 +522,10 @@ impl Client {
             } else {
                 error
             };
-            screen(error, evidence)
+            screen(
+                operation::TerminalGuardRedirect::mark(error, terminal),
+                evidence,
+            )
         })?;
         if response.status != StatusCode::OK {
             let status = response.status;
@@ -526,13 +534,16 @@ impl Client {
                     .classify(read.id, &[], (true, false, Retry::Repeatable), false)
                     .err()
                     .unwrap_or_else(|| Box::new(read.invalid(evidence)));
-                return Err(screen(read.nat_wire_error(*error, evidence), evidence));
+                let error =
+                    response.with_terminal_guard_redirect(read.nat_wire_error(*error, evidence));
+                return Err(screen(error, evidence));
             }
             if read.style == Style::EndpointQuote && status.is_success() {
                 return Err(read.invalid(evidence));
             }
+            let error = read.withheld(Some(status), matches!(status.as_u16(), 429 | 502..=504));
             return Err(screen(
-                read.withheld(Some(status), matches!(status.as_u16(), 429 | 502..=504)),
+                response.with_terminal_guard_redirect(error),
                 evidence,
             ));
         }

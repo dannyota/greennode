@@ -405,16 +405,7 @@ impl Run<'_> {
                 }
                 Err(error) => {
                     row.price.status = "failed".into();
-                    let fatal = [
-                        ErrorClass::Cancelled,
-                        ErrorClass::DeadlineExceeded,
-                        ErrorClass::NoCredentials,
-                        ErrorClass::Auth,
-                        ErrorClass::RateLimited,
-                        ErrorClass::InvalidConfig,
-                    ]
-                    .into_iter()
-                    .any(|class| error.has_class(class));
+                    let fatal = !crate::pricing::failure::can_continue(&error);
                     let terminal = self.record(FailureKey::Row(index), *error)?;
                     if fatal || terminal {
                         break;

@@ -100,3 +100,61 @@ async fn every_repeatable_get_redirect_refusal_retries_the_original_endpoint() {
         assert_eq!(sleeper.0.load(Ordering::SeqCst), 1);
     }
 }
+
+#[tokio::test]
+async fn guard_redirect_is_terminal() {
+    let mut outcomes = Vec::new();
+    for (guard, catalogue_guard) in [(Some("test.guard"), false), (None, true)] {
+        for report in [false, true] {
+            let server = Server::start(vec![
+                response("302 Found", &[("Location", "/clean-target")]),
+                response("200 OK", &[]),
+            ]);
+            let (ctx, clock, deadline) = ctx();
+            let source = Provider::default();
+            let sleeper = Immediate::default();
+            let result = super::super::run(
+                Runtime {
+                    configured_credentials: None,
+                    client: &client(&server),
+                    ctx: &ctx,
+                    clock: &clock,
+                    deadline,
+                    sleeper: &sleeper,
+                    discovery: None,
+                    jitter: &mut || 0,
+                },
+                &Operation {
+                    guard,
+                    report_redirect: report,
+                    ..operation(Method::GET, redirect::Retry::Repeatable)
+                },
+                Auth::Bearer(&PublicSource(&source)),
+                &request(&server.origin),
+                RouteInputs {
+                    descriptor: Some(("test.guard", "")),
+                    catalogue_guard,
+                    ..RouteInputs::default()
+                },
+            )
+            .await;
+            let expected = if report {
+                result.is_ok_and(|reply| reply.status == 302 && reply.clean_receipt().is_none())
+            } else {
+                matches!(
+                    result,
+                    Err(Failure {
+                        error: Error::Redirect(_),
+                        ..
+                    })
+                )
+            };
+            outcomes.push((
+                expected,
+                server.requests(),
+                sleeper.0.load(Ordering::SeqCst),
+            ));
+        }
+    }
+    assert_eq!(outcomes, [(true, 1, 0); 4]);
+}

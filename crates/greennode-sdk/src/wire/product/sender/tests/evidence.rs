@@ -153,6 +153,7 @@ async fn provider_error_text_is_not_exposed() {
         Ok(()) => panic!("expected provider failure"),
     };
     let failure = Failure {
+        terminal_guard_redirect: false,
         error: Error::Provider(Box::new(safe)),
         status: Some(StatusCode::UNAUTHORIZED),
         dispatch: WriteDispatch::MayHaveBeenSent,
@@ -181,6 +182,7 @@ fn status_detail_preserves_identity_and_api_error() {
     assert!(!mapped.has_identity(crate::ErrorClass::Auth));
     let before = mapped.api_error().map(ApiError::operation);
     let failure = Failure {
+        terminal_guard_redirect: false,
         error: Error::InvalidRequest,
         status: Some(StatusCode::UNAUTHORIZED),
         dispatch: WriteDispatch::NotSent,

@@ -176,7 +176,13 @@ impl Client {
                     last_status = found.status;
                     last_error = None;
                 }
-                Err(error) => last_error = Some(error),
+                Err(error) => {
+                    let retry = crate::wire::product::operation::retryable_confirmation_read(&error);
+                    last_error = Some(error);
+                    if !retry {
+                        break;
+                    }
+                }
             }
         });
         let status = if last_status.is_empty()

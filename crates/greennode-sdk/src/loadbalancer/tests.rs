@@ -409,14 +409,13 @@ async fn certificate_absence_requires_a_complete_inventory_after_a_failure() {
 
 #[tokio::test]
 async fn delete_preflight_refuses_ambiguous_target_or_missing_usage() {
-    for (body, certificate, reads) in [
+    for (body, certificate) in [
         (
             r#"{"data":{"uuid":"toy-secret","progressStatus":"CREATED"}}"#,
             false,
-            1,
         ),
-        (r#"{"uuid":"cert-1"}"#, true, 2),
-        (r#"{"uuid":"cert-1","inUse":false,"InUse":false}"#, true, 1),
+        (r#"{"uuid":"cert-1"}"#, true),
+        (r#"{"uuid":"cert-1","inUse":false,"InUse":false}"#, true),
     ] {
         let mut responses = vec![response("200 OK", body)];
         if certificate {
@@ -447,7 +446,7 @@ async fn delete_preflight_refuses_ambiguous_target_or_missing_usage() {
                 .write_dispatch()
         };
         assert_eq!(dispatch, WriteDispatch::NotSent);
-        assert_eq!(server.requests(), reads);
+        assert_eq!(server.requests(), 1);
         assert!(server.heads().iter().all(|head| head.starts_with(b"GET ")));
     }
 }

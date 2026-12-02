@@ -1065,6 +1065,40 @@ async fn partial_prices_keep_a_valid_offer_when_a_sibling_offer_conflicts() {
     assert_eq!(server.requests(), 8);
 }
 
+#[tokio::test]
+async fn partial_storage_prices_quote_the_next_offer_after_item_refusal() {
+    use greennode_sdk::storage::ListStoragePricesInput;
+    let mut outcomes = Vec::new();
+    for (code, class) in [
+        (403, ErrorClass::PermissionDenied),
+        (404, ErrorClass::NotFound),
+    ] {
+        let refusal = format!(r#"{{"success":false,"code":{code}}}"#);
+        let server = Server::start(catalog_replies(&[&refusal, ARCHIVE_QUOTE]));
+        let failure = client(&server)
+            .list_storage_prices(
+                &RequestContext::new().0,
+                ListStoragePricesInput {
+                    allow_partial: true,
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(failure.error().class(), ErrorClass::DiscoveryIncomplete);
+        assert!(failure.error().has_identity(class));
+        let output = failure.partial().unwrap();
+        assert_eq!(output.metadata.failures.len(), 1);
+        let quoted = output.items.iter().any(|offer| {
+            offer.type_name == "Instant-Archive-2"
+                && offer.price.status == "quoted"
+                && offer.price.monthly_price == Some(15900.0)
+        });
+        outcomes.push((code, server.requests(), quoted));
+    }
+    assert_eq!(outcomes, [(403, 9, true), (404, 9, true)]);
+}
+
 #[path = "storage/writes.rs"]
 mod writes;
 

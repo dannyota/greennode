@@ -423,7 +423,10 @@ impl Client {
         evidence: &mut Evidence,
         privacy: &mut Privacy,
     ) -> Result<Check, Error> {
+        use crate::wire::product::operation::TerminalGuardRedirect;
+
         let read = plain(op, CHECK_ROUTE);
+        let mut terminal = false;
         let result = crate::wire::product::guard::Guarded::read_preflight(
             evidence,
             async |evidence| {
@@ -433,13 +436,14 @@ impl Client {
                     Ok(check)
                 })
                 .await
+                .inspect_err(|error| terminal = TerminalGuardRedirect::is_in(error))
             },
             |error| *error,
         )
         .await;
         let check = result
             .and_then(|value| value.into_checked(evidence).map_err(|error| *error))
-            .map_err(|error| privacy.screen_error(error))?;
+            .map_err(|error| privacy.screen_error(TerminalGuardRedirect::mark(error, terminal)))?;
         evidence
             .keep_decoded_operands(op, &check)
             .map_err(|error| *error)?;

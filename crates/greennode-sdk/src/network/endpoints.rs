@@ -389,21 +389,22 @@ impl Client {
             return Ok((zone.clone(), true));
         }
         let origin = format!("https://{}-vnetwork.console.greennode.ai", self.region);
-        if let Ok(regions) = self.regions(ctx, base, evidence).await {
-            for region in regions {
-                if (region_label_matches(&region.name, &region.code, &self.region)
-                    || region.dashboard_url.trim_end_matches('/') == origin
-                    || region
-                        .gateway_url
-                        .trim_end_matches('/')
-                        .strip_suffix("/vnetwork-gateway")
-                        == Some(origin.as_str()))
-                    && PathIds::Strict.allows(&region.uuid)
-                    && !evidence.id_reflects(&region.uuid)
-                {
-                    let _ = self.endpoint_zone.set(region.uuid.clone());
-                    return Ok((region.uuid, true));
-                }
+        let scope = evidence.guard_reads();
+        let regions = self.regions(ctx, base, evidence).await;
+        drop(scope);
+        for region in regions? {
+            if (region_label_matches(&region.name, &region.code, &self.region)
+                || region.dashboard_url.trim_end_matches('/') == origin
+                || region
+                    .gateway_url
+                    .trim_end_matches('/')
+                    .strip_suffix("/vnetwork-gateway")
+                    == Some(origin.as_str()))
+                && PathIds::Strict.allows(&region.uuid)
+                && !evidence.id_reflects(&region.uuid)
+            {
+                let _ = self.endpoint_zone.set(region.uuid.clone());
+                return Ok((region.uuid, true));
             }
         }
         Ok((self.region.clone(), false))

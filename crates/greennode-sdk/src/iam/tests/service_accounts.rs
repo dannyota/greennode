@@ -99,28 +99,16 @@ async fn cleanup_keeps_the_original_created_identity() {
         .create_service_account(&ctx, CreateServiceAccountInput::new("worker"))
         .await
         .unwrap();
+    assert_eq!(server.requests(), 2);
     output.service_account.id = "sa-2".into();
     assert_eq!(output.cleanup_input().unwrap().service_account_id, "sa-1");
 }
 
 #[tokio::test]
-async fn account_confirmation_never_follows_redirects_reflecting_the_issued_secret() {
-    for (location, final_path, confirmed) in [
-        (
-            "/dashboard/accounts-api/v1/service-accounts/confirmed?value=public",
-            "/dashboard/accounts-api/v1/service-accounts/confirmed?value=public",
-            false,
-        ),
-        (
-            "/dashboard/accounts-api/v1/service-accounts/confirmed?value=%74oy-issued-key",
-            "/dashboard/accounts-api/v1/service-accounts/sa-1",
-            true,
-        ),
-        (
-            "/dashboard/accounts-api/v1/service-accounts/confirmed?value=%74oy-issued-key",
-            "/dashboard/accounts-api/v1/service-accounts/sa-1",
-            false,
-        ),
+async fn account_confirmation_redirect_is_terminal() {
+    for location in [
+        "/dashboard/accounts-api/v1/service-accounts/confirmed?value=public",
+        "/dashboard/accounts-api/v1/service-accounts/confirmed?value=%74oy-issued-key",
     ] {
         let server = Server::start(vec![
             response(
@@ -135,26 +123,23 @@ async fn account_confirmation_never_follows_redirects_reflecting_the_issued_secr
                 ],
                 body: Vec::new(),
             },
-            if confirmed || location == final_path {
-                response("200 OK", br#"{"id":"sa-1"}"#)
-            } else {
-                response("403 Forbidden", b"{}")
-            },
+            response("200 OK", br#"{"id":"sa-1"}"#),
         ]);
         let (ctx, _) = RequestContext::new();
-        let result = client(&server, "toy-bearer")
+        let failure = client(&server, "toy-bearer")
             .create_service_account(&ctx, CreateServiceAccountInput::new("worker"))
-            .await;
-        assert_eq!(result.is_ok(), confirmed);
-        if let Err(failure) = result {
-            assert_eq!(
-                failure.error().detail::<WriteError>(),
-                Some(&WriteError::CreateUnconfirmed)
-            );
-            assert!(issued_service_account_secret(&failure).is_some());
-        }
-        assert_eq!(server.requests(), 3);
-        assert!(server.heads()[2].starts_with(format!("GET {final_path} ").as_bytes()));
+            .await
+            .unwrap_err();
+        assert_eq!(
+            failure.error().detail::<WriteError>(),
+            Some(&WriteError::CreateUnconfirmed)
+        );
+        assert_eq!(failure.write_dispatch(), WriteDispatch::MayHaveBeenSent);
+        assert!(issued_service_account_secret(&failure).is_some());
+        assert_eq!(server.requests(), 2);
+        assert!(
+            server.heads()[1].starts_with(b"GET /dashboard/accounts-api/v1/service-accounts/sa-1 ")
+        );
     }
 }
 

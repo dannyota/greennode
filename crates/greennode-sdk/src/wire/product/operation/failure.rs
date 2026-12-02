@@ -1,5 +1,5 @@
 use super::super::{response, retry};
-use super::{Operation, StatusCode, redirect, send, sender};
+use super::{Operation, StatusCode, TerminalGuardRedirect, redirect, send, sender};
 
 pub(super) fn invalid_response(operation: &Operation, status: StatusCode) -> crate::Error {
     use crate::error::SafeText;
@@ -23,6 +23,39 @@ struct ActiveRequestInterruption;
 
 impl crate::error::DetailValue for ActiveRequestInterruption {}
 
+pub(crate) fn is_scoped_read_failure(error: &crate::Error) -> bool {
+    !refused_guard_read(error)
+        && error.api_error().is_some_and(|api| match api.provenance() {
+            crate::error::ApiProvenance::Response => match api.observed_response_status() {
+                Some(200..=299) => api.is_invalid_response(),
+                Some(400 | 402..=428 | 430..=599) => true,
+                _ => false,
+            },
+            crate::error::ApiProvenance::Transport => {
+                api.observed_response_status().is_none() && api.retryable()
+            }
+            _ => false,
+        })
+}
+
+fn refused_guard_read(error: &crate::Error) -> bool {
+    TerminalGuardRedirect::is_in(error)
+        || error.detail::<super::RefusedGuard>().is_some()
+        || error.is_body_too_large()
+}
+
+pub(crate) fn retryable_confirmation_read(error: &crate::Error) -> bool {
+    !refused_guard_read(error)
+        && error.api_error().is_some_and(|api| {
+            api.retryable()
+                && match api.observed_response_status() {
+                    Some(429 | 502..=504) => true,
+                    None => api.provenance() == crate::error::ApiProvenance::Transport,
+                    _ => false,
+                }
+        })
+}
+
 pub(crate) fn is_active_transport_failure(error: &crate::Error) -> bool {
     error.detail::<ActiveRequestInterruption>().is_some()
         || error.detail::<BodyReadFailure>().is_some()
@@ -43,8 +76,12 @@ pub(crate) fn raw_overflow_status(error: &crate::Error) -> Option<StatusCode> {
 }
 
 pub(super) fn classify_failure(operation: &Operation, failure: sender::Failure) -> crate::Error {
-    use crate::{ContextEnd, Error, ErrorClass};
+    let terminal = failure.terminal_guard_redirect;
+    TerminalGuardRedirect::mark(classify_wire_failure(operation, failure), terminal)
+}
 
+fn classify_wire_failure(operation: &Operation, failure: sender::Failure) -> crate::Error {
+    use crate::{ContextEnd, Error, ErrorClass};
     use sender::Error as SenderError;
 
     let status = failure.status;
@@ -161,7 +198,8 @@ pub(super) fn classify_failure(operation: &Operation, failure: sender::Failure) 
         SenderError::Redirect(refusal) => (
             None,
             refusal.cause(),
-            matches!(operation.retry, redirect::Retry::Repeatable),
+            !failure.terminal_guard_redirect
+                && matches!(operation.retry, redirect::Retry::Repeatable),
         ),
     };
     let error = request_failure(

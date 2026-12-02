@@ -374,16 +374,16 @@ impl Client {
                 });
             }
             if matches!(read.style, ReadStyle::Console) && status.is_some() {
-                return failure(console_status(read, status, evidence));
+                return failure(operation::TerminalGuardRedirect::preserve(
+                    console_status(read, status, evidence),
+                    &error,
+                ));
             }
             failure(evidence.screen_error(error))
         })?;
         if matches!(read.style, ReadStyle::Console) && response.status != StatusCode::OK {
-            return Err(failure(console_status(
-                read,
-                Some(response.status.as_u16()),
-                evidence,
-            )));
+            let error = console_status(read, Some(response.status.as_u16()), evidence);
+            return Err(failure(response.with_terminal_guard_redirect(error)));
         }
         response
             .classify(

@@ -295,7 +295,7 @@ fn matches_message_id(message: &str, prefix: &str, suffix: &str, id: &str) -> bo
 
 impl Response {
     pub(crate) fn clean_request(&self) -> Option<CleanRequest> {
-        if !self.approval_current() || !self.work.charge(0) {
+        if self.terminal_guard_redirect || !self.approval_current() || !self.work.charge(0) {
             return None;
         }
         self.reflection.clean()?;
@@ -348,10 +348,11 @@ impl Response {
     }
 
     pub(crate) fn with_absence(&self, error: Error) -> Error {
-        match self.clean_absence() {
+        let error = match self.clean_absence() {
             Ok(absence) => error.with_clean_absence(absence),
             Err(refusal) => refusal.with_cause(error),
-        }
+        };
+        self.with_terminal_guard_redirect(error)
     }
 }
 
@@ -383,12 +384,13 @@ impl Error {
         let remapped = self
             .retain_status_visibility(classified.api_error())
             .with_clean_absence(classified.clean_absence_proof());
-        match classified.classified_source() {
+        let remapped = match classified.classified_source() {
             Some(source) if !is_not_found_status(source.status) => {
                 remapped.with_classified_source(source.clone())
             }
             _ => remapped,
-        }
+        };
+        super::operation::TerminalGuardRedirect::preserve(remapped, classified)
     }
 
     pub(crate) fn clean_absence_proof(&self) -> Option<CleanAbsence> {

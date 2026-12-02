@@ -40,6 +40,11 @@ pub(crate) fn storage_region<'a>(
         .find(|row| go_upper(&row.region_name) == name || go_upper(&row.region_id) == name)
 }
 
+#[derive(Debug)]
+pub(crate) struct StorageQuoteItemRefusal;
+
+impl crate::error::DetailValue for StorageQuoteItemRefusal {}
+
 pub(crate) fn storage_data<'a>(
     op: &'static str,
     raw: &'a Value,
@@ -79,6 +84,9 @@ pub(crate) fn storage_data<'a>(
             );
             if let Some(class) = storage_refusal_class(code) {
                 error = error.with_cause(Error::new(class));
+                if !list && !matches!(class, ErrorClass::Auth | ErrorClass::RateLimited) {
+                    error = error.with_outer_detail(StorageQuoteItemRefusal);
+                }
             }
             return Err(Box::new(error));
         }

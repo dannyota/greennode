@@ -375,7 +375,10 @@ async fn exchange(
     .await;
     let reply = result.map_err(|failure| {
         let (error, _, dispatch) = failure.into_parts();
-        Failure::new(withheld_error(op, error, evidence), None, dispatch)
+        let terminal = operation::TerminalGuardRedirect::is_in(&error);
+        let error =
+            operation::TerminalGuardRedirect::mark(withheld_error(op, error, evidence), terminal);
+        Failure::new(error, None, dispatch)
     })?;
     let dispatch = if op.method == Method::PUT {
         WriteDispatch::MayHaveBeenSent
@@ -383,19 +386,20 @@ async fn exchange(
         WriteDispatch::NotAWrite
     };
     if reply.status != StatusCode::OK {
+        let error = if reply.status.is_success() {
+            api(
+                op,
+                Some(reply.status),
+                "InvalidResponse",
+                WITHHELD,
+                false,
+                evidence,
+            )
+        } else {
+            status_error(op, reply.status, None, evidence)
+        };
         return Err(Failure::new(
-            if reply.status.is_success() {
-                api(
-                    op,
-                    Some(reply.status),
-                    "InvalidResponse",
-                    WITHHELD,
-                    false,
-                    evidence,
-                )
-            } else {
-                status_error(op, reply.status, None, evidence)
-            },
+            reply.with_terminal_guard_redirect(error),
             None,
             dispatch,
         ));

@@ -553,15 +553,14 @@ async fn certificate_refusal_keeps_go_status_based_exits() {
         ("401 Unauthorized", "login required", 3, "Unauthorized"),
     ] {
         let body = serde_json::json!({"message":message}).to_string();
-        let mut responses = vec![
+        let server = Server::start(vec![
             response("200 OK", r#"{"uuid":"cert-1","inUse":false}"#),
             response(status, &body),
-        ];
-        if code == "Unauthorized" {
-            responses.push(response("400 Bad Request", "{}"));
-        }
-        let requests = responses.len();
-        let server = Server::start(responses);
+            response(
+                "200 OK",
+                r#"{"listData":[],"page":1,"pageSize":10000,"totalPage":0,"totalItem":0}"#,
+            ),
+        ]);
         let (exit, stdout, stderr) = invoke(
             &server,
             &[
@@ -579,7 +578,7 @@ async fn certificate_refusal_keeps_go_status_based_exits() {
         assert!(stdout.is_empty());
         let envelope: serde_json::Value = serde_json::from_slice(&stderr).unwrap();
         assert_eq!(envelope["error"]["code"], code);
-        assert_eq!(server.requests(), requests);
+        assert_eq!(server.requests(), 2);
     }
 }
 
