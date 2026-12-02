@@ -172,7 +172,7 @@ impl Client {
         &self,
         ctx: &RequestContext,
         (acknowledged, absence): (&AcknowledgedId, AbsenceRoute),
-        latest: &mut T,
+        latest: &mut (T, SourceSet),
         evidence: &mut Evidence,
         mut read: impl for<'a> AsyncFnMut(
             &'a RequestContext,
@@ -185,6 +185,7 @@ impl Client {
         let clock = self.session.clock();
         let wait =
             ctx.child_with_deadline(clock.monotonic_now() + std::time::Duration::from_secs(60));
+        let source = acknowledged.sources();
         let mut continuation = SourceSet::default();
         let attempt = |credentials: &SentCredentials| {
             acknowledgement_refusal(Some(acknowledged), credentials)
@@ -192,11 +193,13 @@ impl Client {
         loop {
             check_active_wait(&wait, ctx, clock)?;
             let id = acknowledged.recheck(evidence).map_err(|error| *error)?;
+            let mut sources = source.clone();
+            sources.extend(&continuation);
             let result = read(
                 &wait,
                 id,
                 Options {
-                    sources: Sources::Declared(&continuation),
+                    sources: Sources::Declared(&sources),
                     attempt_check: Some(AttemptCheck(&attempt)),
                     ..Options::DEFAULT
                 },
@@ -206,16 +209,14 @@ impl Client {
             acknowledged.recheck(evidence).map_err(|error| *error)?;
             continuation = match result {
                 Ok((row, proof)) => {
-                    let action = decide_with_sources(evidence, &proof, |_| {
-                        *latest = row;
-                        match status(latest) {
-                            "ACTIVE" => check_active_wait(&wait, ctx, clock).map(|()| true),
-                            "ERROR" => Err(Error::new(ErrorClass::Failed)),
-                            _ => Ok(false),
-                        }
+                    let action = decide_with_sources(evidence, &proof, |_| match status(&row) {
+                        "ACTIVE" => check_active_wait(&wait, ctx, clock).map(|()| true),
+                        "ERROR" => Err(Error::new(ErrorClass::Failed)),
+                        _ => Ok(false),
                     })
-                    .map_err(|error| *error)??;
-                    if action {
+                    .map_err(|error| *error)?;
+                    *latest = (row, proof.clone());
+                    if action? {
                         return Ok(());
                     }
                     proof
@@ -346,21 +347,15 @@ pub(super) fn screen(error: Error, evidence: &Evidence) -> Error {
 pub(super) fn bind_response<T: serde::Serialize + PublicOutput>(
     response: &Response,
     id: &'static str,
-    class: ReceiptClass,
+    _class: ReceiptClass,
     evidence: &Evidence,
     decode: impl FnOnce(&[u8]) -> Result<T, Error>,
 ) -> Result<(T, SourceSet), Error> {
-    let receipt = response
-        .clean_receipt()
-        .ok_or_else(|| evidence.screen_error(operation::unsafe_guard_response(id)))?;
-    let value = receipt.decode(|body| {
-        let value = decode(body)?;
-        #[cfg(any(test, feature = "test-support"))]
-        response.record_projection(&value);
-        Ok::<_, Error>(value)
-    })?;
-    let guarded = receipt
-        .guard_source(value, class, evidence)
+    if response.clean_receipt().is_none() {
+        return Err(evidence.screen_error(operation::unsafe_guard_response(id)));
+    }
+    let guarded = response
+        .decode_source(evidence, |body| decode(body).map_err(Box::new))
         .map_err(|error| *error)?;
     let sources = guarded.sources().map_err(|error| *error)?.clone();
     let value = guarded.into_checked(evidence).map_err(|error| *error)?;

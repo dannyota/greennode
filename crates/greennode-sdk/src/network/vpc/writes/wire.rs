@@ -582,13 +582,6 @@ pub(super) fn is_4xx(error: &Error) -> bool {
         .is_some_and(|status| (400..500).contains(&status))
 }
 
-pub(super) fn is_5xx(error: &Error) -> bool {
-    error
-        .api_error()
-        .and_then(ApiError::observed_response_status)
-        .is_some_and(|status| status >= 500)
-}
-
 pub(super) fn not_sent<T>(error: Error) -> Failure<T> {
     Failure::new(error, None, WriteDispatch::NotSent)
 }

@@ -261,12 +261,13 @@ impl Client {
             let acknowledged =
                 super::mutations::bind_acknowledgement(op, &raw, &row.uuid, &mut evidence)
                     .map_err(sent)?;
-            let mut group = SecurityGroup {
+            let group = SecurityGroup {
                 id: row.uuid,
                 name: row.name,
                 description: input.description,
                 ..Default::default()
             };
+            let mut latest = (group, SourceSet::default());
             let result = if input.no_wait {
                 Ok(())
             } else {
@@ -280,7 +281,7 @@ impl Client {
                             "v2/{}/secgroups/{}",
                         ),
                     ),
-                    &mut group,
+                    &mut latest,
                     &mut evidence,
                     async |ctx, id, options, evidence| {
                         self.guard_security_group(ctx, id, options, evidence).await
@@ -292,16 +293,21 @@ impl Client {
             let id = acknowledged
                 .recheck(&evidence)
                 .map_err(|error| sent(Error::new(ErrorClass::NotSettled).with_cause(*error)))?;
-            let output = retain(group, &evidence)
-                .map(|security_group| CreateSecurityGroupOutput { security_group });
+            let (group, proof) = latest;
+            let output = decide_with_sources(&evidence, &proof, |_| {
+                retain(group, &evidence)
+                    .map(|security_group| CreateSecurityGroupOutput { security_group })
+            });
             match result {
-                Ok(()) => output.ok_or_else(|| sent(op.invalid(&evidence))),
+                Ok(()) => output
+                    .map_err(|error| sent(*error))?
+                    .ok_or_else(|| sent(op.invalid(&evidence))),
                 Err(error) => Err(settlement(
                     op.id,
                     "security group",
                     id,
                     error,
-                    output,
+                    output.ok().flatten(),
                     &evidence,
                 )),
             }

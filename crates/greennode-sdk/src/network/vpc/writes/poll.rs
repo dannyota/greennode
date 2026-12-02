@@ -48,6 +48,9 @@ impl<'a> Write<'a> {
 
     pub(super) fn request_sources(&self) -> SourceSet {
         let mut sources = self.sources.stable.clone();
+        if let Some(acknowledged) = &self.acknowledged {
+            sources.extend(&acknowledged.sources());
+        }
         if let Some(poll) = &self.sources.poll {
             for proof in poll.previous.iter().chain(poll.current.iter()) {
                 sources.extend(proof);

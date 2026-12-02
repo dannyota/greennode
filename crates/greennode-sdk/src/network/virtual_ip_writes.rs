@@ -183,7 +183,8 @@ impl Client {
             let acknowledged =
                 super::mutations::bind_acknowledgement(&CREATE, &raw, &row.uuid, &mut evidence)
                     .map_err(sent)?;
-            let mut row = retain(row, &evidence).ok_or_else(|| sent(CREATE.invalid(&evidence)))?;
+            let row = retain(row, &evidence).ok_or_else(|| sent(CREATE.invalid(&evidence)))?;
+            let mut latest = (row, SourceSet::default());
             let result = if pending {
                 self.wait_for_active(
                     ctx,
@@ -195,7 +196,7 @@ impl Client {
                             "v2/{}/virtualIpAddress/{}",
                         ),
                     ),
-                    &mut row,
+                    &mut latest,
                     &mut evidence,
                     async |ctx, id, options, evidence| {
                         self.guard_virtual_ip(ctx, id, options, evidence).await
@@ -209,16 +210,21 @@ impl Client {
             let id = acknowledged
                 .recheck(&evidence)
                 .map_err(|error| sent(Error::new(ErrorClass::NotSettled).with_cause(*error)))?;
-            let output = retain(row, &evidence)
-                .map(|virtual_ip_address| CreateVirtualIpAddressOutput { virtual_ip_address });
+            let (row, proof) = latest;
+            let output = decide_with_sources(&evidence, &proof, |_| {
+                retain(row, &evidence)
+                    .map(|virtual_ip_address| CreateVirtualIpAddressOutput { virtual_ip_address })
+            });
             match result {
-                Ok(()) => output.ok_or_else(|| sent(CREATE.invalid(&evidence))),
+                Ok(()) => output
+                    .map_err(|error| sent(*error))?
+                    .ok_or_else(|| sent(CREATE.invalid(&evidence))),
                 Err(error) => Err(settlement(
                     CREATE.id,
                     "virtual IP",
                     id,
                     error,
-                    output,
+                    output.ok().flatten(),
                     &evidence,
                 )),
             }
