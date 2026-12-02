@@ -150,7 +150,7 @@ receipt. A selected metadata reply is bound for the headers it supplies, even
 with a caller-configured project. Endpoint zone caches publish each UUID with
 its proof, a terminal guard refusal propagates through endpoint region lookup,
 and a clean region inventory that selects a fallback is a source of the request
-it selects. Paced price catalogues keep Go's leading-value decoder, whole-stream
+it selects. Paced price catalogues keep Go's single-value decode, whole-stream
 screening, pacing, status policy and bounds, with decoded operands and
 identifier roles bound to their exact receipt; storage request headers use the
 region proof and quote bodies use the selected catalogue proofs. Monitor's

@@ -577,11 +577,9 @@ async fn send_route<T>(
     response.receipt.discovery =
         options.project_discovery || catalogue_guard || options.catalogue_stream;
     response.receipt.classified = !response.status.is_success();
-    let guard = operation.reflection == Reflection::Guard
-        || (catalogue_guard && operation.success.contains(&response.status));
-    if guard
-        && !redirect::is_redirect(response.status)
-        && !(options.project_discovery && !operation.success.contains(&response.status))
+    let accepted = operation.success.contains(&response.status);
+    let guard = operation.reflection == Reflection::Guard || (catalogue_guard && accepted);
+    if guard && !redirect::is_redirect(response.status) && (!options.project_discovery || accepted)
     {
         let refused = |error| {
             #[cfg(any(test, feature = "test-support"))]
@@ -591,13 +589,13 @@ async fn send_route<T>(
         let receipt = response
             .clean_receipt()
             .ok_or_else(|| refused(unsafe_guard_response(operation.id)))?;
-        if operation.success.contains(&response.status) {
+        if accepted && !(catalogue_guard && sources.is_some()) {
             response.pending_read = Some(
                 evidence
                     .keep_read_receipt(receipt)
                     .map_err(|error| refused(*error))?,
             );
-        } else if super::absence::is_not_found_status(response.status) {
+        } else if !accepted && super::absence::is_not_found_status(response.status) {
             let pool = response
                 .receipt
                 .pool

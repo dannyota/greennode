@@ -222,6 +222,7 @@ impl<'a> Catalog<'a> {
         decode: impl FnOnce(&RawValue) -> Result<(T, usize), Box<Error>>,
     ) -> Result<Guarded<T>, Box<Error>> {
         self.reserve_exchange(&req)?;
+        let operation = req.operation;
         let reply = request::exchange_validated(
             self.session,
             &self.ctx,
@@ -240,14 +241,22 @@ impl<'a> Catalog<'a> {
         let proof = request::decode::catalogue_source(
             &reply,
             &self.evidence,
-            validation_op,
-            |raw, length| {
+            (operation, validation_op),
+            |raw| {
                 if let Some(end) = ctx.check(clock) {
                     return Err(Box::new(end.into()));
                 }
-                budget.check_bytes(length)?;
-                let (value, rows) = decode(raw)?;
-                budget.account(rows, length)?;
+                budget.check_bytes(raw.len())?;
+                let text = crate::model::wire::go_json(raw);
+                let invalid = || request::invalid(validation_op, reply.status.as_u16());
+                crate::wire::strict_json::validate(text.as_bytes(), &[], text.len())
+                    .map_err(|_| invalid())?;
+                let value: &RawValue = serde_json::from_str(&text).map_err(|_| invalid())?;
+                let (value, rows) = decode(value)?;
+                if let Some(end) = ctx.check(clock) {
+                    return Err(Box::new(end.into()));
+                }
+                budget.account(rows, raw.len())?;
                 Ok(value)
             },
         )?;

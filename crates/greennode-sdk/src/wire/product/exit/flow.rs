@@ -240,9 +240,9 @@ impl Producer {
         }
         let mut fields = BTreeSet::new();
         let raw = if leading {
-            crate::go_json::stream_values(body)
-                .next()
-                .and_then(Result::ok)
+            crate::go_json::raw_message(body)
+                .ok()
+                .flatten()
                 .unwrap_or_default()
         } else {
             body

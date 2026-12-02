@@ -552,15 +552,104 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn over_budget_volume_parent_reply_precedes_duplicate_key_error() {
+        let parent = format!(
+            r#"{{"volumeTypeZones":[],"volumeTypeZones":[{{"id":"{}"}}]}}"#,
+            "a".repeat(4 << 10)
+        );
+        let server = Server::start(vec![
+            reply(
+                "200 OK",
+                include_str!("../../tests/fixtures/compute/price-zones.json"),
+            ),
+            reply(
+                "200 OK",
+                include_str!("../../tests/fixtures/compute/price-platforms.json"),
+            ),
+            reply(
+                "200 OK",
+                include_str!("../../tests/fixtures/compute/price-families.json"),
+            ),
+            reply(
+                "200 OK",
+                include_str!("../../tests/fixtures/compute/price-flavors.json"),
+            ),
+            reply("200 OK", &parent),
+        ]);
+        let config = Config::new(with_product_loopback(
+            crate::testing::Product::Vserver,
+            ConfigOptions::default()
+                .with_region("hcm-3".into())
+                .with_project_id("project-1".into())
+                .with_static_token(Secret::new("toy-token"))
+                .with_clock(crate::testing::retry_clock()),
+            &server,
+        ))
+        .unwrap();
+        config
+            .session()
+            .test_retained_byte_limit
+            .set(4 << 10)
+            .unwrap();
+        let error = crate::compute::Client::new(&config)
+            .list_flavor_prices(
+                &RequestContext::new().0,
+                crate::compute::ListFlavorPricesInput {
+                    zone_id: "zone-1".into(),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(server.requests(), 5);
+        assert_eq!(error.error().class(), ErrorClass::EstimateLimit);
+    }
+
+    #[tokio::test]
+    async fn paced_catalogue_refuses_trailing_success_values() {
+        use crate::quote::catalog::{Catalog, PARENTS};
+
+        for trailing in ["", r#" {"extra":"clean"}"#] {
+            let body = format!(r#"{{"volumeTypeZones":[{{"id":"parent-1"}}]}}{trailing}"#);
+            let server = Server::start(vec![reply("200 OK", &body), reply("200 OK", &body)]);
+            let config = catalogue_config(&server, Arc::new(Rotate(AtomicBool::new(false))));
+            let context = RequestContext::new().0;
+            let mut catalog = Catalog::new(config.session(), &context, 2);
+            let retained = catalog.volume_parents("project-1", PARENTS).await;
+            let declared = catalog
+                .guard_source(
+                    volume_parents_request(&["project-1"]),
+                    PARENTS,
+                    &SourceSet::default(),
+                    |raw| crate::quote::catalog::volume::decode_volume_parents(PARENTS, raw),
+                )
+                .await;
+            assert_eq!(server.requests(), 2);
+            for outcome in [retained.map(drop), declared.map(drop)] {
+                if trailing.is_empty() {
+                    outcome.unwrap();
+                } else {
+                    let error = outcome.unwrap_err();
+                    let api = error.api_error().unwrap();
+                    assert_eq!(api.status(), Some(200));
+                    assert_eq!(api.code(), "InvalidResponse");
+                    assert_eq!(api.message(), "response failed to decode; body withheld");
+                }
+            }
+        }
+    }
+
+    #[tokio::test]
     async fn catalogue_source_refuses_retry_after_refresh() {
         use crate::quote::catalog::{Catalog, PARENTS, TYPES, VolumeType, array, value};
 
-        for (trailing, declared, expected) in [
+        for (unused, declared, expected) in [
             ("toy-later-token", true, 2),
             ("clean", true, 3),
             ("clean", false, 1),
         ] {
-            let parents = format!(r#"{{"volumeTypeZones":[{{"id":"parent-1"}}]}} "{trailing}""#);
+            let parents =
+                format!(r#"{{"volumeTypeZones":[{{"id":"parent-1","description":"{unused}"}}]}}"#);
             let server = Server::start(vec![
                 reply("200 OK", &parents),
                 reply("401 Unauthorized", "{}"),
@@ -618,7 +707,7 @@ mod tests {
             assert_eq!(server.requests(), expected);
             assert_eq!(result.is_ok(), expected == 3);
             if let Err(error) = result {
-                assert!(!format!("{error:?} {error}").contains(trailing));
+                assert!(!format!("{error:?} {error}").contains(unused));
                 if !declared {
                     assert_eq!(error.api_error().unwrap().code(), "ResponseSourceCheck");
                 }
