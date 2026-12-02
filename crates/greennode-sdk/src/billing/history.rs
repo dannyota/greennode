@@ -18,17 +18,21 @@ use super::{
 };
 use crate::wire::{
     product::{
+        evidence::Evidence,
+        guard::{Guarded, ReceiptClass, ReceiptPolicy, SourceSet, decide_with_sources},
         lossy,
-        operation::{self, Operation, Output},
+        operation::{self, GuardOperation, Operation, RouteAuth},
+        options::{Options, Sources},
+        output::{FieldScan, PublicOutput},
         sender::{Response, SentCredentials},
     },
-    strict_json::{self, Shape},
+    strict_json::{self, Shape, ShapeField},
 };
 use crate::{Clock, Error, ErrorClass, Failure, PagedList, RequestContext, WriteDispatch};
 use http::StatusCode;
 use models::HistoryRow;
 use security::{Redactor, invalid_response, response_error, safe_request_error};
-use serde::Deserialize;
+use serde::Serialize;
 use serde_json::value::RawValue;
 use std::{collections::HashSet, time::Duration};
 use time::{Date, UtcOffset};
@@ -161,7 +165,7 @@ impl Client {
         })
     }
 
-    async fn list_history<W: HistoryRow>(
+    async fn list_history<W: HistoryRow + PublicOutput + Serialize>(
         &self,
         ctx: &RequestContext,
         operation: &Operation,
@@ -181,6 +185,16 @@ impl Client {
         } else {
             PAGE_SIZE
         };
+        let guarded;
+        let operation = if input.all {
+            guarded = GuardOperation::new(operation.clone());
+            &*guarded
+        } else {
+            operation
+        };
+        let mut evidence = Evidence::new();
+        let mut pages: Option<Guarded<()>> = None;
+        let empty = SourceSet::default();
         let mut items = Vec::new();
         let mut seen = HashSet::new();
         let mut credentials = SentCredentials::default();
@@ -204,7 +218,8 @@ impl Client {
                 .map_or(Ok(()), |end| Err(Box::new(end.into())))
         };
         let metadata = loop {
-            let reply: HistoryEnvelope = self
+            let sources = pages.as_ref().map_or(Ok(&empty), Guarded::sources)?;
+            let response = self
                 .history_request(
                     &ctx,
                     operation,
@@ -214,59 +229,96 @@ impl Client {
                         ("pageNumber", &page.to_string()),
                         ("pageSize", &size.to_string()),
                     ],
-                    security::HISTORY_WITHHELD,
+                    sources,
+                    &mut evidence,
                 )
                 .await?;
-            bytes += reply.bytes;
-            if input.all && bytes > byte_limit {
-                return Err(incomplete());
-            }
-            check_context()?;
-            let data = reply.data.as_deref().ok_or_else(invalid)?;
-            let text = crate::model::wire::go_json(data.get().as_bytes());
-            let decoded = decode_history_page(&text).map_err(|_| invalid())?;
-            let meta = decoded.pageable;
-            let count = decoded.content.len() as i64;
-            let expected_pages = if meta.total > 0 {
-                (meta.total - 1) / meta.size.max(1) + 1
-            } else {
-                0
-            };
-            if meta.number <= 0
-                || !(1..=size).contains(&meta.size)
-                || meta.total < 0
-                || meta.pages != expected_pages
-                || count > meta.size
-            {
-                return Err(invalid());
-            }
-            let expected_rows = match page.cmp(&meta.pages) {
-                std::cmp::Ordering::Less => meta.size,
-                std::cmp::Ordering::Equal => (meta.total - 1) % meta.size + 1,
-                std::cmp::Ordering::Greater => 0,
-            };
-            if meta.number != page || count != expected_rows {
-                return Err(if input.all { incomplete() } else { invalid() });
-            }
-            if input.all {
-                let coverage = (meta.size, meta.pages, meta.total);
-                if meta.pages > MAX_PAGES || *frozen.get_or_insert(coverage) != coverage {
+            let decode = |body: &[u8]| {
+                let (data, json_bytes) =
+                    decode_envelope::<W>(operation, &response.credentials, body, input.all)?;
+                if input.all && bytes + json_bytes > byte_limit {
                     return Err(incomplete());
                 }
-            }
-            let mut local = HashSet::new();
-            for row in decoded.content {
                 check_context()?;
-                let row: W = lossy::from_slice(row.get().as_bytes()).map_err(|_| invalid())?;
-                if !local.insert(row.id()) {
+                let text = crate::model::wire::go_json(data.get().as_bytes());
+                let decoded = decode_history_page(&text).map_err(|_| invalid())?;
+                let meta = decoded.pageable;
+                let count = decoded.content.len() as i64;
+                let expected_pages = if meta.total > 0 {
+                    (meta.total - 1) / meta.size.max(1) + 1
+                } else {
+                    0
+                };
+                if meta.number <= 0
+                    || !(1..=size).contains(&meta.size)
+                    || meta.total < 0
+                    || meta.pages != expected_pages
+                    || count > meta.size
+                {
                     return Err(invalid());
                 }
-                items.push(row);
+                let expected_rows = match page.cmp(&meta.pages) {
+                    std::cmp::Ordering::Less => meta.size,
+                    std::cmp::Ordering::Equal => (meta.total - 1) % meta.size + 1,
+                    std::cmp::Ordering::Greater => 0,
+                };
+                if meta.number != page || count != expected_rows {
+                    return Err(if input.all { incomplete() } else { invalid() });
+                }
+                if input.all
+                    && (meta.pages > MAX_PAGES
+                        || frozen.is_some_and(|coverage| coverage != meta.coverage()))
+                {
+                    return Err(incomplete());
+                }
+                let mut local = HashSet::new();
+                let mut items = Vec::with_capacity(decoded.content.len());
+                for row in decoded.content {
+                    check_context()?;
+                    let row: W = lossy::from_slice(row.get().as_bytes()).map_err(|_| invalid())?;
+                    if !local.insert(row.id()) {
+                        return Err(invalid());
+                    }
+                    items.push(row);
+                }
+                if input.all && local.iter().any(|id| seen.contains(id)) {
+                    return Err(incomplete());
+                }
+                Ok(DecodedPage {
+                    page: PagedList {
+                        items,
+                        page: meta.number,
+                        page_size: meta.size,
+                        total_page: meta.pages,
+                        total_item: meta.total,
+                    },
+                    json_bytes,
+                })
+            };
+            let decoded = if input.all {
+                let received = response.decode_source(&evidence, decode)?;
+                let (decoded, proof) = received.into_checked_parts(&evidence)?;
+                pages = Some(match pages.take() {
+                    Some(previous) => proof.with_proofs_of(&previous),
+                    None => proof,
+                });
+                decoded
+            } else {
+                response.decode_accepted_projection(decode)?
+            };
+            let meta = Metadata {
+                number: decoded.page.page,
+                size: decoded.page.page_size,
+                pages: decoded.page.total_page,
+                total: decoded.page.total_item,
+            };
+            bytes += decoded.json_bytes;
+            if input.all {
+                frozen.get_or_insert(meta.coverage());
+                seen.extend(decoded.page.items.iter().map(HistoryRow::id));
             }
-            if input.all && local.into_iter().any(|id| !seen.insert(id)) {
-                return Err(incomplete());
-            }
-            credentials.extend(&reply.credentials);
+            items.extend(decoded.page.items);
+            credentials.extend(&response.credentials);
             if !input.all || page >= meta.pages {
                 break meta;
             }
@@ -317,16 +369,20 @@ impl Client {
             Ok(())
         })?;
         check_context()?;
+        if let Some(pages) = pages {
+            return decide_with_sources(&evidence, pages.sources()?, |_| output);
+        }
         Ok(output)
     }
 
-    async fn history_request<T: Output>(
+    async fn history_request(
         &self,
         ctx: &RequestContext,
         operation: &Operation,
         query: &[(&str, &str)],
-        message: &'static str,
-    ) -> Result<T, Box<Error>> {
+        sources: &SourceSet,
+        evidence: &mut Evidence,
+    ) -> Result<Response, Box<Error>> {
         let session = &self.session;
         let base = session
             .endpoints()
@@ -335,21 +391,47 @@ impl Client {
             .ok_or_else(|| Box::new(Error::new(ErrorClass::InvalidConfig)))?;
         let mut jitter = || session.retry_jitter();
         let runtime = session.runtime(ctx, &mut jitter)?;
-        operation::execute::<T>(
+        let options = Options {
+            sources: Sources::Declared(sources),
+            receipt_class: ReceiptClass::Page,
+            receipt_policy: ReceiptPolicy::BillingHistory,
+            ..Options::DEFAULT
+        };
+        let response = operation::execute_raw(
             runtime,
             base,
             operation,
+            &options,
             &[],
             query,
-            session.bearer_source(),
+            RouteAuth::Bearer(session.bearer_source()),
             bytes::Bytes::new(),
+            evidence,
         )
-        .await
-        .map(|(_, page)| page)
-        .map_err(|failure| {
-            let (error, _, _) = failure.into_parts();
-            Box::new(safe_request_error(operation, error, message))
-        })
+        .await;
+        let response = response.map_err(|failure| {
+            if evidence.credentials().has_numeric_product_credential() {
+                return Box::new(invalid_response(operation, None));
+            }
+            Box::new(safe_request_error(
+                operation,
+                failure.into_parts().0,
+                security::HISTORY_WITHHELD,
+            ))
+        })?;
+        if response.credentials.has_numeric_product_credential() {
+            #[cfg(any(test, feature = "test-support"))]
+            response.discard_flow();
+            return Err(Box::new(invalid_response(operation, None)));
+        }
+        if !operation.success.contains(&response.status) {
+            return Err(Box::new(security::status_error(
+                operation,
+                response.status,
+                security::HISTORY_WITHHELD,
+            )));
+        }
+        Ok(response)
     }
 }
 
@@ -419,6 +501,27 @@ struct Metadata {
     total: i64,
 }
 
+impl Metadata {
+    fn coverage(&self) -> (i64, i64, i64) {
+        (self.size, self.pages, self.total)
+    }
+}
+
+#[derive(Serialize)]
+struct DecodedPage<W> {
+    page: PagedList<W>,
+    #[serde(skip)]
+    json_bytes: usize,
+}
+
+crate::error::debug_record!(DecodedPage<W> { page, json_bytes });
+
+impl<W: PublicOutput> PublicOutput for DecodedPage<W> {
+    fn public_reflects(&self, scan: &FieldScan<'_>, identifier: bool) -> bool {
+        self.page.public_reflects(scan, identifier)
+    }
+}
+
 struct HistoryPage<'a> {
     content: Vec<&'a RawValue>,
     pageable: Metadata,
@@ -429,8 +532,8 @@ fn decode_history_page(data: &str) -> Result<HistoryPage<'_>, serde_json::Error>
     let mut metadata = None;
     visit_history_fields(
         &mut serde_json::Deserializer::from_str(data),
-        &["content", "pageable"],
-        |name, _, raw| {
+        (&["content", "pageable"], false),
+        |name, raw| {
             match name {
                 "content" => content = serde_json::from_str(raw.get())?,
                 "pageable" if raw.get() == "null" => metadata = None,
@@ -439,8 +542,8 @@ fn decode_history_page(data: &str) -> Result<HistoryPage<'_>, serde_json::Error>
                     let fields = metadata.get_or_insert([None; 4]);
                     visit_history_fields(
                         &mut serde_json::Deserializer::from_str(raw.get()),
-                        NAMES,
-                        |name, _, raw| {
+                        (NAMES, false),
+                        |name, raw| {
                             let index = NAMES.iter().position(|field| *field == name).unwrap();
                             fields[index] = serde_json::from_str(raw.get())?;
                             Ok(())
@@ -467,21 +570,21 @@ fn decode_history_page(data: &str) -> Result<HistoryPage<'_>, serde_json::Error>
 
 fn visit_history_fields<'de, D, F>(
     deserializer: D,
-    names: &[&str],
+    fields: (&[&str], bool),
     visit: F,
 ) -> Result<(), D::Error>
 where
     D: serde::Deserializer<'de>,
-    F: FnMut(&str, bool, &'de RawValue) -> Result<(), serde_json::Error>,
+    F: FnMut(&str, &'de RawValue) -> Result<(), serde_json::Error>,
 {
     struct Fields<'a, F> {
-        names: &'a [&'a str],
+        fields: (&'a [&'a str], bool),
         visit: F,
     }
 
     impl<'de, F> serde::de::Visitor<'de> for Fields<'_, F>
     where
-        F: FnMut(&str, bool, &'de RawValue) -> Result<(), serde_json::Error>,
+        F: FnMut(&str, &'de RawValue) -> Result<(), serde_json::Error>,
     {
         type Value = ();
 
@@ -493,14 +596,18 @@ where
             mut self,
             mut map: M,
         ) -> Result<Self::Value, M::Error> {
+            let (names, guard) = self.fields;
+            let mut keys = HashSet::new();
             while let Some(key) = map.next_key::<String>()? {
-                if let Some(name) = self
-                    .names
+                let name = names
                     .iter()
                     .copied()
-                    .find(|name| strict_json::field_matches(name, &key))
-                {
-                    (self.visit)(name, name == key, map.next_value::<&RawValue>()?)
+                    .find(|name| strict_json::field_matches(name, &key));
+                if guard && (name.is_some_and(|name| name != key) || !keys.insert(key)) {
+                    return Err(serde::de::Error::custom("invalid history field"));
+                }
+                if let Some(name) = name {
+                    (self.visit)(name, map.next_value::<&RawValue>()?)
                         .map_err(serde::de::Error::custom)?;
                 } else {
                     map.next_value::<serde::de::IgnoredAny>()?;
@@ -509,19 +616,8 @@ where
             Ok(())
         }
     }
-    deserializer.deserialize_map(Fields { names, visit })
+    deserializer.deserialize_map(Fields { fields, visit })
 }
-
-#[derive(Default, Deserialize)]
-struct HistoryEnvelope {
-    data: Option<Box<RawValue>>,
-    #[serde(skip)]
-    bytes: usize,
-    #[serde(skip)]
-    credentials: SentCredentials,
-}
-
-const ENVELOPE_SCHEMA: Shape<'static> = Shape::Object(&[field("code"), field("data")]);
 
 fn envelope_code(raw: &RawValue) -> Option<i64> {
     match raw.get() {
@@ -531,69 +627,74 @@ fn envelope_code(raw: &RawValue) -> Option<i64> {
     }
 }
 
-impl Output for HistoryEnvelope {
-    const SCHEMA: Shape<'static> = ENVELOPE_SCHEMA;
+impl<W: HistoryRow> DecodedPage<W> {
+    const PAGE_SCHEMA: Shape<'static> = Shape::Object(&[
+        history_field("content", Shape::Array(&W::SCHEMA)),
+        history_field(
+            "pageable",
+            Shape::Object(&[
+                field("number"),
+                field("size"),
+                field("totalPages"),
+                field("totalElements"),
+            ]),
+        ),
+    ]);
+    const ENVELOPE_SCHEMA: Shape<'static> = Shape::Object(&[
+        field("code"),
+        field("message"),
+        history_field("data", Self::PAGE_SCHEMA),
+    ]);
+}
 
-    fn credential_error(
-        operation: &Operation,
-        credentials: &SentCredentials,
-    ) -> Option<Box<Error>> {
-        credentials
-            .has_numeric_product_credential()
-            .then(|| Box::new(invalid_response(operation, None)))
-    }
+const fn history_field(name: &'static str, shape: Shape<'static>) -> ShapeField<'static> {
+    ShapeField { name, shape }
+}
 
-    fn decode_response(operation: &Operation, response: &Response) -> Result<Self, Box<Error>> {
-        let status = response.status;
-        let invalid = || Box::new(invalid_response(operation, Some(status)));
-        if !operation.success.contains(&status) {
-            return Err(Box::new(security::status_error(
-                operation,
-                status,
-                security::HISTORY_WITHHELD,
-            )));
-        }
-        response.decode_projection(|body| {
-            let raw = crate::go_json::raw_message(body)
-                .ok()
-                .flatten()
-                .ok_or_else(invalid)?;
-            let (code, data) = lossy::with_normalized(raw, |text| {
-                let (mut code, mut data) = (None, None);
-                visit_history_fields(
-                    &mut serde_json::Deserializer::from_str(text),
-                    &["code", "data"],
-                    |name, _, raw| {
-                        match name {
-                            "code" => code = envelope_code(raw),
-                            "data" if raw.get() == "null" => data = None,
-                            "data" => data = Some(raw.to_owned()),
-                            _ => unreachable!(),
-                        }
-                        Ok(())
-                    },
-                )?;
-                Ok::<_, serde_json::Error>((code, data))
-            })
-            .map_err(|_| invalid())?;
-            let code = code.ok_or_else(invalid)?;
-            if !(200..=299).contains(&code) {
-                if reflects_integer(code, &response.credentials) {
-                    return Err(invalid());
+fn decode_envelope<W: HistoryRow>(
+    operation: &Operation,
+    credentials: &SentCredentials,
+    body: &[u8],
+    guard: bool,
+) -> Result<(Box<RawValue>, usize), Box<Error>> {
+    let invalid = || Box::new(invalid_response(operation, Some(StatusCode::OK)));
+    let raw = crate::go_json::raw_message(body)
+        .unwrap_or_default()
+        .ok_or_else(invalid)?;
+    let (code, data) = lossy::with_normalized(raw, |text| {
+        let (mut code, mut data) = (None, None);
+        visit_history_fields(
+            &mut serde_json::Deserializer::from_str(text),
+            (&["code", "data"], guard),
+            |name, raw| {
+                match name {
+                    "code" => code = envelope_code(raw),
+                    "data" => data = (raw.get() != "null").then(|| raw.to_owned()),
+                    _ => unreachable!(),
                 }
-                return Err(Box::new(response_error(
-                    operation,
-                    Some(status),
-                    &code.to_string(),
-                    security::HISTORY_WITHHELD,
-                    false,
-                )));
-            }
-            Ok(Self {
-                data,
-                bytes: raw.len(),
-                credentials: response.credentials.clone(),
-            })
-        })
+                Ok(())
+            },
+        )
+        .map_err(|_| invalid())?;
+        let code = code.ok_or_else(invalid)?;
+        if guard && (200..=299).contains(&code) {
+            let shape = &DecodedPage::<W>::ENVELOPE_SCHEMA;
+            strict_json::validate_folded_canonical_shape(text.as_bytes(), shape, text.len())
+                .map_err(|_| invalid())?;
+        }
+        Ok::<_, Box<Error>>((code, data))
+    })?;
+    if !(200..=299).contains(&code) {
+        if reflects_integer(code, credentials) {
+            return Err(invalid());
+        }
+        return Err(Box::new(response_error(
+            operation,
+            Some(StatusCode::OK),
+            &code.to_string(),
+            security::HISTORY_WITHHELD,
+            false,
+        )));
     }
+    Ok((data.ok_or_else(invalid)?, raw.len()))
 }

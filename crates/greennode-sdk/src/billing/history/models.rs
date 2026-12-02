@@ -1,7 +1,10 @@
 use super::{parse_date, security::Redactor};
 use crate::billing::model::reflects_integer;
 use crate::output_number;
-use crate::wire::{product::sender::SentCredentials, strict_json};
+use crate::wire::{
+    product::sender::SentCredentials,
+    strict_json::{self, Shape, ShapeField},
+};
 use serde::{Deserialize, Deserializer, Serialize, de::DeserializeOwned};
 use std::sync::LazyLock;
 
@@ -98,6 +101,7 @@ crate::wire::product::output::public_fields!(Payment {
 });
 
 pub(super) trait HistoryRow: DeserializeOwned {
+    const SCHEMA: Shape<'static>;
     fn id(&self) -> i64;
     fn reflects_numbers(&self, credentials: &SentCredentials) -> bool;
     fn redact(&mut self, redactor: &Redactor<'_>) -> bool;
@@ -123,6 +127,12 @@ macro_rules! history_row_wire {
     ($name:ident { $($wire:literal => $field:ident: $ty:ty),+ $(,)? }) => {
         struct $name {
             $($field: $ty,)+
+        }
+
+        impl $name {
+            const SCHEMA: Shape<'static> = Shape::Object(&[
+                $(ShapeField { name: $wire, shape: Shape::Any },)+
+            ]);
         }
 
         impl<'de> Deserialize<'de> for $name {
@@ -208,6 +218,8 @@ impl TryFrom<TransactionWire> for Transaction {
 }
 
 impl HistoryRow for Transaction {
+    const SCHEMA: Shape<'static> = TransactionWire::SCHEMA;
+
     fn id(&self) -> i64 {
         self.id
     }
@@ -271,6 +283,8 @@ impl TryFrom<PaymentWire> for Payment {
 }
 
 impl HistoryRow for Payment {
+    const SCHEMA: Shape<'static> = PaymentWire::SCHEMA;
+
     fn id(&self) -> i64 {
         self.id
     }

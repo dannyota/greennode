@@ -28,7 +28,20 @@ impl Response {
             && !absence::is_not_found_status(reply.status)
             && reflection.is_clean();
         let (receipt_policy, receipt_screen) = if op.guard.is_some() {
-            (ReceiptPolicy::Guard, reflection)
+            if matches!(inputs.receipt_policy, ReceiptPolicy::BillingHistory)
+                && reply.status == http::StatusCode::OK
+            {
+                let guard = credentials.guard_credentials();
+                let matcher = response::BodyMatcher::shared(&guard, &work);
+                (
+                    ReceiptPolicy::BillingHistory,
+                    reflection.then(|| {
+                        super::super::evidence::Evidence::screen_history_with(&matcher, &reply.body)
+                    }),
+                )
+            } else {
+                (ReceiptPolicy::Guard, reflection)
+            }
         } else if matches!(inputs.receipt_policy, ReceiptPolicy::Transport) {
             let transport = credentials.transport_only();
             (
@@ -144,7 +157,7 @@ impl Response {
     }
 
     #[cfg(any(test, feature = "test-support"))]
-    pub(in crate::wire::product) fn discard_flow(&self) {
+    pub(crate) fn discard_flow(&self) {
         if let Some(producer) = self
             .request
             .as_ref()
@@ -169,6 +182,31 @@ impl Response {
         super::super::exit::flow::record_projection(self.request.as_ref(), value);
     }
 
+    pub(crate) fn decode_source<T: super::super::output::PublicOutput + serde::Serialize>(
+        &self,
+        evidence: &super::super::evidence::Evidence,
+        decode: impl FnOnce(&[u8]) -> Result<T, Box<crate::Error>>,
+    ) -> Result<guard::Guarded<T>, Box<crate::Error>> {
+        let result = (|| {
+            let receipt = self.clean_receipt().ok_or_else(|| {
+                let id = self
+                    .request
+                    .as_ref()
+                    .map_or("", absence::RequestIdentity::operation);
+                guard::guard_refusal(id)
+            })?;
+            let value = response::with_budget(&self.work, || decode(receipt.body()))?;
+            #[cfg(any(test, feature = "test-support"))]
+            self.record_projection(&value);
+            receipt.guard_source(value, self.receipt.class, evidence)
+        })();
+        #[cfg(any(test, feature = "test-support"))]
+        if result.is_err() {
+            self.discard_flow();
+        }
+        result
+    }
+
     pub(crate) fn decode_projection<T>(
         &self,
         decode: impl FnOnce(&[u8]) -> Result<T, Box<crate::Error>>,
@@ -181,6 +219,18 @@ impl Response {
             self.discard_flow();
         }
         result
+    }
+
+    pub(crate) fn decode_accepted_projection<T: serde::Serialize>(
+        &self,
+        decode: impl FnOnce(&[u8]) -> Result<T, Box<crate::Error>>,
+    ) -> Result<T, Box<crate::Error>> {
+        self.decode_projection(|body| {
+            let value = decode(body)?;
+            #[cfg(any(test, feature = "test-support"))]
+            self.record_projection(&value);
+            Ok(value)
+        })
     }
 
     pub(in crate::wire::product) fn decode_typed_projection<T: operation::Output>(
