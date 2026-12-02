@@ -133,9 +133,24 @@ fn unknown_flags_report_the_name_without_the_value() {
 }
 
 #[test]
-fn malformed_attached_flag_keeps_the_command_path_without_echoing_its_value() {
-    for (args, path) in [
-        (&["---bad=toy-canary", "version"][..], "greennode version"),
+fn malformed_flags_keep_the_command_path_without_echoing_values() {
+    for (case, (args, path)) in [
+        (&["-x", "toy-canary", "version"][..], "greennode version"),
+        (&["version", "-x", "toy-canary"], "greennode version"),
+        (&["-xtoy-canary", "version"], "greennode version"),
+        (&["version", "-xtoy-canary"], "greennode version"),
+        (&["-x=toy-canary", "version"], "greennode version"),
+        (&["version", "-x=toy-canary"], "greennode version"),
+        (&["---bad", "toy-canary", "version"], "greennode version"),
+        (&["version", "---bad", "toy-canary"], "greennode version"),
+        (&["-x", "version"], "greennode"),
+        (&["--help", "version", "-xtoy-canary"], "greennode"),
+        (
+            &["configure", "-x", "toy-canary", "get", "region"],
+            "greennode configure get",
+        ),
+        (&["---bad=toy-canary", "version"], "greennode version"),
+        (&["version", "---bad=toy-canary"], "greennode version"),
         (
             &[
                 "---bad=toy-canary",
@@ -156,7 +171,10 @@ fn malformed_attached_flag_keeps_the_command_path_without_echoing_its_value() {
             "greennode version",
         ),
         (&["---bad=toy-canary", "--", "version"], "greennode"),
-    ] {
+    ]
+    .into_iter()
+    .enumerate()
+    {
         let output = greennode(args);
         assert_eq!(output.status.code(), Some(2));
         assert!(output.stdout.is_empty());
@@ -165,7 +183,8 @@ fn malformed_attached_flag_keeps_the_command_path_without_echoing_its_value() {
         assert_eq!(error["error"]["code"], "InvalidUsage");
         assert_eq!(
             error["error"]["message"],
-            format!("{path}: invalid flag or flag value")
+            format!("{path}: invalid flag or flag value"),
+            "case {case}"
         );
     }
 }
