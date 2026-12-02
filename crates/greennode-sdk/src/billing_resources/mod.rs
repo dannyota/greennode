@@ -32,11 +32,6 @@ const ACCOUNT: &str = "billingresources.GetAccount";
 const WITHHELD: &str = "billing response withheld";
 const INVALID: &str = "billing response had invalid structure";
 const CAP: usize = 4 << 20;
-const RECHECK_GUARDS: Options<'static> = Options {
-    recheck_guards: true,
-    ..Options::DEFAULT
-};
-
 pub(crate) struct ResourceList {
     projection: ListResourcesOutput,
     renew_periods: Vec<RenewPeriod>,
@@ -109,14 +104,6 @@ pub(crate) async fn list_with_sources(
     .await
 }
 
-pub(crate) async fn guarded_list(
-    session: &Session,
-    ctx: &RequestContext,
-    evidence: &mut Evidence,
-) -> Result<ResourceList, Box<Error>> {
-    list_with_options(session, ctx, &RECHECK_GUARDS, evidence).await
-}
-
 async fn list_with_options(
     session: &Session,
     ctx: &RequestContext,
@@ -170,15 +157,6 @@ async fn list_with_options(
     })
 }
 
-#[allow(dead_code, reason = "Used by the storage and NAT auto-renew ports")]
-pub(crate) async fn account(
-    session: &Session,
-    ctx: &RequestContext,
-    evidence: &mut Evidence,
-) -> Result<AccountId, Box<Error>> {
-    account_with_options(session, ctx, &Options::DEFAULT, evidence).await
-}
-
 pub(crate) async fn account_with_sources(
     session: &Session,
     ctx: &RequestContext,
@@ -195,14 +173,6 @@ pub(crate) async fn account_with_sources(
         evidence,
     )
     .await
-}
-
-pub(crate) async fn guarded_account(
-    session: &Session,
-    ctx: &RequestContext,
-    evidence: &mut Evidence,
-) -> Result<AccountId, Box<Error>> {
-    account_with_options(session, ctx, &RECHECK_GUARDS, evidence).await
 }
 
 async fn account_with_options(
@@ -267,22 +237,14 @@ pub(crate) struct AutoRenewInfo {
     pub(crate) period: i64,
 }
 
-#[expect(
-    clippy::result_large_err,
-    reason = "SDK failures are returned by value"
-)]
-#[allow(dead_code, reason = "Used by the storage and NAT auto-renew ports")]
-pub(crate) async fn put(
-    session: &Session,
-    ctx: &RequestContext,
-    operation_id: &'static str,
-    account: &AccountId,
-    setting: Setting<'_>,
-    evidence: &mut Evidence,
-) -> Result<(), Failure<()>> {
-    put_with_sources(session, ctx, operation_id, account, setting, None, evidence)
-        .await
-        .map(drop)
+struct RenewalAcknowledgement(SourceSet);
+
+impl crate::error::ReceiptDetail for RenewalAcknowledgement {}
+
+pub(crate) fn renewal_acknowledgement(error: &Error) -> Option<&SourceSet> {
+    error
+        .receipt_detail::<RenewalAcknowledgement>()
+        .map(|ack| &ack.0)
 }
 
 #[expect(
@@ -369,15 +331,6 @@ pub(crate) async fn put_with_sources(
             })
         })
         .map_err(|error| rejected(evidence.screen_error(*error)))?;
-    if operation_id == "storage.PutProjectAutoRenew" {
-        let receipt = reply
-            .clean_receipt()
-            .ok_or_else(|| rejected(*invalid(&op, evidence)))?;
-        receipt
-            .guard(())
-            .and_then(|guarded| guarded.retain(evidence))
-            .map_err(|error| rejected(evidence.screen_error(*error)))?;
-    }
     if let Some(count) = rejection_count {
         let message = format!("server refused auto-renew setting; error count {count}");
         let error = api(
@@ -388,6 +341,14 @@ pub(crate) async fn put_with_sources(
             false,
             evidence,
         );
+        let error = if inventory.is_some() {
+            match credentials::renewal_source(&reply, evidence, || invalid(&op, evidence)) {
+                Ok(sources) => error.with_receipt_detail(RenewalAcknowledgement(sources)),
+                Err(refusal) => error.with_cause(*refusal),
+            }
+        } else {
+            error
+        };
         return Err(rejected(evidence.screen_error(error)));
     }
     if inventory.is_some() {

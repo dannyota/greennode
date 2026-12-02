@@ -4,17 +4,21 @@ use time::OffsetDateTime;
 use super::catalog::{QUOTE, monthly, resolve, validate_quote_input};
 use super::project_write_models::{ProjectRecord, exact_integer};
 use super::project_writes::project_rows;
+use super::reads::ResolvedRegion;
 use super::reads::read_failure;
 use super::wire::{ListGuard, Read, error, invalid_input};
-use super::write_wire::field_id;
+use super::write_wire::{Target, field_id};
 use super::{
     Client, CreateProjectInput, GetProjectAutoRenewInput, GetProjectAutoRenewOutput,
     ProjectAutoRenew,
 };
 use crate::billing_resources::{self, RenewPeriod, Resource};
 use crate::go_text::go_equal_fold;
-use crate::quote::catalog::StorageRegion;
-use crate::wire::product::{evidence::Evidence, guard::Guarded, operation::RefusedGuard};
+use crate::wire::product::{
+    evidence::Evidence,
+    guard::{SourceSet, decide_with_sources},
+    operation::RefusedGuard,
+};
 use crate::{Error, ErrorClass, Failure, RecoveryAdvice, RequestContext, WriteDispatch};
 
 const GET: &str = "storage.GetProjectAutoRenew";
@@ -27,13 +31,17 @@ pub(super) struct Observation {
     pub(super) project: ProjectRecord,
     pub(super) resource: Resource,
     pub(super) region_id: String,
-    pub(super) proof: Guarded<()>,
+    pub(super) sources: SourceSet,
 }
 
 #[derive(Debug)]
 pub(super) struct RenewalDisagreement;
 
 impl crate::error::DetailValue for RenewalDisagreement {}
+
+pub(super) struct RenewalContinuation(pub(super) SourceSet);
+
+impl crate::error::ReceiptDetail for RenewalContinuation {}
 
 #[expect(
     clippy::result_large_err,
@@ -49,24 +57,28 @@ impl Client {
         crate::wire::product::exit::finish!("storage.GetProjectAutoRenew", async {
             let mut evidence = Evidence::new();
             evidence.absorb(self.session.configured_credentials());
-            let _scope = evidence.guard_reads();
             validate_period(GET, &input.project_id, input.period_months, &evidence)
                 .map_err(|error| read_failure(*error))?;
             let mut observed = self
-                .observe_renewal(ctx, GET, &input.region, &input.project_id, &mut evidence)
+                .observe_renewal(
+                    ctx,
+                    GET,
+                    (&input.region, &input.project_id),
+                    &SourceSet::default(),
+                    &mut evidence,
+                )
                 .await
                 .map_err(|error| read_failure(*error))?;
             let months = observed.state.preview(input.period_months);
             let priced = self
-                .price_renewal(ctx, &mut observed, months, &mut evidence)
+                .price_renewal(ctx, &mut observed, (months, None), &mut evidence)
                 .await;
-            observed
-                .proof
-                .recheck(&evidence)
-                .map_err(|error| read_failure(*error))?;
-            let output = GetProjectAutoRenewOutput {
-                state: Some(observed.state),
-            };
+            let output = decide_with_sources(&evidence, &observed.sources, |_| {
+                GetProjectAutoRenewOutput {
+                    state: Some(observed.state),
+                }
+            })
+            .map_err(|error| read_failure(*error))?;
             match price_interruption(ctx, self.session.clock(), priced) {
                 Ok(()) => Ok(output),
                 Err(error) => Err(Failure::new(*error, Some(output), WriteDispatch::NotAWrite)),
@@ -78,26 +90,28 @@ impl Client {
         &self,
         ctx: &RequestContext,
         op: &'static str,
-        region: &str,
-        project_id: &str,
+        (region, project_id): (&str, &str),
+        authorizing: &SourceSet,
         evidence: &mut Evidence,
     ) -> Result<Observation, Box<Error>> {
-        let checkpoint = evidence.guard_checkpoint();
         let selected = self.resolve_region(ctx, op, region, evidence).await?;
-        let StorageRegion {
+        let ResolvedRegion {
             region_id,
             region_name,
+            mut sources,
         } = selected;
+        let mut prior = authorizing.clone();
+        prior.extend(&sources);
         let read = Read {
             list_guard: Some(ListGuard::Renewal(op)),
             ..Read::get(PROJECTS, "internal/v1/projects")
         };
         let rows = read
-            .send(
+            .source(
                 self,
                 ctx,
-                Some(&region_id),
-                &[],
+                Some(Target::region(&region_id, &prior)),
+                false,
                 evidence,
                 |answer, evidence| {
                     answer.require_success(PROJECTS, evidence)?;
@@ -109,9 +123,10 @@ impl Client {
                 },
             )
             .await?;
-        evidence.keep_decoded_operands(PROJECTS, &rows)?;
-        evidence.recheck_read_proofs()?;
+        sources.extend(rows.sources()?);
+        prior.extend(rows.sources()?);
         let project = rows
+            .into_checked(evidence)?
             .into_iter()
             .find(|row| row.project.id == project_id)
             .ok_or_else(|| {
@@ -122,8 +137,10 @@ impl Client {
                     Error::new(ErrorClass::NotFound).with_detail(RecoveryAdvice::new(&message)),
                 )
             })?;
-        let resources = billing_resources::guarded_list(&self.session, ctx, evidence).await?;
-        evidence.recheck_read_proofs()?;
+        let resources =
+            billing_resources::list_with_sources(&self.session, ctx, &prior, evidence).await?;
+        sources.extend(resources.sources()?);
+        prior.extend(resources.sources()?);
         let invalid = |message| error(op, "", message, evidence);
         let mut matches = resources.rows(evidence)?.filter(|(row, _)| {
             row.product == PRODUCT && row.artifact_type == ARTIFACT && row.artifact_id == project_id
@@ -134,13 +151,22 @@ impl Client {
         if matches.next().is_some() {
             return Err(invalid("duplicate billing resource identity"));
         }
-        let state = join_renewal(op, &project, &region_name, resource, period, evidence)?;
+        let state = decide_with_sources(evidence, &prior, |_| {
+            join_renewal(op, &project, &region_name, resource, period, evidence)
+        })?
+        .map_err(|error| {
+            if error.detail::<RenewalDisagreement>().is_some() {
+                Box::new((*error).with_receipt_detail(RenewalContinuation(sources.clone())))
+            } else {
+                error
+            }
+        })?;
         Ok(Observation {
             state,
             project,
             resource: resource.clone(),
             region_id,
-            proof: Guarded::from_checkpoint((), evidence, checkpoint)?,
+            sources,
         })
     }
 
@@ -148,19 +174,18 @@ impl Client {
         &self,
         ctx: &RequestContext,
         observed: &mut Observation,
-        months: i64,
+        (months, cap): (i64, Option<f64>),
         evidence: &mut Evidence,
     ) -> Result<(), Box<Error>> {
         observed.state.quote_period_months = months;
-        let checkpoint = evidence.guard_checkpoint();
         let result = self
-            .renewal_monthly_price(ctx, observed, evidence)
+            .renewal_monthly_price(ctx, observed, cap.map(|cap| (Some(months), cap)), evidence)
             .await
-            .and_then(|monthly| {
+            .and_then(|(monthly, sources)| {
                 observed
                     .state
                     .set_prices(monthly)
-                    .then_some(())
+                    .then_some(sources)
                     .ok_or_else(|| {
                         error(
                             QUOTE,
@@ -170,22 +195,25 @@ impl Client {
                         )
                     })
             });
-        if let Err(error) = &result {
-            observed.state.price_error_code = price_failure_code(error).into();
-            evidence.discard_guards_after(checkpoint);
-        } else {
-            let proof = Guarded::from_checkpoint((), evidence, checkpoint)?;
-            observed.proof = observed.proof.clone().with_proofs_of(&proof);
+        match result {
+            Ok(sources) => {
+                observed.sources.extend(&sources);
+                Ok(())
+            }
+            Err(error) => {
+                observed.state.price_error_code = price_failure_code(&error).into();
+                Err(error)
+            }
         }
-        result
     }
 
     async fn renewal_monthly_price(
         &self,
         ctx: &RequestContext,
         observed: &Observation,
+        cap: Option<(Option<i64>, f64)>,
         evidence: &mut Evidence,
-    ) -> Result<f64, Box<Error>> {
+    ) -> Result<(f64, SourceSet), Box<Error>> {
         let record = &observed.project;
         let project = &record.project;
         if project.period != 0 {
@@ -221,7 +249,11 @@ impl Client {
             &CreateProjectInput::new(&project.project_type_name, quota),
         )?;
         let region = &observed.region_id;
-        let catalog = self.read_catalog(ctx, QUOTE, region, evidence).await?;
+        let mut sources = observed.sources.clone();
+        let catalog = self
+            .read_catalog(ctx, QUOTE, (region, &sources), evidence)
+            .await?;
+        sources.extend(catalog.sources()?);
         let catalog = &catalog.recheck(evidence)?.selection;
         if !catalog
             .types
@@ -247,8 +279,8 @@ impl Client {
                 "storage.QuoteCreateProject: unsupported project purchase identity",
             ));
         }
-        Ok(self
-            .submit_quote(ctx, QUOTE, region, spec, evidence)
+        let quote = self
+            .submit_quote(ctx, QUOTE, (region, &sources), (spec, cap), evidence)
             .await
             .map_err(|error| {
                 if error.has_class(ErrorClass::Unpriced) {
@@ -258,9 +290,9 @@ impl Client {
                 } else {
                     error
                 }
-            })?
-            .into_checked(evidence)?
-            .monthly_price)
+            })?;
+        sources.extend(quote.sources()?);
+        Ok((quote.into_checked(evidence)?.monthly_price, sources))
     }
 }
 

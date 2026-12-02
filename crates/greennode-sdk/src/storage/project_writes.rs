@@ -17,8 +17,7 @@ use crate::model::wire::WireField;
 use crate::wire::product::redirect::Retry;
 use crate::wire::product::{
     evidence::Evidence,
-    guard::{Guarded, guarded_poll},
-    operation::unsafe_guard_response,
+    guard::{Guarded, SourceSet, decide_with_sources, guarded_poll},
     options::PathIds,
 };
 use crate::{Error, ErrorClass, Failure, RecoveryAdvice, RequestContext, WriteDispatch};
@@ -59,11 +58,13 @@ impl Client {
                 .resolve_region(ctx, CREATE, &input.region, &mut evidence)
                 .await
                 .map_err(|error| not_sent(*error))?;
+            let mut sources = region.sources;
             let region = region.region_id;
             let catalog = self
-                .read_catalog(ctx, CREATE, &region, &mut evidence)
+                .read_catalog(ctx, CREATE, (&region, &sources), &mut evidence)
                 .await
                 .map_err(|error| not_sent(*error))?;
+            sources.extend(catalog.sources().map_err(|error| not_sent(*error))?);
             let catalog = catalog
                 .recheck(&evidence)
                 .map_err(|error| not_sent(*error))?;
@@ -90,9 +91,10 @@ impl Client {
                     ))
                 })?;
             let before = self
-                .guard_projects(ctx, CREATE, &region, &mut evidence)
+                .guard_projects(ctx, CREATE, (&region, &sources), &mut evidence)
                 .await
                 .map_err(|error| not_sent(*error))?;
+            sources.extend(before.sources().map_err(|error| not_sent(*error))?);
             let before = before
                 .into_checked(&evidence)
                 .map_err(|error| not_sent(*error))?;
@@ -109,15 +111,23 @@ impl Client {
                 )));
             }
             let quote = self
-                .submit_quote(ctx, CREATE, &region, spec, &mut evidence)
+                .submit_quote(
+                    ctx,
+                    CREATE,
+                    (&region, &sources),
+                    (spec, Some((None, input.max_price))),
+                    &mut evidence,
+                )
                 .await
                 .map_err(|error| not_sent(*error))?;
+            sources.extend(quote.sources().map_err(|error| not_sent(*error))?);
             let quote = quote
                 .into_checked(&evidence)
                 .map_err(|error| not_sent(*error))?;
-            let (total, cap) = Guarded::price(&mut evidence, quote.total_price, input.max_price)
-                .and_then(|price| price.into_checked(&evidence))
-                .map_err(|error| not_sent(*error))?;
+            let (total, cap) = decide_with_sources(&evidence, &sources, |_| {
+                (quote.total_price, input.max_price)
+            })
+            .map_err(|error| not_sent(*error))?;
             if total > cap {
                 let detail = format!(
                     "price above max: {CREATE}: total {:.0} VND exceeds MaxPrice {:.0} VND",
@@ -153,6 +163,7 @@ impl Client {
             };
             let target = Target {
                 region: &region,
+                sources: &sources,
                 path: &[],
                 query: &[("region_id", &region)],
             };
@@ -165,7 +176,7 @@ impl Client {
                     return Err(project_write_error(
                         CREATE,
                         failure,
-                        safe_order(&mut output, &evidence).then_some(output),
+                        safe_order(&mut output, &evidence, &sources).then_some(output),
                         ORDER_RECOVERY,
                         &evidence,
                     ));
@@ -179,15 +190,16 @@ impl Client {
                 return Err(project_write_error(
                     CREATE,
                     failure,
-                    safe_order(&mut output, &evidence).then_some(output),
+                    safe_order(&mut output, &evidence, &sources).then_some(output),
                     ORDER_RECOVERY,
                     &evidence,
                 ));
             }
+            let mut settlement_sources = sources;
             let settlement = self
                 .confirm_project(
                     ctx,
-                    (&region, &input, spec),
+                    (&region, &input, spec, &mut settlement_sources),
                     &before,
                     &answer,
                     &mut output,
@@ -195,7 +207,8 @@ impl Client {
                 )
                 .await;
             if let Err(cause) = settlement {
-                let partial = safe_order(&mut output, &evidence).then_some(output);
+                let partial =
+                    safe_order(&mut output, &evidence, &settlement_sources).then_some(output);
                 if cause.detail::<PaymentRequired>().is_some() {
                     return Err(Failure::new(
                         *cause,
@@ -211,7 +224,7 @@ impl Client {
                     &evidence,
                 ));
             }
-            if !safe_order(&mut output, &evidence) {
+            if !safe_order(&mut output, &evidence, &settlement_sources) {
                 return Err(unsettled(
                     CREATE,
                     *error(
@@ -243,11 +256,13 @@ impl Client {
                 .resolve_region(ctx, DELETE, &input.region, &mut evidence)
                 .await
                 .map_err(|error| not_sent(*error))?;
+            let mut sources = region.sources;
             let region = &region.region_id;
             let rows = self
-                .guard_projects(ctx, DELETE, region, &mut evidence)
+                .guard_projects(ctx, DELETE, (region, &sources), &mut evidence)
                 .await
                 .map_err(|error| not_sent(*error))?;
+            sources.extend(rows.sources().map_err(|error| not_sent(*error))?);
             let rows = rows
                 .into_checked(&evidence)
                 .map_err(|error| not_sent(*error))?;
@@ -260,14 +275,16 @@ impl Client {
             }
             let read = Read::get(DELETE, "internal/v1/ceph/projects/{}");
             let empty = read
-                .scoped_guard(
+                .source(
                     self,
                     ctx,
-                    Target {
+                    Some(Target {
                         region,
+                        sources: &sources,
                         path: &[&input.project_id],
                         query: &[("limit", "1000")],
-                    },
+                    }),
+                    true,
                     &mut evidence,
                     |buckets, evidence| {
                         buckets.require_success(DELETE, evidence)?;
@@ -284,13 +301,12 @@ impl Client {
                     },
                 )
                 .await
-                .and_then(|empty| {
-                    evidence.keep_decoded_operands(DELETE, &empty)?;
-                    evidence.recheck_read_proofs()?;
-                    Guarded::latest_direct(empty, &evidence, DELETE)?.into_checked(&evidence)
-                })
                 .map_err(|error| not_sent(*error))?;
-            if !empty {
+            sources.extend(empty.sources().map_err(|error| not_sent(*error))?);
+            if !empty
+                .into_checked(&evidence)
+                .map_err(|error| not_sent(*error))?
+            {
                 return Err(not_sent(
                     Error::new(ErrorClass::InvalidInput)
                         .with_outer_detail(ProjectNotEmpty)
@@ -309,6 +325,7 @@ impl Client {
             };
             let target = Target {
                 region,
+                sources: &sources,
                 path: &[&input.project_id],
                 query: &[("region_id", region)],
             };
@@ -349,14 +366,21 @@ impl Client {
                     "project still present after 60s",
                 );
                 let result: Result<(), Box<Error>> = async {
+                    sources.extend(&answer.confirmation_sources(DELETE)?);
+                    let mut next = sources.clone();
                     guarded_poll!(&mut evidence, {
                         poll.result(&evidence, Ok(()))?;
                         let step = self
-                            .guard_projects(&poll.context, DELETE, region, &mut evidence)
-                            .await
-                            .and_then(|rows| rows.into_checked(&evidence));
+                            .guard_projects(&poll.context, DELETE, (region, &next), &mut evidence)
+                            .await;
                         let rows = poll.result(&evidence, step)?;
-                        if !rows.iter().any(|row| row.project.id == input.project_id) {
+                        next = sources.clone();
+                        next.extend(rows.sources()?);
+                        if decide_with_sources(&evidence, &next, |_| {
+                            rows.recheck(&evidence).map(|rows| {
+                                !rows.iter().any(|row| row.project.id == input.project_id)
+                            })
+                        })?? {
                             return Ok(());
                         }
                         poll.pause(&evidence).await?;
@@ -381,36 +405,36 @@ impl Client {
         &self,
         ctx: &RequestContext,
         op: &'static str,
-        region: &str,
+        (region, sources): (&str, &SourceSet),
         evidence: &mut Evidence,
     ) -> Result<Guarded<Vec<ProjectRecord>>, Box<Error>> {
         let read = Read {
             list_guard: Some(super::wire::ListGuard::Catalog(op)),
             ..Read::get(op, "internal/v1/projects")
         };
-        let decode = |answer, evidence: &mut Evidence| project_rows(answer, op, region, evidence);
-        let rows = if op == DELETE {
-            read.scoped_guard(self, ctx, Target::region(region), evidence, decode)
-                .await?
-        } else {
-            read.send(self, ctx, Some(region), &[], evidence, decode)
-                .await?
-        };
-        evidence.keep_decoded_operands(op, &rows)?;
-        evidence.recheck_read_proofs()?;
-        Guarded::latest_direct(rows, evidence, op)
+        read.source(
+            self,
+            ctx,
+            Some(Target::region(region, sources)),
+            op == DELETE,
+            evidence,
+            |answer, evidence| project_rows(answer, op, region, evidence),
+        )
+        .await
     }
 
     async fn confirm_project(
         &self,
         ctx: &RequestContext,
-        target: (&str, &CreateProjectInput, Spec),
+        target: (&str, &CreateProjectInput, Spec, &mut SourceSet),
         before: &[ProjectRecord],
         answer: &Ack,
         output: &mut CreateProjectOutput,
         evidence: &mut Evidence,
     ) -> Result<(), Box<Error>> {
-        let (region, input, spec) = target;
+        let (region, input, spec, next) = target;
+        next.extend(&answer.confirmation_sources(CREATE)?);
+        let sources = next.clone();
         let unknown = |evidence: &Evidence| {
             error(
                 CREATE,
@@ -422,13 +446,6 @@ impl Client {
         let Some(raw) = answer.data.as_deref() else {
             return Err(unknown(evidence));
         };
-        if let Some(id) = &answer.acknowledged {
-            evidence.keep_acknowledgement(id)?;
-        } else if let Some(proof) = &answer.proof {
-            proof.retain(evidence)?;
-        } else {
-            return Err(Box::new(unsafe_guard_response(CREATE)));
-        }
         let decoded = ProjectRecord::decode(raw).ok_or_else(|| unknown(evidence))?;
         let echo = &decoded.project;
         let accepted = decoded.matches(region, &input.name, spec);
@@ -465,7 +482,7 @@ impl Client {
             );
             poll.result(evidence, Ok(()))?;
             let step = self
-                .guard_projects(&poll.context, CREATE, region, evidence)
+                .guard_projects(&poll.context, CREATE, (region, &sources), evidence)
                 .await;
             poll.result(evidence, step)?;
             return Err(unknown(evidence));
@@ -481,67 +498,68 @@ impl Client {
             poll.result(evidence, Ok(()))?;
             let step = async {
                 let rows = self
-                    .guard_projects(&poll.context, CREATE, region, evidence)
-                    .await?
-                    .into_checked(evidence)?;
-                if let Some(id) = &answer.acknowledged {
-                    id.recheck(evidence)?;
-                }
-                let mut found = rows.iter().filter(|row| row.project.name == input.name);
-                if let Some(row) = found.next() {
-                    let project = &row.project;
-                    if found.next().is_some()
-                        || before.iter().any(|row| row.project.id == project.id)
-                    {
-                        return Err(error(
-                            CREATE,
-                            "",
-                            "project confirmation is ambiguous",
-                            evidence,
+                    .guard_projects(&poll.context, CREATE, (region, next), evidence)
+                    .await?;
+                *next = sources.clone();
+                next.extend(rows.sources()?);
+                let rows = rows.recheck(evidence)?;
+                decide_with_sources(evidence, next, |_| {
+                    let mut found = rows.iter().filter(|row| row.project.name == input.name);
+                    if let Some(row) = found.next() {
+                        let project = &row.project;
+                        if found.next().is_some()
+                            || before.iter().any(|row| row.project.id == project.id)
+                        {
+                            return Err(error(
+                                CREATE,
+                                "",
+                                "project confirmation is ambiguous",
+                                evidence,
+                            ));
+                        }
+                        if !row.matches(region, &input.name, spec)
+                            || (accepted && project.id != echo.id)
+                        {
+                            return Err(error(
+                                CREATE,
+                                "",
+                                "project identity, type, or quota did not match",
+                                evidence,
+                            ));
+                        }
+                        output.project = Some(project.clone());
+                        if project.enable_auto_renew == Some(true) {
+                            return Err(error(
+                                CREATE,
+                                "",
+                                "project has auto-renew enabled",
+                                evidence,
+                            ));
+                        }
+                        if (project.status == 1 || input.no_wait)
+                            && project.enable_auto_renew == Some(false)
+                        {
+                            return Ok(true);
+                        }
+                        if !accepted || input.no_wait {
+                            return Err(error(
+                                CREATE,
+                                "",
+                                "project readiness or disabled renewal is unconfirmed",
+                                evidence,
+                            ));
+                        }
+                    } else if !accepted && checkout {
+                        return Err(Box::new(
+                            Error::new(ErrorClass::Api)
+                                .with_detail(PaymentRequired)
+                                .with_outer_detail(RecoveryAdvice::new(PAY_RECOVERY)),
                         ));
-                    }
-                    if !row.matches(region, &input.name, spec)
-                        || (accepted && project.id != echo.id)
-                    {
-                        return Err(error(
-                            CREATE,
-                            "",
-                            "project identity, type, or quota did not match",
-                            evidence,
-                        ));
-                    }
-                    output.project = Some(project.clone());
-                    if project.enable_auto_renew == Some(true) {
-                        return Err(error(
-                            CREATE,
-                            "",
-                            "project has auto-renew enabled",
-                            evidence,
-                        ));
-                    }
-                    if (project.status == 1 || input.no_wait)
-                        && project.enable_auto_renew == Some(false)
-                    {
+                    } else if input.no_wait {
                         return Ok(true);
                     }
-                    if !accepted || input.no_wait {
-                        return Err(error(
-                            CREATE,
-                            "",
-                            "project readiness or disabled renewal is unconfirmed",
-                            evidence,
-                        ));
-                    }
-                } else if !accepted && checkout {
-                    return Err(Box::new(
-                        Error::new(ErrorClass::Api)
-                            .with_detail(PaymentRequired)
-                            .with_outer_detail(RecoveryAdvice::new(PAY_RECOVERY)),
-                    ));
-                } else if input.no_wait {
-                    return Ok(true);
-                }
-                Ok(false)
+                    Ok(false)
+                })?
             }
             .await;
             if poll.result(evidence, step)? {
@@ -652,13 +670,15 @@ fn project_write_error<T>(
     unsettled(op, error, output, advice, evidence)
 }
 
-fn safe_order(out: &mut CreateProjectOutput, evidence: &Evidence) -> bool {
-    evidence.recheck_read_proofs().is_ok()
-        && !evidence.text_reflects(&out.monthly_price.to_string())
-        && !evidence.text_reflects(&out.total_price.to_string())
-        && out.project.as_mut().is_none_or(|project| {
-            !evidence.id_reflects(&project.id)
-                && !evidence.id_reflects(&project.region_id)
-                && project.redact(evidence)
-        })
+fn safe_order(out: &mut CreateProjectOutput, evidence: &Evidence, sources: &SourceSet) -> bool {
+    decide_with_sources(evidence, sources, |_| {
+        !evidence.text_reflects(&out.monthly_price.to_string())
+            && !evidence.text_reflects(&out.total_price.to_string())
+            && out.project.as_mut().is_none_or(|project| {
+                !evidence.id_reflects(&project.id)
+                    && !evidence.id_reflects(&project.region_id)
+                    && project.redact(evidence)
+            })
+    })
+    .unwrap_or(false)
 }

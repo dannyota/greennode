@@ -11,6 +11,7 @@ use crate::quote::catalog::storage::storage_price_key;
 use crate::quote::catalog::{self, Catalog, storage_region_name};
 use crate::quote::input;
 use crate::quote::request::{self, Product, Request, decode};
+use crate::wire::product::guard::SourceSet;
 use crate::{ApiError, Error, ErrorClass, Failure, RequestContext, WriteDispatch};
 
 const OP: &str = "storage.ListStoragePrices";
@@ -139,7 +140,7 @@ impl Client {
                 Some(region) => Some(region),
                 None => {
                     let regions = discovery
-                        .storage_regions_for_cache()
+                        .storage_regions_for_cache_source()
                         .await
                         .map_err(|error| read_failure(*error))?;
                     self.cache_selected_region(&name, regions, &discovery.evidence)
@@ -154,8 +155,13 @@ impl Client {
             let id = &region.region_id;
             let name = &region.region_name;
             let catalog = discovery
-                .storage_discovery_catalog(OP, id)
+                .storage_catalog_source(OP, id, &region.sources, false)
                 .await
+                .map_err(|error| read_failure(*error))?;
+            let mut sources = region.sources;
+            sources.extend(catalog.sources().map_err(|error| read_failure(*error))?);
+            let catalog = catalog
+                .into_checked(&discovery.evidence)
                 .map_err(|error| read_failure(*error))?;
             let purchase = monthly(OP, &catalog).map_err(|error| read_failure(*error))?;
             let mut notes = discovery_notes();
@@ -290,7 +296,7 @@ impl Client {
                     });
                 }
             }
-            run.quote(id).await?;
+            run.quote(id, &sources).await?;
             run.finish()
         })
     }
@@ -357,7 +363,11 @@ fn failure_bytes(operation: &str, code: &str, location: (&str, Option<&str>)) ->
     reason = "Discovery failures retain partial results"
 )]
 impl Run<'_> {
-    async fn quote(&mut self, id: &str) -> Result<(), Failure<ListStoragePricesOutput>> {
+    async fn quote(
+        &mut self,
+        id: &str,
+        sources: &SourceSet,
+    ) -> Result<(), Failure<ListStoragePricesOutput>> {
         let needed = self
             .output
             .items
@@ -381,14 +391,17 @@ impl Run<'_> {
             let body = input::storage(row.quota_gb, row.purchase_type_id, row.type_id);
             let answer = self
                 .catalog
-                .exchange(Request {
-                    operation: QUOTE,
-                    template: "billing-api/v2/price",
-                    product: Product::Storage(Some(id)),
-                    path: &[],
-                    query: &[("region_id", id)],
-                    body: Some(&body),
-                })
+                .exchange_with_sources(
+                    Request {
+                        operation: QUOTE,
+                        template: "billing-api/v2/price",
+                        product: Product::Storage(Some(id)),
+                        path: &[],
+                        query: &[("region_id", id)],
+                        body: Some(&body),
+                    },
+                    sources,
+                )
                 .await
                 .and_then(|raw| {
                     let parsed = catalog::value(QUOTE, &raw)?;

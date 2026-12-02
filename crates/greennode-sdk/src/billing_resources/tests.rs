@@ -9,6 +9,33 @@ use std::sync::{
     atomic::{AtomicUsize, Ordering},
 };
 
+async fn account(
+    session: &Session,
+    ctx: &RequestContext,
+    evidence: &mut Evidence,
+) -> Result<AccountId, Box<Error>> {
+    account_with_sources(session, ctx, &SourceSet::default(), evidence).await
+}
+
+#[expect(
+    clippy::result_large_err,
+    reason = "SDK failures are returned by value"
+)]
+async fn put(
+    session: &Session,
+    ctx: &RequestContext,
+    operation: &'static str,
+    account: &AccountId,
+    setting: Setting<'_>,
+    evidence: &mut Evidence,
+) -> Result<(), Failure<()>> {
+    let empty = SourceSet::default();
+    let sources = account.receipt.as_ref().map(|_| &empty);
+    put_with_sources(session, ctx, operation, account, setting, sources, evidence)
+        .await
+        .map(drop)
+}
+
 const FIRST: &str = "synthetic-first-token";
 const SECOND: &str = "synthetic-second-token";
 const EMPTY: &str = r#"{"code":200,"data":{"data":[]}}"#;

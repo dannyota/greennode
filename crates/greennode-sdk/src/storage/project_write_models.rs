@@ -70,6 +70,12 @@ pub(super) struct ProjectRecord {
     pub(super) fields: BTreeMap<String, Box<RawValue>>,
 }
 
+impl serde::Serialize for ProjectRecord {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        self.project.serialize(serializer)
+    }
+}
+
 impl crate::wire::product::output::PublicOutput for ProjectRecord {
     fn public_reflects(
         &self,

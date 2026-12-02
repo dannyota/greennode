@@ -446,7 +446,18 @@ impl Client {
                 settlement_sources.extend(&acknowledgement);
                 None
             }
-            Err(failure) => Some(failure.into_parts().0),
+            Err(failure) => {
+                let error = failure.into_parts().0;
+                if let Some(acknowledgement) = billing_resources::renewal_acknowledgement(&error) {
+                    settlement_sources.extend(acknowledgement);
+                } else if error
+                    .api_error()
+                    .is_some_and(|api| api.code() == "AutoRenewRejected")
+                {
+                    return Err(error);
+                }
+                Some(error)
+            }
         };
         let confirm = ctx.child_with_deadline(clock.monotonic_now() + RENEWAL_WAIT);
         let result = async {
@@ -471,6 +482,99 @@ impl Client {
             (None, result) => result,
             (Some(error), Ok(())) => Err(error),
             (Some(error), Err(confirm)) => Err(error.with_cause(confirm)),
+        }
+    }
+}
+
+#[cfg(test)]
+mod renewal_source_tests {
+    use super::*;
+    use crate::testing::{Product, Response, Server, retry_clock, with_product_loopback};
+    use crate::{Config, ConfigOptions, CredentialsProvider, Secret, Token};
+    use std::{
+        future::Future,
+        pin::Pin,
+        sync::{
+            Arc,
+            atomic::{AtomicUsize, Ordering},
+        },
+    };
+
+    const LATER: &str = "nat-renewal-rotated-credential";
+
+    struct Rotate(AtomicUsize);
+
+    impl CredentialsProvider for Rotate {
+        fn token<'a>(
+            &'a self,
+            _: &'a RequestContext,
+        ) -> Pin<Box<dyn Future<Output = Result<Token, Error>> + Send + 'a>> {
+            let rotating = self.0.fetch_add(1, Ordering::Relaxed) >= 2;
+            Box::pin(async move {
+                Ok(Token::new(
+                    Secret::new(if rotating {
+                        LATER
+                    } else {
+                        "nat-renewal-initial-credential"
+                    }),
+                    None,
+                ))
+            })
+        }
+
+        fn invalidate<'a>(
+            &'a self,
+            _: &'a RequestContext,
+            _: &'a Secret,
+        ) -> Pin<Box<dyn Future<Output = Result<(), Error>> + Send + 'a>> {
+            Box::pin(async { Ok(()) })
+        }
+    }
+
+    #[tokio::test]
+    async fn nat_renewal_rechecks_rejection_before_reconciling() {
+        const ACCOUNT: &str = r#"{"code":200,"data":{"accountId":12580}}"#;
+        const MANUAL: &str = r#"{"code":200,"data":{"data":[{"product":"vserver","artifactType":"nat","artifactId":"nat-1","status":"active","billingType":"PREPAID","channel":3,"renewType":"MANUAL","renewPeriod":null,"billingElements":[{"sku":"nat.s-standard","quantity":1}]}]}}"#;
+        for (trace, expected, observed) in [("ordinary", 3, Some(false)), (LATER, 2, None)] {
+            let rejection = json!({"code":200,"data":{"successAll":false,"errorAutoRenewResources":[],"trace":trace}});
+            let server = Server::start(
+                [ACCOUNT, &rejection.to_string(), MANUAL]
+                    .into_iter()
+                    .map(|body| Response::Http {
+                        status: "200 OK".into(),
+                        headers: vec![("Content-Length".into(), body.len().to_string())],
+                        body: body.as_bytes().to_vec(),
+                    })
+                    .collect(),
+            );
+            let options = ConfigOptions::default()
+                .with_region("hcm-3".into())
+                .with_clock(retry_clock())
+                .with_credentials_provider(Arc::new(Rotate(0.into())));
+            let config =
+                Config::new(with_product_loopback(Product::Billing, options, &server)).unwrap();
+            let client = Client::new(&config);
+            let (ctx, _) = RequestContext::new();
+            let mut auto_renew = None;
+            let result = crate::wire::product::exit::scope(async {
+                client
+                    .disable_nat_renewal(
+                        &ctx,
+                        "nat-1",
+                        "nat.s-standard",
+                        3,
+                        (&mut auto_renew, &SourceSet::default()),
+                        &mut Evidence::for_write(),
+                    )
+                    .await
+            })
+            .await;
+            assert_eq!(server.requests(), expected);
+            assert_eq!(
+                result.unwrap_err().api_error().unwrap().code(),
+                "AutoRenewRejected"
+            );
+            assert_eq!(auto_renew, observed);
         }
     }
 }

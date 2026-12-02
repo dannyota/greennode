@@ -8,12 +8,12 @@ use super::key_writes::DELETE_KEY;
 use super::wire::invalid_input;
 use crate::wire::product::{
     evidence::Evidence,
-    guard::{AcknowledgedId, Guarded},
+    guard::{AcknowledgedId, SourceSet},
     lossy,
     operation::{
         Operation, Reflection, RefusedGuard, RouteAuth, execute_raw, unsafe_guard_response,
     },
-    options::{Options, PathIds},
+    options::{Options, PathIds, Sources},
     redirect::{Classification, Retry},
     response::{active_budget, sanitize_error_text},
     retry,
@@ -34,7 +34,15 @@ pub(super) struct ProjectWriteRefused;
 
 impl crate::error::DetailValue for ProjectWriteRefused {}
 
-pub(super) struct KeyAlreadyGone(pub(super) Guarded<()>);
+#[derive(Clone)]
+pub(super) struct KeyAlreadyGone {
+    pub(super) sources: SourceSet,
+    pub(super) key: String,
+}
+
+pub(super) struct EmptyWrite(pub(super) SourceSet);
+
+impl crate::error::ReceiptDetail for EmptyWrite {}
 
 impl crate::error::ReceiptDetail for KeyAlreadyGone {}
 
@@ -50,14 +58,16 @@ pub(super) struct Change {
 
 pub(super) struct Target<'a> {
     pub(super) region: &'a str,
+    pub(super) sources: &'a SourceSet,
     pub(super) path: &'a [&'a str],
     pub(super) query: &'a [(&'a str, &'a str)],
 }
 
 impl<'a> Target<'a> {
-    pub(super) fn region(region: &'a str) -> Self {
+    pub(super) fn region(region: &'a str, sources: &'a SourceSet) -> Self {
         Self {
             region,
+            sources,
             path: &[],
             query: &[],
         }
@@ -72,7 +82,9 @@ pub(super) struct Ack {
     #[serde(skip)]
     pub(super) acknowledged: Option<AcknowledgedId>,
     #[serde(skip)]
-    pub(super) proof: Option<Guarded<()>>,
+    pub(super) sources: Option<SourceSet>,
+    #[serde(skip)]
+    gone: Option<KeyAlreadyGone>,
     #[serde(skip)]
     pub(super) issued: Option<Secret>,
     pub(super) success: Option<bool>,
@@ -207,7 +219,7 @@ impl Change {
             } else {
                 &[]
             },
-            recheck_guards: true,
+            sources: Sources::Declared(target.sources),
             ..Options::DEFAULT
         };
         let reply = execute_raw(
@@ -253,9 +265,25 @@ impl Change {
                 && failure.detail::<RefusedGuard>().is_none()
                 && failure.api_error().is_some_and(|api| api.code() == "114")
             {
-                match reply.clean_receipt().map(|receipt| receipt.guard(())) {
-                    Some(Ok(proof)) => failure.with_receipt_detail(KeyAlreadyGone(proof)),
-                    Some(Err(refusal)) => refusal.with_cause(failure),
+                match reply.clean_receipt().zip(target.path.first()) {
+                    Some((receipt, key)) => match receipt
+                        .guard_source(
+                            (),
+                            crate::wire::product::guard::ReceiptClass::Ordinary,
+                            evidence,
+                        )
+                        .and_then(|proof| proof.sources().cloned())
+                    {
+                        Ok(sources) => {
+                            #[cfg(any(test, feature = "test-support"))]
+                            reply.record_projection(&());
+                            failure.with_receipt_detail(KeyAlreadyGone {
+                                sources,
+                                key: (*key).into(),
+                            })
+                        }
+                        Err(refusal) => refusal.with_cause(failure),
+                    },
                     None => failure,
                 }
             } else {
@@ -278,30 +306,29 @@ impl Change {
             };
             return Err(sent(evidence.screen_error(failure)));
         }
-        let retain = |evidence: &mut Evidence| -> Result<(), Failure<()>> {
-            let receipt = reply
-                .clean_receipt()
-                .ok_or_else(|| sent(unsafe_guard_response(self.op)))?;
-            receipt
-                .guard(())
-                .and_then(|proof| proof.retain(evidence))
+        let acknowledgement = |evidence: &Evidence| -> Result<SourceSet, Failure<()>> {
+            reply
+                .decode_source(evidence, |_| Ok(()))
+                .and_then(|proof| proof.sources().cloned())
                 .map_err(|error| sent(*error))
         };
         if status == StatusCode::NO_CONTENT {
             reply
                 .check_discarded_acknowledgement(self.op)
                 .map_err(|error| sent(*error))?;
-            if bucket
+            let sources = if bucket
                 && matches!(
                     self.op,
                     "storage.PutBucketEncryption" | "storage.DeleteBucket"
-                )
-            {
-                retain(evidence)?;
-            }
+                ) {
+                Some(acknowledgement(evidence)?)
+            } else {
+                None
+            };
             return Ok(Ack {
                 status: Some(204),
                 success: Some(true),
+                sources,
                 ..Default::default()
             });
         }
@@ -341,11 +368,41 @@ impl Change {
             if ack.success == Some(true) {
                 if let Some(id) = ack.id(self.op) {
                     ack.acknowledged = Some(receipt.bind_id(&id)?);
-                } else if self.op == CREATE_PROJECT {
-                    ack.proof = Some(receipt.guard(())?);
+                } else if matches!(
+                    self.op,
+                    CREATE_PROJECT
+                        | DELETE_PROJECT
+                        | "storage.CreateBucket"
+                        | "storage.DeleteBucket"
+                        | "storage.PutBucketEncryption"
+                ) {
+                    ack.sources = Some(
+                        receipt
+                            .guard_source(
+                                (),
+                                crate::wire::product::guard::ReceiptClass::Ordinary,
+                                evidence,
+                            )?
+                            .sources()?
+                            .clone(),
+                    );
                 }
-            } else if self.op == DELETE_KEY.op && ack.code().as_deref() == Some("114") {
-                ack.proof = Some(receipt.guard(())?);
+            } else if self.op == DELETE_KEY.op
+                && ack.code().as_deref() == Some("114")
+                && let Some(key) = target.path.first()
+            {
+                let sources = receipt
+                    .guard_source(
+                        (),
+                        crate::wire::product::guard::ReceiptClass::Ordinary,
+                        evidence,
+                    )?
+                    .sources()?
+                    .clone();
+                ack.gone = Some(KeyAlreadyGone {
+                    sources,
+                    key: (*key).into(),
+                });
             }
             Ok(ack)
         });
@@ -376,20 +433,13 @@ impl Change {
                         .api_error()
                         .is_some_and(|api| api.code() == "EmptyResponse")
                 {
-                    retain(evidence)?;
+                    return Err(sent(
+                        (*error).with_receipt_detail(EmptyWrite(acknowledgement(evidence)?)),
+                    ));
                 }
                 return Err(sent(*error));
             }
         };
-        if bucket
-            && matches!(
-                self.op,
-                "storage.CreateBucket" | "storage.DeleteBucket" | "storage.PutBucketEncryption"
-            )
-            && ack.success == Some(true)
-        {
-            retain(evidence)?;
-        }
         ack.issued = issued;
         Ok(ack)
     }
@@ -448,6 +498,14 @@ impl Ack {
             .filter(|id| PathIds::Strict.allows(id))
     }
 
+    pub(super) fn confirmation_sources(&self, op: &'static str) -> Result<SourceSet, Box<Error>> {
+        self.acknowledged
+            .as_ref()
+            .map(AcknowledgedId::sources)
+            .or_else(|| self.sources.clone())
+            .ok_or_else(|| Box::new(unsafe_guard_response(op)))
+    }
+
     pub(super) fn code(&self) -> Option<String> {
         let raw = self.code.as_deref()?.get();
         match raw.as_bytes().first() {
@@ -487,11 +545,9 @@ impl Ack {
                 .unwrap_or_default()
         });
         let error = api(op, self.status, &code, message, evidence);
-        let error = match &self.proof {
-            Some(proof) if op == DELETE_KEY.op && self.status == Some(200) && code == "114" => {
-                error.with_receipt_detail(KeyAlreadyGone(proof.clone()))
-            }
-            _ => error,
+        let error = match &self.gone {
+            Some(proof) => error.with_receipt_detail(proof.clone()),
+            None => error,
         };
         Err(sent(error))
     }
