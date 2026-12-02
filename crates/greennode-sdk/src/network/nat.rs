@@ -5,11 +5,19 @@ use serde_json::value::RawValue;
 
 use crate::endpoint::{Base, vnetwork_regional_gateway};
 use crate::model::wire::{Field, WireField, go_json};
-use crate::wire::product::{evidence::Evidence, options::PathIds};
+use crate::wire::product::{
+    evidence::Evidence,
+    guard::{Guarded, SourceSet},
+    options::PathIds,
+};
 use crate::{Error, ErrorClass, Failure, List, RequestContext};
 
 use super::Client;
-use super::wire::{Fields, PAGING, Read, Style, nat_diagnostic, nat_region_selection_error};
+use super::inventory::Selection;
+use super::wire::{
+    Fields, PAGING, Read, SelectedId, Style, bind_source, nat_diagnostic,
+    nat_region_selection_error, use_selected_id,
+};
 
 pub(super) fn failure<T>(error: Error) -> Failure<T> {
     super::failure(error.with_service_display())
@@ -283,6 +291,7 @@ impl Client {
         {
             return Err(Error::new(ErrorClass::InvalidInput));
         }
+        let mut sources = SourceSet::default();
         let project = match project {
             Some(project) => project,
             None => {
@@ -292,17 +301,20 @@ impl Client {
                     .vserver
                     .as_ref()
                     .ok_or_else(|| Error::new(ErrorClass::InvalidConfig))?;
-                self.discover_project(
-                    ctx,
-                    vserver,
-                    read.at("v1/projects", Style::Nat),
-                    &mut evidence,
-                )
-                .await?
+                let selected = self
+                    .discover_project(
+                        ctx,
+                        vserver,
+                        read.at("v1/projects", Style::Nat),
+                        &mut evidence,
+                    )
+                    .await?;
+                use_selected_id(selected, &mut sources, &evidence)?
             }
         };
         if zone.is_empty() {
-            zone = self.nat_zone(ctx, &base, Style::Nat, &mut evidence).await?;
+            let selected = self.nat_zone(ctx, &base, Style::Nat, &mut evidence).await?;
+            zone = use_selected_id(selected, &mut sources, &evidence)?;
         }
         if [zone.as_str(), project.as_str()]
             .into_iter()
@@ -311,7 +323,13 @@ impl Client {
             return Err(read.invalid(&evidence));
         }
         let raw = self
-            .read(ctx, &base, read, &[&zone, &project, id], &mut evidence)
+            .read_query(
+                ctx,
+                &base,
+                read,
+                Selection::path(&[&zone, &project, id]).with_sources(&sources),
+                &mut evidence,
+            )
             .await?;
         Ok((raw, evidence))
     }
@@ -339,14 +357,30 @@ impl Client {
         base: &Base,
         style: Style,
         evidence: &mut Evidence,
-    ) -> Result<String, Error> {
-        use super::wire::invalid_nat_regions;
-        let raw = self
-            .read(ctx, base, Read { style, ..REGIONS }, &[], evidence)
+    ) -> Result<Guarded<SelectedId>, Error> {
+        let read = Read { style, ..REGIONS };
+        let reply = self
+            .read_response(
+                ctx,
+                base,
+                read,
+                Selection::path(&[]).with_sources(&SourceSet::default()),
+                evidence,
+            )
             .await?;
+        bind_source(
+            &reply,
+            evidence,
+            || read.invalid(evidence),
+            |raw| self.select_nat_zone(raw, evidence),
+        )
+    }
+
+    fn select_nat_zone(&self, raw: &[u8], evidence: &Evidence) -> Result<SelectedId, Error> {
+        use super::wire::invalid_nat_regions;
         let invalid = || invalid_nat_regions(evidence, "invalid regions envelope");
-        let text = go_json(&raw);
-        if !evidence.go_peer_body_screen(&raw).is_clean() {
+        let text = go_json(raw);
+        if !evidence.go_peer_body_screen(raw).is_clean() {
             return Err(invalid());
         }
         let data: &RawValue = nat_data(&text).map_err(|()| invalid())?;
@@ -407,7 +441,7 @@ impl Client {
                 ));
             }
         }
-        selected.ok_or_else(|| {
+        selected.map(|uuid| SelectedId { uuid }).ok_or_else(|| {
             nat_region_selection_error("no unique NAT zone for selected region", evidence)
         })
     }

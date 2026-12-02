@@ -1,24 +1,30 @@
-use std::collections::BTreeMap;
-
 use http::{Method, StatusCode};
-use serde::Deserialize;
-use serde_json::value::RawValue;
 
 use crate::endpoint::Base;
 use crate::error::SafeText;
-use crate::model::wire::{Field, go_json};
+use crate::model::wire::go_json;
 use crate::wire::product::{
     evidence::Evidence,
+    guard::{Guarded, SourceSet},
     operation::{self, Operation, RouteAuth},
-    options::{Options, PathIds},
+    options::{Options, PathIds, Sources},
     redirect::{Classification, Retry},
     retry,
-    sender::SentCredentials,
+    sender::{Response, SentCredentials},
 };
-use crate::wire::strict_json::{self, field_matches};
 use crate::{ApiError, Error, ErrorClass, Failure, RequestContext};
 
-use super::Client;
+pub(super) use super::wire_fields::{
+    Fields, SelectedId, bind_source, check_sources, use_selected_id,
+};
+use super::{Client, inventory::Selection};
+
+impl<'a> Selection<'a> {
+    pub(super) fn with_sources(mut self, sources: &'a SourceSet) -> Self {
+        self.options.sources = Sources::Declared(sources);
+        self
+    }
+}
 
 const CAP: usize = 4 << 20;
 const NAT_MESSAGE: &str = "NAT response withheld";
@@ -46,6 +52,7 @@ pub(super) enum Style {
     NatCatalogRegion,
     NatList,
     EndpointQuote,
+    EndpointPrice,
     Bandwidth,
     BandwidthProject,
 }
@@ -115,7 +122,9 @@ impl Read {
                 | Style::NatCatalogProject
                 | Style::NatCatalogRegion
                 | Style::NatList => NAT_MESSAGE,
-                Style::EndpointQuote => "endpoint response had invalid structure",
+                Style::EndpointQuote | Style::EndpointPrice => {
+                    "endpoint response had invalid structure"
+                }
                 Style::Bandwidth | Style::BandwidthProject => {
                     "invalid bandwidth response; body withheld"
                 }
@@ -211,7 +220,9 @@ impl Read {
                 .with_request_cause(SafeText::new(cause, &[]));
                 Error::new(class).with_cause(Error::from_api(details))
             }
-            Style::Nat if overflow => self.withheld(status, false).with_body_too_large(),
+            Style::Nat if overflow => self
+                .withheld(status.or_else(|| error.http_status()), false)
+                .with_body_too_large(),
             Style::Nat if status == Some(StatusCode::OK) => self.invalid(evidence),
             Style::Nat => self.nat_safe_error(error, evidence),
             Style::NatCatalog if overflow || status.is_some_and(|status| status.is_success()) => {
@@ -249,7 +260,7 @@ impl Read {
             | Style::NatCatalogProject
             | Style::NatCatalogRegion
             | Style::NatList => NAT_MESSAGE,
-            Style::EndpointQuote => "endpoint response withheld",
+            Style::EndpointQuote | Style::EndpointPrice => "endpoint response withheld",
             Style::Bandwidth | Style::BandwidthProject => BANDWIDTH_MESSAGE,
         };
         api(self.id, status, "", message, retryable)
@@ -375,38 +386,53 @@ impl Client {
         Ok(evidence)
     }
 
-    pub(super) async fn read(
-        &self,
-        ctx: &RequestContext,
-        base: &Base,
-        read: Read,
-        path: &[&str],
-        evidence: &mut Evidence,
-    ) -> Result<Vec<u8>, Error> {
-        self.read_query(
-            ctx,
-            base,
-            read,
-            super::inventory::Selection::path(path),
-            evidence,
-        )
-        .await
-    }
-
     pub(super) async fn read_query(
         &self,
         ctx: &RequestContext,
         base: &Base,
         read: Read,
-        selection: super::inventory::Selection<'_>,
+        selection: Selection<'_>,
         evidence: &mut Evidence,
     ) -> Result<Vec<u8>, Error> {
+        let reply = self
+            .exchange(
+                ctx,
+                base,
+                read,
+                selection,
+                (
+                    Method::GET,
+                    bytes::Bytes::new(),
+                    operation::Reflection::Redact,
+                ),
+                evidence,
+            )
+            .await?;
+        reply
+            .decode_projection(|body| Ok(body.to_vec()))
+            .map_err(|error| evidence.screen_error(*error))
+    }
+
+    pub(super) async fn read_response(
+        &self,
+        ctx: &RequestContext,
+        base: &Base,
+        read: Read,
+        mut selection: Selection<'_>,
+        evidence: &mut Evidence,
+    ) -> Result<Response, Error> {
+        let reflection = if read.style.is_nat() {
+            selection.options.terminal_redirect = true;
+            operation::Reflection::Redact
+        } else {
+            operation::Reflection::Guard
+        };
         self.exchange(
             ctx,
             base,
             read,
             selection,
-            (Method::GET, bytes::Bytes::new()),
+            (Method::GET, bytes::Bytes::new(), reflection),
             evidence,
         )
         .await
@@ -417,10 +443,10 @@ impl Client {
         ctx: &RequestContext,
         base: &Base,
         read: Read,
-        selection: super::inventory::Selection<'_>,
-        (method, body): (Method, bytes::Bytes),
+        selection: Selection<'_>,
+        (method, body, reflection): (Method, bytes::Bytes, operation::Reflection),
         evidence: &mut Evidence,
-    ) -> Result<Vec<u8>, Error> {
+    ) -> Result<Response, Error> {
         let mut jitter = || self.session.retry_jitter();
         let runtime = self.session.runtime(ctx, &mut jitter).map_err(|error| {
             if read.style.is_nat() {
@@ -429,6 +455,9 @@ impl Client {
                 *error
             }
         })?;
+        let terminal_redirect = selection.options.terminal_redirect
+            || read.style == Style::EndpointPrice
+            || (read.style.is_nat() && method == Method::POST);
         let operation = Operation {
             id: read.id,
             template: read.template,
@@ -440,14 +469,17 @@ impl Client {
             allow_recovery: true,
             allow_empty: false,
             no_output: false,
-            keep_status: matches!(read.style, Style::Nat | Style::EndpointQuote),
+            keep_status: matches!(
+                read.style,
+                Style::Nat | Style::EndpointQuote | Style::EndpointPrice
+            ),
             raw_body: false,
             overflow_overrides_status: matches!(
                 read.style,
                 Style::Nat | Style::Bandwidth | Style::BandwidthProject
             ),
-            sensitive: true,
-            reflection: crate::wire::product::operation::Reflection::Redact,
+            sensitive: read.style != Style::EndpointPrice,
+            reflection,
             no_redirect: read.style != Style::NatList,
             report_redirect: read.style != Style::NatList,
             retry_config: retry::Config::default(),
@@ -457,6 +489,7 @@ impl Client {
             operation::assert_nat_region_matches_go(&operation, read.style == Style::Nat);
         }
         let options = Options {
+            terminal_redirect,
             project_discovery: read.style == Style::BandwidthProject,
             response_guard: match read.style {
                 Style::Nat
@@ -465,6 +498,7 @@ impl Client {
                 | Style::NatCatalogRegion
                 | Style::NatList
                 | Style::EndpointQuote
+                | Style::EndpointPrice
                 | Style::BandwidthProject => None,
                 Style::Bandwidth => Some(guard_bandwidth),
             },
@@ -486,7 +520,19 @@ impl Client {
         .map_err(|error: Failure<()>| {
             let error = error.into_parts().0;
             let terminal = operation::TerminalGuardRedirect::is_in(&error);
+            if read.style == Style::EndpointPrice {
+                return error;
+            }
             if read.style.is_nat() {
+                let error = if read.style == Style::NatCatalogProject
+                    && !terminal
+                    && error.api_error().is_some_and(|api| {
+                        api.code() == "InvalidResponse" && api.observed_status().is_none()
+                    }) {
+                    read.invalid_as(evidence, "NAT response had invalid structure")
+                } else {
+                    error
+                };
                 let error = operation::TerminalGuardRedirect::mark(
                     read.nat_wire_error(error, evidence),
                     terminal,
@@ -538,6 +584,17 @@ impl Client {
                     response.with_terminal_guard_redirect(read.nat_wire_error(*error, evidence));
                 return Err(screen(error, evidence));
             }
+            if read.style == Style::EndpointPrice {
+                return response
+                    .classify(
+                        read.id,
+                        operation.success,
+                        (true, false, operation.retry),
+                        false,
+                    )
+                    .map(|()| response)
+                    .map_err(|error| *error);
+            }
             if read.style == Style::EndpointQuote && status.is_success() {
                 return Err(read.invalid(evidence));
             }
@@ -550,9 +607,7 @@ impl Client {
         if read.style == Style::Nat && !response.empty_body() && response.malformed_json() {
             return Err(read.invalid(evidence));
         }
-        response
-            .decode_projection(|body| Ok(body.to_vec()))
-            .map_err(|error| screen(*error, evidence))
+        Ok(response)
     }
 
     pub(super) async fn discover_project(
@@ -561,8 +616,30 @@ impl Client {
         base: &Base,
         read: Read,
         evidence: &mut Evidence,
-    ) -> Result<String, Error> {
-        let raw = self.read(ctx, base, read, &[], evidence).await?;
+    ) -> Result<Guarded<SelectedId>, Error> {
+        let reply = self
+            .read_response(
+                ctx,
+                base,
+                read,
+                Selection::path(&[]).with_sources(&SourceSet::default()),
+                evidence,
+            )
+            .await?;
+        bind_source(
+            &reply,
+            evidence,
+            || read.invalid(evidence),
+            |raw| self.select_project(read, raw, evidence),
+        )
+    }
+
+    fn select_project(
+        &self,
+        read: Read,
+        raw: &[u8],
+        evidence: &Evidence,
+    ) -> Result<SelectedId, Error> {
         let nat = matches!(read.style, Style::Nat | Style::NatCatalogProject);
         let invalid = || {
             if nat {
@@ -571,9 +648,9 @@ impl Client {
                 read.invalid(evidence)
             }
         };
-        let text = go_json(&raw);
+        let text = go_json(raw);
         let fields = Fields::decode(&text).map_err(|()| invalid())?;
-        if nat && !evidence.go_peer_body_screen(&raw).is_clean() {
+        if nat && !evidence.go_peer_body_screen(raw).is_clean() {
             return Err(invalid());
         }
         let rows: Vec<Fields<'_>> = fields.required("projects").map_err(|()| invalid())?;
@@ -613,87 +690,8 @@ impl Client {
                 return Err(selection_error(ErrorClass::ProjectAmbiguous));
             }
         }
-        selected.ok_or_else(|| selection_error(ErrorClass::ProjectNotFound))
-    }
-}
-
-#[derive(Deserialize)]
-#[serde(transparent)]
-pub(super) struct Fields<'a>(#[serde(borrow)] BTreeMap<String, &'a RawValue>);
-
-impl<'a> Fields<'a> {
-    pub(super) fn decode(text: &'a str) -> Result<Self, ()> {
-        strict_json::validate(text.as_bytes(), &[], text.len()).map_err(|_| ())?;
-        serde_json::from_str(text).map_err(|_| ())
-    }
-
-    pub(super) fn raw(&self, name: &str) -> Result<Option<&'a RawValue>, ()> {
-        if self
-            .0
-            .keys()
-            .any(|key| key != name && field_matches(key, name))
-        {
-            return Err(());
-        }
-        Ok(self.0.get(name).copied())
-    }
-
-    pub(super) fn check_ack_paging(&self) -> Result<(), ()> {
-        for key in ["page", "size", "total", "totalPage"] {
-            self.optional::<crate::model::wire::Field<Option<i64>>>(key)?;
-        }
-        self.raw("data")?;
-        Ok(())
-    }
-
-    pub(super) fn output_raw(&self, name: &str) -> Result<Option<&'a RawValue>, ()> {
-        let variants = self
-            .0
-            .keys()
-            .filter(|key| key.as_str() != name && field_matches(key, name))
-            .count();
-        let exact = self.0.get(name).copied();
-        if variants > 1 || (variants == 1 && exact.is_some()) {
-            return Err(());
-        }
-        Ok(exact)
-    }
-
-    pub(super) fn required<T: Deserialize<'a>>(&self, name: &str) -> Result<T, ()> {
-        serde_json::from_str(self.raw(name)?.ok_or(())?.get()).map_err(|_| ())
-    }
-
-    pub(super) fn optional<T: Deserialize<'a>>(&self, name: &str) -> Result<Option<T>, ()> {
-        self.raw(name)?
-            .map(|raw| serde_json::from_str(raw.get()).map_err(|_| ()))
-            .transpose()
-    }
-
-    pub(super) fn only(&self, names: &[&str]) -> bool {
-        self.0.keys().all(|key| names.contains(&key.as_str()))
-    }
-
-    pub(super) fn has_any(&self, names: &[&str]) -> bool {
-        self.0
-            .keys()
-            .any(|key| names.iter().any(|name| field_matches(key, name)))
-    }
-
-    pub(super) fn bandwidth_incomplete(&self, count: usize) -> bool {
-        self.has_any(PAGING)
-            || self.has_any(&["nextToken", "cursor", "offset", "limit"])
-            || ["total", "totalItem", "totalItems"]
-                .into_iter()
-                .any(|name| {
-                    !self
-                        .optional::<Field<Option<i64>>>(name)
-                        .is_ok_and(|value| {
-                            value.is_none_or(|Field(value)| {
-                                value.is_some_and(|value| {
-                                    usize::try_from(value).is_ok_and(|value| value <= count)
-                                })
-                            })
-                        })
-                })
+        selected
+            .map(|uuid| SelectedId { uuid })
+            .ok_or_else(|| selection_error(ErrorClass::ProjectNotFound))
     }
 }

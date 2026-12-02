@@ -20,13 +20,15 @@ pub(in crate::wire::product) struct RouteInputs<'a> {
     pub(in crate::wire::product) discovery_rechecked: bool,
     pub(in crate::wire::product) sources: Option<&'a guard::SourceSet>,
     pub(in crate::wire::product) catalogue_guard: bool,
+    pub(in crate::wire::product) terminal_redirect: bool,
     #[cfg(any(test, feature = "test-support"))]
     pub(in crate::wire::product) flow_request: Option<crate::wire::product::exit::flow::Occurrence>,
 }
 
 impl RouteInputs<'_> {
     pub(super) fn terminal_redirect(&self, op: &super::Operation<'_>) -> bool {
-        op.guard.is_some()
+        self.terminal_redirect
+            || op.guard.is_some()
             || op.catalogue_stream
             || self.catalogue_guard
             || op.project_discovery.is_some()

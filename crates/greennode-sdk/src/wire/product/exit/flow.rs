@@ -17,7 +17,6 @@ use zeroize::Zeroizing;
 mod json;
 mod lifetime;
 use json::{array, check_json, object, scalar, wipe_cow};
-pub(crate) use lifetime::CachedIdentifier;
 pub(in crate::wire::product) use lifetime::ReplyDisposition;
 
 const MAX_PRODUCERS: usize = 4096;

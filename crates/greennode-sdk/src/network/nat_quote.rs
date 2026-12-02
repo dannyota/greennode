@@ -4,14 +4,21 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, value::RawValue};
 
 use crate::model::wire::{Field, go_json, model};
-use crate::wire::product::{evidence::Evidence, options::PathIds};
+use crate::wire::product::{
+    evidence::Evidence,
+    guard::ReceiptClass,
+    operation::Reflection,
+    options::PathIds,
+    output::{FieldScan, PublicOutput},
+};
 use crate::{Error, ErrorClass, Failure, RequestContext};
 
 use super::Client;
-use super::inventory::screen;
+use super::inventory::{Selection, screen};
 use super::nat::failure;
 use super::nat_catalog::{NatScope, catalog_data, catalog_invalid, decode_rows, params, reflects};
-use super::wire::{Fields, Read, Style};
+use super::wire::{Fields, Read, Style, bind_source, check_sources};
+use super::wire_fields::bind_price_source;
 
 pub(super) const OP: &str = "network.QuoteCreateNATInstance";
 const PRICE: Read = Read::new(OP, "vnetwork/billing/v1/{}/{}/price", Style::NatCatalog);
@@ -125,7 +132,7 @@ model! {
     }
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Serialize)]
 struct PickerVpc {
     uuid: String,
     #[serde(rename = "projectUuid")]
@@ -137,9 +144,28 @@ struct PickerVpc {
     zones: Vec<PickerZone>,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Serialize)]
 struct PickerZone {
     uuid: String,
+}
+
+crate::error::debug_record!(PickerVpc unit);
+crate::error::debug_record!(PickerZone unit);
+
+impl PublicOutput for PickerVpc {
+    fn public_reflects(&self, scan: &FieldScan<'_>, _: bool) -> bool {
+        self.uuid.public_reflects(scan, true)
+            || self.project.public_reflects(scan, true)
+            || self.region.public_reflects(scan, true)
+            || self.region_uuid.public_reflects(scan, true)
+            || self.zones.public_reflects(scan, true)
+    }
+}
+
+impl PublicOutput for PickerZone {
+    fn public_reflects(&self, scan: &FieldScan<'_>, _: bool) -> bool {
+        self.uuid.public_reflects(scan, true)
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -160,14 +186,14 @@ impl Client {
         crate::wire::product::exit::finish!("network.QuoteCreateNATInstance", async {
             let mut evidence = self.request_evidence(ctx).map_err(failure)?;
             check_input(&input, &evidence).map_err(failure)?;
-            let scope = self
+            let mut scope = self
                 .nat_scope(ctx, PRICE, input.zone_id.clone(), &mut evidence, false)
                 .await
                 .map_err(|error| failure(screen(error, &evidence)))?;
-            self.check_nat_placement(ctx, &scope, &input, OP, &mut evidence)
+            self.check_nat_placement(ctx, &mut scope, &input, OP, &mut evidence)
                 .await
                 .map_err(|error| failure(screen(error, &evidence)))?;
-            self.nat_purchase_price(ctx, &scope, &input, OP, &mut evidence)
+            self.nat_purchase_price(ctx, &mut scope, &input, OP, &mut evidence)
                 .await
                 .map_err(failure)
         })
@@ -176,7 +202,7 @@ impl Client {
     pub(super) async fn nat_purchase_price(
         &self,
         ctx: &RequestContext,
-        scope: &NatScope,
+        scope: &mut NatScope,
         input: &QuoteCreateNatInstanceInput,
         operation: &'static str,
         evidence: &mut Evidence,
@@ -191,57 +217,88 @@ impl Client {
         }
         let body = crate::model::sorted_value::to_vec(&body)
             .map_err(|_| Error::new(ErrorClass::InvalidInput))?;
-        let raw = self
+        let reply = self
             .exchange(
                 ctx,
                 &scope.base,
                 read,
-                super::inventory::Selection::path(&[&scope.zone, &scope.project]),
-                (http::Method::POST, body.into()),
+                Selection::path(&[&scope.zone, &scope.project]).with_sources(&scope.sources),
+                (http::Method::POST, body.into(), Reflection::Redact),
                 evidence,
             )
             .await?;
-        evidence.recheck_read_proofs().map_err(|error| *error)?;
-        let quote =
-            decode_quote(&go_json(&raw), evidence).map_err(|error| screen(error, evidence))?;
-        super::mutations::guard_operands(operation, quote, evidence)
+        check_sources(evidence, &scope.sources)?;
+        let quote = bind_price_source(
+            &reply,
+            evidence,
+            |evidence| catalog_invalid(read, evidence),
+            |body, evidence| {
+                decode_quote(&go_json(body), evidence).map_err(|error| screen(error, evidence))
+            },
+            |quote, evidence| {
+                super::mutations::check_quote(
+                    operation,
+                    "total",
+                    quote.total_price,
+                    input.max_price,
+                    evidence,
+                    &[quote.monthly_price],
+                )
+            },
+        )?;
+        scope
+            .sources
+            .extend(quote.sources().map_err(|error| *error)?);
+        quote.into_checked(evidence).map_err(|error| *error)
     }
 
     pub(super) async fn check_nat_placement(
         &self,
         ctx: &RequestContext,
-        scope: &NatScope,
+        scope: &mut NatScope,
         input: &QuoteCreateNatInstanceInput,
         operation: &'static str,
         evidence: &mut Evidence,
     ) -> Result<super::NatPackageOffer, Error> {
-        let body = self
-            .nat_catalog_request(
+        let read = Read {
+            id: operation,
+            ..WHITELIST
+        };
+        let reply = self
+            .nat_catalog_response(
                 ctx,
-                Read {
-                    id: operation,
-                    ..WHITELIST
-                },
+                read,
                 scope,
                 &[],
+                (&scope.sources, ReceiptClass::Ordinary),
                 evidence,
             )
             .await?;
-        let invalid = || catalog_invalid(PRICE, evidence);
-        let text = go_json(&body);
-        let raw = placement_data(&text, evidence).map_err(|()| invalid())?;
-        let data: Fields<'_> = raw.required("data").map_err(|()| invalid())?;
-        let enabled = data
-            .required::<bool>("enabledForAll")
-            .map_err(|()| invalid())?;
-        if !super::mutations::guard_operands(operation, enabled, evidence)? {
+        let enabled = bind_source(
+            &reply,
+            evidence,
+            || catalog_invalid(read, evidence),
+            |body| {
+                let text = go_json(body);
+                let invalid = || catalog_invalid(PRICE, evidence);
+                let raw = placement_data(&text, evidence).map_err(|()| invalid())?;
+                let data: Fields<'_> = raw.required("data").map_err(|()| invalid())?;
+                data.required::<bool>("enabledForAll")
+                    .map_err(|()| invalid())
+            },
+        )?;
+        if !*enabled.recheck(evidence).map_err(|error| *error)? {
             return Err(local_error(
                 ErrorClass::InvalidConfig,
                 "requires NAT V3 enabledForAll",
                 evidence,
             ));
         }
-        let zones = self.nat_zones(ctx, operation, scope, evidence).await?;
+        scope
+            .sources
+            .extend(enabled.sources().map_err(|error| *error)?);
+        let source = self.nat_zones(ctx, operation, scope, evidence).await?;
+        let zones = source.recheck(evidence).map_err(|error| *error)?;
         let mut matching = zones
             .iter()
             .filter(|zone| zone.uuid == input.availability_zone_id);
@@ -266,11 +323,16 @@ impl Client {
                 evidence,
             ));
         }
+        scope
+            .sources
+            .extend(source.sources().map_err(|error| *error)?);
         let offers = self
             .nat_packages(ctx, operation, scope, &input.availability_zone_id, evidence)
             .await?;
         let mut matching = offers
-            .into_iter()
+            .recheck(evidence)
+            .map_err(|error| *error)?
+            .iter()
             .filter(|offer| offer.uuid == input.package_id);
         let offer = matching
             .next()
@@ -289,15 +351,18 @@ impl Client {
                 evidence,
             ));
         }
+        scope
+            .sources
+            .extend(offers.sources().map_err(|error| *error)?);
         self.check_nat_vpc(ctx, scope, &input.vpc_id, operation, evidence)
             .await?;
-        Ok(offer)
+        Ok(offer.clone())
     }
 
     pub(super) async fn check_nat_vpc(
         &self,
         ctx: &RequestContext,
-        scope: &NatScope,
+        scope: &mut NatScope,
         vpc_id: &str,
         operation: &'static str,
         evidence: &mut Evidence,
@@ -307,87 +372,106 @@ impl Client {
         let mut selected = false;
         for page in 1..=50 {
             let query = params(page, 1000);
-            let body = self
-                .nat_catalog_request(
+            let read = Read {
+                id: operation,
+                ..VPCS
+            };
+            let reply = self
+                .nat_catalog_response(
                     ctx,
-                    Read {
-                        id: operation,
-                        ..VPCS
-                    },
+                    read,
                     scope,
                     &[("params", &query)],
+                    (&scope.sources, ReceiptClass::Page),
                     evidence,
                 )
                 .await?;
-            let text = go_json(&body);
-            let invalid = || catalog_invalid(PRICE, evidence);
-            let fields = placement_data(&text, evidence).map_err(|()| invalid())?;
-            let number = |name| {
-                fields
-                    .required::<Field<Option<i64>>>(name)
-                    .ok()
-                    .and_then(|field| field.0)
-                    .ok_or_else(invalid)
-            };
-            let info = PageInfo {
-                size: number("size")?,
-                pages: number("totalPage")?,
-                total: number("total")?,
-            };
-            if number("page")? != page
-                || info.size <= 0
-                || !(0..=50).contains(&info.pages)
-                || info.total < 0
-                || totals.is_some_and(|old| old != info)
-            {
-                return Err(invalid());
-            }
-            totals = Some(info);
-            let rows: Vec<&RawValue> = match fields.raw("data").map_err(|()| invalid())? {
-                Some(raw) => serde_json::from_str(raw.get()).map_err(|_| invalid())?,
-                None if info.total == 0 && info.pages == 0 => Vec::new(),
-                None => return Err(invalid()),
-            };
-            if i64::try_from(rows.len()).map_or(true, |len| len > info.size)
-                || (info.total == 0 && (!rows.is_empty() || info.pages != 0))
-                || (info.total > 0 && (info.pages == 0 || rows.is_empty()))
-            {
-                return Err(invalid());
-            }
-            for row in rows {
-                let fields: Fields<'_> = serde_json::from_str(row.get()).map_err(|_| invalid())?;
-                for name in ["uuid", "projectUuid", "regionId", "regionUuid", "zones"] {
-                    fields.raw(name).map_err(|()| invalid())?;
-                }
-                let zone_rows: Vec<Fields<'_>> =
-                    fields.required("zones").map_err(|()| invalid())?;
-                for zone in zone_rows {
-                    zone.raw("uuid").map_err(|()| invalid())?;
-                }
-                let vpc: PickerVpc = serde_json::from_str(row.get()).map_err(|_| invalid())?;
-                if !PathIds::Strict.allows(&vpc.uuid)
-                    || evidence.id_reflects(&vpc.uuid)
-                    || vpc.project != scope.project
-                    || vpc.region != scope.zone
-                    || vpc
-                        .region_uuid
-                        .as_ref()
-                        .is_some_and(|region| *region != scope.zone)
-                    || !seen.insert(vpc.uuid.clone())
-                {
-                    return Err(invalid());
-                }
-                let mut zones = HashSet::new();
-                for zone in vpc.zones {
-                    if !PathIds::Strict.allows(&zone.uuid)
-                        || evidence.id_reflects(&zone.uuid)
-                        || !zones.insert(zone.uuid)
+            let source = bind_source(
+                &reply,
+                evidence,
+                || catalog_invalid(PRICE, evidence),
+                |body| {
+                    let text = go_json(body);
+                    let invalid = || catalog_invalid(PRICE, evidence);
+                    let fields = placement_data(&text, evidence).map_err(|()| invalid())?;
+                    let number = |name| {
+                        fields
+                            .required::<Field<Option<i64>>>(name)
+                            .ok()
+                            .and_then(|field| field.0)
+                            .ok_or_else(invalid)
+                    };
+                    let info = PageInfo {
+                        size: number("size")?,
+                        pages: number("totalPage")?,
+                        total: number("total")?,
+                    };
+                    if number("page")? != page
+                        || info.size <= 0
+                        || !(0..=50).contains(&info.pages)
+                        || info.total < 0
+                        || totals.is_some_and(|old| old != info)
                     {
                         return Err(invalid());
                     }
-                }
-                selected |= vpc.uuid == vpc_id;
-            }
+                    totals = Some(info);
+                    let rows: Vec<&RawValue> = match fields.raw("data").map_err(|()| invalid())? {
+                        Some(raw) => serde_json::from_str(raw.get()).map_err(|_| invalid())?,
+                        None if info.total == 0 && info.pages == 0 => Vec::new(),
+                        None => return Err(invalid()),
+                    };
+                    if i64::try_from(rows.len()).map_or(true, |len| len > info.size)
+                        || (info.total == 0 && (!rows.is_empty() || info.pages != 0))
+                        || (info.total > 0 && (info.pages == 0 || rows.is_empty()))
+                    {
+                        return Err(invalid());
+                    }
+                    let mut decoded = Vec::with_capacity(rows.len());
+                    for row in rows {
+                        let fields: Fields<'_> =
+                            serde_json::from_str(row.get()).map_err(|_| invalid())?;
+                        for name in ["uuid", "projectUuid", "regionId", "regionUuid", "zones"] {
+                            fields.raw(name).map_err(|()| invalid())?;
+                        }
+                        let zone_rows: Vec<Fields<'_>> =
+                            fields.required("zones").map_err(|()| invalid())?;
+                        for zone in zone_rows {
+                            zone.raw("uuid").map_err(|()| invalid())?;
+                        }
+                        let vpc: PickerVpc =
+                            serde_json::from_str(row.get()).map_err(|_| invalid())?;
+                        if !PathIds::Strict.allows(&vpc.uuid)
+                            || evidence.id_reflects(&vpc.uuid)
+                            || vpc.project != scope.project
+                            || vpc.region != scope.zone
+                            || vpc
+                                .region_uuid
+                                .as_ref()
+                                .is_some_and(|region| *region != scope.zone)
+                            || !seen.insert(vpc.uuid.clone())
+                        {
+                            return Err(invalid());
+                        }
+                        let mut zones = HashSet::new();
+                        for zone in &vpc.zones {
+                            if !PathIds::Strict.allows(&zone.uuid)
+                                || evidence.id_reflects(&zone.uuid)
+                                || !zones.insert(&zone.uuid)
+                            {
+                                return Err(invalid());
+                            }
+                        }
+                        selected |= vpc.uuid == vpc_id;
+                        decoded.push(vpc);
+                    }
+                    Ok(decoded)
+                },
+            )?;
+            scope
+                .sources
+                .extend(source.sources().map_err(|error| *error)?);
+            let info = totals.ok_or_else(|| catalog_invalid(PRICE, evidence))?;
+            let invalid = || catalog_invalid(PRICE, evidence);
             let count = i64::try_from(seen.len()).map_err(|_| invalid())?;
             if count > info.total {
                 return Err(invalid());
@@ -396,7 +480,7 @@ impl Client {
                 if count != info.total {
                     return Err(invalid());
                 }
-                evidence.recheck_read_proofs().map_err(|error| *error)?;
+                check_sources(evidence, &scope.sources)?;
                 return if selected {
                     Ok(())
                 } else {

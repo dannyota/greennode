@@ -27,7 +27,6 @@ pub(crate) enum Product<'a> {
     },
     Portal,
     Regional,
-    Vnetwork(&'a crate::endpoint::Base),
     Storage(Option<&'a str>),
 }
 
@@ -41,7 +40,6 @@ impl<'a> Product<'a> {
             Self::Monitor { .. } => endpoints.monitor.as_ref(),
             Self::Portal => endpoints.portal.as_ref(),
             Self::Regional => endpoints.vserver.as_ref(),
-            Self::Vnetwork(base) => Some(base),
             Self::Storage(_) => endpoints.storage.as_ref(),
         }
     }
@@ -136,39 +134,6 @@ impl Output for Document {
                 raw_len: body.trim_ascii().len(),
             })
         })
-    }
-}
-
-#[derive(Default, Deserialize)]
-#[serde(transparent)]
-struct VnetworkDocument(Document);
-
-impl Output for VnetworkDocument {
-    const SCHEMA: Shape<'static> = Shape::Any;
-
-    fn decode_response(op: &Operation, response: &sender::Response) -> Result<Self, Box<Error>> {
-        if response.status == StatusCode::OK && response.reflection.clean().is_none() {
-            return Err(invalid(op.id, response.status.as_u16()));
-        }
-        if response.status == StatusCode::OK {
-            let receipt = response
-                .clean_receipt()
-                .ok_or_else(|| invalid(op.id, response.status.as_u16()))?;
-            let normalized = crate::model::wire::go_json(receipt.body());
-            if receipt.body().len() > op.cap {
-                return Err(invalid(op.id, response.status.as_u16()));
-            }
-            strict_json::validate(normalized.as_bytes(), &[], normalized.len())
-                .map_err(|_| invalid(op.id, response.status.as_u16()))?;
-            let raw = serde_json::from_str::<Box<RawValue>>(&normalized)
-                .map_err(|_| invalid(op.id, response.status.as_u16()))?;
-            return Ok(Self(Document {
-                raw: Some(raw),
-                raw_len: receipt.body().trim_ascii().len(),
-            }));
-        }
-        check_response(op, response)?;
-        Err(invalid(op.id, response.status.as_u16()))
     }
 }
 
@@ -336,19 +301,17 @@ async fn exchange_validated_with_attempt(
     let direct = pacing.is_none();
     let monitor_log =
         matches!(req.product, Product::Monitor { .. }) && monitor::is_log_price(req.operation);
-    let vnetwork = matches!(req.product, Product::Vnetwork(_));
     let bound_catalogue = matches!(
         guard,
         Some(CatalogueGuard::Retained | CatalogueGuard::Declared(_))
     );
-    if bound_catalogue && (direct || vnetwork || matches!(req.product, Product::Monitor { .. })) {
+    if bound_catalogue && (direct || matches!(req.product, Product::Monitor { .. })) {
         return Err(Box::new(Error::new(ErrorClass::InvalidInput)));
     }
     let pricing_quote =
         direct && req.operation == "pricing.GetQuote" && matches!(req.product, Product::Portal);
     let no_redirect = !direct
         || pricing_quote
-        || vnetwork
         || matches!(
             req.product,
             Product::Monitor {
@@ -368,8 +331,8 @@ async fn exchange_validated_with_attempt(
     let options = Options {
         pacing,
         attempt_check,
-        response_guard: (!direct && !vnetwork).then_some(guard_catalogue),
-        catalogue_stream: !direct && !vnetwork,
+        response_guard: (!direct).then_some(guard_catalogue),
+        catalogue_stream: !direct,
         recheck_guards: !direct,
         keep_catalogue_receipt: bound_catalogue || matches!(guard, Some(CatalogueGuard::Legacy)),
         sources: match guard {
@@ -397,9 +360,7 @@ async fn exchange_validated_with_attempt(
         class: Classification::Read,
         retry: Retry::Repeatable,
         success: &[StatusCode::OK],
-        cap: if vnetwork {
-            4 << 20
-        } else if direct && !monitor_log {
+        cap: if direct && !monitor_log {
             1 << 20
         } else {
             8 << 20
@@ -407,12 +368,7 @@ async fn exchange_validated_with_attempt(
         allow_recovery: true,
         allow_empty: false,
         no_output: false,
-        keep_status: pricing_quote
-            || (vnetwork
-                && matches!(
-                    req.operation,
-                    "network.QuoteCreateEndpoint" | "network.CreateEndpoint"
-                )),
+        keep_status: pricing_quote,
         raw_body: false,
         overflow_overrides_status: false,
         sensitive: !direct,
@@ -469,14 +425,7 @@ async fn exchange_validated_with_attempt(
         )?;
         return Ok(ExchangeDocument::Source(Box::new(reply)));
     }
-    let (status, raw, raw_len) = if vnetwork {
-        let (status, VnetworkDocument(document)) = operation::execute_with_evidence(
-            runtime, base, &operation, &options, req.path, req.query, source, body, evidence,
-        )
-        .await
-        .map_err(|failure| Box::new(failure.into_parts().0))?;
-        (status, document.raw, document.raw_len)
-    } else if direct {
+    let (status, raw, raw_len) = if direct {
         let (status, document) = operation::execute_with_evidence::<Document>(
             runtime, base, &operation, &options, req.path, req.query, source, body, evidence,
         )
@@ -499,7 +448,7 @@ async fn exchange_validated_with_attempt(
         )
     };
     let raw = raw.ok_or_else(schema_error)?;
-    if !vnetwork && strict_json::validate(raw.get().as_bytes(), &[], raw.get().len()).is_err() {
+    if strict_json::validate(raw.get().as_bytes(), &[], raw.get().len()).is_err() {
         return Err(schema_error());
     }
 
