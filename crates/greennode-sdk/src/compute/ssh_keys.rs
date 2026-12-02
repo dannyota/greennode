@@ -214,7 +214,8 @@ impl Client {
                     &evidence,
                 )
             })?;
-            let (mut ssh_key, private_key) = decode_key(receipt.body(), &CREATE, &evidence)
+            let (mut ssh_key, private_key) = receipt
+                .decode(|body| decode_key(body, &CREATE, &evidence))
                 .map_err(|error| ambiguous(sent(*error), &CREATE, &input.name, &evidence))?;
             if evidence.text_reflects(private_key.expose_secret()) {
                 return Err(sent(invalid_mutation_response(&CREATE, &evidence)));
@@ -306,9 +307,9 @@ impl Client {
                     &evidence,
                 )
             })?;
-            let (mut ssh_key, unexpected_private_key) =
-                decode_key(receipt.body(), &IMPORT, &evidence)
-                    .map_err(|error| ambiguous(sent(*error), &IMPORT, &input.name, &evidence))?;
+            let (mut ssh_key, unexpected_private_key) = receipt
+                .decode(|body| decode_key(body, &IMPORT, &evidence))
+                .map_err(|error| ambiguous(sent(*error), &IMPORT, &input.name, &evidence))?;
             if !evidence.add_issued_secret(&unexpected_private_key) {
                 return Err(sent(Error::new(ErrorClass::InvalidInput)));
             }

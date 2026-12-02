@@ -755,3 +755,75 @@ async fn lifecycle_preflight_refusals_use_service_identities_without_http_metada
         assert_eq!(server.requests(), 1);
     }
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn flow_check_refuses_two_call_cli_cleanup_without_declared_source() {
+    use greennode_sdk::{CredentialsProvider, Error, Token};
+    use std::path::PathBuf;
+    use std::{future::Future, pin::Pin, sync::Arc};
+
+    struct OccupiedDestination(PathBuf);
+
+    impl CredentialsProvider for OccupiedDestination {
+        fn token<'a>(
+            &'a self,
+            _: &'a RequestContext,
+        ) -> Pin<Box<dyn Future<Output = Result<Token, Error>> + Send + 'a>> {
+            Box::pin(async move {
+                std::fs::write(&self.0, "occupied").unwrap();
+                Ok(Token::new(Secret::new(BEARER), None))
+            })
+        }
+
+        fn invalidate<'a>(
+            &'a self,
+            _: &'a RequestContext,
+            _: &'a Secret,
+        ) -> Pin<Box<dyn Future<Output = Result<(), Error>> + Send + 'a>> {
+            Box::pin(async { Ok(()) })
+        }
+    }
+
+    let directory = std::env::temp_dir().join(format!(
+        "greennode-flow-key-{}-{}",
+        std::process::id(),
+        getrandom::u64().unwrap(),
+    ));
+    std::fs::create_dir(&directory).unwrap();
+    let destination = directory.join("key");
+    let server = Server::start(vec![
+        response(
+            "201 Created",
+            include_str!("../../greennode-sdk/tests/fixtures/compute/ssh-key-created.json"),
+        ),
+        response("204 No Content", ""),
+    ]);
+    let options = ConfigOptions::default()
+        .with_credentials_provider(Arc::new(OccupiedDestination(destination.clone())));
+    let args = [
+        "create-ssh-key",
+        "--project-id",
+        "proj-1",
+        "--name",
+        "example",
+        "--secret-file",
+        destination.to_str().unwrap(),
+    ];
+    let (exit, stdout, stderr) = greennode_sdk::testing::flow_check_scope(
+        "two_call_cli_cleanup",
+        &["compute.DeleteSSHKey"],
+        None,
+        invoke_with_options(&server, &args, false, options),
+    )
+    .await;
+    std::fs::remove_file(destination).unwrap();
+    std::fs::remove_dir(directory).unwrap();
+    assert_eq!((exit, server.requests()), (ExitCode::from(1), 1));
+    assert!(stdout.is_empty());
+    assert!(
+        String::from_utf8(stderr)
+            .unwrap()
+            .contains("exists and could not be deleted")
+    );
+}

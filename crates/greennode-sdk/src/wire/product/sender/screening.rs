@@ -20,6 +20,8 @@ pub(in crate::wire::product) struct RouteInputs<'a> {
     pub(in crate::wire::product) discovery_rechecked: bool,
     pub(in crate::wire::product) sources: Option<&'a guard::SourceSet>,
     pub(in crate::wire::product) catalogue_guard: bool,
+    #[cfg(any(test, feature = "test-support"))]
+    pub(in crate::wire::product) flow_request: Option<crate::wire::product::exit::flow::Occurrence>,
 }
 
 impl RouteInputs<'_> {
@@ -134,6 +136,18 @@ pub(super) fn validate_attempt(
         )?;
         if let Some(sources) = route_inputs.sources {
             guard::check_attempt_sources(sources, credentials).map_err(Error::Provider)?;
+        }
+        #[cfg(any(test, feature = "test-support"))]
+        if let Some(occurrence) = route_inputs.flow_request {
+            crate::wire::product::exit::flow::validate(
+                occurrence,
+                route_inputs.sources,
+                route_inputs.path,
+                request,
+                url,
+                headers,
+            )
+            .map_err(Error::Provider)?;
         }
         if let Some(check) = op.attempt_check
             && let Some(error) = (check.0)(credentials)

@@ -86,6 +86,73 @@ async fn endpoint_reads_look_up_the_zone_once_per_client_and_its_clones() {
 }
 
 #[tokio::test]
+async fn warmed_endpoint_cache_requires_source_in_fresh_scope() {
+    let detail = include_str!("../../../tests/fixtures/network/get_endpoint.json");
+    let server = Server::start(vec![
+        response("200 OK", ZONE_BODY),
+        response("200 OK", detail),
+        response("200 OK", detail),
+    ]);
+    let config = nat_detail_config(&server, true);
+    let client = Client::new(&config);
+    let (ctx, _) = RequestContext::new();
+    let get = || client.get_endpoint(&ctx, GetEndpointInput::new("endpoint-1"));
+    assert!(get().await.is_ok());
+    assert_eq!(server.requests(), 2);
+    let result = crate::testing::flow_check_scope(
+        "warmed_endpoint_cache_requires_source_in_fresh_scope",
+        &["network.GetEndpoint"],
+        None,
+        get(),
+    )
+    .await;
+    assert_eq!((result.is_ok(), server.requests()), (false, 2));
+    let error = result.unwrap_err();
+    let api = error.error().api_error().unwrap();
+    assert_eq!(api.operation(), "network.ListVNetworkRegions");
+    assert_eq!(api.code(), "ResponseSourceCheck");
+
+    crate::testing::flow_check_scope("declared_endpoint_cache", &[], None, async {
+        RequestContext::with_response_screening(async {
+            use super::super::inventory::{InventoryRead, InventoryStyle, Selection};
+            use crate::wire::product::options::{Options, Sources};
+
+            let cached = client.endpoint_zone.get().unwrap();
+            let zone = cached.get();
+            let mut evidence = client.request_evidence(&ctx).unwrap();
+            let sources = cached.proof.as_ref().unwrap().sources(&evidence).unwrap();
+            let route = InventoryRead {
+                id: "network.GetEndpoint",
+                template: "vnetwork/v1/{}/{}/endpoints/{}",
+                style: InventoryStyle::Plain,
+            };
+            let base = crate::endpoint::Base::parse(&server.origin).unwrap();
+            let result = client
+                .inventory(
+                    &ctx,
+                    &base,
+                    route,
+                    Selection {
+                        path: &[zone, "proj-1", "endpoint-1"],
+                        query: &[],
+                        options: Options {
+                            sources: Sources::Declared(&sources),
+                            ..Options::DEFAULT
+                        },
+                    },
+                    &mut evidence,
+                )
+                .await;
+            assert!(result.is_ok());
+        })
+        .await;
+    })
+    .await;
+    assert_eq!(server.requests(), 3);
+    assert!(server.heads()[2].starts_with(b"GET /vnetwork/v1/zone-1/proj-1/endpoints/endpoint-1 "));
+}
+
+#[tokio::test]
 async fn nat_reads_look_up_the_zone_each_time() {
     let nat = include_str!("../../../tests/fixtures/network/get_nat_instance.json");
     let server = Server::start(vec![

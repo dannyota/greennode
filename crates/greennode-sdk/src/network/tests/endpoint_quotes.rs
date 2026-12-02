@@ -46,6 +46,35 @@ async fn endpoint_quote_requires_provenance_and_checks_catalog_placement() {
     assert!(heads[7].starts_with(b"POST /vnetwork/billing/v1/66b500000000000000000001/pro-00000000-0000-0000-0000-000000000001/price "));
 }
 
+#[tokio::test]
+async fn cold_endpoint_quote_region_does_not_reserve_a_guard_receipt() {
+    use super::super::endpoint_quote::OP;
+    use super::super::endpoint_quote_scope::EndpointQuote;
+
+    let vserver = Server::start(vec![response(
+        "200 OK",
+        include_str!("../../../tests/fixtures/network/endpoint_quote_projects.json"),
+    )]);
+    let vnetwork = Server::start(vec![response("200 OK", endpoint_quote_fixtures()[0])]);
+    let options = with_product_loopback(Product::Vserver, options(), &vserver);
+    let config = Config::new(with_product_loopback(Product::Vnetwork, options, &vnetwork)).unwrap();
+    let client = Client::new(&config);
+    let (ctx, _) = RequestContext::new();
+    RequestContext::with_response_screening(async {
+        let mut evidence = client.request_evidence(&ctx).unwrap();
+        for _ in 0..512 {
+            assert!(evidence.keep_guard_for_test("test.occupied", b"{}"));
+        }
+        assert!(!evidence.keep_guard_for_test("test.full", b"{}"));
+        let result = EndpointQuote::new(&client, &ctx, &mut evidence, OP).await;
+        assert_eq!(
+            (result.is_ok(), vserver.requests(), vnetwork.requests()),
+            (true, 1, 1)
+        );
+    })
+    .await;
+}
+
 fn endpoint_quote_fixtures() -> [&'static str; 8] {
     [
         include_str!("../../../tests/fixtures/network/endpoint_quote_regions.json"),

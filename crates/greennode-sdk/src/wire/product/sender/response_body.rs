@@ -77,6 +77,8 @@ impl Response {
                 && (inputs.redact_output || reflection.is_clean()),
             write_response: matches!(op.class, redirect::Classification::Write),
             transport_screen: std::sync::OnceLock::new(),
+            #[cfg(any(test, feature = "test-support"))]
+            flow: Default::default(),
             request: inputs.descriptor.map(|descriptor| {
                 let mode = if absence::is_not_found_status(reply.status) {
                     absence::ClassifiedMode::NotFound
@@ -131,7 +133,32 @@ impl Response {
         )
     }
 
+    #[cfg(any(test, feature = "test-support"))]
+    pub(in crate::wire::product) fn record_flow(
+        &self,
+        shape: &'static crate::wire::strict_json::Shape<'static>,
+    ) {
+        if let Some(request) = &self.request {
+            request.record_flow(&self.body, shape);
+        }
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    pub(in crate::wire::product) fn discard_flow(&self) {
+        if let Some(producer) = self
+            .request
+            .as_ref()
+            .and_then(absence::RequestIdentity::flow_producer)
+        {
+            producer.discard();
+        }
+    }
+
     pub(crate) fn accept_read(&self) {
+        #[cfg(any(test, feature = "test-support"))]
+        if !self.flow.typed {
+            self.record_flow(&crate::wire::strict_json::Shape::Any);
+        }
         if let Some(read) = &self.pending_read {
             read.accept();
         }
@@ -141,9 +168,28 @@ impl Response {
         &self,
         decode: impl FnOnce(&[u8]) -> Result<T, Box<crate::Error>>,
     ) -> Result<T, Box<crate::Error>> {
-        let value = self.decode_projected_body(decode)?;
-        self.accept_read();
-        Ok(value)
+        let result = self.decode_projected_body(decode);
+        if result.is_ok() {
+            self.accept_read();
+        } else {
+            #[cfg(any(test, feature = "test-support"))]
+            self.discard_flow();
+        }
+        result
+    }
+
+    pub(in crate::wire::product) fn decode_typed_projection<T: operation::Output>(
+        &self,
+        decode: impl FnOnce(&[u8]) -> Result<T, Box<crate::Error>>,
+    ) -> Result<T, Box<crate::Error>> {
+        self.decode_projection(|body| {
+            let value = decode(body)?;
+            #[cfg(any(test, feature = "test-support"))]
+            if !self.flow.typed {
+                self.record_flow(&T::SCHEMA);
+            }
+            Ok(value)
+        })
     }
 
     fn decode_projected_body<T>(
@@ -151,6 +197,10 @@ impl Response {
         decode: impl FnOnce(&[u8]) -> Result<T, Box<crate::Error>>,
     ) -> Result<T, Box<crate::Error>> {
         if self.project_output && self.approval_current() && self.work.charge(0) {
+            #[cfg(any(test, feature = "test-support"))]
+            if let Some(producer) = &self.flow.producer {
+                producer.expose_body();
+            }
             return response::with_budget(&self.work, || decode(&self.body));
         }
         let receipt = self.clean_receipt().ok_or_else(|| {
@@ -182,10 +232,19 @@ impl Response {
                 && matches!(self.receipt_policy, guard::ReceiptPolicy::Transport)
         });
         let receipt = receipt.ok_or_else(|| self.unconfirmed_acknowledgement(operation))?;
-        if !self.work.charge(receipt.body().len().saturating_mul(4)) {
+        if !self.work.charge(self.body.len().saturating_mul(4)) {
             return Err(self.unconfirmed_acknowledgement(operation));
         }
-        response::with_budget(&self.work, || decode(receipt.body()))
+        let result = response::with_budget(&self.work, || decode(receipt.body()));
+        #[cfg(any(test, feature = "test-support"))]
+        if !self.flow.typed {
+            if result.is_ok() {
+                self.record_flow(&crate::wire::strict_json::Shape::Any);
+            } else {
+                self.discard_flow();
+            }
+        }
+        result
     }
 
     pub(crate) fn private_issuance(&self) -> Option<crate::Secret> {

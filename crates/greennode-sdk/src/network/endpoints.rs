@@ -13,7 +13,7 @@ use crate::{Error, ErrorClass, Failure, List, PagedList, RequestContext};
 use super::endpoint_filters::{Filter, FilterField};
 use super::inventory::{InventoryRead, InventoryStyle, Selection, screen};
 use super::wire::Fields;
-use super::{Client, Endpoint, EndpointTag, VNetworkRegion, failure};
+use super::{Client, Endpoint, EndpointTag, EndpointZone, VNetworkRegion, failure};
 
 const REGIONS: InventoryRead = InventoryRead {
     id: "network.ListVNetworkRegions",
@@ -382,7 +382,8 @@ impl Client {
         read: InventoryRead,
         evidence: &mut Evidence,
     ) -> Result<(String, bool), Error> {
-        if let Some(zone) = self.endpoint_zone.get() {
+        if let Some(cached) = self.endpoint_zone.get() {
+            let zone = cached.get();
             if evidence.id_reflects(zone) {
                 return Err(read.refused(evidence));
             }
@@ -403,7 +404,19 @@ impl Client {
                 && PathIds::Strict.allows(&region.uuid)
                 && !evidence.id_reflects(&region.uuid)
             {
-                let _ = self.endpoint_zone.set(region.uuid.clone());
+                let zone = EndpointZone::new(region.uuid.clone(), REGIONS.id);
+                #[cfg(test)]
+                let zone = EndpointZone {
+                    proof: crate::wire::product::guard::Guarded::latest_direct(
+                        (),
+                        evidence,
+                        REGIONS.id,
+                    )
+                    .and_then(crate::wire::product::guard::Guarded::into_cached_legacy)
+                    .ok(),
+                    ..zone
+                };
+                let _ = self.endpoint_zone.set(zone);
                 return Ok((region.uuid, true));
             }
         }

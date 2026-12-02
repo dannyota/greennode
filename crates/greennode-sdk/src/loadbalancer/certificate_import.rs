@@ -236,33 +236,36 @@ impl Client {
                     DecodeError::ReflectedCredential
                 })
             })?;
-            let text = go_json(receipt.body());
-            serde_json::from_str::<&serde_json::value::RawValue>(&text)
-                .map_err(|_| failed(DecodeError::MalformedJson))?;
-            strict_json::validate(text.as_bytes(), &[], text.len())
-                .map_err(|_| failed(DecodeError::InvalidShape))?;
-            let decode_failed = |error: Box<crate::Error>| {
-                advised(Failure::new(*error, None, WriteDispatch::MayHaveBeenSent))
-            };
-            let envelope = Envelope::parse(&text, &read, &evidence).map_err(decode_failed)?;
-            let row = envelope
-                .raw(&read, &evidence, "data")
-                .map_err(decode_failed)?;
-            let certificate: Certificate = read.parse(row, &evidence).map_err(decode_failed)?;
-            if !PathIds::WithUnderscore.allows(&certificate.uuid)
-                || evidence.id_reflects(&certificate.uuid)
-            {
-                let message = format!(
-                    "import response had no id; a certificate may exist, check with list-certificates --name {:?} and match exactly",
-                    input.name
-                );
-                return Err(Failure::new(
-                    api(OP, Some(status), "", &message, &evidence),
-                    None,
-                    WriteDispatch::MayHaveBeenSent,
-                ));
-            }
-            let certificate = read.retain(certificate, &evidence).map_err(decode_failed)?;
+            let certificate = receipt.decode(|body| {
+                let text = go_json(body);
+                serde_json::from_str::<&serde_json::value::RawValue>(&text)
+                    .map_err(|_| failed(DecodeError::MalformedJson))?;
+                strict_json::validate(text.as_bytes(), &[], text.len())
+                    .map_err(|_| failed(DecodeError::InvalidShape))?;
+                let decode_failed = |error: Box<crate::Error>| {
+                    advised(Failure::new(*error, None, WriteDispatch::MayHaveBeenSent))
+                };
+                let envelope = Envelope::parse(&text, &read, &evidence).map_err(decode_failed)?;
+                let row = envelope
+                    .raw(&read, &evidence, "data")
+                    .map_err(decode_failed)?;
+                let certificate: Certificate = read.parse(row, &evidence).map_err(decode_failed)?;
+                if !PathIds::WithUnderscore.allows(&certificate.uuid)
+                    || evidence.id_reflects(&certificate.uuid)
+                {
+                    let message = format!(
+                        "import response had no id; a certificate may exist, check with list-certificates --name {:?} and match exactly",
+                        input.name
+                    );
+                    return Err(Failure::new(
+                        api(OP, Some(status), "", &message, &evidence),
+                        None,
+                        WriteDispatch::MayHaveBeenSent,
+                    ));
+                }
+                let certificate = read.retain(certificate, &evidence).map_err(decode_failed)?;
+                Ok(certificate)
+            })?;
             Ok(ImportCertificateOutput { certificate })
         })
     }

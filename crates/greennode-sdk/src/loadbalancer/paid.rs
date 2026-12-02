@@ -177,22 +177,20 @@ impl Client {
                     crate::wire::product::operation::unsafe_guard_response(CREATE),
                 ))
             })?;
-            let text = go_json(receipt.body());
-            serde_json::from_str::<&serde_json::value::RawValue>(&text).map_err(|_| {
-                decode_failed(read.decode_error(&evidence, DecodeError::MalformedJson))
+            let id: String = receipt.decode(|body| {
+                let text = go_json(body);
+                serde_json::from_str::<&serde_json::value::RawValue>(&text).map_err(|_| {
+                    decode_failed(read.decode_error(&evidence, DecodeError::MalformedJson))
+                })?;
+                crate::wire::strict_json::validate(text.as_bytes(), &[], text.len()).map_err(
+                    |_| decode_failed(read.decode_error(&evidence, DecodeError::InvalidShape)),
+                )?;
+                let envelope = Envelope::parse(&text, &read, &evidence).map_err(decode_failed)?;
+                let raw = envelope
+                    .raw(&read, &evidence, "uuid")
+                    .map_err(decode_failed)?;
+                read.parse(raw, &evidence).map_err(decode_failed)
             })?;
-            crate::wire::strict_json::validate(text.as_bytes(), &[], text.len()).map_err(|_| {
-                decode_failed(read.decode_error(&evidence, DecodeError::InvalidShape))
-            })?;
-            let envelope = Envelope::parse(&text, &read, &evidence).map_err(decode_failed)?;
-            let id: String = read
-                .parse(
-                    envelope
-                        .raw(&read, &evidence, "uuid")
-                        .map_err(decode_failed)?,
-                    &evidence,
-                )
-                .map_err(decode_failed)?;
             let policy = if input.no_wait {
                 PathIds::WithUnderscore
             } else {
@@ -371,10 +369,12 @@ impl Client {
                         &evidence,
                     )
                 })?;
-                check_resize_acknowledgement(receipt.body(), id, &evidence).map_err(|error| {
-                    let failure = Failure::new(*error, None, WriteDispatch::MayHaveBeenSent);
-                    advise(failure, &advice, &evidence)
-                })?;
+                receipt
+                    .decode(|body| check_resize_acknowledgement(body, id, &evidence))
+                    .map_err(|error| {
+                        let failure = Failure::new(*error, None, WriteDispatch::MayHaveBeenSent);
+                        advise(failure, &advice, &evidence)
+                    })?;
                 current.package_id.clone_from(package);
                 (current, None)
             } else {

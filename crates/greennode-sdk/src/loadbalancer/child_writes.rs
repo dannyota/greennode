@@ -474,41 +474,43 @@ impl<'a> ChildWriter<'a> {
                 list,
             )
         })?;
-        let body = receipt.body();
-        let text = go_json(body);
-        let read = Read {
-            id: self.operation,
-            route: "",
-        };
-        let parsed_id = if body.is_empty() {
-            Ok(String::new())
-        } else {
-            crate::wire::strict_json::validate(text.as_bytes(), &[], text.len())
-                .map_err(|_| read.decode_error(&self.evidence, DecodeError::InvalidShape))
-                .and_then(|()| Envelope::parse(&text, &read, &self.evidence))
-                .and_then(|fields| {
-                    canonical_field::<String>(&fields, &read, &self.evidence, "uuid")
-                })
-        };
-        let id = parsed_id.map_err(|error| {
-            self.create_failure(
-                Failure::new(*error, None, WriteDispatch::MayHaveBeenSent),
-                list,
-            )
-        })?;
-        let valid = if no_wait {
-            PathIds::WithUnderscore
-        } else {
-            PathIds::Strict
-        };
-        let id = (valid.allows(&id) && !self.evidence.id_reflects(&id)).then_some(id);
-        let id = id.ok_or_else(|| {
-            let message = format!("create response had no id; the resource may exist, check with {list} and match the name exactly");
-            let error = self.evidence.screen_error(Error::from_api(ApiError::without_fallback(
-                self.operation, Some(status.as_u16()), crate::error::SafeText::new("", &[]),
-                crate::error::SafeText::new(&message, &[]), false,
-            )));
-            Failure::new(error, None, WriteDispatch::MayHaveBeenSent)
+        let id = receipt.decode(|body| {
+            let text = go_json(body);
+            let read = Read {
+                id: self.operation,
+                route: "",
+            };
+            let parsed_id = if body.is_empty() {
+                Ok(String::new())
+            } else {
+                crate::wire::strict_json::validate(text.as_bytes(), &[], text.len())
+                    .map_err(|_| read.decode_error(&self.evidence, DecodeError::InvalidShape))
+                    .and_then(|()| Envelope::parse(&text, &read, &self.evidence))
+                    .and_then(|fields| {
+                        canonical_field::<String>(&fields, &read, &self.evidence, "uuid")
+                    })
+            };
+            let id = parsed_id.map_err(|error| {
+                self.create_failure(
+                    Failure::new(*error, None, WriteDispatch::MayHaveBeenSent),
+                    list,
+                )
+            })?;
+            let valid = if no_wait {
+                PathIds::WithUnderscore
+            } else {
+                PathIds::Strict
+            };
+            let id = (valid.allows(&id) && !self.evidence.id_reflects(&id)).then_some(id);
+            let id = id.ok_or_else(|| {
+                let message = format!("create response had no id; the resource may exist, check with {list} and match the name exactly");
+                let error = self.evidence.screen_error(Error::from_api(ApiError::without_fallback(
+                    self.operation, Some(status.as_u16()), crate::error::SafeText::new("", &[]),
+                    crate::error::SafeText::new(&message, &[]), false,
+                )));
+                Failure::new(error, None, WriteDispatch::MayHaveBeenSent)
+            })?;
+            Ok(id)
         })?;
         let acknowledgement = receipt
             .bind_id(&id)

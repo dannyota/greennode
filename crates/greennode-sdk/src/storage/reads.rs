@@ -15,7 +15,7 @@ use crate::output_number::{self, Style};
 use crate::quote::catalog::{StorageRegion, storage_region_name};
 use crate::wire::product::{
     evidence::Evidence,
-    guard::{CachedProof, Guarded},
+    guard::{CachedValue, Guarded},
     identifier,
     options::PathIds,
 };
@@ -249,13 +249,14 @@ impl Client {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .clone();
-        let Some((catalog, row)) = cached
-            .as_ref()
-            .and_then(|catalog| catalog.rows.get(name).map(|row| (catalog, row)))
-        else {
+        let Some(catalog) = cached.as_ref() else {
             return Ok(None);
         };
-        catalog.proof.retain(evidence)?;
+        let (rows, proof) = catalog.get();
+        let Some(row) = rows.get(name) else {
+            return Ok(None);
+        };
+        proof.retain(evidence)?;
         Ok(Some(row.clone()))
     }
 
@@ -282,15 +283,12 @@ impl Client {
             .regions
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner) =
-            Some(Arc::new(RegionCatalog { rows, proof }));
+            Some(Arc::new(RegionCatalog::new(rows, proof)));
         Ok(Some(selected))
     }
 }
 
-pub(super) struct RegionCatalog {
-    rows: HashMap<String, StorageRegion>,
-    proof: CachedProof,
-}
+pub(super) type RegionCatalog = CachedValue<HashMap<String, StorageRegion>>;
 
 pub(crate) struct ValidatedRegionRows(Vec<StorageRegion>);
 

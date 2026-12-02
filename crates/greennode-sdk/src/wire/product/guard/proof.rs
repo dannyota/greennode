@@ -86,6 +86,13 @@ impl Proof {
         self.request.as_ref()
     }
 
+    #[cfg(any(test, feature = "test-support"))]
+    pub(super) fn record_cached_flow(&self) {
+        if let Some(request) = &self.request {
+            request.record_cached_flow(&self.body);
+        }
+    }
+
     pub(in crate::wire::product) fn can_add_operands(&self, id: &str) -> bool {
         self.id == id && self.operands.get().is_none()
     }

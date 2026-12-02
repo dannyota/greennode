@@ -105,10 +105,16 @@ async fn check_alarm_premature_eof_drops_status() {
 async fn empty_check_alarm_success_is_a_structure_refusal() {
     let server = Server::start(vec![response("200 OK", "")]);
     let (ctx, _) = RequestContext::new();
-    let failure = client(&server)
-        .list_check_alarm_history(&ctx, history_input())
-        .await
-        .unwrap_err();
+    let client = client(&server);
+    let failure = greennode_sdk::testing::flow_check_scope(
+        "empty_check_alarm_history",
+        &[],
+        None,
+        client.list_check_alarm_history(&ctx, history_input()),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(server.requests(), 1);
     let error = failure.error().api_error().unwrap();
     assert_eq!(error.code(), "InvalidResponse");
     assert_eq!(

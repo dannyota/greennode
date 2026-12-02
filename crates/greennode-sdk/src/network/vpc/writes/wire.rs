@@ -408,30 +408,30 @@ impl<'a> Write<'a> {
                 None,
             )
         })?;
-        let text = go_json(receipt.body());
-        let text = if text.is_empty() { "null" } else { &text };
         let invalid = || sent(self.invalid(request.id), None);
-        serde_json::from_str::<&RawValue>(text).map_err(|_| {
-            self.advise(
-                sent(
-                    self.screen(api(request.id, None, "", "response failed to decode")),
-                    None,
-                ),
-                advice,
-            )
+        let mut out = receipt.decode(|body| {
+            let text = go_json(body);
+            let text = if text.is_empty() { "null" } else { &text };
+            serde_json::from_str::<&RawValue>(text).map_err(|_| {
+                self.advise(
+                    sent(
+                        self.screen(api(request.id, None, "", "response failed to decode")),
+                        None,
+                    ),
+                    advice,
+                )
+            })?;
+            crate::wire::strict_json::validate(text.as_bytes(), &[], text.len())
+                .map_err(|_| invalid())?;
+            let row = if data && text != "null" {
+                let fields: Fields<'_> = serde_json::from_str(text).map_err(|_| invalid())?;
+                let raw = fields.raw("data").map_err(|()| invalid())?;
+                raw.map_or("null", RawValue::get)
+            } else {
+                text
+            };
+            parse(row).map_err(|()| invalid())
         })?;
-        crate::wire::strict_json::validate(text.as_bytes(), &[], text.len())
-            .map_err(|_| invalid())?;
-        let row = if data && text != "null" {
-            let fields: Fields<'_> = serde_json::from_str(text).map_err(|_| invalid())?;
-            fields
-                .raw("data")
-                .map_err(|()| invalid())?
-                .map_or("null", RawValue::get)
-        } else {
-            text
-        };
-        let mut out = parse(row).map_err(|()| invalid())?;
         let id = identity(&out);
         if id.is_empty() {
             let message = format!("create response had no id; {advice}");

@@ -303,7 +303,8 @@ impl Client {
                     WriteDispatch::MayHaveBeenSent,
                 )
             })?;
-            let server = decode_data::<Server>(receipt.body(), &RENAME, &evidence)
+            let server = receipt
+                .decode(|body| decode_data::<Server>(body, &RENAME, &evidence))
                 .map_err(|error| Failure::new(*error, None, WriteDispatch::MayHaveBeenSent))?;
             let output = (!server.name.is_empty()
                 && (server.uuid.is_empty() || server.uuid == *id)

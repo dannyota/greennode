@@ -11,12 +11,12 @@ use crate::wire::product::{
 };
 use crate::{Error, ErrorClass, RequestContext};
 
-use super::Client;
 use super::endpoint_filters::{Filter, FilterField};
 use super::endpoint_quote::{OP, QuoteCreateEndpointInput, fields, local_error};
 use super::inventory::Selection;
 use super::nat_catalog::reflects;
 use super::wire::{Fields, PAGING, Read, Style};
+use super::{Client, EndpointZone};
 
 const PROJECTS: Read = Read::new(OP, "v1/projects", Style::EndpointQuote);
 const REGIONS: Read = PROJECTS.at("vnetwork/v1/regions", Style::EndpointQuote);
@@ -169,15 +169,18 @@ impl<'a> EndpointQuote<'a> {
             let zone_body = client.read(ctx, &base, regions, &[], evidence).await?;
             let zone = region(&go_json(&zone_body), evidence)?;
             super::mutations::guard_operands(regions.id, zone, evidence)?
-        } else if let Some(zone) = client.endpoint_verified_zone.get() {
-            zone.clone()
+        } else if let Some(cached) = client.endpoint_verified_zone.get() {
+            cached.get().clone()
         } else {
             let zone_body = client.read(ctx, &base, regions, &[], evidence).await?;
             let zone = region(&go_json(&zone_body), evidence)?;
-            if client.endpoint_verified_zone.get_or_init(|| zone.clone()) != &zone {
+            let cached = client
+                .endpoint_verified_zone
+                .get_or_init(|| EndpointZone::new(zone.clone(), regions.id));
+            if cached.value != zone {
                 return Err(REGIONS.invalid(evidence));
             }
-            let _ = client.endpoint_zone.set(zone.clone());
+            let _ = client.endpoint_zone.set(cached.clone());
             zone
         };
         if evidence.id_reflects(&project) || evidence.id_reflects(&zone) {

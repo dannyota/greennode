@@ -197,20 +197,23 @@ impl Child<'_> {
         let receipt = reply
             .clean_receipt()
             .ok_or_else(|| self.invalid(DecodeError::ReflectedCredential))?;
-        if receipt.body().is_empty() || super::wire::go_json(receipt.body()).trim() == "null" {
-            return Err(self.invalid(DecodeError::InvalidShape));
-        }
-        let result: T = decode_canonical(&op, receipt.body(), &T::SHAPE).map_err(|error| {
-            self.invalid(
-                error
-                    .detail::<DecodeError>()
-                    .copied()
-                    .unwrap_or(DecodeError::InvalidShape),
-            )
+        let result: T = receipt.decode(|body| {
+            if body.is_empty() || super::wire::go_json(body).trim() == "null" {
+                return Err(self.invalid(DecodeError::InvalidShape));
+            }
+            let result = decode_canonical(&op, body, &T::SHAPE).map_err(|error| {
+                self.invalid(
+                    error
+                        .detail::<DecodeError>()
+                        .copied()
+                        .unwrap_or(DecodeError::InvalidShape),
+                )
+            })?;
+            if !reply.reflection.is_clean() {
+                return Err(self.invalid(DecodeError::ReflectedCredential));
+            }
+            Ok(result)
         })?;
-        if !reply.reflection.is_clean() {
-            return Err(self.invalid(DecodeError::ReflectedCredential));
-        }
         reply.accept_read();
         Guarded::from_checkpoint(GuardReply::Present(result), &self.0.evidence, checkpoint)
     }
@@ -268,12 +271,12 @@ impl Child<'_> {
             return Ok(None);
         };
         let op = guard_operation(self.0.id, template);
-        let Ok(value) = decode_canonical(&op, receipt.body(), &model::Acceptance::SHAPE) else {
+        let Ok(value) = receipt.decode(|body| {
+            let value = decode_canonical(&op, body, &model::Acceptance::SHAPE).map_err(|_| ())?;
+            valid(&value).then_some(value).ok_or(())
+        }) else {
             return Ok(None);
         };
-        if !valid(&value) {
-            return Ok(None);
-        }
         let guarded = receipt.guard(value)?;
         guarded.register_acknowledgement(&mut self.0.evidence, |value| Some(&value.id))?;
         Ok(Some(guarded))

@@ -174,7 +174,8 @@ impl Client {
                 let receipt = reply.clean_receipt().ok_or_else(|| {
                     write.finish(Settlement::Unknown("create request unconfirmed"), None)
                 })?;
-                let accepted: Accepted = decode(&operation, receipt.body(), &ACCEPTED_SHAPE)
+                let accepted: Accepted = receipt
+                    .decode(|body| decode(&operation, body, &ACCEPTED_SHAPE))
                     .map_err(|_| {
                         write.finish(Settlement::Unknown("create request unconfirmed"), None)
                     })?;
@@ -440,19 +441,19 @@ impl Write<'_> {
         target.checked(&self.evidence)?;
         match reply.status {
             StatusCode::OK => {
-                let detail = decode_with(
-                    &operation,
-                    reply
-                        .clean_receipt()
-                        .ok_or_else(|| {
-                            Box::new(crate::wire::product::operation::unsafe_guard_response(
-                                operation.id,
-                            ))
-                        })?
-                        .body(),
-                    &DETAIL_SHAPE,
-                    strict_json::validate_canonical_shape,
-                )?;
+                let receipt = reply.clean_receipt().ok_or_else(|| {
+                    Box::new(crate::wire::product::operation::unsafe_guard_response(
+                        operation.id,
+                    ))
+                })?;
+                let detail = receipt.decode(|body| {
+                    decode_with(
+                        &operation,
+                        body,
+                        &DETAIL_SHAPE,
+                        strict_json::validate_canonical_shape,
+                    )
+                })?;
                 reply.accept_read();
                 Guarded::latest(detail, &self.evidence)
             }
