@@ -312,3 +312,78 @@ async fn history_walk_preserves_validation_error_envelopes() {
     }
     assert_eq!(actual, expected);
 }
+
+#[tokio::test]
+async fn guard_history_checks_unknown_objects_in_success_envelopes() {
+    let mut actual = Vec::new();
+    let mut expected = Vec::new();
+    for payment in [false, true] {
+        for (keys, refused) in [
+            (r#""x":1,"x":2"#, true),
+            (r#""x":1,"X":2"#, true),
+            (r#""x":1,"y":2"#, false),
+        ] {
+            let replies = (1..=2).map(|page| {
+                let row = if payment {
+                    payment_row(page, "ordinary")
+                } else {
+                    format!(r#"{{"transactionID":{page},"transactionType":2,"creditStatus":true,"transactionValue":5,"cumulativeValue":5,"sourceReference":null,"description":null,"userServiceReference":null,"invoiceId":null,"createTimeStamp":"2024-11-11T18:00:00+00:00"}}"#)
+                };
+                let mut body = page_body(page, 2, &row);
+                if page == 1 {
+                    body.insert_str(1, &format!(r#""meta":{{{keys}}},"#));
+                }
+                response("200 OK", body.as_bytes())
+            }).collect();
+            let server = Server::start(replies);
+            let client = client(&server, BEARER);
+            let (ctx, _) = RequestContext::new();
+            let result = if payment {
+                client
+                    .list_payments(
+                        &ctx,
+                        ListPaymentsInput {
+                            all: true,
+                            ..payments()
+                        },
+                    )
+                    .await
+                    .map(|output| output.items.len())
+                    .map_err(|failure| {
+                        failure.partial().is_none()
+                            && failure
+                                .error()
+                                .api_error()
+                                .is_some_and(|api| api.code() == "InvalidResponse")
+                    })
+            } else {
+                client
+                    .list_transactions(
+                        &ctx,
+                        ListTransactionsInput {
+                            all: true,
+                            size: 1,
+                            end_date: "2024-11-30".into(),
+                            ..ListTransactionsInput::new("2024-11-01")
+                        },
+                    )
+                    .await
+                    .map(|output| output.items.len())
+                    .map_err(|failure| {
+                        failure.partial().is_none()
+                            && failure
+                                .error()
+                                .api_error()
+                                .is_some_and(|api| api.code() == "InvalidResponse")
+                    })
+            };
+            actual.push((payment, server.requests(), result));
+            expected.push(if refused {
+                (payment, 1, Err(true))
+            } else {
+                (payment, 2, Ok(2))
+            });
+        }
+    }
+    assert_eq!(actual, expected);
+}

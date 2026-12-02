@@ -628,7 +628,7 @@ fn envelope_code(raw: &RawValue) -> Option<i64> {
 }
 
 impl<W: HistoryRow> DecodedPage<W> {
-    const WIRE_SCHEMA: Shape<'static> = Shape::Object(&[
+    const PAGE_SCHEMA: Shape<'static> = Shape::Object(&[
         history_field("content", Shape::Array(&W::SCHEMA)),
         history_field(
             "pageable",
@@ -639,6 +639,11 @@ impl<W: HistoryRow> DecodedPage<W> {
                 field("totalElements"),
             ]),
         ),
+    ]);
+    const ENVELOPE_SCHEMA: Shape<'static> = Shape::Object(&[
+        field("code"),
+        field("message"),
+        history_field("data", Self::PAGE_SCHEMA),
     ]);
 }
 
@@ -654,8 +659,7 @@ fn decode_envelope<W: HistoryRow>(
 ) -> Result<(Box<RawValue>, usize), Box<Error>> {
     let invalid = || Box::new(invalid_response(operation, Some(StatusCode::OK)));
     let raw = crate::go_json::raw_message(body)
-        .ok()
-        .flatten()
+        .unwrap_or_default()
         .ok_or_else(invalid)?;
     let (code, data) = lossy::with_normalized(raw, |text| {
         let (mut code, mut data) = (None, None);
@@ -665,17 +669,21 @@ fn decode_envelope<W: HistoryRow>(
             |name, raw| {
                 match name {
                     "code" => code = envelope_code(raw),
-                    "data" if raw.get() == "null" => data = None,
-                    "data" => data = Some(raw.to_owned()),
+                    "data" => data = (raw.get() != "null").then(|| raw.to_owned()),
                     _ => unreachable!(),
                 }
                 Ok(())
             },
         )
         .map_err(|_| invalid())?;
+        let code = code.ok_or_else(invalid)?;
+        if guard && (200..=299).contains(&code) {
+            let shape = &DecodedPage::<W>::ENVELOPE_SCHEMA;
+            strict_json::validate_folded_canonical_shape(text.as_bytes(), shape, text.len())
+                .map_err(|_| invalid())?;
+        }
         Ok::<_, Box<Error>>((code, data))
     })?;
-    let code = code.ok_or_else(invalid)?;
     if !(200..=299).contains(&code) {
         if reflects_integer(code, credentials) {
             return Err(invalid());
@@ -688,11 +696,5 @@ fn decode_envelope<W: HistoryRow>(
             false,
         )));
     }
-    let data = data.ok_or_else(invalid)?;
-    if guard {
-        let page = data.get().as_bytes();
-        let shape = &DecodedPage::<W>::WIRE_SCHEMA;
-        strict_json::validate_canonical_shape(page, shape, page.len()).map_err(|_| invalid())?;
-    }
-    Ok((data, raw.len()))
+    Ok((data.ok_or_else(invalid)?, raw.len()))
 }
