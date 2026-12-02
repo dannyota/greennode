@@ -1,6 +1,7 @@
 use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::Error;
@@ -10,7 +11,11 @@ use crate::quote::catalog::{
     self, Catalog, Zone, array, array_rows, catalogue_operands, exact, wire_field,
 };
 use crate::quote::request::{Product, Request, invalid};
-use crate::wire::product::options::PathIds;
+use crate::wire::product::{
+    guard::{Guarded, SourceSet},
+    options::PathIds,
+    output::PublicOutput,
+};
 
 use super::super::{Flavor, FlavorZone};
 use super::run::Run;
@@ -23,7 +28,7 @@ const GROUPS: &str = "compute.ListFlavorZones";
 const CUSTOM: &str = "compute.ListCustomFlavors";
 const LEGACY: &str = "compute.ListFlavors";
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, Serialize)]
 pub(super) struct Platform {
     #[serde(default, deserialize_with = "wire_field")]
     key: String,
@@ -33,7 +38,7 @@ pub(super) struct Platform {
     _description: String,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, Serialize)]
 struct Family {
     #[serde(default, deserialize_with = "wire_field")]
     key: String,
@@ -44,7 +49,7 @@ struct Family {
     condition: Condition,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, Serialize)]
 struct Condition {
     #[serde(deserialize_with = "wire_field")]
     codes: Option<Vec<String>>,
@@ -57,27 +62,33 @@ catalogue_operands!(Family {
 });
 catalogue_operands!(Condition { codes: true });
 
-async fn get(
+async fn get_source<T: PublicOutput + Serialize>(
     catalog: &mut Catalog<'_>,
     operation: &'static str,
     template: &'static str,
-    path: &[&str],
-    query: &[(&str, &str)],
-) -> Result<Value, Box<Error>> {
-    let request = Request {
-        operation,
-        template,
-        product: Product::Regional,
-        path,
-        query,
-        body: None,
-    };
-    let raw = if operation == CUSTOM {
-        catalog.exchange(request).await?
-    } else {
-        catalog.guard_exchange(request).await?
-    };
-    catalog::value(operation, &raw)
+    (path, query): (&[&str], &[(&str, &str)]),
+    sources: &SourceSet,
+    decode: impl FnOnce(&Value) -> Result<Vec<T>, Box<Error>>,
+) -> Result<Guarded<Vec<T>>, Box<Error>> {
+    catalog
+        .guard_source(
+            Request {
+                operation,
+                template,
+                product: Product::Regional,
+                path,
+                query,
+                body: None,
+            },
+            operation,
+            sources,
+            |raw| {
+                let rows = decode(&catalog::value(operation, raw)?)?;
+                let count = rows.len();
+                Ok((rows, count))
+            },
+        )
+        .await
 }
 
 fn unique_ids<'a>(ids: impl IntoIterator<Item = &'a str>, rule: PathIds) -> bool {
@@ -86,70 +97,51 @@ fn unique_ids<'a>(ids: impl IntoIterator<Item = &'a str>, rule: PathIds) -> bool
 }
 
 impl Run<'_> {
-    pub(super) async fn platforms(&mut self, project: &str) -> Result<Vec<Platform>, Box<Error>> {
-        let raw = get(
+    pub(super) async fn platforms(
+        &mut self,
+        project: &str,
+        sources: &SourceSet,
+    ) -> Result<Guarded<Vec<Platform>>, Box<Error>> {
+        get_source(
             &mut self.catalog,
             PLATFORMS,
             "v1/{}/flavor_zones/codes",
-            &[project],
-            &[],
+            (&[project], &[]),
+            sources,
+            |raw| {
+                let rows: Vec<Platform> =
+                    array(PLATFORMS, raw, None, &["key", "value", "description"])?;
+                if !unique_ids(rows.iter().map(|row| row.key.as_str()), PathIds::Strict) {
+                    return Err(invalid(PLATFORMS, 200));
+                }
+                Ok(rows)
+            },
         )
-        .await?;
-        let rows: Vec<Platform> = array(PLATFORMS, &raw, None, &["key", "value", "description"])?;
-        if !unique_ids(
-            rows.iter().map(|platform| platform.key.as_str()),
-            PathIds::Strict,
-        ) {
-            return Err(invalid(PLATFORMS, 200));
-        }
-        self.catalog.rows(rows.len())?;
-        self.catalog.retain_operands(PLATFORMS, &rows)?;
-        Ok(rows)
+        .await
     }
 
     pub(super) async fn console(
         &mut self,
         project: &str,
         zone: &Zone,
-        platforms: &[Platform],
+        zone_sources: &SourceSet,
+        platforms: &Guarded<Vec<Platform>>,
     ) -> Result<(), Box<Error>> {
         let query = [("zoneId", zone.id.as_str())];
-        let raw = get(
+        let platform_rows = platforms.recheck(&self.catalog.evidence)?;
+        let mut sources = zone_sources.clone();
+        sources.extend(platforms.sources()?);
+        let families = get_source(
             &mut self.catalog,
             FAMILIES,
             "v1/{}/flavor_zones/families",
-            &[project],
-            &query,
+            (&[project], &query),
+            &sources,
+            |raw| decode_families(raw, platform_rows),
         )
         .await?;
-        let families: Vec<Family> = array(
-            FAMILIES,
-            &raw,
-            None,
-            &["key", "value", "description", "condition", "types"],
-        )?;
-        for condition in array_rows(FAMILIES, &raw, None)?
-            .iter()
-            .filter_map(|row| row.get("condition").and_then(Value::as_object))
-        {
-            exact(FAMILIES, condition, &["codes"])?;
-        }
-        if !unique_ids(
-            families.iter().map(|family| family.key.as_str()),
-            PathIds::Strict,
-        ) || families.iter().any(|family| {
-            family.condition.codes.as_ref().is_none_or(|codes| {
-                !unique_ids(codes.iter().map(String::as_str), PathIds::Strict)
-                    || codes
-                        .iter()
-                        .any(|code| !platforms.iter().any(|platform| platform.key == *code))
-            })
-        }) {
-            return Err(invalid(FAMILIES, 200));
-        }
-        self.catalog.rows(families.len())?;
-        self.catalog.retain_operands(FAMILIES, &families)?;
-        for family in &families {
+        sources.extend(families.sources()?);
+        for family in families.recheck(&self.catalog.evidence)? {
             if family.key == "custom" || !matches_filter(&self.input.family, &family.key) {
                 continue;
             }
@@ -162,21 +154,22 @@ impl Run<'_> {
                     self.note("excluded-family", &scope, "GPU family flavors are excluded; GPU reference selection and pricing remain unverified.");
                     continue;
                 }
-                let result = get(
+                let result = get_source(
                     &mut self.catalog,
                     FAMILY_FLAVORS,
                     "v1/{}/flavors/families/{}/platforms/{}",
-                    &[project, &family.key, platform],
-                    &query,
+                    (&[project, &family.key, platform], &query),
+                    &sources,
+                    |raw| decode_flavors(FAMILY_FLAVORS, raw, None, zone),
                 )
                 .await
-                .and_then(|raw| {
+                .and_then(|rows| {
                     self.flavors(
                         FAMILY_FLAVORS,
-                        &raw,
-                        None,
+                        rows,
                         zone,
                         (&family.key, &family.value, platform),
+                        &sources,
                     )
                 });
                 if let Err(error) = result {
@@ -193,37 +186,55 @@ impl Run<'_> {
     pub(super) async fn non_public(
         &mut self,
         project: &str,
-        zones: &[Zone],
+        zones: &[&Zone],
+        zone_sources: &SourceSet,
     ) -> Result<(), Box<Error>> {
-        let raw = get(
+        let groups = get_source(
             &mut self.catalog,
             GROUPS,
             "v1/{}/flavor_zones/product",
-            &[project],
-            &[],
+            (&[project], &[]),
+            &SourceSet::default(),
+            |raw| {
+                let groups: Vec<FlavorZone> = array(GROUPS, raw, Some("flavorZones"), &[])?;
+                if !unique_ids(
+                    groups.iter().map(|group| group.id.as_str()),
+                    PathIds::Strict,
+                ) || groups
+                    .iter()
+                    .any(|group| !PathIds::Strict.allows(&group.zone_id))
+                {
+                    return Err(invalid(GROUPS, 200));
+                }
+                Ok(groups)
+            },
         )
         .await?;
-        let groups: Vec<FlavorZone> = array(GROUPS, &raw, Some("flavorZones"), &[])?;
-        if !unique_ids(
-            groups.iter().map(|group| group.id.as_str()),
-            PathIds::Strict,
-        ) || groups
-            .iter()
-            .any(|group| !PathIds::Strict.allows(&group.zone_id))
-        {
-            return Err(invalid(GROUPS, 200));
-        }
-        self.catalog.rows(groups.len())?;
-        self.catalog.retain_operands(GROUPS, &groups)?;
-        self.output.metadata.excluded_groups = i64::try_from(groups.len()).ok();
+        let group_rows = groups.recheck(&self.catalog.evidence)?;
+        let mut group_sources = zone_sources.clone();
+        group_sources.extend(groups.sources()?);
+        self.output.metadata.excluded_groups = i64::try_from(group_rows.len()).ok();
         self.note("non-public", "compute", "Product group count describes the excluded console-family scope. Populated custom and GPU schemas remain unverified.");
         for zone in zones {
             let query = [("zoneId", zone.id.as_str())];
             for template in ["v1/{}/flavor_zones/customs", "v1/{}/flavors/customs"] {
-                let result = get(&mut self.catalog, CUSTOM, template, &[project], &query)
+                let result = self
+                    .catalog
+                    .exchange_with_sources(
+                        Request {
+                            operation: CUSTOM,
+                            template,
+                            product: Product::Regional,
+                            path: &[project],
+                            query: &query,
+                            body: None,
+                        },
+                        zone_sources,
+                    )
                     .await
                     .and_then(|raw| {
-                        let rows = array_rows(CUSTOM, &raw, None)?;
+                        let value = catalog::value(CUSTOM, &raw)?;
+                        let rows = array_rows(CUSTOM, &value, None)?;
                         if !rows.is_empty() {
                             return Err(invalid(CUSTOM, 200));
                         }
@@ -236,16 +247,17 @@ impl Run<'_> {
                     }
                 }
             }
-            for group in groups.iter().filter(|group| group.zone_id == zone.id) {
-                let result = get(
+            for group in group_rows.iter().filter(|group| group.zone_id == zone.id) {
+                let result = get_source(
                     &mut self.catalog,
                     LEGACY,
                     "v1/{}/{}/flavors",
-                    &[project, &group.id],
-                    &[],
+                    (&[project, &group.id], &[]),
+                    &group_sources,
+                    |raw| decode_flavors(LEGACY, raw, Some("flavors"), zone),
                 )
                 .await
-                .and_then(|raw| self.flavors(LEGACY, &raw, Some("flavors"), zone, ("", "", "")));
+                .and_then(|rows| self.flavors(LEGACY, rows, zone, ("", "", ""), &group_sources));
                 if let Err(error) = result {
                     self.record(LEGACY, &format!("{}/{}", zone.id, group.id), error)?;
                     if self.stopped {
@@ -260,29 +272,19 @@ impl Run<'_> {
     fn flavors(
         &mut self,
         op: &'static str,
-        raw: &Value,
-        key: Option<&str>,
+        proof: Guarded<Vec<Flavor>>,
         zone: &Zone,
         scope: (&str, &str, &str),
+        parents: &SourceSet,
     ) -> Result<(), Box<Error>> {
         let (family, family_name, platform) = scope;
-        let entries = array_rows(op, raw, key)?;
+        let mut sources = parents.clone();
+        sources.extend(proof.sources()?);
+        let entries = proof.into_checked(&self.catalog.evidence)?;
         let mut identities = HashMap::new();
         let mut tuples = HashMap::new();
         let mut rows = Vec::new();
-        for entry in entries {
-            let f = decode_flavor(op, entry)?;
-            if [&f.flavor_id, &f.flavor_zone_id]
-                .into_iter()
-                .any(|id| !PathIds::Strict.allows(id))
-                || f.name.is_empty()
-                || f.cpu < 0
-                || f.memory < 0
-                || f.gpu > 0
-                || (!f.zone_id.is_empty() && f.zone_id != zone.id)
-            {
-                return Err(invalid(op, 200));
-            }
+        for f in entries {
             let identity = (zone.id.clone(), f.flavor_id.clone());
             let mut comparable = f.clone();
             comparable.flavor_zone_id.clear();
@@ -321,14 +323,13 @@ impl Run<'_> {
         ]
         .into_iter()
         .fold(0usize, usize::saturating_add);
-        self.catalog.rows_with_bytes(
-            entries.len().saturating_add(rows.len()),
-            bytes_per_row.saturating_mul(rows.len()),
-        )?;
-        self.catalog.retain_operands(op, &rows)?;
+        self.catalog
+            .rows_with_bytes(rows.len(), bytes_per_row.saturating_mul(rows.len()))?;
         self.identities.extend(identities);
         self.tuples.extend(tuples);
         let inapplicable = self.input.zone_id.is_empty() && zone.enabled == Some(false);
+        self.row_sources
+            .extend(std::iter::repeat_n(Arc::new(sources), rows.len()));
         self.output.items.extend(rows.into_iter().map(|f| {
             FlavorPrice {
                 flavor: f,
@@ -338,7 +339,7 @@ impl Run<'_> {
                 family: family.into(),
                 family_name: family_name.into(),
                 platform: platform.into(),
-                visibility: if key.is_some() {
+                visibility: if op == LEGACY {
                     "unclassified"
                 } else {
                     "console-family"
@@ -363,6 +364,60 @@ impl Run<'_> {
         }));
         Ok(())
     }
+}
+
+fn decode_families(raw: &Value, platforms: &[Platform]) -> Result<Vec<Family>, Box<Error>> {
+    let families: Vec<Family> = array(
+        FAMILIES,
+        raw,
+        None,
+        &["key", "value", "description", "condition", "types"],
+    )?;
+    for condition in array_rows(FAMILIES, raw, None)?
+        .iter()
+        .filter_map(|row| row.get("condition").and_then(Value::as_object))
+    {
+        exact(FAMILIES, condition, &["codes"])?;
+    }
+    if !unique_ids(families.iter().map(|row| row.key.as_str()), PathIds::Strict)
+        || families.iter().any(|family| {
+            family.condition.codes.as_ref().is_none_or(|codes| {
+                !unique_ids(codes.iter().map(String::as_str), PathIds::Strict)
+                    || codes
+                        .iter()
+                        .any(|code| !platforms.iter().any(|platform| platform.key == *code))
+            })
+        })
+    {
+        return Err(invalid(FAMILIES, 200));
+    }
+    Ok(families)
+}
+
+fn decode_flavors(
+    op: &'static str,
+    raw: &Value,
+    key: Option<&str>,
+    zone: &Zone,
+) -> Result<Vec<Flavor>, Box<Error>> {
+    array_rows(op, raw, key)?
+        .iter()
+        .map(|entry| {
+            let flavor = decode_flavor(op, entry)?;
+            if [&flavor.flavor_id, &flavor.flavor_zone_id]
+                .into_iter()
+                .any(|id| !PathIds::Strict.allows(id))
+                || flavor.name.is_empty()
+                || flavor.cpu < 0
+                || flavor.memory < 0
+                || flavor.gpu > 0
+                || (!flavor.zone_id.is_empty() && flavor.zone_id != zone.id)
+            {
+                return Err(invalid(op, 200));
+            }
+            Ok(flavor)
+        })
+        .collect()
 }
 
 fn decode_flavor(op: &'static str, raw: &Value) -> Result<Flavor, Box<Error>> {

@@ -1,16 +1,12 @@
-use std::collections::HashMap;
+use std::{collections::HashMap, sync::Arc};
 
 use serde::Deserialize;
-use serde_json::Value;
 
 use crate::compute::quotes::path_id;
 use crate::model::pricing::{DiscoveryMetadata, discovery_notes, note};
 use crate::pricing::failure as pricing_failure;
-use crate::quote::{
-    catalog::{self, Catalog, Image, VolumeType, Zone},
-    input,
-    request::{self, Product, Request, decode},
-};
+use crate::quote::catalog::{self, Catalog, Image, VolumeType, Zone};
+use crate::wire::product::guard::{Guarded, SourceSet};
 use crate::{Error, ErrorClass, Failure, RequestContext, WriteDispatch};
 
 use super::super::{
@@ -23,7 +19,7 @@ use super::{
 };
 
 const OP: &str = "compute.ListFlavorPrices";
-const QUOTE: &str = "pricing.GetQuote";
+mod quotes;
 
 pub(super) struct Run<'a> {
     pub(super) catalog: Catalog<'a>,
@@ -31,6 +27,7 @@ pub(super) struct Run<'a> {
     pub(super) output: ListFlavorPricesOutput,
     pub(super) identities: HashMap<(String, String), Flavor>,
     pub(super) tuples: HashMap<String, Flavor>,
+    pub(super) row_sources: Vec<Arc<SourceSet>>,
     pub(super) stopped: bool,
     errors: Vec<Error>,
 }
@@ -73,6 +70,7 @@ impl Client {
                 },
                 identities: HashMap::new(),
                 tuples: HashMap::new(),
+                row_sources: Vec::new(),
                 stopped: false,
                 errors: Vec::new(),
             };
@@ -117,15 +115,28 @@ fn validate(input: &ListFlavorPricesInput) -> Result<(), Box<Error>> {
 impl Run<'_> {
     async fn discover(&mut self) -> Result<(), Box<Error>> {
         let project = self.catalog.project().await?;
-        let mut zones = self.catalog.zones(&project, catalog::ZONES).await?;
+        let inventory = self.catalog.zones_source(&project, catalog::ZONES).await?;
+        let zone_sources = inventory.sources()?;
         let selected = &self.input.zone_id;
-        if !selected.is_empty() {
-            zones.retain(|zone| zone.id == *selected);
-            if zones.is_empty() {
-                return Err(Box::new(Error::new(ErrorClass::InvalidInput)));
-            }
+        let zones: Vec<_> = inventory
+            .recheck(&self.catalog.evidence)?
+            .iter()
+            .filter(|zone| selected.is_empty() || zone.id == *selected)
+            .collect();
+        if !selected.is_empty() && zones.is_empty() {
+            return Err(Box::new(Error::new(ErrorClass::InvalidInput)));
         }
-        let platforms = self.platforms(&project).await?;
+        let empty = SourceSet::default();
+        let platforms = self
+            .platforms(
+                &project,
+                if selected.is_empty() {
+                    &empty
+                } else {
+                    zone_sources
+                },
+            )
+            .await?;
         for zone in &zones {
             if selected.is_empty() && zone.enabled == Some(false) {
                 self.note(
@@ -134,7 +145,7 @@ impl Run<'_> {
                     "The zone is disabled; discovery retains its catalog rows without quotes.",
                 );
             }
-            if let Err(error) = self.console(&project, zone, &platforms).await {
+            if let Err(error) = self.console(&project, zone, zone_sources, &platforms).await {
                 self.record(OP, &zone.id, error)?;
             }
             if self.stopped {
@@ -142,7 +153,7 @@ impl Run<'_> {
             }
         }
         if self.input.include_non_public
-            && let Err(error) = self.non_public(&project, &zones).await
+            && let Err(error) = self.non_public(&project, &zones, zone_sources).await
         {
             self.record(OP, "non-public", error)?;
         }
@@ -165,7 +176,7 @@ impl Run<'_> {
         if !has_rows && custom.is_empty() {
             return Ok(());
         }
-        let mut disks = match self.catalog.volume_catalog(&project).await {
+        let mut disks = match self.catalog.volume_catalog_source(&project, &empty).await {
             Ok(disks) => disks,
             Err(error) => {
                 self.record(catalog::TYPES, "reference-disks", error)?;
@@ -173,43 +184,78 @@ impl Run<'_> {
             }
         };
         if !custom.is_empty() {
-            disks.retain(|disk| disk.quote_id() == custom);
-            if disks.is_empty() {
-                return Err(Box::new(invalid_input("unknown RootDiskTypeID")));
-            }
+            disks = disks.try_map(&self.catalog.evidence, |mut rows| {
+                rows.retain(|disk| disk.quote_id() == custom);
+                if rows.is_empty() {
+                    return Err(Box::new(invalid_input("unknown RootDiskTypeID")));
+                }
+                Ok(rows)
+            })?;
         }
         if !has_rows {
             return Ok(());
         }
-        for zone in &zones {
+        let mut image_sources = HashMap::new();
+        for zone in zones {
             if selected.is_empty() && zone.enabled == Some(false) {
                 continue;
             }
-            self.references(&project, zone, &disks).await?;
+            if let Some(sources) = self
+                .references(&project, zone, zone_sources, &disks)
+                .await?
+            {
+                image_sources.insert(zone.id.as_str(), sources);
+            }
             if self.stopped {
                 return Ok(());
             }
         }
-        self.quotes().await
+        self.quotes(disks.sources()?, &image_sources).await
     }
 
     async fn references(
         &mut self,
         project: &str,
         zone: &Zone,
-        disks: &[VolumeType],
-    ) -> Result<(), Box<Error>> {
-        let images = match self.catalog.images(project, &zone.id).await {
-            Ok(images) => images,
-            Err(error) => return self.record(catalog::IMAGES, &zone.id, error),
-        };
+        zone_sources: &SourceSet,
+        disk_inventory: &Guarded<Vec<VolumeType>>,
+    ) -> Result<Option<SourceSet>, Box<Error>> {
         let custom = !self.input.root_disk_type_id.is_empty();
+        let mut lookup_sources = zone_sources.clone();
+        if custom {
+            lookup_sources.extend(disk_inventory.sources()?);
+        }
+        let images = match self
+            .catalog
+            .images_source(project, &zone.id, &lookup_sources)
+            .await
+        {
+            Ok(images) => images,
+            Err(error) => {
+                self.record(catalog::IMAGES, &zone.id, error)?;
+                return Ok(None);
+            }
+        };
+        let (disks, image_rows) =
+            match disk_inventory
+                .recheck(&self.catalog.evidence)
+                .and_then(|disks| {
+                    images
+                        .recheck(&self.catalog.evidence)
+                        .map(|images| (disks, images))
+                }) {
+                Ok(rows) => rows,
+                Err(error) => {
+                    self.record(catalog::IMAGES, &zone.id, error)?;
+                    return Ok(None);
+                }
+            };
         for index in 0..self.output.items.len() {
             let row = &mut self.output.items[index];
             if row.zone_id != zone.id {
                 continue;
             }
-            let selected = reference(&row.flavor, &images, disks, custom, || {
+            let selected = reference(&row.flavor, image_rows, disks, custom, || {
                 self.catalog.preflight(0)
             });
             let selected = selected.and_then(|selection| {
@@ -242,96 +288,11 @@ impl Run<'_> {
                 Err(error) => {
                     let key = row.key();
                     self.record(OP, &key, error)?;
-                    return Ok(());
+                    return Ok(None);
                 }
             }
         }
-        Ok(())
-    }
-
-    async fn quotes(&mut self) -> Result<(), Box<Error>> {
-        let mut lookups = HashMap::new();
-        let mut groups: Vec<(Value, Vec<usize>)> = Vec::new();
-        for (index, row) in self.output.items.iter().enumerate() {
-            if let Some(reference) = row.reference.as_ref() {
-                let body = input::server(input::Server {
-                    zone: &row.zone_id,
-                    flavor: &row.flavor.flavor_id,
-                    image: &reference.image_id,
-                    root_size: reference.root_disk_size_gb,
-                    root_type: &reference.root_disk_type_id,
-                    data_size: 0,
-                    data_type: "",
-                    encrypted: false,
-                });
-                let slot = *lookups.entry(body.clone()).or_insert_with(|| {
-                    let pos = groups.len();
-                    groups.push((body, Vec::new()));
-                    pos
-                });
-                if let Some(group) = groups.get_mut(slot) {
-                    group.1.push(index);
-                }
-            }
-        }
-        if let Err(error) = self.catalog.preflight(groups.len()) {
-            return self.record(OP, "quotes", error);
-        }
-        let custom = !self.input.root_disk_type_id.is_empty();
-        for (body, indices) in groups {
-            let result = self
-                .catalog
-                .exchange(Request {
-                    operation: QUOTE,
-                    template: "v1/price",
-                    product: Product::Portal,
-                    path: &[],
-                    query: &[],
-                    body: Some(&body),
-                })
-                .await
-                .and_then(|raw| {
-                    let value = catalog::value(QUOTE, &raw)?;
-                    let price = decode::instance(QUOTE, &value)?;
-                    if custom && !valid_root_quote(&value) {
-                        return Err(request::invalid(QUOTE, 200));
-                    }
-                    self.catalog.rows(0)?;
-                    Ok(price)
-                });
-            match result {
-                Ok(price) => {
-                    for index in indices {
-                        if let Some(row) = self.output.items.get_mut(index) {
-                            row.price = price.clone();
-                            if row.flavor.memory > 0 {
-                                row.price_per_ram_unit = price
-                                    .monthly_price
-                                    .map(|value| value / row.flavor.memory as f64);
-                            }
-                        }
-                    }
-                }
-                Err(error) => {
-                    if !self.input.allow_partial {
-                        return Err(error);
-                    }
-                    for index in indices {
-                        if let Some(row) = self.output.items.get_mut(index) {
-                            row.price.status = "failed".into();
-                            let key = row.key();
-                            self.record_metadata(QUOTE, &key, &error);
-                        }
-                    }
-                    self.stopped = stops(&error);
-                    self.errors.push(*error);
-                }
-            }
-            if self.stopped {
-                break;
-            }
-        }
-        Ok(())
+        Ok(Some(images.sources()?.clone()))
     }
 
     pub(super) fn note(&mut self, topic: &str, scope: &str, text: &str) {
@@ -557,18 +518,6 @@ fn reference<'a>(
     })
 }
 
-fn valid_root_quote(value: &Value) -> bool {
-    let Some(rows) = value.get("propertiesPrice").and_then(Value::as_array) else {
-        return false;
-    };
-    rows.len() == 2
-        && rows
-            .iter()
-            .filter(|row| row.get("name").and_then(Value::as_str) == Some("ROOT DISK"))
-            .count()
-            == 1
-}
-
 #[cfg(test)]
 mod tests {
     #[test]
@@ -627,6 +576,7 @@ mod tests {
             input: &input,
             identities: Default::default(),
             tuples: Default::default(),
+            row_sources: Vec::new(),
             stopped: false,
             errors: Vec::new(),
             output: ListFlavorPricesOutput {

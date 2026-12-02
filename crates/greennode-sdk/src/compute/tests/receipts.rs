@@ -38,6 +38,7 @@ fn catalogue_receipt_client(
 ) -> Client {
     let config = Config::new(
         ConfigOptions::default()
+            .with_clock(crate::testing::retry_clock())
             .with_region("hcm-3".into())
             .with_project_id("project-1".into())
             .with_credentials_provider(std::sync::Arc::new(ReceiptBearer(
@@ -317,4 +318,151 @@ async fn credential_exhaustion_names_list_servers() {
         failure.error().api_error().unwrap().operation(),
         "compute.ListServers"
     );
+}
+
+#[tokio::test]
+async fn delete_settlement_rechecks_volume_inventory() {
+    for (note, expected_requests) in [("ordinary", 5), ("later-receipt-bearer", 4)] {
+        let inventory =
+            format!(r#"[{{"uuid":"volume-boot"}},{{"uuid":"volume-kept","note":"{note}"}}]"#);
+        let server = TestServer::start(vec![
+            response(r#"{"data":{"uuid":"server-1","bootVolumeId":"volume-boot"}}"#),
+            response(&inventory),
+            http("202 Accepted", ""),
+            http("404 Not Found", "{}"),
+            response(r#"{"data":{"uuid":"volume-kept","status":"AVAILABLE"}}"#),
+        ]);
+        let client = receipt_client(&server, 4);
+        let (ctx, _) = RequestContext::new();
+        let result = crate::testing::flow_check_scope(
+            "compute delete volume settlement",
+            &["volume.GetVolume"],
+            None,
+            client.delete_server(
+                &ctx,
+                DeleteServerInput {
+                    server_id: "server-1".into(),
+                    ..Default::default()
+                },
+            ),
+        )
+        .await;
+        assert_eq!(server.requests(), expected_requests);
+        let heads = server.heads();
+        assert!(heads[2].starts_with(b"DELETE /v2/project-1/servers/server-1 "));
+        assert!(heads[3].starts_with(b"GET /v2/project-1/servers/server-1 "));
+        if expected_requests == 5 {
+            assert!(heads[4].starts_with(b"GET /v2/project-1/volumes/volume-kept "));
+            assert_eq!(result.unwrap().kept_volume_ids, ["volume-kept"]);
+        } else {
+            let failure = result.unwrap_err();
+            assert_eq!(failure.error().class(), ErrorClass::NotSettled);
+            assert_eq!(
+                failure.write_dispatch(),
+                crate::WriteDispatch::MayHaveBeenSent
+            );
+            assert!(
+                failure
+                    .partial()
+                    .is_none_or(|output| output.kept_volume_ids.is_empty())
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn grouped_reference_quote_rechecks_each_parent() {
+    use serde_json::{Value, json};
+
+    let flavor: Value = serde_json::from_str(include_str!(
+        "../../../tests/fixtures/compute/price-flavors.json"
+    ))
+    .unwrap();
+    let mut other = flavor.clone();
+    other[0]["flavorZoneId"] = json!("offer-2");
+    let replies = [
+        (
+            "zones",
+            json!({"data":[{"uuid":"zone-1","name":"zone one","isEnabled":true}]}),
+        ),
+        ("platforms", json!([{"key":"cpu","value":"CPU"}])),
+        (
+            "families",
+            json!([
+                {"key":"general","value":"General","condition":{"codes":["cpu"]}},
+                {"key":"other","value":"Other","condition":{"codes":["cpu"]}}
+            ]),
+        ),
+        ("first flavor", flavor),
+        ("second flavor", other),
+        (
+            "disk groups",
+            json!({"volumeTypeZones":[{"id":"pool-1","name":"pool one"}]}),
+        ),
+        (
+            "disk types",
+            json!({"volumeTypes":[{"id":"disk-1","name":"basic","iops":3000,"minSize":15,"maxSize":100}]}),
+        ),
+        (
+            "images",
+            json!({"images":[{"id":"image-1","imageType":"ubuntu","imageVersion":"1","licence":false,"packageLimit":{"cpu":1,"memory":1,"diskSize":10}}]}),
+        ),
+    ];
+    for dirty in std::iter::once(None).chain((0..replies.len()).map(Some)) {
+        let responses = replies.iter().enumerate().map(|(index, (_, value))| {
+            let mut value = value.clone();
+            if dirty == Some(index) {
+                let row = match index {
+                    0 => &mut value["data"][0],
+                    5 => &mut value["volumeTypeZones"][0],
+                    6 => &mut value["volumeTypes"][0],
+                    7 => &mut value["images"][0],
+                    _ => &mut value[0],
+                };
+                row["unused"] = json!("later-receipt-bearer");
+            }
+            response(&value.to_string())
+        });
+        let server = TestServer::start(responses.chain([price_fixture("quote")]).collect());
+        let client = receipt_client(&server, 8);
+        let (ctx, _) = RequestContext::new();
+        let operation = client.list_flavor_prices(&ctx, ListFlavorPricesInput::default());
+        if let Some(dirty) = dirty {
+            let failure = operation.await.unwrap_err();
+            assert!(
+                failure
+                    .error()
+                    .detail::<crate::wire::product::operation::RefusedGuard>()
+                    .is_some(),
+                "{}",
+                replies[dirty].0
+            );
+            assert_eq!(server.requests(), 8, "{}", replies[dirty].0);
+        } else {
+            let output = crate::testing::flow_check_scope(
+                "compute grouped reference quote",
+                &["pricing.GetQuote"],
+                None,
+                operation,
+            )
+            .await
+            .unwrap();
+            assert_eq!(server.requests(), 9);
+            assert!(server.heads()[8].starts_with(b"POST /portal/v1/price "));
+            assert_eq!(output.items.len(), 2);
+            assert!(
+                output
+                    .items
+                    .iter()
+                    .all(|row| row.price.monthly_price == Some(20.0))
+            );
+            let quote: Value = serde_json::from_slice(&server.bodies()[8]).unwrap();
+            let info = &quote["resourceInfo"];
+            assert_eq!(info["flavorId"], "flavor-1");
+            assert_eq!(info["zoneId"], "zone-1");
+            assert_eq!(info["imageId"], "image-1");
+            assert_eq!(info["rootDiskTypeId"], "disk-1");
+            assert_eq!(info["rootDiskSize"], 15);
+        }
+    }
 }
