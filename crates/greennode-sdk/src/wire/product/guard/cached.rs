@@ -53,6 +53,32 @@ impl CachedProof {
             .ok_or_else(|| self.0.proof().refusal())
     }
 
+    #[cfg(any(test, feature = "test-support"))]
+    pub(in crate::wire::product) fn flow_producer(
+        &self,
+    ) -> Option<&super::super::exit::flow::Producer> {
+        self.0
+            .proof()
+            .request
+            .as_ref()?
+            .flow_producer()
+            .map(std::sync::Arc::as_ref)
+    }
+
+    pub(crate) fn recheck_for_attempt(
+        &self,
+        sources: Option<&super::SourceSet>,
+        credentials: &SentCredentials,
+        budget: &ScanBudget,
+    ) -> Result<(), Box<Error>> {
+        if !sources.is_some_and(|sources| sources.receipts().any(|proof| self.0.is_same(proof))) {
+            return self.recheck_with(credentials, budget);
+        }
+        let proof = self.attach(credentials.index_owner().receipt_pool())?;
+        super::super::exit::check_sources(&super::SourceSet::one(proof), credentials, budget)
+            .map(|_| ())
+    }
+
     pub(crate) fn input_bytes(&self) -> usize {
         self.0.proof().input_bytes()
     }

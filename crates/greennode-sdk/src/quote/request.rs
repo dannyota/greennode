@@ -5,8 +5,9 @@ use crate::config::session::Session;
 use crate::wire::product::{
     DiscoveryDocument,
     evidence::Evidence,
-    operation::{self, Operation, Output},
-    options::{AttemptCheck, Options, Pacing},
+    guard::SourceSet,
+    operation::{self, Operation, Output, RouteAuth},
+    options::{AttemptCheck, Options, Pacing, Sources},
     redirect::{Classification, Retry},
     retry, sender,
 };
@@ -60,6 +61,20 @@ struct Document {
     raw: Option<Box<RawValue>>,
     #[serde(skip)]
     raw_len: usize,
+}
+
+pub(super) enum ExchangeDocument {
+    Projection(Box<RawValue>, usize),
+    Source(Box<sender::Response>),
+}
+
+impl ExchangeDocument {
+    pub(super) fn projection(self) -> Result<(Box<RawValue>, usize), Box<Error>> {
+        match self {
+            Self::Projection(raw, length) => Ok((raw, length)),
+            Self::Source(_) => Err(Box::new(Error::new(ErrorClass::InvalidInput))),
+        }
+    }
 }
 
 pub(crate) fn api(
@@ -216,10 +231,11 @@ pub(crate) async fn exchange(
         evidence,
         req,
         pacing,
-        (operation, |_| Ok(()), false),
+        (operation, |_| Ok(()), None),
         None,
     )
     .await
+    .and_then(ExchangeDocument::projection)
     .map(|(raw, _)| raw)
 }
 
@@ -238,10 +254,11 @@ pub(crate) async fn exchange_with_attempt(
         evidence,
         req,
         pacing,
-        (operation, |_| Ok(()), false),
+        (operation, |_| Ok(()), None),
         attempt_check,
     )
     .await
+    .and_then(ExchangeDocument::projection)
     .map(|(raw, _)| raw)
 }
 
@@ -250,23 +267,30 @@ pub(super) async fn exchange_validated(
     ctx: &RequestContext,
     evidence: &mut Evidence,
     req: Request<'_>,
-    pacing: Option<&Pacing>,
-    (validation_op, guard_catalogue_receipt, check_budget): (
+    pacing: &Pacing,
+    (validation_op, guard, check_budget): (
         &'static str,
-        bool,
+        Option<CatalogueGuard<'_>>,
         impl FnOnce(usize) -> Result<(), Box<Error>>,
     ),
-) -> Result<(Box<RawValue>, usize), Box<Error>> {
+) -> Result<ExchangeDocument, Box<Error>> {
     exchange_validated_with_attempt(
         session,
         ctx,
         evidence,
         req,
-        pacing,
-        (validation_op, check_budget, guard_catalogue_receipt),
+        Some(pacing),
+        (validation_op, check_budget, guard),
         None,
     )
     .await
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum CatalogueGuard<'a> {
+    Legacy,
+    Retained,
+    Declared(&'a SourceSet),
 }
 
 async fn exchange_validated_with_attempt(
@@ -275,17 +299,24 @@ async fn exchange_validated_with_attempt(
     evidence: &mut Evidence,
     req: Request<'_>,
     pacing: Option<&Pacing>,
-    (validation_op, check_budget, guard_catalogue_receipt): (
+    (validation_op, check_budget, guard): (
         &'static str,
         impl FnOnce(usize) -> Result<(), Box<Error>>,
-        bool,
+        Option<CatalogueGuard<'_>>,
     ),
     attempt_check: Option<AttemptCheck<'_>>,
-) -> Result<(Box<RawValue>, usize), Box<Error>> {
+) -> Result<ExchangeDocument, Box<Error>> {
     let direct = pacing.is_none();
     let monitor_log =
         matches!(req.product, Product::Monitor { .. }) && monitor::is_log_price(req.operation);
     let vnetwork = matches!(req.product, Product::Vnetwork(_));
+    let bound_catalogue = matches!(
+        guard,
+        Some(CatalogueGuard::Retained | CatalogueGuard::Declared(_))
+    );
+    if bound_catalogue && (direct || vnetwork || matches!(req.product, Product::Monitor { .. })) {
+        return Err(Box::new(Error::new(ErrorClass::InvalidInput)));
+    }
     let pricing_quote =
         direct && req.operation == "pricing.GetQuote" && matches!(req.product, Product::Portal);
     let no_redirect = !direct
@@ -313,7 +344,11 @@ async fn exchange_validated_with_attempt(
         response_guard: (!direct && !vnetwork).then_some(guard_catalogue),
         catalogue_stream: !direct && !vnetwork,
         recheck_guards: !direct,
-        keep_catalogue_receipt: guard_catalogue_receipt,
+        keep_catalogue_receipt: guard.is_some(),
+        sources: match guard {
+            Some(CatalogueGuard::Declared(sources)) => Sources::Declared(sources),
+            _ => Sources::Legacy,
+        },
         identifier_paths: if matches!(req.product, Product::Storage(_)) && req.body.is_some() {
             super::input::STORAGE_IDENTIFIERS
         } else {
@@ -379,10 +414,32 @@ async fn exchange_validated_with_attempt(
         .and_then(|raw| {
             let raw_len = raw.get().len();
             check_budget(raw_len)?;
-            Ok((raw, raw_len))
+            Ok(ExchangeDocument::Projection(raw, raw_len))
         });
     }
     let source = session.bearer_source();
+    if bound_catalogue {
+        let reply = operation::execute_raw(
+            runtime,
+            base,
+            &operation,
+            &options,
+            req.path,
+            req.query,
+            RouteAuth::Bearer(source),
+            body,
+            evidence,
+        )
+        .await
+        .map_err(|failure| Box::new(failure.into_parts().0))?;
+        reply.classify(
+            operation.id,
+            operation.success,
+            (true, operation.sensitive, operation.retry),
+            false,
+        )?;
+        return Ok(ExchangeDocument::Source(Box::new(reply)));
+    }
     let (status, raw, raw_len) = if vnetwork {
         let (status, VnetworkDocument(document)) = operation::execute_with_evidence(
             runtime, base, &operation, &options, req.path, req.query, source, body, evidence,
@@ -417,7 +474,7 @@ async fn exchange_validated_with_attempt(
         return Err(schema_error());
     }
 
-    Ok((raw, raw_len))
+    Ok(ExchangeDocument::Projection(raw, raw_len))
 }
 
 #[cfg(test)]
@@ -425,52 +482,291 @@ mod tests {
     use super::*;
     use crate::testing::{Response, Server, with_product_loopback};
 
-    #[tokio::test]
-    async fn volume_catalogue_receipts_are_rechecked_after_token_refresh() {
-        use crate::{Config, ConfigOptions, CredentialsProvider, Secret, Token};
-        use std::{
-            future::Future,
-            pin::Pin,
-            sync::{
-                Arc,
-                atomic::{AtomicBool, Ordering},
-            },
-        };
+    use crate::{Config, ConfigOptions, CredentialsProvider, Secret, Token};
+    use std::{
+        future::Future,
+        pin::Pin,
+        sync::{
+            Arc,
+            atomic::{AtomicBool, Ordering},
+        },
+    };
 
-        struct Rotate(AtomicBool);
+    struct Rotate(AtomicBool);
 
-        impl CredentialsProvider for Rotate {
-            fn token<'a>(
-                &'a self,
-                _: &'a RequestContext,
-            ) -> Pin<Box<dyn Future<Output = Result<Token, Error>> + Send + 'a>> {
-                Box::pin(async {
-                    let token = if self.0.load(Ordering::SeqCst) {
-                        "toy-later-token"
-                    } else {
-                        "toy-first-token"
-                    };
-                    Ok(Token::new(Secret::new(token), None))
-                })
-            }
-
-            fn invalidate<'a>(
-                &'a self,
-                _: &'a RequestContext,
-                _: &'a Secret,
-            ) -> Pin<Box<dyn Future<Output = Result<(), Error>> + Send + 'a>> {
-                Box::pin(async {
-                    self.0.store(true, Ordering::SeqCst);
-                    Ok(())
-                })
-            }
+    impl CredentialsProvider for Rotate {
+        fn token<'a>(
+            &'a self,
+            _: &'a RequestContext,
+        ) -> Pin<Box<dyn Future<Output = Result<Token, Error>> + Send + 'a>> {
+            Box::pin(async {
+                let token = if self.0.load(Ordering::SeqCst) {
+                    "toy-later-token"
+                } else {
+                    "toy-first-token"
+                };
+                Ok(Token::new(Secret::new(token), None))
+            })
         }
 
-        let reply = |status: &str, body: &str| Response::Http {
+        fn invalidate<'a>(
+            &'a self,
+            _: &'a RequestContext,
+            _: &'a Secret,
+        ) -> Pin<Box<dyn Future<Output = Result<(), Error>> + Send + 'a>> {
+            Box::pin(async {
+                self.0.store(true, Ordering::SeqCst);
+                Ok(())
+            })
+        }
+    }
+
+    fn catalogue_config(server: &Server, provider: Arc<dyn CredentialsProvider>) -> Config {
+        Config::new(with_product_loopback(
+            crate::testing::Product::Vserver,
+            ConfigOptions::default()
+                .with_region("hcm-3".into())
+                .with_credentials_provider(provider),
+            server,
+        ))
+        .unwrap()
+    }
+
+    fn reply(status: &str, body: &str) -> Response {
+        Response::Http {
             status: status.into(),
             headers: vec![("Content-Length".into(), body.len().to_string())],
             body: body.as_bytes().to_vec(),
+        }
+    }
+
+    fn volume_parents_request<'a>(path: &'a [&'a str]) -> Request<'a> {
+        Request {
+            operation: crate::quote::catalog::PARENTS,
+            template: "v1/{}/volume_type_zones",
+            product: Product::Regional,
+            path,
+            query: &[],
+            body: None,
+        }
+    }
+
+    #[tokio::test]
+    async fn over_budget_volume_parent_reply_precedes_duplicate_key_error() {
+        let parent = format!(
+            r#"{{"volumeTypeZones":[],"volumeTypeZones":[{{"id":"{}"}}]}}"#,
+            "a".repeat(4 << 10)
+        );
+        let server = Server::start(vec![
+            reply(
+                "200 OK",
+                include_str!("../../tests/fixtures/compute/price-zones.json"),
+            ),
+            reply(
+                "200 OK",
+                include_str!("../../tests/fixtures/compute/price-platforms.json"),
+            ),
+            reply(
+                "200 OK",
+                include_str!("../../tests/fixtures/compute/price-families.json"),
+            ),
+            reply(
+                "200 OK",
+                include_str!("../../tests/fixtures/compute/price-flavors.json"),
+            ),
+            reply("200 OK", &parent),
+        ]);
+        let config = Config::new(with_product_loopback(
+            crate::testing::Product::Vserver,
+            ConfigOptions::default()
+                .with_region("hcm-3".into())
+                .with_project_id("project-1".into())
+                .with_static_token(Secret::new("toy-token"))
+                .with_clock(crate::testing::retry_clock()),
+            &server,
+        ))
+        .unwrap();
+        config
+            .session()
+            .test_retained_byte_limit
+            .set(4 << 10)
+            .unwrap();
+        let error = crate::compute::Client::new(&config)
+            .list_flavor_prices(
+                &RequestContext::new().0,
+                crate::compute::ListFlavorPricesInput {
+                    zone_id: "zone-1".into(),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(server.requests(), 5);
+        assert_eq!(error.error().class(), ErrorClass::EstimateLimit);
+    }
+
+    #[tokio::test]
+    async fn paced_catalogue_refuses_trailing_success_values() {
+        use crate::quote::catalog::{Catalog, PARENTS};
+
+        for trailing in ["", r#" {"extra":"clean"}"#] {
+            let body = format!(r#"{{"volumeTypeZones":[{{"id":"parent-1"}}]}}{trailing}"#);
+            let server = Server::start(vec![reply("200 OK", &body), reply("200 OK", &body)]);
+            let config = catalogue_config(&server, Arc::new(Rotate(AtomicBool::new(false))));
+            let context = RequestContext::new().0;
+            let mut catalog = Catalog::new(config.session(), &context, 2);
+            let retained = catalog.volume_parents("project-1", PARENTS).await;
+            let declared = catalog
+                .guard_source(
+                    volume_parents_request(&["project-1"]),
+                    PARENTS,
+                    &SourceSet::default(),
+                    |raw| crate::quote::catalog::volume::decode_volume_parents(PARENTS, raw),
+                )
+                .await;
+            assert_eq!(server.requests(), 2);
+            for outcome in [retained.map(drop), declared.map(drop)] {
+                if trailing.is_empty() {
+                    outcome.unwrap();
+                } else {
+                    let error = outcome.unwrap_err();
+                    let api = error.api_error().unwrap();
+                    assert_eq!(api.status(), Some(200));
+                    assert_eq!(api.code(), "InvalidResponse");
+                    assert_eq!(api.message(), "response failed to decode; body withheld");
+                }
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn catalogue_source_refuses_retry_after_refresh() {
+        use crate::quote::catalog::{Catalog, PARENTS, TYPES, VolumeType, array, value};
+
+        for (unused, declared, expected) in [
+            ("toy-later-token", true, 2),
+            ("clean", true, 3),
+            ("clean", false, 1),
+        ] {
+            let parents =
+                format!(r#"{{"volumeTypeZones":[{{"id":"parent-1","description":"{unused}"}}]}}"#);
+            let server = Server::start(vec![
+                reply("200 OK", &parents),
+                reply("401 Unauthorized", "{}"),
+                reply("200 OK", r#"{"volumeTypes":[]}"#),
+            ]);
+            let config = catalogue_config(&server, Arc::new(Rotate(AtomicBool::new(false))));
+            let (context, _) = RequestContext::new();
+            let result = crate::testing::flow_check_scope(
+                "catalogue source on retry",
+                &[TYPES],
+                None,
+                RequestContext::with_response_screening(async {
+                    let mut catalog = Catalog::new(config.session(), &context, 3);
+                    let parents = catalog
+                        .guard_source(
+                            volume_parents_request(&["project-1"]),
+                            PARENTS,
+                            &SourceSet::default(),
+                            |raw| {
+                                crate::quote::catalog::volume::decode_volume_parents(PARENTS, raw)
+                            },
+                        )
+                        .await?;
+                    let parent = &parents.recheck(&catalog.evidence)?[0].id;
+                    let empty = SourceSet::default();
+                    let sources = if declared { parents.sources()? } else { &empty };
+                    catalog
+                        .guard_source(
+                            Request {
+                                operation: TYPES,
+                                template: "v1/{}/{}/volume_types",
+                                product: Product::Regional,
+                                path: &["project-1", parent],
+                                query: &[],
+                                body: None,
+                            },
+                            TYPES,
+                            sources,
+                            |raw| {
+                                let rows: Vec<VolumeType> = array(
+                                    TYPES,
+                                    &value(TYPES, raw)?,
+                                    Some("volumeTypes"),
+                                    &["id"],
+                                )?;
+                                let count = rows.len();
+                                Ok((rows, count))
+                            },
+                        )
+                        .await
+                        .map(drop)
+                }),
+            )
+            .await;
+            assert_eq!(server.requests(), expected);
+            assert_eq!(result.is_ok(), expected == 3);
+            if let Err(error) = result {
+                assert!(!format!("{error:?} {error}").contains(unused));
+                if !declared {
+                    assert_eq!(error.api_error().unwrap().code(), "ResponseSourceCheck");
+                }
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn paced_catalogue_refuses_lone_case_fields() {
+        use crate::quote::catalog::{Catalog, PARENTS};
+
+        for (field, accepted) in [("Description", false), ("description", true)] {
+            let body =
+                format!(r#"{{"volumeTypeZones":[{{"id":"parent-1","{field}":"description"}}]}}"#);
+            let server = Server::start(vec![reply("200 OK", &body)]);
+            let config = catalogue_config(&server, Arc::new(Rotate(AtomicBool::new(false))));
+            let (context, _) = RequestContext::new();
+            let result = Catalog::new(config.session(), &context, 1)
+                .guard_source(
+                    volume_parents_request(&["project-1"]),
+                    PARENTS,
+                    &SourceSet::default(),
+                    |raw| crate::quote::catalog::volume::decode_volume_parents(PARENTS, raw),
+                )
+                .await;
+            assert_eq!(result.is_ok(), accepted);
+            assert_eq!(server.requests(), 1);
+        }
+    }
+
+    #[tokio::test]
+    async fn paced_catalogue_redirect_is_terminal() {
+        use crate::quote::catalog::{Catalog, PARENTS};
+
+        let server = Server::start(vec![
+            Response::Raw(
+                b"HTTP/1.1 302 Found\r\nLocation: /catalog\r\nContent-Length: 2\r\n\r\n{}".to_vec(),
+            ),
+            reply("200 OK", r#"{"volumeTypeZones":[]}"#),
+        ]);
+        let config = catalogue_config(&server, Arc::new(Rotate(AtomicBool::new(false))));
+        let (context, _) = RequestContext::new();
+        let Err(error) = Catalog::new(config.session(), &context, 3)
+            .guard_source(
+                volume_parents_request(&["project-1"]),
+                PARENTS,
+                &SourceSet::default(),
+                |raw| crate::quote::catalog::volume::decode_volume_parents(PARENTS, raw),
+            )
+            .await
+        else {
+            panic!("expected terminal redirect");
         };
+        assert!(operation::TerminalGuardRedirect::is_in(&error));
+        assert_eq!(server.requests(), 1);
+    }
+
+    #[tokio::test]
+    async fn volume_catalogue_receipts_are_rechecked_after_token_refresh() {
         for (trailing, expected) in [("toy-later-token", 2), ("clean", 3)] {
             let zones = format!(
                 r#"{{"data":[{{"uuid":"zone-1","name":"HCM","isEnabled":true,"description":"{trailing}"}}]}}"#

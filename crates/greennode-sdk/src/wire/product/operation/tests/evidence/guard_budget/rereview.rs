@@ -178,6 +178,53 @@ async fn receipt_rereview_promoted_catalogue_uses_a_page_slot() {
 }
 
 #[tokio::test]
+async fn dropping_a_declared_catalogue_proof_releases_its_page_slot() {
+    use crate::quote::{
+        catalog::Catalog,
+        request::{Product, Request},
+    };
+
+    let server = Server::start(vec![response("200 OK", b"{}")]);
+    let options = crate::testing::with_product_loopback(
+        crate::testing::Product::Vserver,
+        crate::ConfigOptions::default()
+            .with_region("hcm-3".into())
+            .with_static_token(Secret::new("fixture-bearer")),
+        &server,
+    );
+    let config = crate::Config::new(options).unwrap();
+    let ctx = crate::RequestContext::new().0;
+    exit::scope(async {
+        let mut catalog = Catalog::new(config.session(), &ctx, 1);
+        let pages: Vec<_> = (0..999)
+            .map(|_| receipt(&catalog.evidence, ReceiptClass::Page, b"{}").unwrap())
+            .collect();
+        let last = catalog
+            .guard_source(
+                Request {
+                    operation: "portal.ListZones",
+                    template: "v1/{}/zones",
+                    product: Product::Regional,
+                    path: &["project-1"],
+                    query: &[],
+                    body: None,
+                },
+                "portal.ListZones",
+                &SourceSet::default(),
+                |_| Ok(((), 0)),
+            )
+            .await
+            .unwrap();
+        assert!(receipt(&catalog.evidence, ReceiptClass::Page, b"{}").is_err());
+        drop(last);
+        assert!(receipt(&catalog.evidence, ReceiptClass::Page, b"{}").is_ok());
+        assert_eq!(pages.len(), 999);
+    })
+    .await;
+    assert_eq!(server.requests(), 1);
+}
+
+#[tokio::test]
 async fn receipt_rereview_classified_source_survives_a_matching_legacy_wrapper() {
     let server = Server::start(vec![response("404 Not Found", b"missing")]);
     exit::scope(async {

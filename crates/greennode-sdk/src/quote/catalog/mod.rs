@@ -10,11 +10,13 @@ pub(crate) use storage::{
 };
 pub(crate) use volume::{Encryption, VolumeType};
 
-use super::request::{self, Product, Request};
+use super::request::{self, CatalogueGuard, ExchangeDocument, Product, Request};
 use crate::config::session::Session;
 use crate::discovery::InventoryLimits;
 use crate::wire::product::evidence::Evidence;
+use crate::wire::product::guard::{Guarded, SourceSet};
 use crate::wire::product::options::{Pacing, PathIds};
+use crate::wire::product::output::PublicOutput;
 use crate::{Error, ErrorClass, RequestContext};
 use serde_json::{Value, value::RawValue};
 use std::collections::HashSet;
@@ -173,12 +175,7 @@ impl<'a> Catalog<'a> {
         self.exchange_validated(req, operation, true).await
     }
 
-    async fn exchange_validated(
-        &mut self,
-        req: Request<'_>,
-        validation_op: &'static str,
-        guard_catalogue_receipt: bool,
-    ) -> Result<Box<RawValue>, Box<Error>> {
+    fn reserve_exchange(&mut self, req: &Request<'_>) -> Result<(), Box<Error>> {
         self.check()?;
         if req
             .path
@@ -194,6 +191,88 @@ impl<'a> Catalog<'a> {
         }
         self.budget.reserve()?;
         self.unaccepted_bytes = 0;
+        Ok(())
+    }
+
+    #[allow(
+        dead_code,
+        reason = "Paced catalogue service callers adopt declared sources separately"
+    )]
+    pub(crate) async fn guard_source<T: PublicOutput>(
+        &mut self,
+        req: Request<'_>,
+        validation_op: &'static str,
+        sources: &SourceSet,
+        decode: impl FnOnce(&RawValue) -> Result<(T, usize), Box<Error>>,
+    ) -> Result<Guarded<T>, Box<Error>> {
+        self.guard_catalogue(
+            req,
+            validation_op,
+            CatalogueGuard::Declared(sources),
+            decode,
+        )
+        .await
+    }
+
+    async fn guard_catalogue<T: PublicOutput>(
+        &mut self,
+        req: Request<'_>,
+        validation_op: &'static str,
+        guard: CatalogueGuard<'_>,
+        decode: impl FnOnce(&RawValue) -> Result<(T, usize), Box<Error>>,
+    ) -> Result<Guarded<T>, Box<Error>> {
+        self.reserve_exchange(&req)?;
+        let operation = req.operation;
+        let reply = request::exchange_validated(
+            self.session,
+            &self.ctx,
+            &mut self.evidence,
+            req,
+            self.budget.pacing(),
+            (validation_op, Some(guard), |_| Ok(())),
+        )
+        .await?;
+        let ExchangeDocument::Source(reply) = reply else {
+            return Err(request::invalid(validation_op, 200));
+        };
+        let ctx = &self.ctx;
+        let clock = self.session.clock();
+        let budget = &mut self.budget;
+        let proof = request::decode::catalogue_source(
+            &reply,
+            &self.evidence,
+            (operation, validation_op),
+            |raw| {
+                if let Some(end) = ctx.check(clock) {
+                    return Err(Box::new(end.into()));
+                }
+                budget.check_bytes(raw.len())?;
+                let text = crate::model::wire::go_json(raw);
+                let invalid = || request::invalid(validation_op, reply.status.as_u16());
+                crate::wire::strict_json::validate(text.as_bytes(), &[], text.len())
+                    .map_err(|_| invalid())?;
+                let value: &RawValue = serde_json::from_str(&text).map_err(|_| invalid())?;
+                let (value, rows) = decode(value)?;
+                if let Some(end) = ctx.check(clock) {
+                    return Err(Box::new(end.into()));
+                }
+                budget.account(rows, raw.len())?;
+                Ok(value)
+            },
+        )?;
+        if matches!(guard, CatalogueGuard::Retained) {
+            self.evidence.recheck_read_proofs()?;
+        }
+        Ok(proof)
+    }
+
+    async fn exchange_validated(
+        &mut self,
+        req: Request<'_>,
+        validation_op: &'static str,
+        guard_catalogue_receipt: bool,
+    ) -> Result<Box<RawValue>, Box<Error>> {
+        self.reserve_exchange(&req)?;
         let ctx = &self.ctx;
         let clock = self.session.clock();
         let budget = &self.budget;
@@ -203,16 +282,20 @@ impl<'a> Catalog<'a> {
             &self.ctx,
             &mut self.evidence,
             req,
-            Some(budget.pacing()),
-            (validation_op, guard_catalogue_receipt, |raw_len| {
-                if let Some(end) = ctx.check(clock) {
-                    return Err(Box::new(end.into()));
-                }
-                budget.check_bytes(raw_len)
-            }),
+            budget.pacing(),
+            (
+                validation_op,
+                guard_catalogue_receipt.then_some(CatalogueGuard::Legacy),
+                |raw_len| {
+                    if let Some(end) = ctx.check(clock) {
+                        return Err(Box::new(end.into()));
+                    }
+                    budget.check_bytes(raw_len)
+                },
+            ),
         )
         .await;
-        let (raw, raw_len) = match result {
+        let (raw, raw_len) = match result.and_then(ExchangeDocument::projection) {
             Ok(result) => result,
             Err(error) => {
                 self.evidence.discard_guards_after(checkpoint);

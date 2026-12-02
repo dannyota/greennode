@@ -181,7 +181,7 @@ async fn failed_renewal_dial_preserves_empty_code_and_retry_hint() {
     )
     .unwrap();
     let (ctx, _) = RequestContext::new();
-    let account = AccountId(Secret::new("123456"));
+    let account = AccountId::fixture("123456");
     let failure = refusal(
         put(
             config.session(),
@@ -247,7 +247,7 @@ async fn rendered_raw_number_matching_a_late_bearer_prevents_put() {
             config.session(),
             &ctx,
             "put-test",
-            &AccountId(Secret::new("123456")),
+            &AccountId::fixture("123456"),
             setting(),
             &mut evidence,
         )
@@ -282,7 +282,7 @@ async fn reflected_successful_renewal_acknowledgement_is_not_settled() {
             config.session(),
             &ctx,
             "put-test",
-            &AccountId(Secret::new("123456")),
+            &AccountId::fixture("123456"),
             setting(),
             &mut Evidence::for_write(),
         )
@@ -338,4 +338,67 @@ async fn billing_recovery_invalidation_failure_has_no_product_status() {
     }
     assert_eq!(provider.0.load(Ordering::SeqCst), 2);
     assert_eq!(server.requests(), 2);
+}
+
+#[tokio::test]
+async fn auto_renew_rechecks_account_header_source() {
+    for (account_extra, inventory_extra, expected) in [
+        (SECOND, "ordinary", 2),
+        ("ordinary", SECOND, 2),
+        ("ordinary", "ordinary", 3),
+    ] {
+        let server = Server::start(vec![
+            reply(
+                "200 OK",
+                json!({"code":200,"data":{"data":[],"ignored":inventory_extra}}).to_string(),
+            ),
+            reply(
+                "200 OK",
+                json!({"code":200,"data":{"accountId":123456,"ignored":account_extra}}).to_string(),
+            ),
+            reply(
+                "200 OK",
+                r#"{"code":200,"data":{"successAll":true,"errorAutoRenewResources":[]}}"#,
+            ),
+        ]);
+        let config = config(
+            &server,
+            ConfigOptions::default().with_credentials_provider(Arc::new(Rotating {
+                sent: AtomicUsize::new(0),
+                values: [FIRST, SECOND],
+                after: 2,
+            })),
+        );
+        let (ctx, _) = RequestContext::new();
+        let result = RequestContext::with_response_screening(async {
+            let mut evidence = Evidence::for_write();
+            let resources = guarded_list(config.session(), &ctx, &mut evidence)
+                .await
+                .unwrap();
+            assert_eq!(resources.rows(&evidence).unwrap().count(), 0);
+            let checkpoint = evidence.guard_checkpoint();
+            let account = guarded_account(config.session(), &ctx, &mut evidence)
+                .await
+                .unwrap();
+            evidence.discard_guards_after(checkpoint);
+            put(
+                config.session(),
+                &ctx,
+                "put-test",
+                &account,
+                setting(),
+                &mut evidence,
+            )
+            .await
+        })
+        .await;
+        assert_eq!(server.requests(), expected);
+        if expected == 2 {
+            let failure = refusal(result);
+            assert_eq!(failure.write_dispatch(), WriteDispatch::NotSent);
+            assert!(!format!("{:?}", failure.error()).contains(SECOND));
+        } else {
+            result.unwrap();
+        }
+    }
 }

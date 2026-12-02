@@ -208,13 +208,6 @@ impl<'a> CleanReceipt<'a> {
         Ok(Guarded::declared((), proof))
     }
 
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "guarded producers migrate under docs/design/sdk-sources.md"
-        )
-    )]
     pub(crate) fn guard_source<T: crate::wire::product::output::PublicOutput>(
         self,
         value: T,

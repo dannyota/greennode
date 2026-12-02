@@ -395,7 +395,15 @@ async fn write_rechecks_retained_discovery_receipt_once() {
             )
             .await
             .unwrap();
-        let before = discovery.proof.read().unwrap().as_ref().unwrap().1.checks();
+        let before = discovery
+            .proof
+            .read()
+            .unwrap()
+            .as_ref()
+            .unwrap()
+            .get()
+            .1
+            .checks();
         let mut op = projects_operation();
         op.template = "other/{}";
         op.id = "test.write";
@@ -426,9 +434,128 @@ async fn write_rechecks_retained_discovery_receipt_once() {
         )
         .await;
         assert!(result.is_ok());
-        let after = discovery.proof.read().unwrap().as_ref().unwrap().1.checks();
+        let after = discovery
+            .proof
+            .read()
+            .unwrap()
+            .as_ref()
+            .unwrap()
+            .get()
+            .1
+            .checks();
         assert_eq!(after - before, 1);
         assert_eq!(server.requests(), 2);
+    }
+}
+
+#[tokio::test]
+async fn declared_project_sources_deduplicate_only_the_cached_receipt() {
+    use crate::wire::product::options::Sources;
+
+    for duplicate in [true, false] {
+        let server = Server::start(vec![
+            response("200 OK", br#"{"projects":[{"projectId":"project-1"}]}"#),
+            response(
+                "200 OK",
+                if duplicate {
+                    b"{}"
+                } else {
+                    br#"{"projects":[{"projectId":"project-1","name":"later-bearer"}]}"#
+                },
+            ),
+        ]);
+        let discovery = Discovery::default();
+        let ctx = RequestContext::new().0;
+        let clients = sender::Clients {
+            pooled: PooledClient::new(HeadLimit::Api, Trust::test(server.root_der.clone()))
+                .unwrap(),
+            one_send: OneSendClient::new(HeadLimit::Api, Trust::test(server.root_der.clone()))
+                .unwrap(),
+        };
+        let base = crate::endpoint::Base::parse(&server.origin).unwrap();
+        let source = RotatingSource(std::sync::Mutex::new("first-bearer"));
+        let deadline = SystemClock.monotonic_now() + Duration::from_secs(60);
+        fn runtime<'a>(
+            clients: &'a sender::Clients,
+            ctx: &'a RequestContext,
+            discovery: &'a Discovery,
+            deadline: tokio::time::Instant,
+            jitter: &'a mut (dyn FnMut() -> u64 + Send),
+        ) -> Runtime<'a> {
+            Runtime {
+                configured_credentials: None,
+                client: clients,
+                ctx,
+                clock: &SystemClock,
+                deadline,
+                sleeper: &Sleeper,
+                discovery: Some(discovery),
+                jitter,
+            }
+        }
+        let mut evidence = Evidence::new();
+
+        discovery
+            .require_with_evidence(
+                runtime(&clients, &ctx, &discovery, deadline, &mut || 0),
+                &base,
+                &source,
+                "han-1",
+                ProjectRead::Id,
+                &mut evidence,
+            )
+            .await
+            .unwrap();
+        let (_, proof) = discovery.cached_proof().unwrap();
+        let mut metadata = None;
+        let cached;
+        let sources = if duplicate {
+            cached = proof.sources(&evidence).unwrap();
+            &cached
+        } else {
+            let selected = discovery
+                .require_with_limits(
+                    runtime(&clients, &ctx, &discovery, deadline, &mut || 0),
+                    &base,
+                    &source,
+                    "han-1",
+                    ProjectRead::GuardedMetadata,
+                    &mut evidence,
+                    None,
+                )
+                .await
+                .unwrap();
+            metadata
+                .insert(ProjectMetadata::from_selection(selected).unwrap())
+                .sources()
+                .unwrap()
+        };
+        *source.0.lock().unwrap() = "later-bearer";
+        let before = proof.checks();
+        let mut op = projects_operation();
+        op.id = "test.project";
+        op.template = "other/{}";
+        let result = operation::execute_raw(
+            runtime(&clients, &ctx, &discovery, deadline, &mut || 0),
+            &base,
+            &op,
+            &Options {
+                sources: Sources::Declared(sources),
+                ..Options::DEFAULT
+            },
+            &["project-1"],
+            &[],
+            RouteAuth::Bearer(&source),
+            bytes::Bytes::new(),
+            &mut evidence,
+        )
+        .await;
+        assert_eq!(server.requests(), 2);
+        assert_eq!(proof.checks() - before, 1);
+        assert_eq!(result.is_ok(), duplicate);
+        if let Err(failure) = result {
+            assert!(!format!("{failure:?}").contains("later-bearer"));
+        }
     }
 }
 
@@ -445,7 +572,7 @@ async fn long_discovered_id_is_shared_during_short_request_admission() {
     call(&discovery, &server, &ctx).await.unwrap();
     {
         let cache = discovery.proof.read().unwrap();
-        let cached_id = &cache.as_ref().unwrap().0;
+        let (cached_id, _) = cache.as_ref().unwrap().get();
         let copied_handle = cached_id.clone();
         assert_eq!(cached_id.as_ptr(), copied_handle.as_ptr());
     }

@@ -99,60 +99,72 @@ pub(crate) struct Encryption {
     pub(crate) description: String,
 }
 
+pub(in crate::quote) fn decode_volume_parents(
+    validation_op: &'static str,
+    raw: &serde_json::value::RawValue,
+) -> Result<(Vec<VolumeParent>, usize), Box<Error>> {
+    let raw = super::value(validation_op, raw)?;
+    let rows: Vec<VolumeParent> = array(
+        validation_op,
+        &raw,
+        Some("volumeTypeZones"),
+        &["id", "name", "description", "zone"],
+    )?;
+    unique(
+        validation_op,
+        rows.iter().map(|row| row.id.as_str()),
+        PathIds::Strict,
+    )?;
+    for row in raw
+        .get("volumeTypeZones")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+    {
+        if let Some(zone) = row.get("zone").and_then(Value::as_object) {
+            exact(
+                validation_op,
+                zone,
+                &[
+                    "uuid",
+                    "name",
+                    "zoneType",
+                    "isDefault",
+                    "description",
+                    "isEnabled",
+                    "openstackZone",
+                    "ipRanges",
+                    "serverCount",
+                    "volumeCount",
+                ],
+            )?;
+        }
+    }
+    let count = rows.len();
+    Ok((rows, count))
+}
+
 impl Catalog<'_> {
     pub(crate) async fn volume_parents(
         &mut self,
         project: &str,
         validation_op: &'static str,
     ) -> Result<Vec<VolumeParent>, Box<Error>> {
-        let raw = self
-            .regional(
-                PARENTS,
-                validation_op,
-                "v1/{}/volume_type_zones",
-                &[project],
-                &[],
-            )
-            .await?;
-        let rows: Vec<VolumeParent> = array(
+        self.guard_catalogue(
+            super::Request {
+                operation: PARENTS,
+                template: "v1/{}/volume_type_zones",
+                product: super::Product::Regional,
+                path: &[project],
+                query: &[],
+                body: None,
+            },
             validation_op,
-            &raw,
-            Some("volumeTypeZones"),
-            &["id", "name", "description", "zone"],
-        )?;
-        unique(
-            validation_op,
-            rows.iter().map(|row| row.id.as_str()),
-            PathIds::Strict,
-        )?;
-        for row in raw
-            .get("volumeTypeZones")
-            .and_then(Value::as_array)
-            .into_iter()
-            .flatten()
-        {
-            if let Some(zone) = row.get("zone").and_then(Value::as_object) {
-                exact(
-                    validation_op,
-                    zone,
-                    &[
-                        "uuid",
-                        "name",
-                        "zoneType",
-                        "isDefault",
-                        "description",
-                        "isEnabled",
-                        "openstackZone",
-                        "ipRanges",
-                        "serverCount",
-                        "volumeCount",
-                    ],
-                )?;
-            }
-        }
-        self.rows(rows.len())?;
-        self.retain_operands(PARENTS, &rows)?;
-        Ok(rows)
+            super::CatalogueGuard::Retained,
+            |raw| decode_volume_parents(validation_op, raw),
+        )
+        .await?
+        .into_checked(&self.evidence)
     }
 
     pub(crate) async fn volume_types(
