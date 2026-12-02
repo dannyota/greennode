@@ -257,3 +257,58 @@ async fn standalone_history_ledger_ignores_unknown_fields() {
     assert_eq!(server.requests(), 2);
     assert_eq!(result.unwrap().items[0].id, 71);
 }
+
+#[tokio::test]
+async fn history_walk_preserves_validation_error_envelopes() {
+    let mut actual = Vec::new();
+    let mut expected = Vec::new();
+    for payment in [false, true] {
+        for (body, code) in [
+            (r#"{"code":400,"data":[]}"#, "400"),
+            (r#"{"code":"400","data":[]}"#, "400"),
+            (r#"{"code":200,"code":400,"data":[]}"#, "InvalidResponse"),
+            (r#"{"Code":400,"data":[]}"#, "InvalidResponse"),
+        ] {
+            let server = Server::start(vec![response("200 OK", body.as_bytes())]);
+            let client = client(&server, BEARER);
+            let (ctx, _) = RequestContext::new();
+            let error = if payment {
+                let failure = client
+                    .list_payments(
+                        &ctx,
+                        ListPaymentsInput {
+                            all: true,
+                            ..payments()
+                        },
+                    )
+                    .await
+                    .unwrap_err();
+                assert!(failure.partial().is_none());
+                failure.into_parts().0
+            } else {
+                let failure = client
+                    .list_transactions(
+                        &ctx,
+                        ListTransactionsInput {
+                            all: true,
+                            end_date: "2024-11-30".into(),
+                            ..ListTransactionsInput::new("2024-11-01")
+                        },
+                    )
+                    .await
+                    .unwrap_err();
+                assert!(failure.partial().is_none());
+                failure.into_parts().0
+            };
+            let api = error.api_error().unwrap();
+            actual.push((
+                payment,
+                server.requests(),
+                api.status(),
+                api.code().to_owned(),
+            ));
+            expected.push((payment, 1, Some(200), code.to_owned()));
+        }
+    }
+    assert_eq!(actual, expected);
+}

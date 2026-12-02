@@ -11,7 +11,11 @@ pub use resources::{
     RENEW_TYPE_NON_RENEWABLE, Resource, ResourceBillingElement, ResourceThresholds,
 };
 
-use super::{Client, model::reflects_integer, read_operation};
+use super::{
+    Client,
+    model::{field, reflects_integer},
+    read_operation,
+};
 use crate::wire::{
     product::{
         evidence::Evidence,
@@ -528,7 +532,7 @@ fn decode_history_page(data: &str) -> Result<HistoryPage<'_>, serde_json::Error>
     let mut metadata = None;
     visit_history_fields(
         &mut serde_json::Deserializer::from_str(data),
-        &["content", "pageable"],
+        (&["content", "pageable"], false),
         |name, raw| {
             match name {
                 "content" => content = serde_json::from_str(raw.get())?,
@@ -538,7 +542,7 @@ fn decode_history_page(data: &str) -> Result<HistoryPage<'_>, serde_json::Error>
                     let fields = metadata.get_or_insert([None; 4]);
                     visit_history_fields(
                         &mut serde_json::Deserializer::from_str(raw.get()),
-                        NAMES,
+                        (NAMES, false),
                         |name, raw| {
                             let index = NAMES.iter().position(|field| *field == name).unwrap();
                             fields[index] = serde_json::from_str(raw.get())?;
@@ -566,7 +570,7 @@ fn decode_history_page(data: &str) -> Result<HistoryPage<'_>, serde_json::Error>
 
 fn visit_history_fields<'de, D, F>(
     deserializer: D,
-    names: &[&str],
+    fields: (&[&str], bool),
     visit: F,
 ) -> Result<(), D::Error>
 where
@@ -574,7 +578,7 @@ where
     F: FnMut(&str, &'de RawValue) -> Result<(), serde_json::Error>,
 {
     struct Fields<'a, F> {
-        names: &'a [&'a str],
+        fields: (&'a [&'a str], bool),
         visit: F,
     }
 
@@ -592,13 +596,17 @@ where
             mut self,
             mut map: M,
         ) -> Result<Self::Value, M::Error> {
+            let (names, guard) = self.fields;
+            let mut keys = HashSet::new();
             while let Some(key) = map.next_key::<String>()? {
-                if let Some(name) = self
-                    .names
+                let name = names
                     .iter()
                     .copied()
-                    .find(|name| strict_json::field_matches(name, &key))
-                {
+                    .find(|name| strict_json::field_matches(name, &key));
+                if guard && (name.is_some_and(|name| name != key) || !keys.insert(key)) {
+                    return Err(serde::de::Error::custom("invalid history field"));
+                }
+                if let Some(name) = name {
                     (self.visit)(name, map.next_value::<&RawValue>()?)
                         .map_err(serde::de::Error::custom)?;
                 } else {
@@ -608,7 +616,7 @@ where
             Ok(())
         }
     }
-    deserializer.deserialize_map(Fields { names, visit })
+    deserializer.deserialize_map(Fields { fields, visit })
 }
 
 fn envelope_code(raw: &RawValue) -> Option<i64> {
@@ -621,20 +629,14 @@ fn envelope_code(raw: &RawValue) -> Option<i64> {
 
 impl<W: HistoryRow> DecodedPage<W> {
     const WIRE_SCHEMA: Shape<'static> = Shape::Object(&[
-        history_field("code", Shape::Any),
+        history_field("content", Shape::Array(&W::SCHEMA)),
         history_field(
-            "data",
+            "pageable",
             Shape::Object(&[
-                history_field("content", Shape::Array(&W::SCHEMA)),
-                history_field(
-                    "pageable",
-                    Shape::Object(&[
-                        history_field("number", Shape::Any),
-                        history_field("size", Shape::Any),
-                        history_field("totalPages", Shape::Any),
-                        history_field("totalElements", Shape::Any),
-                    ]),
-                ),
+                field("number"),
+                field("size"),
+                field("totalPages"),
+                field("totalElements"),
             ]),
         ),
     ]);
@@ -650,22 +652,16 @@ fn decode_envelope<W: HistoryRow>(
     body: &[u8],
     guard: bool,
 ) -> Result<(Box<RawValue>, usize), Box<Error>> {
-    let status = StatusCode::OK;
-    let invalid = || Box::new(invalid_response(operation, Some(status)));
+    let invalid = || Box::new(invalid_response(operation, Some(StatusCode::OK)));
     let raw = crate::go_json::raw_message(body)
         .ok()
         .flatten()
         .ok_or_else(invalid)?;
     let (code, data) = lossy::with_normalized(raw, |text| {
-        if guard {
-            strict_json::FieldNames::Canonical
-                .validate(text.as_bytes(), &DecodedPage::<W>::WIRE_SCHEMA, text.len())
-                .map_err(|_| invalid())?;
-        }
         let (mut code, mut data) = (None, None);
         visit_history_fields(
             &mut serde_json::Deserializer::from_str(text),
-            &["code", "data"],
+            (&["code", "data"], guard),
             |name, raw| {
                 match name {
                     "code" => code = envelope_code(raw),
@@ -686,11 +682,17 @@ fn decode_envelope<W: HistoryRow>(
         }
         return Err(Box::new(response_error(
             operation,
-            Some(status),
+            Some(StatusCode::OK),
             &code.to_string(),
             security::HISTORY_WITHHELD,
             false,
         )));
     }
-    Ok((data.ok_or_else(invalid)?, raw.len()))
+    let data = data.ok_or_else(invalid)?;
+    if guard {
+        let page = data.get().as_bytes();
+        let shape = &DecodedPage::<W>::WIRE_SCHEMA;
+        strict_json::validate_canonical_shape(page, shape, page.len()).map_err(|_| invalid())?;
+    }
+    Ok((data, raw.len()))
 }
