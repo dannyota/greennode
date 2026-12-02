@@ -217,6 +217,18 @@ impl Catalog<'_> {
         validation_op: &'static str,
         sources: &SourceSet,
     ) -> Result<Guarded<Vec<VolumeType>>, Box<Error>> {
+        self.read_volume_types_source(project, parent, true, validation_op, sources)
+            .await
+    }
+
+    async fn read_volume_types_source(
+        &mut self,
+        project: &str,
+        parent: &str,
+        details: bool,
+        validation_op: &'static str,
+        sources: &SourceSet,
+    ) -> Result<Guarded<Vec<VolumeType>>, Box<Error>> {
         self.guard_source(
             super::Request {
                 operation: TYPES,
@@ -230,7 +242,7 @@ impl Catalog<'_> {
             sources,
             |raw| {
                 let raw = super::value(validation_op, raw)?;
-                let rows = decode_volume_types(validation_op, &raw, parent, true)?;
+                let rows = decode_volume_types(validation_op, &raw, parent, details)?;
                 let count = rows.len();
                 Ok((rows, count))
             },
@@ -242,21 +254,37 @@ impl Catalog<'_> {
         &mut self,
         project: &str,
     ) -> Result<Vec<VolumeType>, Box<Error>> {
-        let mut indexes = HashMap::new();
-        let mut rows = Vec::new();
+        let mut disks = DiskCatalog::default();
         for parent in self.volume_parents(project, PARENTS).await? {
-            for row in self.volume_types(project, &parent.id, false, TYPES).await? {
-                if let Some(&index) = indexes.get(row.quote_id()) {
-                    if rows.get(index) != Some(&row) {
-                        return Err(invalid(TYPES, 200));
-                    }
-                } else {
-                    indexes.insert(row.quote_id().to_owned(), rows.len());
-                    rows.push(row);
-                }
-            }
+            disks.extend(self.volume_types(project, &parent.id, false, TYPES).await?)?;
         }
-        Ok(rows)
+        Ok(disks.rows)
+    }
+
+    pub(crate) async fn volume_catalog_source(
+        &mut self,
+        project: &str,
+        sources: &SourceSet,
+    ) -> Result<Guarded<Vec<VolumeType>>, Box<Error>> {
+        let parents = self
+            .volume_parents_source(project, PARENTS, sources)
+            .await?;
+        let mut lookup_sources = sources.clone();
+        lookup_sources.extend(parents.sources()?);
+        let mut proofs = Vec::new();
+        let mut disks = DiskCatalog::default();
+        for parent in parents.recheck(&self.evidence)? {
+            let types = self
+                .read_volume_types_source(project, &parent.id, false, TYPES, &lookup_sources)
+                .await?;
+            let proof = types.try_map(&self.evidence, |rows| disks.extend(rows))?;
+            proofs.push(proof);
+        }
+        let mut disks = parents.try_map(&self.evidence, |_| Ok(disks.rows))?;
+        for proof in proofs {
+            disks = disks.with_proofs_of(&proof);
+        }
+        Ok(disks)
     }
 
     pub(crate) async fn encryptions(
@@ -303,6 +331,29 @@ impl Catalog<'_> {
             },
         )
         .await
+    }
+}
+
+#[derive(Default)]
+struct DiskCatalog {
+    indexes: HashMap<String, usize>,
+    rows: Vec<VolumeType>,
+}
+
+impl DiskCatalog {
+    fn extend(&mut self, types: impl IntoIterator<Item = VolumeType>) -> Result<(), Box<Error>> {
+        for row in types {
+            if let Some(&index) = self.indexes.get(row.quote_id()) {
+                if self.rows.get(index) != Some(&row) {
+                    return Err(invalid(TYPES, 200));
+                }
+            } else {
+                self.indexes
+                    .insert(row.quote_id().to_owned(), self.rows.len());
+                self.rows.push(row);
+            }
+        }
+        Ok(())
     }
 }
 
