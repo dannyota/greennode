@@ -152,7 +152,7 @@ impl Client {
         ctx: &RequestContext,
         input: CreateLoadBalancerInput,
     ) -> Result<CreateLoadBalancerOutput, Failure<CreateLoadBalancerOutput>> {
-        crate::wire::product::exit::finish!(async {
+        crate::wire::product::exit::finish!("globalloadbalancer.CreateLoadBalancer", async {
             for (field, value) in [("Name", &input.name), ("PackageID", &input.package_id)] {
                 if value.is_empty() {
                     return Err(not_sent(invalid_input(format!(
@@ -273,7 +273,7 @@ impl Client {
         ctx: &RequestContext,
         input: DeleteLoadBalancerInput,
     ) -> Result<DeleteLoadBalancerOutput, Failure<DeleteLoadBalancerOutput>> {
-        crate::wire::product::exit::finish!(async {
+        crate::wire::product::exit::finish!("globalloadbalancer.DeleteLoadBalancer", async {
             let operation = write_operation(DELETE, RESOURCE, Method::DELETE);
             let id = &input.load_balancer_id;
             let path = path_ids(&operation, &[("LoadBalancerID", id)])
@@ -555,7 +555,7 @@ mod typed_output_tests {
 
     #[tokio::test]
     async fn exit_withholds_the_typed_deleted_flag_hidden_by_serde() {
-        let failure = crate::wire::product::exit::finish!(async {
+        let failure = crate::wire::product::exit::finish!("", async {
             let mut evidence = Evidence::new();
             evidence.add_secret(&crate::Secret::new("true"));
             let result = delete_output("glb-1", true, &evidence);

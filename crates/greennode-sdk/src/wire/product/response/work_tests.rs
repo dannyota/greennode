@@ -77,7 +77,7 @@ fn capped_redaction_keeps_the_projection_after_verification() {
 async fn capped_typed_output_passes_serialization_and_both_debug_forms() {
     let credentials = credential_limit_fixture();
     let text = bulk(CAP, true);
-    let output = exit::finish!(async {
+    let output = exit::finish!("", async {
         exit::observe_sent(&credentials);
         Ok(text)
     })
@@ -88,7 +88,7 @@ async fn capped_typed_output_passes_serialization_and_both_debug_forms() {
 #[tokio::test]
 async fn full_credential_index_allows_clean_error_detail_and_private_value() {
     let credentials = credential_limit_fixture();
-    let failure = exit::finish!(async {
+    let failure = exit::finish!("", async {
         exit::observe_sent(&credentials);
         Err::<(), _>(crate::Failure::new(
             crate::Error::new(crate::ErrorClass::Api)
@@ -140,7 +140,7 @@ fn nested_transform_limit_withholds_the_input_without_exhausting_the_budget() {
 #[tokio::test]
 async fn kept_indeterminate_field_prevents_projection_release() {
     let credentials = SentCredentials::for_test(vec![Secret::new("toy-token")]);
-    let failure = exit::finish!(async {
+    let failure = exit::finish!("", async {
         exit::observe_sent(&credentials);
         let mut body = serde_json::json!({"discarded": "toy-token", "kept": "%252541"});
         body.as_object_mut().unwrap().remove("discarded");

@@ -101,7 +101,7 @@ impl Client {
         ctx: &RequestContext,
         input: GetQuoteInput,
     ) -> Result<GetQuoteOutput, Failure<GetQuoteOutput>> {
-        crate::wire::product::exit::finish!(async {
+        crate::wire::product::exit::finish!("pricing.GetQuote", async {
             self.quote_with_evidence(ctx, input, &mut Evidence::new())
                 .await
         })

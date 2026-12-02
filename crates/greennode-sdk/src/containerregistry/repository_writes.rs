@@ -175,7 +175,7 @@ impl Client {
         ctx: &RequestContext,
         input: CreateRepositoryInput,
     ) -> Result<CreateRepositoryOutput, Failure<CreateRepositoryOutput>> {
-        crate::wire::product::exit::finish!(async {
+        crate::wire::product::exit::finish!("containerregistry.CreateRepository", async {
             if input.name.is_empty() {
                 return Err(invalid_input(
                     "containerregistry.CreateRepository requires Name",
@@ -259,7 +259,7 @@ impl Client {
         ctx: &RequestContext,
         input: DeleteRepositoryInput,
     ) -> Result<DeleteRepositoryOutput, Failure<DeleteRepositoryOutput>> {
-        crate::wire::product::exit::finish!(async {
+        crate::wire::product::exit::finish!("containerregistry.DeleteRepository", async {
             let id = &input.repository_id;
             if !valid_id(id) {
                 return Err(invalid_input(
@@ -407,7 +407,7 @@ mod typed_output_tests {
     #[tokio::test]
     async fn exit_refuses_typed_image_count_hidden_by_the_projection() {
         use crate::Secret;
-        let result = crate::wire::product::exit::finish!(async {
+        let result = crate::wire::product::exit::finish!("", async {
             let mut result = CreateRepositoryOutput::new(Repository::default(), &Evidence::new());
             result.repository.image_count = 937;
             let mut evidence = Evidence::new();

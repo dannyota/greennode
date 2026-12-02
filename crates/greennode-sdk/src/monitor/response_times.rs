@@ -178,7 +178,7 @@ impl Client {
         ctx: &RequestContext,
         input: ListCheckResponseTimesInput,
     ) -> Result<ListCheckResponseTimesOutput, Failure<ListCheckResponseTimesOutput>> {
-        crate::wire::product::exit::finish!(async {
+        crate::wire::product::exit::finish!("monitor.ListCheckResponseTimes", async {
             super::credit_inputs(&[&input.check_id, &input.start, &input.end]);
             check_path_id(CHECK.id, "CheckID", &input.check_id)?;
             let mut evidence = Evidence::new();

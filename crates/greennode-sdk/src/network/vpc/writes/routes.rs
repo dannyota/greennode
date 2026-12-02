@@ -109,7 +109,7 @@ impl Client {
         ctx: &RequestContext,
         input: AddRouteInput,
     ) -> Result<AddRouteOutput, Failure<AddRouteOutput>> {
-        crate::wire::product::exit::finish!(async {
+        crate::wire::product::exit::finish!("network.AddRoute", async {
             let mut write = Write::new(
                 self,
                 ctx,
@@ -171,7 +171,7 @@ impl Client {
         ctx: &RequestContext,
         input: RemoveRouteInput,
     ) -> Result<RemoveRouteOutput, Failure<RemoveRouteOutput>> {
-        crate::wire::product::exit::finish!(async {
+        crate::wire::product::exit::finish!("network.RemoveRoute", async {
             let mut write = Write::new(
                 self,
                 ctx,

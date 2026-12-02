@@ -157,7 +157,7 @@ impl Client {
         ctx: &RequestContext,
         input: QuoteCreateNatInstanceInput,
     ) -> Result<QuoteCreateNatInstanceOutput, Failure<QuoteCreateNatInstanceOutput>> {
-        crate::wire::product::exit::finish!(async {
+        crate::wire::product::exit::finish!("network.QuoteCreateNATInstance", async {
             let mut evidence = self.request_evidence(ctx).map_err(failure)?;
             check_input(&input, &evidence).map_err(failure)?;
             let scope = self

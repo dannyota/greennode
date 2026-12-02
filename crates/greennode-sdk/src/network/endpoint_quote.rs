@@ -91,7 +91,7 @@ impl Client {
         ctx: &RequestContext,
         input: QuoteCreateEndpointInput,
     ) -> Result<QuoteCreateEndpointOutput, Failure<QuoteCreateEndpointOutput>> {
-        crate::wire::product::exit::finish!(async {
+        crate::wire::product::exit::finish!("network.QuoteCreateEndpoint", async {
             let mut evidence = self.request_evidence(ctx).map_err(failure)?;
             check_input(&input, &evidence).map_err(|error| failure(screen(error, &evidence)))?;
             let mut quote = EndpointQuote::new(self, ctx, &mut evidence, OP)

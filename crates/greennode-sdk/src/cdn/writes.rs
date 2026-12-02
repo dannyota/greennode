@@ -146,7 +146,7 @@ impl Client {
         ctx: &RequestContext,
         input: DeleteWebAcceleratorInput,
     ) -> Result<DeleteWebAcceleratorOutput, Failure<DeleteWebAcceleratorOutput>> {
-        crate::wire::product::exit::finish!(async {
+        crate::wire::product::exit::finish!("cdn.DeleteWebAccelerator", async {
             let mut evidence = self
                 .write_evidence(ctx, None, Some(&input.cdn_id))
                 .map_err(super::wire::convert)?;
@@ -178,7 +178,7 @@ impl Client {
         ctx: &RequestContext,
         input: EnableWebAcceleratorInput,
     ) -> Result<EnableWebAcceleratorOutput, Failure<EnableWebAcceleratorOutput>> {
-        crate::wire::product::exit::finish!(async {
+        crate::wire::product::exit::finish!("cdn.EnableWebAccelerator", async {
             self.toggle(
                 ctx,
                 &ENABLE,
@@ -200,7 +200,7 @@ impl Client {
         ctx: &RequestContext,
         input: DisableWebAcceleratorInput,
     ) -> Result<DisableWebAcceleratorOutput, Failure<DisableWebAcceleratorOutput>> {
-        crate::wire::product::exit::finish!(async {
+        crate::wire::product::exit::finish!("cdn.DisableWebAccelerator", async {
             self.toggle(
                 ctx,
                 &DISABLE,
@@ -223,7 +223,7 @@ impl Client {
         ctx: &RequestContext,
         input: PurgePathsInput,
     ) -> Result<PurgePathsOutput, Failure<PurgePathsOutput>> {
-        crate::wire::product::exit::finish!(async {
+        crate::wire::product::exit::finish!("cdn.PurgePaths", async {
             if input.cdn_domain.is_empty()
                 || input.paths.is_empty()
                 || input

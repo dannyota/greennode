@@ -170,7 +170,7 @@ impl Client {
         ctx: &RequestContext,
         input: ListHostedZonesInput,
     ) -> Result<ListHostedZonesOutput, Failure<ListHostedZonesOutput>> {
-        crate::wire::product::exit::finish!(async {
+        crate::wire::product::exit::finish!("dns.ListHostedZones", async {
             let page = page_value(input.page, DEFAULT_PAGE);
             let size = page_value(input.size, DEFAULT_PAGE_SIZE);
             let mut query = vec![("page", page.as_str()), ("size", size.as_str())];
@@ -190,7 +190,7 @@ impl Client {
         ctx: &RequestContext,
         input: GetHostedZoneInput,
     ) -> Result<GetHostedZoneOutput, Failure<GetHostedZoneOutput>> {
-        crate::wire::product::exit::finish!(async {
+        crate::wire::product::exit::finish!("dns.GetHostedZone", async {
             check_ids(GET_ZONE, &[("HostedZoneID", &input.hosted_zone_id)])?;
             let operation = read_operation(GET_ZONE, "v1/dns/hosted-zone/{}");
             let response: Detail<HostedZone> = self
@@ -208,7 +208,7 @@ impl Client {
         ctx: &RequestContext,
         input: ListRecordsInput,
     ) -> Result<ListRecordsOutput, Failure<ListRecordsOutput>> {
-        crate::wire::product::exit::finish!(async {
+        crate::wire::product::exit::finish!("dns.ListRecords", async {
             check_ids(LIST_RECORDS, &[("HostedZoneID", &input.hosted_zone_id)])?;
             let filter = [("name", input.name.as_str())];
             let query = if input.name.is_empty() {
@@ -241,7 +241,7 @@ impl Client {
         ctx: &RequestContext,
         input: GetRecordInput,
     ) -> Result<GetRecordOutput, Failure<GetRecordOutput>> {
-        crate::wire::product::exit::finish!(async {
+        crate::wire::product::exit::finish!("dns.GetRecord", async {
             check_ids(
                 GET_RECORD,
                 &[

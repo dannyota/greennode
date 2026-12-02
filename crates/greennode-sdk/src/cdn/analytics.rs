@@ -206,7 +206,7 @@ impl Client {
         ctx: &RequestContext,
         input: GetTrafficInput,
     ) -> Result<GetTrafficOutput, Failure<GetTrafficOutput>> {
-        crate::wire::product::exit::finish!(async {
+        crate::wire::product::exit::finish!("cdn.GetTraffic", async {
             let points = self.series(ctx, &TRAFFIC, input).await.map_err(convert)?;
             Ok(GetTrafficOutput { points })
         })
@@ -233,7 +233,7 @@ impl Client {
         ctx: &RequestContext,
         input: GetRequestRateInput,
     ) -> Result<GetRequestRateOutput, Failure<GetRequestRateOutput>> {
-        crate::wire::product::exit::finish!(async {
+        crate::wire::product::exit::finish!("cdn.GetRequestRate", async {
             let points = self
                 .series(ctx, &REQUEST_RATE, input)
                 .await
@@ -263,7 +263,7 @@ impl Client {
         ctx: &RequestContext,
         input: GetCacheStatusInput,
     ) -> Result<GetCacheStatusOutput, Failure<GetCacheStatusOutput>> {
-        crate::wire::product::exit::finish!(async {
+        crate::wire::product::exit::finish!("cdn.GetCacheStatus", async {
             let counts = self
                 .counts(ctx, &CACHE_STATUS, input)
                 .await
@@ -293,7 +293,7 @@ impl Client {
         ctx: &RequestContext,
         input: GetHttpCodesInput,
     ) -> Result<GetHttpCodesOutput, Failure<GetHttpCodesOutput>> {
-        crate::wire::product::exit::finish!(async {
+        crate::wire::product::exit::finish!("cdn.GetHTTPCodes", async {
             let counts = self
                 .counts(ctx, &HTTP_CODES, input)
                 .await
@@ -310,7 +310,7 @@ impl Client {
         ctx: &RequestContext,
         input: GetTrafficReportInput,
     ) -> Result<GetTrafficReportOutput, Failure<GetTrafficReportOutput>> {
-        crate::wire::product::exit::finish!(async {
+        crate::wire::product::exit::finish!("cdn.GetTrafficReport", async {
             let range = Range {
                 cdn_domains: input.cdn_domains,
                 from: input.from,

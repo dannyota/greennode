@@ -301,7 +301,7 @@ impl Client {
         ctx: &RequestContext,
         input: CreatePoolInput,
     ) -> WriteResult<CreatePoolOutput> {
-        crate::wire::product::exit::finish!(async {
+        crate::wire::product::exit::finish!("loadbalancer.CreatePool", async {
             let CreatePoolInput {
                 load_balancer_id,
                 name,
@@ -439,7 +439,7 @@ impl Client {
         ctx: &RequestContext,
         input: UpdatePoolInput,
     ) -> WriteResult<UpdatePoolOutput> {
-        crate::wire::product::exit::finish!(async {
+        crate::wire::product::exit::finish!("loadbalancer.UpdatePool", async {
             let ids = [
                 ("LoadBalancerID", input.load_balancer_id.as_str()),
                 ("PoolID", input.pool_id.as_str()),

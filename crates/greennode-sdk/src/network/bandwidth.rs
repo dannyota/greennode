@@ -65,7 +65,7 @@ impl Client {
         ctx: &RequestContext,
         _input: ListBandwidthPackagesInput,
     ) -> Result<ListBandwidthPackagesOutput, Failure<ListBandwidthPackagesOutput>> {
-        crate::wire::product::exit::finish!(async {
+        crate::wire::product::exit::finish!("network.ListBandwidthPackages", async {
             let base = self.bandwidth_base().map_err(failure)?;
             let mut evidence = self.request_evidence(ctx).map_err(failure)?;
             let project = if let Some(project) = self.session.configured_project_id() {

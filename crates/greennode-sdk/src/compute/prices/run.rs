@@ -46,7 +46,7 @@ impl Client {
         ctx: &RequestContext,
         input: ListFlavorPricesInput,
     ) -> Result<ListFlavorPricesOutput, Failure<ListFlavorPricesOutput>> {
-        crate::wire::product::exit::finish!(async {
+        crate::wire::product::exit::finish!("compute.ListFlavorPrices", async {
             validate(&input).map_err(|error| failure(*error))?;
             let mut run = Run {
                 catalog: Catalog::new(&self.session, ctx, input.max_requests),

@@ -255,7 +255,7 @@ impl Client {
         ctx: &RequestContext,
         _input: ListPermissionsInput,
     ) -> Result<ListPermissionsOutput, Failure<ListPermissionsOutput>> {
-        crate::wire::product::exit::finish!(async {
+        crate::wire::product::exit::finish!("containerregistry.ListPermissions", async {
             let items: Permissions = self
                 .read(
                     ctx,
@@ -273,7 +273,7 @@ impl Client {
         ctx: &RequestContext,
         input: ListRepositoriesInput,
     ) -> Result<ListRepositoriesOutput, Failure<ListRepositoriesOutput>> {
-        crate::wire::product::exit::finish!(async {
+        crate::wire::product::exit::finish!("containerregistry.ListRepositories", async {
             let access = if input.access_level.is_empty() {
                 "ALL"
             } else {

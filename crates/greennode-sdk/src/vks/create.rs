@@ -269,7 +269,7 @@ impl Client {
         ctx: &RequestContext,
         input: CreateClusterInput,
     ) -> Result<CreateClusterOutput, Failure<CreateClusterOutput>> {
-        crate::wire::product::exit::finish!(async {
+        crate::wire::product::exit::finish!("vks.CreateCluster", async {
             self.create_cluster_inner(ctx, input, self.write_base()?)
                 .await
         })
@@ -552,8 +552,10 @@ mod tests {
         let mut order = input();
         order.no_wait = true;
         let ctx = RequestContext::new().0;
-        let result =
-            crate::wire::product::exit::finish!(client.create_cluster_inner(&ctx, order, &base));
+        let result = crate::wire::product::exit::finish!(
+            "vks.CreateCluster",
+            client.create_cluster_inner(&ctx, order, &base)
+        );
         assert_eq!(server.requests(), 1);
         let failure = result.unwrap_err();
         assert!(failure.error().has_identity(ErrorClass::NotSettled));

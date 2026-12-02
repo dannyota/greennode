@@ -32,7 +32,7 @@ impl ObjectClient {
         ctx: &RequestContext,
         input: ListObjectsInput,
     ) -> Result<ListObjectsOutput, Failure<ListObjectsOutput>> {
-        crate::wire::s3::finish(&self.sender, READ, async {
+        crate::wire::s3::finish("storage.ListObjects", &self.sender, READ, async {
             if !(0..=1000).contains(&input.max_keys)
                 || input.prefix.len() > 1024
                 || !matches!(input.delimiter.as_str(), "" | "/")

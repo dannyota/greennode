@@ -104,7 +104,7 @@ impl Client {
         ctx: &RequestContext,
         input: ListStoragePricesInput,
     ) -> Result<ListStoragePricesOutput, Failure<ListStoragePricesOutput>> {
-        crate::wire::product::exit::finish!(async {
+        crate::wire::product::exit::finish!("storage.ListStoragePrices", async {
             if input.quota_gb < 0 {
                 return Err(read_failure(*invalid_input("QuotaGB must be nonnegative")));
             }

@@ -300,7 +300,7 @@ impl Client {
         ctx: &RequestContext,
         _: ListPackagesInput,
     ) -> Result<ListPackagesOutput, Failure<ListPackagesOutput>> {
-        crate::wire::product::exit::finish!(async {
+        crate::wire::product::exit::finish!("globalloadbalancer.ListPackages", async {
             let operation = read_operation("globalloadbalancer.ListPackages", "v1/packages");
             let items = self.read(ctx, &operation, &[], &[]).await?;
             Ok(List { items })
@@ -313,7 +313,7 @@ impl Client {
         ctx: &RequestContext,
         _: ListRegionsInput,
     ) -> Result<ListRegionsOutput, Failure<ListRegionsOutput>> {
-        crate::wire::product::exit::finish!(async {
+        crate::wire::product::exit::finish!("globalloadbalancer.ListRegions", async {
             let operation = read_operation("globalloadbalancer.ListRegions", "v1/regions");
             let items = self.read(ctx, &operation, &[], &[]).await?;
             Ok(List { items })
@@ -326,7 +326,7 @@ impl Client {
         ctx: &RequestContext,
         input: ListLoadBalancersInput,
     ) -> Result<ListLoadBalancersOutput, Failure<ListLoadBalancersOutput>> {
-        crate::wire::product::exit::finish!(async {
+        crate::wire::product::exit::finish!("globalloadbalancer.ListLoadBalancers", async {
             let operation = read_operation(
                 "globalloadbalancer.ListLoadBalancers",
                 "v1/global-load-balancers",
@@ -358,7 +358,7 @@ impl Client {
         ctx: &RequestContext,
         input: GetLoadBalancerInput,
     ) -> Result<GetLoadBalancerOutput, Failure<GetLoadBalancerOutput>> {
-        crate::wire::product::exit::finish!(async {
+        crate::wire::product::exit::finish!("globalloadbalancer.GetLoadBalancer", async {
             let operation = read_operation(
                 "globalloadbalancer.GetLoadBalancer",
                 "v1/global-load-balancers/{}",
@@ -381,7 +381,7 @@ impl Client {
         ctx: &RequestContext,
         input: ListPoolsInput,
     ) -> Result<ListPoolsOutput, Failure<ListPoolsOutput>> {
-        crate::wire::product::exit::finish!(async {
+        crate::wire::product::exit::finish!("globalloadbalancer.ListPools", async {
             let operation = read_operation(
                 "globalloadbalancer.ListPools",
                 "v1/global-load-balancers/{}/global-pools",
@@ -404,7 +404,7 @@ impl Client {
         ctx: &RequestContext,
         input: ListListenersInput,
     ) -> Result<ListListenersOutput, Failure<ListListenersOutput>> {
-        crate::wire::product::exit::finish!(async {
+        crate::wire::product::exit::finish!("globalloadbalancer.ListListeners", async {
             let operation = read_operation(
                 "globalloadbalancer.ListListeners",
                 "v1/global-load-balancers/{}/global-listeners",
@@ -427,7 +427,7 @@ impl Client {
         ctx: &RequestContext,
         input: GetListenerInput,
     ) -> Result<GetListenerOutput, Failure<GetListenerOutput>> {
-        crate::wire::product::exit::finish!(async {
+        crate::wire::product::exit::finish!("globalloadbalancer.GetListener", async {
             let operation = read_operation(
                 "globalloadbalancer.GetListener",
                 "v1/global-load-balancers/{}/global-listeners/{}",
@@ -453,7 +453,7 @@ impl Client {
         ctx: &RequestContext,
         input: ListPoolMembersInput,
     ) -> Result<ListPoolMembersOutput, Failure<ListPoolMembersOutput>> {
-        crate::wire::product::exit::finish!(async {
+        crate::wire::product::exit::finish!("globalloadbalancer.ListPoolMembers", async {
             let operation = read_operation(
                 "globalloadbalancer.ListPoolMembers",
                 "v1/global-load-balancers/{}/global-pools/{}/pool-members",
@@ -479,7 +479,7 @@ impl Client {
         ctx: &RequestContext,
         input: GetPoolMemberInput,
     ) -> Result<GetPoolMemberOutput, Failure<GetPoolMemberOutput>> {
-        crate::wire::product::exit::finish!(async {
+        crate::wire::product::exit::finish!("globalloadbalancer.GetPoolMember", async {
             let operation = read_operation(
                 "globalloadbalancer.GetPoolMember",
                 "v1/global-load-balancers/{}/global-pools/{}/pool-members/{}",
@@ -506,7 +506,7 @@ impl Client {
         ctx: &RequestContext,
         input: ListUsageHistoriesInput,
     ) -> Result<ListUsageHistoriesOutput, Failure<ListUsageHistoriesOutput>> {
-        crate::wire::product::exit::finish!(async {
+        crate::wire::product::exit::finish!("globalloadbalancer.ListUsageHistories", async {
             let operation = read_operation(
                 "globalloadbalancer.ListUsageHistories",
                 "v1/global-load-balancers/{}/usage-histories",

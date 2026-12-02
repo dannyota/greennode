@@ -120,7 +120,7 @@ impl Client {
         ctx: &RequestContext,
         input: ListVolumeTypeZonesInput,
     ) -> Result<ListVolumeTypeZonesOutput, Failure<ListVolumeTypeZonesOutput>> {
-        crate::wire::product::exit::finish!(async {
+        crate::wire::product::exit::finish!("volume.ListVolumeTypeZones", async {
             output(
                 self.type_zones(ctx, &input.zone_id, &mut Evidence::new())
                     .await,
@@ -155,7 +155,9 @@ impl Client {
         ctx: &RequestContext,
         input: ListVolumeTypesInput,
     ) -> Result<ListVolumeTypesOutput, Failure<ListVolumeTypesOutput>> {
-        crate::wire::product::exit::finish!(async { output(self.types(ctx, &input).await) })
+        crate::wire::product::exit::finish!("volume.ListVolumeTypes", async {
+            output(self.types(ctx, &input).await)
+        })
     }
 
     async fn types(
@@ -223,7 +225,7 @@ impl Client {
         ctx: &RequestContext,
         input: GetVolumeTypeInput,
     ) -> Result<GetVolumeTypeOutput, Failure<GetVolumeTypeOutput>> {
-        crate::wire::product::exit::finish!(async {
+        crate::wire::product::exit::finish!("volume.GetVolumeType", async {
             output(
                 async {
                     path_id(TYPE.id, "VolumeTypeID", &input.volume_type_id)?;
@@ -259,7 +261,7 @@ impl Client {
         ctx: &RequestContext,
         input: GetDefaultVolumeTypeInput,
     ) -> Result<GetDefaultVolumeTypeOutput, Failure<GetDefaultVolumeTypeOutput>> {
-        crate::wire::product::exit::finish!(async {
+        crate::wire::product::exit::finish!("volume.GetDefaultVolumeType", async {
             output(async {
                 if !super::inventory::response_id(&input.zone_id) {
                     return Err(invalid("vngcloud: invalid input: volume.GetDefaultVolumeType requires ZoneID to match ^[A-Za-z0-9_-]+$"));
@@ -289,7 +291,7 @@ impl Client {
         ctx: &RequestContext,
         _input: ListEncryptionTypesInput,
     ) -> Result<ListEncryptionTypesOutput, Failure<ListEncryptionTypesOutput>> {
-        crate::wire::product::exit::finish!(async {
+        crate::wire::product::exit::finish!("volume.ListEncryptionTypes", async {
             output(
                 async {
                     let mut evidence = Evidence::new();

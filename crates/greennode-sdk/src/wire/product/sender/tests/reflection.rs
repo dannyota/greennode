@@ -566,7 +566,7 @@ async fn assert_post_receipt_refusal(
         body: response_bytes,
     }]);
     let (ctx, clock, deadline) = ctx();
-    let finished = exit::finish!(async {
+    let finished = exit::finish!("", async {
         let reply = super::super::run(
             Runtime {
                 configured_credentials: None,

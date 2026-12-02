@@ -79,7 +79,7 @@ impl Client {
         ctx: &RequestContext,
         _: GetCallerIdentityInput,
     ) -> Result<GetCallerIdentityOutput, Failure<GetCallerIdentityOutput>> {
-        crate::wire::product::exit::finish!(async {
+        crate::wire::product::exit::finish!("iam.GetCallerIdentity", async {
             let operation = read_operation(
                 "iam.GetCallerIdentity",
                 "accounts-api/v1/auth/userinfo",
@@ -96,7 +96,7 @@ impl Client {
         ctx: &RequestContext,
         input: GetUserInput,
     ) -> Result<GetUserOutput, Failure<GetUserOutput>> {
-        crate::wire::product::exit::finish!(async {
+        crate::wire::product::exit::finish!("iam.GetUser", async {
             let operation = super::Operation {
                 sensitive: true,
                 ..read_operation(
@@ -132,7 +132,7 @@ impl Client {
         ctx: &RequestContext,
         input: ListUsersInput,
     ) -> Result<ListUsersOutput, Failure<ListUsersOutput>> {
-        crate::wire::product::exit::finish!(async {
+        crate::wire::product::exit::finish!("iam.ListUsers", async {
             const OP: &str = "iam.ListUsers";
             if input.name.len() > 4096 {
                 return Err(invalid_input(format!(
@@ -172,7 +172,7 @@ impl Client {
         ctx: &RequestContext,
         input: GetServiceAccountInput,
     ) -> Result<GetServiceAccountOutput, Failure<GetServiceAccountOutput>> {
-        crate::wire::product::exit::finish!(async {
+        crate::wire::product::exit::finish!("iam.GetServiceAccount", async {
             let operation = super::Operation {
                 sensitive: true,
                 ..read_operation(
@@ -215,7 +215,7 @@ impl Client {
         ctx: &RequestContext,
         input: ListServiceAccountsInput,
     ) -> Result<ListServiceAccountsOutput, Failure<ListServiceAccountsOutput>> {
-        crate::wire::product::exit::finish!(async {
+        crate::wire::product::exit::finish!("iam.ListServiceAccounts", async {
             let operation = super::Operation {
                 sensitive: true,
                 ..read_operation(

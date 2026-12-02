@@ -52,3 +52,29 @@ pub(super) fn rotating_client(server: &Server, rotates_at: usize) -> Client {
             .with_clock(Arc::new(clock)),
     )
 }
+
+#[tokio::test]
+async fn credential_exhaustion_names_list_pools() {
+    let server = Server::start(vec![]);
+    let client = client(&server, CANARY);
+    let (ctx, _) = RequestContext::new();
+    let failure = crate::wire::product::exit::credential_limit_fixture(
+        0,
+        Box::pin(client.list_pools(
+            &ctx,
+            ListPoolsInput {
+                load_balancer_id: "lb-1".into(),
+            },
+        )),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(server.requests(), 0);
+    assert_eq!(failure.write_dispatch(), crate::WriteDispatch::NotAWrite);
+    assert!(failure.error().is_credential_exhaustion());
+    assert!(failure.partial().is_none());
+    assert_eq!(
+        failure.error().api_error().unwrap().operation(),
+        "loadbalancer.ListPools"
+    );
+}

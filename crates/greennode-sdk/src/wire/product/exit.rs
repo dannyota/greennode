@@ -140,7 +140,7 @@ pub async fn credential_limit_fixture<T>(remaining: usize, future: impl Future<O
 pub async fn exhausted_not_found_fixture(dispatch: WriteDispatch) -> Box<Failure<&'static str>> {
     credential_limit_fixture(
         0,
-        verify(async {
+        verify("", async {
             let earlier = Error::new(ErrorClass::NotFound);
             let credentials = SentCredentials::default();
             record(&credentials, &credentials, dispatch);
@@ -269,7 +269,7 @@ pub(crate) fn observe_authenticated(
 pub(crate) fn authenticate_error(error: Error, configured: &SentCredentials) -> Error {
     if admission_exhausted() {
         observe_refused(configured);
-        return exhausted_failure::<()>(Some(&error), WriteDispatch::NotAWrite)
+        return exhausted_failure::<()>("", Some(&error), WriteDispatch::NotAWrite)
             .into_parts()
             .0;
     }
@@ -336,21 +336,14 @@ pub(crate) fn private_safe(secret: &crate::Secret) -> bool {
 }
 
 macro_rules! finish {
-    ($future:expr; operation = $operation:expr) => {
-        $crate::wire::product::exit::with_operation($operation, $crate::wire::product::exit::verify($future))
-            .await
-            .map_err(|failure| *failure)
+    ($operation:literal, $future:expr; monitor) => {
+        $crate::wire::product::exit::finish!(
+            $operation,
+            $crate::wire::product::response::monitor_projection($future)
+        )
     };
-    ($future:expr; monitor, operation = $operation:expr) => {
-        $crate::wire::product::exit::finish!($crate::wire::product::response::monitor_projection($future); operation = $operation)
-    };
-    ($future:expr; monitor) => {
-        $crate::wire::product::exit::finish!($crate::wire::product::response::monitor_projection(
-            $future
-        ))
-    };
-    ($future:expr) => {
-        $crate::wire::product::exit::verify($future)
+    ($operation:literal, $future:expr) => {
+        $crate::wire::product::exit::verify($operation, $future)
             .await
             .map_err(|failure| *failure)
     };
@@ -358,7 +351,11 @@ macro_rules! finish {
 
 pub(crate) use finish;
 
-fn exhaustion_error(earlier: Option<&Error>, dispatch: WriteDispatch) -> Error {
+fn exhaustion_error(
+    public_operation: &'static str,
+    earlier: Option<&Error>,
+    dispatch: WriteDispatch,
+) -> Error {
     use crate::{
         ApiError,
         error::{CredentialExhaustion, SafeText},
@@ -370,7 +367,9 @@ fn exhaustion_error(earlier: Option<&Error>, dispatch: WriteDispatch) -> Error {
     });
     let operation = OPERATION
         .try_with(|operation| *operation)
-        .unwrap_or_else(|_| {
+        .ok()
+        .or((!public_operation.is_empty()).then_some(public_operation))
+        .unwrap_or_else(|| {
             earlier
                 .and_then(Error::api_error)
                 .map_or("", |api| api.operation())
@@ -437,12 +436,21 @@ fn with_refusal_screen<T>(
     })
 }
 
-fn exhausted_failure<T>(earlier: Option<&Error>, dispatch: WriteDispatch) -> Failure<T> {
+fn exhausted_failure<T>(
+    operation: &'static str,
+    earlier: Option<&Error>,
+    dispatch: WriteDispatch,
+) -> Failure<T> {
     let budget = ScanBudget::new(0);
     with_refusal_screen(&budget, |reflects| {
         let diagnostic = |text: &str| !budget.credit(text.len()) || reflects(text.as_bytes());
         budget.with_debug(|| {
-            Failure::new(exhaustion_error(earlier, dispatch), None, dispatch).screen_exit(
+            Failure::new(
+                exhaustion_error(operation, earlier, dispatch),
+                None,
+                dispatch,
+            )
+            .screen_exit(
                 |error| error.screen_public(&diagnostic),
                 |_| true,
                 |_| true,
@@ -457,12 +465,14 @@ pub(crate) fn refusal_diagnostic_reflects(bytes: &[u8]) -> bool {
 }
 
 pub(crate) fn verify<T: Serialize + super::output::PublicOutput>(
+    operation: &'static str,
     future: impl Future<Output = Result<T, Failure<T>>>,
 ) -> impl Future<Output = Result<T, Box<Failure<T>>>> {
-    verify_with_completed_error(future, Error::new)
+    verify_with_completed_error(operation, future, Error::new)
 }
 
 pub(crate) fn verify_with_completed_error<T: Serialize + super::output::PublicOutput>(
+    operation: &'static str,
     future: impl Future<Output = Result<T, Failure<T>>>,
     completed_error: fn(ErrorClass) -> Error,
 ) -> impl Future<Output = Result<T, Box<Failure<T>>>> {
@@ -487,7 +497,7 @@ pub(crate) fn verify_with_completed_error<T: Serialize + super::output::PublicOu
                     } else {
                         dispatch
                     };
-                    return Err(Box::new(exhausted_failure(earlier, dispatch)));
+                    return Err(Box::new(exhausted_failure(operation, earlier, dispatch)));
                 }
                 let error = if completed {
                     completed_error(ErrorClass::InvalidInput)
@@ -600,7 +610,7 @@ mod tests {
     async fn credential_exhaustion_preserves_a_decided_write_failure() {
         let failure = credential_limit_fixture(
             0,
-            verify(async {
+            verify("", async {
                 let decided = Error::new(ErrorClass::Failed);
                 let overflow = SentCredentials::for_test(vec![crate::Secret::new("overflow")]);
                 assert!(!admit_registered(&overflow, false));
@@ -630,7 +640,7 @@ mod tests {
         };
         let outer = Arc::new(AtomicUsize::new(0));
         let observed = outer.clone();
-        let mut result = std::pin::pin!(verify(async {
+        let mut result = std::pin::pin!(verify("", async {
             let credentials =
                 SentCredentials::for_test(vec![crate::Secret::new("synthetic-secret")]);
             record(&credentials, &credentials, WriteDispatch::NotAWrite);
@@ -658,7 +668,36 @@ mod tests {
 
     #[test]
     fn public_product_methods_have_a_screened_exit() {
-        fn check(path: &std::path::Path) {
+        use std::{collections::BTreeMap, path::Path};
+
+        type Names = BTreeMap<String, &'static str>;
+        const PRODUCT: &str = "crate::wire::product::exit::finish!(";
+        const SIGNED: &str = "crate::wire::s3::finish(";
+
+        fn check_name<'a>(
+            service: &str,
+            method: &str,
+            args: &'a str,
+            names: &mut Names,
+        ) -> &'a str {
+            let (name, rest) = args
+                .trim_start()
+                .strip_prefix('"')
+                .and_then(|args| args.split_once('"'))
+                .unwrap_or_else(|| panic!("{service}.{method} must pass a literal operation name"));
+            let remaining = rest
+                .trim_start()
+                .strip_prefix(',')
+                .unwrap_or_else(|| panic!("{service}.{method}"));
+            let key = format!("{service}.{}", method.replace('_', ""));
+            let expected = names.remove(&key).unwrap_or_else(|| {
+                panic!("missing public operation fixture for {service}.{method}")
+            });
+            assert_eq!(name, expected, "{service}.{method}");
+            remaining.trim_start()
+        }
+
+        fn check(root: &Path, path: &Path, names: &mut Names) {
             for entry in std::fs::read_dir(path).unwrap() {
                 let entry = entry.unwrap();
                 let file = entry.path();
@@ -667,7 +706,7 @@ mod tests {
                         file.file_name().and_then(std::ffi::OsStr::to_str),
                         Some("config" | "wire")
                     ) {
-                        check(&file);
+                        check(root, &file, names);
                     }
                     continue;
                 }
@@ -679,46 +718,107 @@ mod tests {
                 {
                     continue;
                 }
+                let service = file
+                    .strip_prefix(root)
+                    .unwrap()
+                    .iter()
+                    .next()
+                    .unwrap()
+                    .to_str()
+                    .unwrap();
                 let source = std::fs::read_to_string(&file).unwrap();
-                for (offset, _) in source.match_indices("pub async fn ") {
-                    let rest = &source[offset + "pub async fn ".len()..];
-                    let (signature, body) = rest.split_once('{').unwrap();
-                    if signature.starts_with("discard_after_delivery_failure(") {
+                let mut generators = std::collections::BTreeSet::new();
+                for (offset, prefix) in source.match_indices("pub async fn ") {
+                    let (signature, body) =
+                        source[offset + prefix.len()..].split_once('{').unwrap();
+                    let method = signature.split_once('(').unwrap().0;
+                    let body = body.trim_start();
+                    if method == "discard_after_delivery_failure" {
                         continue;
                     }
-                    let expected = if file
+                    let signed = file
                         .parent()
-                        .is_some_and(|dir| dir.ends_with("storage/object"))
-                    {
-                        if signature.starts_with("next_chunk(") {
-                            "self.next_screened_chunk("
-                        } else {
-                            "crate::wire::s3::finish("
-                        }
+                        .is_some_and(|dir| dir.ends_with("storage/object"));
+                    if signed && method == "next_chunk" {
+                        assert!(body.starts_with("self.next_screened_chunk("));
+                        continue;
+                    }
+                    let args = body
+                        .strip_prefix(if signed { SIGNED } else { PRODUCT })
+                        .unwrap_or_else(|| {
+                            panic!("{}: {method} must use a screened exit", file.display())
+                        });
+                    if method == "$method" {
+                        assert!(
+                            args.trim_start()
+                                .strip_prefix("$public_name,")
+                                .is_some_and(|body| body.trim_start().starts_with("async {")),
+                            "{}: generated exit must pass its operation name",
+                            file.display()
+                        );
+                        let template = source[..offset].rsplit_once("macro_rules! ").unwrap().1;
+                        let generator = template.split_once('{').unwrap().0.trim();
+                        generators.insert(generator);
                     } else {
-                        "crate::wire::product::exit::finish!(async {"
-                    };
-                    assert!(
-                        body.trim_start().starts_with(expected),
-                        "{}: {signature}",
-                        file.display()
-                    );
+                        let body = check_name(service, method, args, names);
+                        assert!(
+                            signed || body.starts_with("async {"),
+                            "{service}.{method} must screen its body"
+                        );
+                    }
+                }
+                for generator in generators {
+                    let invocation = format!("{generator}!(");
+                    let mut lines = source.lines();
+                    while let Some(line) = lines.next() {
+                        let Some(args) = line.trim_start().strip_prefix(&invocation) else {
+                            continue;
+                        };
+                        if args.starts_with('@') {
+                            continue;
+                        }
+                        let mut args = std::iter::once(args)
+                            .chain(lines.clone())
+                            .map(str::trim)
+                            .filter(|line| !line.is_empty() && !line.starts_with("///"));
+                        let (method, rest) = args.next().unwrap().split_once(',').unwrap();
+                        let name = if rest.trim().is_empty() {
+                            args.next().unwrap()
+                        } else {
+                            rest
+                        };
+                        check_name(service, method.trim(), name, names);
+                    }
                 }
             }
         }
-        check(&std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src"));
+
+        let mut names = Names::new();
+        for operation in include_str!("../../../tests/fixtures/public-operations-v1.8.6.txt")
+            .lines()
+            .chain(["storage.AttachForDelivery"])
+        {
+            let key = crate::go_text::go_lower(operation);
+            assert!(
+                names.insert(key, operation).is_none(),
+                "duplicate fixture {operation}"
+            );
+        }
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        check(&root, &root, &mut names);
+        assert!(names.is_empty(), "missing named SDK exits: {names:?}");
     }
 
     #[tokio::test]
     async fn output_screening_refuses_when_its_work_budget_is_exhausted() {
         let credentials = super::super::response::budget_test_credentials();
         let field = "a".repeat(80);
-        let clean = finish!(async {
+        let clean = finish!("", async {
             record(&credentials, &credentials, WriteDispatch::NotAWrite);
             Ok(vec![field.clone()])
         });
         assert!(clean.is_ok());
-        let exhausted = finish!(async {
+        let exhausted = finish!("", async {
             record(&credentials, &credentials, WriteDispatch::NotAWrite);
             Ok(vec![field; 1024])
         });
@@ -739,7 +839,7 @@ mod tests {
             .map(crate::Secret::new)
             .collect(),
         );
-        let failure = finish!(async {
+        let failure = finish!("", async {
             record(&credentials, &credentials, WriteDispatch::NotSent);
             let cause = Error::from_api(crate::ApiError::new(
                 "billing.CreateBudget",
@@ -782,7 +882,7 @@ mod tests {
                 .map(crate::Secret::new)
                 .collect(),
         );
-        let failure = finish!(async {
+        let failure = finish!("", async {
             record(&credentials, &credentials, WriteDispatch::NotAWrite);
             Err::<(), _>(Failure::new(
                 Error::new(ErrorClass::Api),
@@ -807,7 +907,7 @@ mod tests {
             .map(crate::Secret::new)
             .collect(),
         );
-        let failure = finish!(async {
+        let failure = finish!("", async {
             record(&credentials, &credentials, WriteDispatch::NotSent);
             Err::<(), _>(Failure::new(
                 Error::new(ErrorClass::EstimateOverflow).with_detail(
@@ -843,12 +943,12 @@ mod tests {
         use crate::portal::UserInfo;
         let credentials =
             SentCredentials::for_test(vec![crate::Secret::new("UserInfo([REDACTED])")]);
-        let success = finish!(async {
+        let success = finish!("", async {
             record(&credentials, &credentials, WriteDispatch::NotAWrite);
             Ok(UserInfo::default())
         });
         assert!(success.is_err());
-        let failure = finish!(async {
+        let failure = finish!("", async {
             record(&credentials, &credentials, WriteDispatch::NotAWrite);
             Err::<UserInfo, _>(Failure::new(
                 Error::new(ErrorClass::Api),
@@ -863,7 +963,7 @@ mod tests {
     #[tokio::test]
     async fn macro_models_and_generic_outputs_keep_the_screened_debug_spelling() {
         let credentials = SentCredentials::for_test(vec![crate::Secret::new("193")]);
-        let result = finish!(async {
+        let result = finish!("", async {
             record(&credentials, &credentials, WriteDispatch::NotAWrite);
             Ok(crate::PagedList {
                 items: vec![crate::globalloadbalancer::RegionalPackage {
@@ -888,7 +988,7 @@ mod tests {
     #[tokio::test]
     async fn integer_id_allows_a_bearer_matching_only_the_float_spelling() {
         let credentials = SentCredentials::for_test(vec![crate::Secret::new("403.0")]);
-        let integer = finish!(async {
+        let integer = finish!("", async {
             record(&credentials, &credentials, WriteDispatch::NotAWrite);
             Ok(crate::globalloadbalancer::RegionalPackage {
                 id: 403,
@@ -896,7 +996,7 @@ mod tests {
             })
         });
         assert!(integer.is_ok());
-        let float = finish!(async {
+        let float = finish!("", async {
             record(&credentials, &credentials, WriteDispatch::NotAWrite);
             Ok(crate::billing::Resource {
                 cost: Some(403.0),
@@ -926,7 +1026,7 @@ mod tests {
     async fn foreign_http_status_is_not_a_public_detail() {
         for (marker, exposed) in [("000193", true), ("403", false)] {
             let credentials = SentCredentials::for_test(vec![crate::Secret::new(marker)]);
-            let failure = finish!(async {
+            let failure = finish!("", async {
                 record(&credentials, &credentials, WriteDispatch::NotAWrite);
                 Err::<(), _>(Failure::new(
                     Error::new(ErrorClass::PermissionDenied)
@@ -952,7 +1052,7 @@ mod tests {
     async fn debug_caller_flags_cannot_reformat_a_screened_status() {
         use crate::error::SafeText;
         let credentials = SentCredentials::for_test(vec![crate::Secret::new("193")]);
-        let failure = finish!(async {
+        let failure = finish!("", async {
             record(&credentials, &credentials, WriteDispatch::NotAWrite);
             let error = Error::from_api(crate::ApiError::new(
                 "test",
@@ -980,7 +1080,7 @@ mod tests {
                 .map(crate::Secret::new)
                 .collect(),
         );
-        let failure = finish!(async {
+        let failure = finish!("", async {
             record(&credentials, &credentials, WriteDispatch::NotAWrite);
             use crate::error::SafeText;
             let error = Error::from_api(crate::ApiError::new(
@@ -1017,7 +1117,7 @@ mod tests {
 
     #[tokio::test]
     async fn joined_futures_contribute_evidence_before_finishing() {
-        let result = finish!(async {
+        let result = finish!("", async {
             let (value, ()) = tokio::join!(async { "toy-final" }, async {
                 let mut credentials = SentCredentials::default();
                 credentials.record(&crate::Secret::new("toy-final"));

@@ -119,7 +119,7 @@ impl Client {
         ctx: &RequestContext,
         input: CreateDatabaseInstanceInput,
     ) -> Result<CreateDatabaseInstanceOutput, Failure<CreateDatabaseInstanceOutput>> {
-        crate::wire::product::exit::finish!(async {
+        crate::wire::product::exit::finish!("database.CreateDatabaseInstance", async {
             validate(&input).map_err(|error| not_sent(*error))?;
             self.write_provenance()?;
             let mut evidence = Evidence::for_write();

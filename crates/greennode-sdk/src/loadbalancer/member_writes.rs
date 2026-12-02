@@ -19,10 +19,6 @@ use super::pool_writes::{pool_target, settle_until};
 use super::wire::{DecodeError, invalid_input};
 use super::{Client, Pool, WriteError};
 
-const ADD: &str = "loadbalancer.AddPoolMember";
-const UPDATE: &str = "loadbalancer.UpdatePoolMember";
-const REMOVE: &str = "loadbalancer.RemovePoolMember";
-
 /// Adds a member to a load balancer pool.
 #[derive(Clone, Default, Serialize)]
 pub struct AddPoolMemberInput {
@@ -203,15 +199,15 @@ struct Replacement<'a> {
 }
 
 macro_rules! member_method {
-    ($(#[$meta:meta])* $method:ident, $input:ty, $output:ident, $operation:expr, $mutation:expr) => {
+    ($(#[$meta:meta])* $method:ident, $public_name:literal, $input:ty, $output:ident, $mutation:expr) => {
         $(#[$meta])*
         pub async fn $method(&self, ctx: &RequestContext, input: $input) -> WriteResult<$output> {
-            crate::wire::product::exit::finish!(async {
+            crate::wire::product::exit::finish!($public_name, async {
                 let selection = Selection {
                     load_balancer: &input.load_balancer_id, pool: &input.pool_id, address: &input.address,
                     port: input.port, no_wait: input.no_wait,
                 };
-                self.change_members(ctx, $operation, selection, &input, ($mutation)(&input), |result| $output {
+                self.change_members(ctx, $public_name, selection, &input, ($mutation)(&input), |result| $output {
                     pool: result.pool, changed: result.changed, projection: result.projection, redact_changed: result.redact_changed,
                 }).await
             })
@@ -227,25 +223,25 @@ impl Client {
     member_method!(
         /// Adds one member and preserves others in the same pool.
         add_pool_member,
+        "loadbalancer.AddPoolMember",
         AddPoolMemberInput,
         AddPoolMemberOutput,
-        ADD,
         Mutation::Add
     );
     member_method!(
         /// Updates the member selected by address and port.
         update_pool_member,
+        "loadbalancer.UpdatePoolMember",
         UpdatePoolMemberInput,
         UpdatePoolMemberOutput,
-        UPDATE,
         Mutation::Update
     );
     member_method!(
         /// Removes the member selected by address and port.
         remove_pool_member,
+        "loadbalancer.RemovePoolMember",
         RemovePoolMemberInput,
         RemovePoolMemberOutput,
-        REMOVE,
         |_| Mutation::Remove
     );
 

@@ -188,7 +188,7 @@ impl Client {
         ctx: &RequestContext,
         input: CreateSshKeyInput,
     ) -> Result<CreateSshKeyOutput, Failure<CreateSshKeyOutput>> {
-        crate::wire::product::exit::finish!(async {
+        crate::wire::product::exit::finish!("compute.CreateSSHKey", async {
             required(CREATE.id, &[("Name", !input.name.is_empty())])
                 .map_err(|error| not_sent(*error))?;
             let mut evidence = Evidence::for_write();
@@ -264,7 +264,7 @@ impl Client {
         ctx: &RequestContext,
         input: ImportSshKeyInput,
     ) -> Result<ImportSshKeyOutput, Failure<ImportSshKeyOutput>> {
-        crate::wire::product::exit::finish!(async {
+        crate::wire::product::exit::finish!("compute.ImportSSHKey", async {
             required(
                 IMPORT.id,
                 &[
@@ -335,7 +335,7 @@ impl Client {
         ctx: &RequestContext,
         input: DeleteSshKeyInput,
     ) -> Result<DeleteSshKeyOutput, Failure<DeleteSshKeyOutput>> {
-        crate::wire::product::exit::finish!(async {
+        crate::wire::product::exit::finish!("compute.DeleteSSHKey", async {
             self.delete_key(ctx, &input.ssh_key_id, &mut Evidence::for_write())
                 .await
         })

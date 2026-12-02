@@ -112,7 +112,7 @@ impl Client {
         ctx: &RequestContext,
         input: GetVirtualIpAddressInput,
     ) -> Result<GetVirtualIpAddressOutput, Failure<GetVirtualIpAddressOutput>> {
-        crate::wire::product::exit::finish!(async {
+        crate::wire::product::exit::finish!("network.GetVirtualIPAddress", async {
             let id = &input.virtual_ip_address_id;
             let mut evidence = self.request_evidence(ctx).map_err(failure)?;
             VIRTUAL_IP
@@ -182,7 +182,7 @@ impl Client {
         ctx: &RequestContext,
         input: ListVirtualIpAddressesInput,
     ) -> Result<ListVirtualIpAddressesOutput, Failure<ListVirtualIpAddressesOutput>> {
-        crate::wire::product::exit::finish!(async {
+        crate::wire::product::exit::finish!("network.ListVirtualIPAddresses", async {
             self.list_route_inventory(ctx, VIRTUAL_IPS, (&input.name, input.page, input.size))
                 .await
                 .map_err(failure)
@@ -198,7 +198,7 @@ impl Client {
         ListAddressPairsByVirtualIpAddressOutput,
         Failure<ListAddressPairsByVirtualIpAddressOutput>,
     > {
-        crate::wire::product::exit::finish!(async {
+        crate::wire::product::exit::finish!("network.ListAddressPairsByVirtualIPAddress", async {
             self.list_address_pairs(ctx, Parent::VirtualIp(&input.virtual_ip_address_id))
                 .await
                 .map_err(failure)
@@ -212,7 +212,7 @@ impl Client {
         input: ListAddressPairsByVirtualSubnetInput,
     ) -> Result<ListAddressPairsByVirtualSubnetOutput, Failure<ListAddressPairsByVirtualSubnetOutput>>
     {
-        crate::wire::product::exit::finish!(async {
+        crate::wire::product::exit::finish!("network.ListAddressPairsByVirtualSubnet", async {
             self.list_address_pairs(ctx, Parent::VirtualSubnet(&input.virtual_subnet_id))
                 .await
                 .map_err(failure)
@@ -228,7 +228,7 @@ impl Client {
         ListAllVirtualIpAddressAddressPairsOutput,
         Failure<ListAllVirtualIpAddressAddressPairsOutput>,
     > {
-        crate::wire::product::exit::finish!(async {
+        crate::wire::product::exit::finish!("network.ListAllVirtualIPAddressAddressPairs", async {
             let mut evidence = self.request_evidence(ctx).map_err(failure)?;
             let project = self
                 .inventory_project(ctx, &[], &mut evidence)

@@ -39,7 +39,7 @@ impl Client {
         ctx: &RequestContext,
         _: ListIpRangesInput,
     ) -> Result<ListIpRangesOutput, Failure<ListIpRangesOutput>> {
-        crate::wire::product::exit::finish!(async {
+        crate::wire::product::exit::finish!("cdn.ListIPRanges", async {
             let mut source = self
                 .session
                 .endpoints()

@@ -138,3 +138,24 @@ async fn credential_exhaustion_keeps_the_sdk_public_operation() {
     assert_eq!(api.operation(), "compute.GetServer");
     assert_eq!(server.requests(), 0);
 }
+
+#[tokio::test]
+async fn credential_exhaustion_names_list_servers() {
+    let server = TestServer::start(vec![]);
+    let client = client(&server);
+    let (ctx, _) = RequestContext::new();
+    let failure = crate::wire::product::exit::credential_limit_fixture(
+        0,
+        Box::pin(client.list_servers(&ctx, ListServersInput::default())),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(server.requests(), 0);
+    assert_eq!(failure.write_dispatch(), crate::WriteDispatch::NotAWrite);
+    assert!(failure.error().is_credential_exhaustion());
+    assert!(failure.partial().is_none());
+    assert_eq!(
+        failure.error().api_error().unwrap().operation(),
+        "compute.ListServers"
+    );
+}

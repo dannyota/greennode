@@ -225,7 +225,7 @@ impl Client {
         ctx: &RequestContext,
         input: GetNatInstanceInput,
     ) -> Result<GetNatInstanceOutput, Failure<GetNatInstanceOutput>> {
-        crate::wire::product::exit::finish!(async {
+        crate::wire::product::exit::finish!("network.GetNATInstance", async {
             let (raw, evidence) = self
                 .nat_read(ctx, DETAIL, &input.nat_id, input.zone_id)
                 .await
@@ -243,7 +243,7 @@ impl Client {
         ctx: &RequestContext,
         input: ListNatInboundRulesInput,
     ) -> Result<ListNatInboundRulesOutput, Failure<ListNatInboundRulesOutput>> {
-        crate::wire::product::exit::finish!(async {
+        crate::wire::product::exit::finish!("network.ListNATInboundRules", async {
             let (raw, evidence) = self
                 .nat_read(ctx, RULES, &input.nat_id, input.zone_id)
                 .await

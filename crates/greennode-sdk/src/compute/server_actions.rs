@@ -189,7 +189,7 @@ impl Client {
         ctx: &RequestContext,
         input: StartServerInput,
     ) -> Result<StartServerOutput, Failure<StartServerOutput>> {
-        crate::wire::product::exit::finish!(async {
+        crate::wire::product::exit::finish!("compute.StartServer", async {
             self.toggle(
                 ctx,
                 &START,
@@ -208,7 +208,7 @@ impl Client {
         ctx: &RequestContext,
         input: StopServerInput,
     ) -> Result<StopServerOutput, Failure<StopServerOutput>> {
-        crate::wire::product::exit::finish!(async {
+        crate::wire::product::exit::finish!("compute.StopServer", async {
             self.toggle(
                 ctx,
                 &STOP,
@@ -227,7 +227,7 @@ impl Client {
         ctx: &RequestContext,
         input: RebootServerInput,
     ) -> Result<RebootServerOutput, Failure<RebootServerOutput>> {
-        crate::wire::product::exit::finish!(async {
+        crate::wire::product::exit::finish!("compute.RebootServer", async {
             const ADVICE: &str = "read get-server and inspect the console before repeating reboot";
             let mut evidence = Evidence::for_write();
             let id = &input.server_id;
@@ -278,7 +278,7 @@ impl Client {
         ctx: &RequestContext,
         input: RenameServerInput,
     ) -> Result<RenameServerOutput, Failure<RenameServerOutput>> {
-        crate::wire::product::exit::finish!(async {
+        crate::wire::product::exit::finish!("compute.RenameServer", async {
             let id = &input.server_id;
             required(
                 RENAME.id,
@@ -328,7 +328,7 @@ impl Client {
         ctx: &RequestContext,
         input: ResizeServerInput,
     ) -> Result<ResizeServerOutput, Failure<ResizeServerOutput>> {
-        crate::wire::product::exit::finish!(async {
+        crate::wire::product::exit::finish!("compute.ResizeServer", async {
             const ADVICE: &str = "call GetServer to check its status";
             let id = &input.server_id;
             let info = resize_info(RESIZE.id, &input).map_err(|error| not_sent(*error))?;

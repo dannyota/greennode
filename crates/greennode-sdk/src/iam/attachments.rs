@@ -18,8 +18,8 @@ macro_rules! pre_guard {
 }
 
 macro_rules! attachment {
-    ($(#[$doc:meta])* $method:ident, $input:ident, $output:ident, $first:ident, $second:ident,
-     $guard:ident, $op:literal, $field1:literal, $field2:literal, $method_type:ident, $retry:ident, $route:literal) => {
+    ($(#[$doc:meta])* $method:ident, $public_name:literal, $input:ident, $output:ident, $first:ident, $second:ident,
+     $guard:ident, $field1:literal, $field2:literal, $method_type:ident, $retry:ident, $route:literal) => {
         $(#[$doc])*
         #[derive(Clone, PartialEq, Eq)]
         pub struct $input {
@@ -48,15 +48,15 @@ macro_rules! attachment {
         impl Client {
             $(#[$doc])*
             pub async fn $method(&self, ctx: &RequestContext, input: $input) -> Result<$output, Failure<$output>> {
-                crate::wire::product::exit::finish!(async {
+                crate::wire::product::exit::finish!($public_name, async {
                     let first = input.$first.as_str();
                     let second = input.$second.as_str();
-                    let mut evidence = self.write_evidence(ctx, $op, &[($field1, first), ($field2, second)], &[])?;
-                    let mut guard = Guard::new(self, ctx, $op, &mut evidence).await?;
+                    let mut evidence = self.write_evidence(ctx, $public_name, &[($field1, first), ($field2, second)], &[])?;
+                    let mut guard = Guard::new(self, ctx, $public_name, &mut evidence).await?;
                     pre_guard!($guard, guard)?;
                     guard.load_actions().await?;
-                    $guard(&mut guard, $op, first, second).await?;
-                    let operation = write_operation($op, Method::$method_type, $route, Retry::$retry, &[StatusCode::NO_CONTENT]);
+                    $guard(&mut guard, $public_name, first, second).await?;
+                    let operation = write_operation($public_name, Method::$method_type, $route, Retry::$retry, &[StatusCode::NO_CONTENT]);
                     self.write::<Value, _>(ctx, Api::Policies, &operation, &[first, second], None, &mut evidence).await?;
                     Ok($output {})
                 })
@@ -68,12 +68,12 @@ macro_rules! attachment {
 attachment!(
     /// Adds an unprotected IAM user to an unprotected group.
     add_user_to_group,
+    "iam.AddUserToGroup",
     AddUserToGroupInput,
     AddUserToGroupOutput,
     group_id,
     user_id,
     membership,
-    "iam.AddUserToGroup",
     "GroupID",
     "UserID",
     POST,
@@ -83,12 +83,12 @@ attachment!(
 attachment!(
     /// Removes an unprotected IAM user from an unprotected group.
     remove_user_from_group,
+    "iam.RemoveUserFromGroup",
     RemoveUserFromGroupInput,
     RemoveUserFromGroupOutput,
     group_id,
     user_id,
     membership,
-    "iam.RemoveUserFromGroup",
     "GroupID",
     "UserID",
     DELETE,
@@ -98,12 +98,12 @@ attachment!(
 attachment!(
     /// Attaches a non-privileged policy to an unprotected group.
     attach_group_policy,
+    "iam.AttachGroupPolicy",
     AttachGroupPolicyInput,
     AttachGroupPolicyOutput,
     policy_id,
     group_id,
     group_policy,
-    "iam.AttachGroupPolicy",
     "PolicyID",
     "GroupID",
     POST,
@@ -113,12 +113,12 @@ attachment!(
 attachment!(
     /// Detaches a non-privileged policy from an unprotected group.
     detach_group_policy,
+    "iam.DetachGroupPolicy",
     DetachGroupPolicyInput,
     DetachGroupPolicyOutput,
     policy_id,
     group_id,
     group_policy,
-    "iam.DetachGroupPolicy",
     "PolicyID",
     "GroupID",
     DELETE,
@@ -128,12 +128,12 @@ attachment!(
 attachment!(
     /// Attaches a non-privileged policy to an unprotected IAM user.
     attach_user_policy,
+    "iam.AttachUserPolicy",
     AttachUserPolicyInput,
     AttachUserPolicyOutput,
     policy_id,
     user_id,
     user_policy,
-    "iam.AttachUserPolicy",
     "PolicyID",
     "UserID",
     POST,
@@ -143,12 +143,12 @@ attachment!(
 attachment!(
     /// Detaches a non-privileged policy from an unprotected IAM user.
     detach_user_policy,
+    "iam.DetachUserPolicy",
     DetachUserPolicyInput,
     DetachUserPolicyOutput,
     policy_id,
     user_id,
     user_policy,
-    "iam.DetachUserPolicy",
     "PolicyID",
     "UserID",
     DELETE,
@@ -159,12 +159,12 @@ attachment!(
 attachment!(
     /// Attaches a non-privileged policy to an unprotected service account.
     attach_service_account_policy,
+    "iam.AttachServiceAccountPolicy",
     AttachServiceAccountPolicyInput,
     AttachServiceAccountPolicyOutput,
     policy_id,
     service_account_id,
     account_policy,
-    "iam.AttachServiceAccountPolicy",
     "PolicyID",
     "ServiceAccountID",
     POST,
@@ -174,12 +174,12 @@ attachment!(
 attachment!(
     /// Detaches a non-privileged policy from an unprotected service account.
     detach_service_account_policy,
+    "iam.DetachServiceAccountPolicy",
     DetachServiceAccountPolicyInput,
     DetachServiceAccountPolicyOutput,
     policy_id,
     service_account_id,
     account_policy,
-    "iam.DetachServiceAccountPolicy",
     "PolicyID",
     "ServiceAccountID",
     DELETE,

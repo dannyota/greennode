@@ -243,7 +243,7 @@ impl Client {
         ctx: &RequestContext,
         _input: GetCurrentPeriodCostInput,
     ) -> Result<GetCurrentPeriodCostOutput, Failure<GetCurrentPeriodCostOutput>> {
-        crate::wire::product::exit::finish!(async {
+        crate::wire::product::exit::finish!("billing.GetCurrentPeriodCost", async {
             let period_cost = self
                 .read(
                     ctx,
@@ -265,7 +265,7 @@ impl Client {
         ctx: &RequestContext,
         input: ListBudgetThresholdsInput,
     ) -> Result<ListBudgetThresholdsOutput, Failure<ListBudgetThresholdsOutput>> {
-        crate::wire::product::exit::finish!(async {
+        crate::wire::product::exit::finish!("billing.ListBudgetThresholds", async {
             let items = self
                 .read(
                     ctx,
@@ -287,7 +287,7 @@ impl Client {
         ctx: &RequestContext,
         input: ListBudgetAlertsInput,
     ) -> Result<ListBudgetAlertsOutput, Failure<ListBudgetAlertsOutput>> {
-        crate::wire::product::exit::finish!(async {
+        crate::wire::product::exit::finish!("billing.ListBudgetAlerts", async {
             let query = [("periodKey", input.period_key.as_str())];
             let query: &[_] = if input.period_key.is_empty() {
                 &[]

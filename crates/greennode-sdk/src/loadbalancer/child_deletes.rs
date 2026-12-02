@@ -168,7 +168,7 @@ impl Client {
         ctx: &RequestContext,
         input: DeletePoolInput,
     ) -> ChildFailure<DeletePoolOutput> {
-        crate::wire::product::exit::finish!(async {
+        crate::wire::product::exit::finish!("loadbalancer.DeletePool", async {
             self.delete_child(
                 ctx,
                 Child {
@@ -197,7 +197,7 @@ impl Client {
         ctx: &RequestContext,
         input: DeleteListenerInput,
     ) -> ChildFailure<DeleteListenerOutput> {
-        crate::wire::product::exit::finish!(async {
+        crate::wire::product::exit::finish!("loadbalancer.DeleteListener", async {
             self.delete_child(
                 ctx,
                 Child {
@@ -226,7 +226,7 @@ impl Client {
         ctx: &RequestContext,
         input: DeletePolicyInput,
     ) -> ChildFailure<DeletePolicyOutput> {
-        crate::wire::product::exit::finish!(async {
+        crate::wire::product::exit::finish!("loadbalancer.DeletePolicy", async {
             self.delete_child(
                 ctx,
                 Child {

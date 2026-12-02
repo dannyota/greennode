@@ -22,7 +22,7 @@ impl CreateS3KeyOutput {
         ctx: &RequestContext,
         account: &str,
     ) -> Result<(), Failure<()>> {
-        crate::wire::product::exit::finish!(async {
+        crate::wire::product::exit::finish!("storage.AttachForDelivery", async {
             let mut evidence = self
                 .delivery_evidence()
                 .ok_or_else(|| sent(Error::new(ErrorClass::NotSettled)))?;

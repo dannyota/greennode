@@ -787,7 +787,7 @@ mod tests {
                         .is_some()
                 );
                 let mut evidence = Evidence::from_credentials(&credentials);
-                let result: Result<(), Failure<()>> = exit::finish!(async {
+                let result: Result<(), Failure<()>> = exit::finish!("", async {
                     client
                         .read(&ctx, &read, &[], &[], &mut evidence)
                         .await

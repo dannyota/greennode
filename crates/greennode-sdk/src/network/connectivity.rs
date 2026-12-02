@@ -53,7 +53,7 @@ impl Client {
         ctx: &RequestContext,
         input: ListWanIpsInput,
     ) -> Result<ListWanIpsOutput, Failure<ListWanIpsOutput>> {
-        crate::wire::product::exit::finish!(async {
+        crate::wire::product::exit::finish!("network.ListWANIPs", async {
             self.list_route_inventory(ctx, WAN_IPS, (&input.name, input.page, input.size))
                 .await
                 .map_err(failure)
@@ -66,7 +66,7 @@ impl Client {
         ctx: &RequestContext,
         input: ListNetworkInterfacesInput,
     ) -> Result<ListNetworkInterfacesOutput, Failure<ListNetworkInterfacesOutput>> {
-        crate::wire::product::exit::finish!(async {
+        crate::wire::product::exit::finish!("network.ListNetworkInterfaces", async {
             self.list_route_inventory(ctx, INTERFACES, (&input.name, input.page, input.size))
                 .await
                 .map_err(failure)
@@ -79,7 +79,7 @@ impl Client {
         ctx: &RequestContext,
         input: ListPeeringsInput,
     ) -> Result<ListPeeringsOutput, Failure<ListPeeringsOutput>> {
-        crate::wire::product::exit::finish!(async {
+        crate::wire::product::exit::finish!("network.ListPeerings", async {
             self.list_route_inventory(ctx, PEERINGS, (&input.name, input.page, input.size))
                 .await
                 .map_err(failure)
@@ -92,7 +92,7 @@ impl Client {
         ctx: &RequestContext,
         input: ListInterconnectsInput,
     ) -> Result<ListInterconnectsOutput, Failure<ListInterconnectsOutput>> {
-        crate::wire::product::exit::finish!(async {
+        crate::wire::product::exit::finish!("network.ListInterconnects", async {
             self.list_route_inventory(ctx, INTERCONNECTS, (&input.name, input.page, input.size))
                 .await
                 .map_err(failure)
@@ -250,7 +250,7 @@ mod identifier_tests {
     #[tokio::test]
     async fn peering_partial_uses_the_same_identifier_declaration() {
         let result: Result<Peering, crate::Failure<Peering>> =
-            crate::wire::product::exit::finish!(async {
+            crate::wire::product::exit::finish!("", async {
                 let mut evidence = Evidence::new();
                 evidence.add_secret(&crate::Secret::new("jkl"));
                 let partial: Peering =

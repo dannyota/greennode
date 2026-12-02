@@ -76,7 +76,7 @@ impl Client {
         ctx: &RequestContext,
         input: PauseCheckInput,
     ) -> Result<PauseCheckOutput, Failure<PauseCheckOutput>> {
-        crate::wire::product::exit::finish!(async {
+        crate::wire::product::exit::finish!("monitor.PauseCheck", async {
             let (check, changed) = self
                 .toggle_check(ctx, &PAUSE, &input.check_id, DISABLED)
                 .await?;
@@ -89,7 +89,7 @@ impl Client {
         ctx: &RequestContext,
         input: ResumeCheckInput,
     ) -> Result<ResumeCheckOutput, Failure<ResumeCheckOutput>> {
-        crate::wire::product::exit::finish!(async {
+        crate::wire::product::exit::finish!("monitor.ResumeCheck", async {
             let (check, changed) = self
                 .toggle_check(ctx, &RESUME, &input.check_id, ENABLED)
                 .await?;

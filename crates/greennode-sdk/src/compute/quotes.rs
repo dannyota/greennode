@@ -116,7 +116,7 @@ impl Client {
         ctx: &RequestContext,
         input: CreateServerInput,
     ) -> Result<GetQuoteOutput, Failure<GetQuoteOutput>> {
-        crate::wire::product::exit::finish!(async {
+        crate::wire::product::exit::finish!("compute.QuoteCreateServer", async {
             let info = server_info("compute.QuoteCreateServer", &input)
                 .map_err(|error| failure(*error))?;
             let mut evidence = Evidence::new();
@@ -133,7 +133,7 @@ impl Client {
         ctx: &RequestContext,
         input: ResizeServerInput,
     ) -> Result<GetQuoteOutput, Failure<GetQuoteOutput>> {
-        crate::wire::product::exit::finish!(async {
+        crate::wire::product::exit::finish!("compute.QuoteResizeServer", async {
             let info = resize_info("compute.QuoteResizeServer", &input)
                 .map_err(|error| failure(*error))?;
             self.server_quote(ctx, "server", "resize", info, false, &mut Evidence::new())

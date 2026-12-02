@@ -164,7 +164,7 @@ impl Client {
         input: CreateNotificationQuotaInput,
     ) -> Result<QuoteCreateNotificationQuotaOutput, Failure<QuoteCreateNotificationQuotaOutput>>
     {
-        crate::wire::product::exit::finish!(async {
+        crate::wire::product::exit::finish!("monitor.QuoteCreateNotificationQuota", async {
             self.notification_quote(ctx, input).await.map_err(failure)
         }; monitor)
     }
@@ -246,7 +246,7 @@ impl Client {
         ctx: &RequestContext,
         input: CreateSyntheticQuotaInput,
     ) -> Result<QuoteCreateSyntheticQuotaOutput, Failure<QuoteCreateSyntheticQuotaOutput>> {
-        crate::wire::product::exit::finish!(async {
+        crate::wire::product::exit::finish!("monitor.QuoteCreateSyntheticQuota", async {
             self.create_synthetic_quote(ctx, input)
                 .await
                 .map_err(failure)
@@ -259,7 +259,7 @@ impl Client {
         ctx: &RequestContext,
         input: RenewSyntheticQuotaInput,
     ) -> Result<QuoteRenewSyntheticQuotaOutput, Failure<QuoteRenewSyntheticQuotaOutput>> {
-        crate::wire::product::exit::finish!(async {
+        crate::wire::product::exit::finish!("monitor.QuoteRenewSyntheticQuota", async {
             self.renew_synthetic_quote(ctx, input)
                 .await
                 .map_err(failure)

@@ -22,7 +22,7 @@ impl Client {
         ctx: &RequestContext,
         input: ListFlavorZonesInput,
     ) -> Result<ListFlavorZonesOutput, Failure<ListFlavorZonesOutput>> {
-        crate::wire::product::exit::finish!(async {
+        crate::wire::product::exit::finish!("compute.ListFlavorZones", async {
             let mut evidence = Evidence::new();
             let zones = self
                 .flavor_zones(ctx, &input.zone_id, &mut evidence, None)
@@ -39,7 +39,7 @@ impl Client {
         ctx: &RequestContext,
         input: ListFlavorsInput,
     ) -> Result<ListFlavorsOutput, Failure<ListFlavorsOutput>> {
-        crate::wire::product::exit::finish!(async {
+        crate::wire::product::exit::finish!("compute.ListFlavors", async {
             if input.flavor_zone_id.is_empty() == input.zone_id.is_empty() {
                 return Err(failure(invalid_input(
                     "compute.ListFlavors requires exactly one of FlavorZoneID and ZoneID",

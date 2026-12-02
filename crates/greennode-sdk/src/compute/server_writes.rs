@@ -103,7 +103,7 @@ impl Client {
         ctx: &RequestContext,
         input: CreateServerInput,
     ) -> Result<CreateServerOutput, Failure<CreateServerOutput>> {
-        crate::wire::product::exit::finish!(async {
+        crate::wire::product::exit::finish!("compute.CreateServer", async {
             let mut evidence = Evidence::for_write();
             required(
                 CREATE.id,
@@ -319,7 +319,7 @@ impl Client {
         ctx: &RequestContext,
         input: DeleteServerInput,
     ) -> Result<DeleteServerOutput, Failure<DeleteServerOutput>> {
-        crate::wire::product::exit::finish!(async {
+        crate::wire::product::exit::finish!("compute.DeleteServer", async {
             let id = &input.server_id;
             path_id(DELETE.id, "ServerID", id).map_err(|error| not_sent(*error))?;
             let mut evidence = Evidence::for_write();

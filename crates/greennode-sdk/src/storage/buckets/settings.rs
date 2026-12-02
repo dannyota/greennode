@@ -41,27 +41,9 @@ const PUT_CORS: Change = change(
     &Method::PUT,
     Retry::Repeatable,
 );
-const DELETE_CORS: Change = change(
-    "storage.DeleteBucketCORS",
-    GET_CORS,
-    &Method::DELETE,
-    Retry::Repeatable,
-);
 const PUT_POLICY: Change = change(
     "storage.PutBucketPolicy",
     GET_POLICY,
-    &Method::PUT,
-    Retry::Repeatable,
-);
-const DELETE_POLICY: Change = change(
-    "storage.DeleteBucketPolicy",
-    GET_POLICY,
-    &Method::DELETE,
-    Retry::Repeatable,
-);
-const PUT_VERSIONING: Change = change(
-    "storage.PutBucketVersioning",
-    GET_VERSIONING,
     &Method::PUT,
     Retry::Repeatable,
 );
@@ -158,20 +140,21 @@ pub(super) struct EncryptionMismatch;
 impl crate::error::DetailValue for EncryptionMismatch {}
 
 macro_rules! change_setting {
-    ($(#[$doc:meta])* $method:ident, $input:ty, $output:ident, $operation:ident, $body:expr) => {
+    ($(#[$doc:meta])* $method:ident, $public_name:literal, $input:ty, $output:ident, $read:ident, $method_verb:ident, $body:expr) => {
         $(#[$doc])*
         pub async fn $method(
             &self,
             ctx: &RequestContext,
             input: $input,
         ) -> Result<$output, Failure<$output>> {
-            crate::wire::product::exit::finish!(async {
+            crate::wire::product::exit::finish!($public_name, async {
+                let operation = change($public_name, $read, &Method::$method_verb, Retry::Repeatable);
                 let (input, body) = $body(input).map_err(|error| not_sent(*error))?;
                 let mut evidence = self.write_evidence();
                 let region = self
                     .bucket_region(
                         ctx,
-                        $operation.op,
+                        operation.op,
                         &input.region,
                         &input.project_id,
                         &input.bucket,
@@ -184,7 +167,7 @@ macro_rules! change_setting {
                     project: &input.project_id,
                     bucket: &input.bucket,
                 };
-                self.change_bucket_setting(ctx, $operation, &target, body.as_ref(), &mut evidence)
+                self.change_bucket_setting(ctx, operation, &target, body.as_ref(), &mut evidence)
                     .await
                     .map_err(change_failure)?;
                 Ok($output {})
@@ -204,7 +187,7 @@ impl Client {
         ctx: &RequestContext,
         input: GetBucketCORSInput,
     ) -> Result<GetBucketCORSOutput, Failure<GetBucketCORSOutput>> {
-        crate::wire::product::exit::finish!(async {
+        crate::wire::product::exit::finish!("storage.GetBucketCORS", async {
             self.get_bucket_setting(
                 ctx,
                 GET_CORS,
@@ -221,7 +204,7 @@ impl Client {
         ctx: &RequestContext,
         input: GetBucketPolicyInput,
     ) -> Result<GetBucketPolicyOutput, Failure<GetBucketPolicyOutput>> {
-        crate::wire::product::exit::finish!(async {
+        crate::wire::product::exit::finish!("storage.GetBucketPolicy", async {
             self.get_bucket_setting(
                 ctx,
                 GET_POLICY,
@@ -238,7 +221,7 @@ impl Client {
         ctx: &RequestContext,
         input: GetBucketVersioningInput,
     ) -> Result<GetBucketVersioningOutput, Failure<GetBucketVersioningOutput>> {
-        crate::wire::product::exit::finish!(async {
+        crate::wire::product::exit::finish!("storage.GetBucketVersioning", async {
             self.get_bucket_setting(
                 ctx,
                 GET_VERSIONING,
@@ -255,7 +238,7 @@ impl Client {
         ctx: &RequestContext,
         input: GetBucketEncryptionInput,
     ) -> Result<GetBucketEncryptionOutput, Failure<GetBucketEncryptionOutput>> {
-        crate::wire::product::exit::finish!(async {
+        crate::wire::product::exit::finish!("storage.GetBucketEncryption", async {
             self.get_bucket_setting(
                 ctx,
                 GET_ENCRYPTION,
@@ -269,25 +252,31 @@ impl Client {
     change_setting!(
         /// Removes all bucket CORS rules.
         delete_bucket_cors,
+        "storage.DeleteBucketCORS",
         DeleteBucketCORSInput,
         DeleteBucketCORSOutput,
-        DELETE_CORS,
+        GET_CORS,
+        DELETE,
         |input| Ok::<_, Box<Error>>((input, None::<()>))
     );
     change_setting!(
         /// Removes the bucket policy.
         delete_bucket_policy,
+        "storage.DeleteBucketPolicy",
         DeleteBucketPolicyInput,
         DeleteBucketPolicyOutput,
-        DELETE_POLICY,
+        GET_POLICY,
+        DELETE,
         |input| Ok::<_, Box<Error>>((input, None::<()>))
     );
     change_setting!(
         /// Enables or suspends versioning.
         put_bucket_versioning,
+        "storage.PutBucketVersioning",
         PutBucketVersioningInput,
         PutBucketVersioningOutput,
-        PUT_VERSIONING,
+        GET_VERSIONING,
+        PUT,
         |input: PutBucketVersioningInput| {
             let enable = input
                 .enabled
@@ -302,7 +291,7 @@ impl Client {
         ctx: &RequestContext,
         input: PutBucketCORSInput,
     ) -> Result<PutBucketCORSOutput, Failure<PutBucketCORSOutput>> {
-        crate::wire::product::exit::finish!(async {
+        crate::wire::product::exit::finish!("storage.PutBucketCORS", async {
             let body = cors_body(&input.rules).map_err(|error| not_sent(*error))?;
             let mut evidence = self.write_evidence();
             self.put_bucket_setting(
@@ -324,7 +313,7 @@ impl Client {
         ctx: &RequestContext,
         input: PutBucketPolicyInput,
     ) -> Result<PutBucketPolicyOutput, Failure<PutBucketPolicyOutput>> {
-        crate::wire::product::exit::finish!(async {
+        crate::wire::product::exit::finish!("storage.PutBucketPolicy", async {
             policy::check_policy(PUT_POLICY.op, &input.policy).map_err(|error| not_sent(*error))?;
             let mut evidence = self.write_evidence();
             self.put_bucket_setting(
@@ -348,7 +337,7 @@ impl Client {
         ctx: &RequestContext,
         input: PutBucketEncryptionInput,
     ) -> Result<PutBucketEncryptionOutput, Failure<PutBucketEncryptionOutput>> {
-        crate::wire::product::exit::finish!(async {
+        crate::wire::product::exit::finish!("storage.PutBucketEncryption", async {
             let enabled = input.enabled.ok_or_else(|| {
                 not_sent(*invalid_input(
                     "storage.PutBucketEncryption requires Enabled",

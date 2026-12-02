@@ -65,6 +65,7 @@ pub(crate) fn reflect_configured(access: &Secret, secret: &Secret, text: &str) -
     reason = "Retains typed S3 diagnostics and dispatch"
 )]
 pub(crate) async fn finish<T: Serialize + PublicOutput>(
+    operation: &'static str,
     sender: &Sender,
     dispatch: WriteDispatch,
     work: impl Future<Output = Result<T, Failure<T>>>,
@@ -87,7 +88,7 @@ pub(crate) async fn finish<T: Serialize + PublicOutput>(
                 )
             })
         };
-        exit::verify_with_completed_error(result, Error::completed_output_withheld)
+        exit::verify_with_completed_error(operation, result, Error::completed_output_withheld)
             .await
             .map_err(|failure| *failure)
     };

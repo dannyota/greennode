@@ -114,7 +114,7 @@ impl Client {
         ctx: &RequestContext,
         input: CreateGroupInput,
     ) -> Result<CreateGroupOutput, Failure<CreateGroupOutput>> {
-        crate::wire::product::exit::finish!(async {
+        crate::wire::product::exit::finish!("iam.CreateGroup", async {
             if input.name.is_empty() {
                 return Err(guard_failed(invalid_input(format!(
                     "{CREATE} requires Name"
@@ -213,7 +213,7 @@ impl Client {
         ctx: &RequestContext,
         input: UpdateGroupInput,
     ) -> Result<UpdateGroupOutput, Failure<UpdateGroupOutput>> {
-        crate::wire::product::exit::finish!(async {
+        crate::wire::product::exit::finish!("iam.UpdateGroup", async {
             let id = input.group_id.as_str();
             let mut evidence = self.write_evidence(
                 ctx,
@@ -282,7 +282,7 @@ impl Client {
         ctx: &RequestContext,
         input: DeleteGroupInput,
     ) -> Result<DeleteGroupOutput, Failure<DeleteGroupOutput>> {
-        crate::wire::product::exit::finish!(async {
+        crate::wire::product::exit::finish!("iam.DeleteGroup", async {
             let id = input.group_id.as_str();
             let ids = &[("GroupID", id)];
             let mut evidence = self.write_evidence(ctx, DELETE, ids, &[])?;
