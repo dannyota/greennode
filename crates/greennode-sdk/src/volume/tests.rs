@@ -1,3 +1,4 @@
+mod sources;
 mod writes;
 
 use super::*;
@@ -23,9 +24,16 @@ fn client(server: &Server, region: &str) -> Client {
 }
 
 fn client_with_options(server: &Server, region: &str, options: ConfigOptions) -> Client {
+    configured_client(
+        server,
+        region,
+        options.with_static_token(Secret::new(TOKEN)),
+    )
+}
+
+fn configured_client(server: &Server, region: &str, options: ConfigOptions) -> Client {
     let config = Config::new(
         options
-            .with_static_token(Secret::new(TOKEN))
             .with_region(region.into())
             .with_project_id("project-1".into())
             .with_endpoint_overrides(EndpointOverrides {
@@ -75,19 +83,6 @@ async fn inventory_uses_v2_routes_and_checks_detail_identity() {
     let heads = server.heads();
     assert!(heads[0].starts_with(b"GET /server/v2/project-1/volumes?name=&page=1&size=10000 "));
     assert!(heads[1].starts_with(b"GET /server/v2/project-1/volumes/volume-1 "));
-}
-
-#[tokio::test]
-async fn inventory_refuses_encoded_reflections() {
-    let body = VOLUMES.replace("<name>", "synthetic%2dvolume%2dbearer");
-    let server = Server::start(vec![response(&body)]);
-    let (ctx, _) = RequestContext::new();
-    let error = client(&server, "hcm-3")
-        .list_volumes(&ctx, ListVolumesInput::default())
-        .await
-        .unwrap_err();
-    assert!(error.partial().is_none());
-    assert!(!format!("{error:?}").contains(TOKEN));
 }
 
 #[tokio::test]

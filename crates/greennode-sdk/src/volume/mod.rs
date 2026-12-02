@@ -31,14 +31,17 @@ use serde_json::{Value, value::RawValue};
 use crate::config::Session;
 use crate::wire::product::{
     evidence::Evidence,
-    operation::{self, Operation},
-    options::{Options, PathIds},
+    guard::{Guarded, ReceiptClass, SourceSet},
+    operation::{self, Operation, Reflection, RouteAuth},
+    options::{Options, PathIds, Sources},
     redirect::{Classification, Retry},
-    retry,
+    retry, sender,
 };
 use crate::wire::strict_json::FieldNames;
 use crate::{Config, Error, ErrorClass, Failure, RequestContext};
-use wire::{CAP, Document, ShapeResult, decode, failure, invalid, screen, shape};
+use wire::{CAP, Document, ShapeResult, api, decode, failure, invalid, screen, shape};
+
+type Target<'a> = (&'a [&'a str], &'a [(&'a str, &'a str)]);
 
 /// Client for vServer volume reads and snapshot inventory.
 #[derive(Clone)]
@@ -72,6 +75,36 @@ impl Read {
             route,
             shape_error: wire::SNAPSHOT_SHAPE,
             backup: true,
+        }
+    }
+
+    fn operation(self, reflection: Reflection) -> Operation {
+        Operation {
+            id: self.id,
+            template: self.route,
+            method: Method::GET,
+            class: Classification::Read,
+            retry: Retry::Repeatable,
+            success: &[StatusCode::OK],
+            cap: CAP,
+            allow_recovery: true,
+            allow_empty: false,
+            no_output: false,
+            keep_status: false,
+            raw_body: false,
+            overflow_overrides_status: false,
+            sensitive: self.backup,
+            reflection,
+            no_redirect: false,
+            report_redirect: false,
+            retry_config: retry::Config::default(),
+        }
+    }
+
+    fn decode_error(self, issue: wire::ShapeIssue) -> Box<Error> {
+        match issue {
+            wire::ShapeIssue::Alias => Box::new(operation::unsafe_guard_response(self.id)),
+            wire::ShapeIssue::Invalid => shape(self.id, self.shape_error),
         }
     }
 }
@@ -115,14 +148,14 @@ impl Client {
         Ok(())
     }
 
-    async fn document(
-        &self,
-        ctx: &RequestContext,
+    fn prepare_read<'a>(
+        &'a self,
+        ctx: &'a RequestContext,
         read: Read,
-        path: &[&str],
-        query: &[(&str, &str)],
+        (path, query): Target<'_>,
         evidence: &mut Evidence,
-    ) -> Result<Document, Box<Error>> {
+        jitter: &'a mut (dyn FnMut() -> u64 + Send),
+    ) -> Result<(sender::Runtime<'a>, &'a crate::endpoint::Base), Box<Error>> {
         let endpoints = self.session.endpoints();
         let base = if read.backup {
             endpoints.vserver_backup.as_ref()
@@ -130,28 +163,7 @@ impl Client {
             endpoints.vserver.as_ref()
         }
         .ok_or_else(|| Box::new(Error::new(ErrorClass::InvalidConfig)))?;
-        let operation = Operation {
-            id: read.id,
-            template: read.route,
-            method: Method::GET,
-            class: Classification::Read,
-            retry: Retry::Repeatable,
-            success: &[StatusCode::OK],
-            cap: CAP,
-            allow_recovery: true,
-            allow_empty: false,
-            no_output: false,
-            keep_status: false,
-            raw_body: false,
-            overflow_overrides_status: false,
-            sensitive: read.backup,
-            reflection: crate::wire::product::operation::Reflection::Redact,
-            no_redirect: false,
-            report_redirect: false,
-            retry_config: retry::Config::default(),
-        };
-        let mut jitter = || self.session.retry_jitter();
-        let runtime = self.session.runtime(ctx, &mut jitter)?;
+        let runtime = self.session.runtime(ctx, jitter)?;
         if let Some(credentials) = runtime.configured_credentials {
             evidence.absorb(credentials);
         }
@@ -165,13 +177,26 @@ impl Client {
                 "vngcloud: invalid input: request contains credential material",
             ));
         }
+        Ok((runtime, base))
+    }
+
+    async fn document(
+        &self,
+        ctx: &RequestContext,
+        read: Read,
+        target: Target<'_>,
+        evidence: &mut Evidence,
+        options: &Options<'_>,
+    ) -> Result<Document, Box<Error>> {
+        let mut jitter = || self.session.retry_jitter();
+        let (runtime, base) = self.prepare_read(ctx, read, target, evidence, &mut jitter)?;
         operation::execute_with_evidence::<Document>(
             runtime,
             base,
-            &operation,
-            &Options::DEFAULT,
-            path,
-            query,
+            &read.operation(Reflection::Redact),
+            options,
+            target.0,
+            target.1,
             self.session.bearer_source(),
             bytes::Bytes::new(),
             evidence,
@@ -179,6 +204,65 @@ impl Client {
         .await
         .map(|(_, body)| body)
         .map_err(|failure| Box::new(failure.into_parts().0))
+    }
+
+    async fn read_source<T: Serialize + crate::wire::product::output::PublicOutput>(
+        &self,
+        ctx: &RequestContext,
+        read: Read,
+        target: Target<'_>,
+        evidence: &mut Evidence,
+        (sources, receipt_class): (&SourceSet, ReceiptClass),
+        from_wire: impl FnOnce(&RawValue, FieldNames) -> ShapeResult<T>,
+    ) -> Result<Guarded<T>, Box<Error>> {
+        let mut jitter = || self.session.retry_jitter();
+        let (runtime, base) = self.prepare_read(ctx, read, target, evidence, &mut jitter)?;
+        let operation = read.operation(Reflection::Guard);
+        let reply = operation::execute_raw(
+            runtime,
+            base,
+            &operation,
+            &Options {
+                sources: Sources::Declared(sources),
+                receipt_class,
+                ..Options::DEFAULT
+            },
+            target.0,
+            target.1,
+            RouteAuth::Bearer(self.session.bearer_source()),
+            bytes::Bytes::new(),
+            evidence,
+        )
+        .await
+        .map_err(|failure| Box::new(failure.into_parts().0))?;
+        reply.classify(
+            operation.id,
+            operation.success,
+            (true, operation.sensitive, operation.retry),
+            false,
+        )?;
+        let receipt = reply
+            .clean_receipt()
+            .ok_or_else(|| Box::new(operation::unsafe_guard_response(read.id)))?;
+        let value = receipt.decode(|body| {
+            let text = crate::model::wire::go_json(body);
+            let document = Document(serde_json::from_str(&text).map_err(|_| {
+                Box::new(api(
+                    read.id,
+                    None,
+                    "",
+                    "response failed to decode; body withheld",
+                ))
+            })?);
+            let value = decode(&document, FieldNames::Canonical, from_wire)
+                .map_err(|issue| read.decode_error(issue))?;
+            #[cfg(any(test, feature = "test-support"))]
+            reply.record_projection(&value);
+            Ok::<_, Box<Error>>(value)
+        })?;
+        let guarded = receipt.guard_source(value, receipt_class, evidence)?;
+        guarded.recheck(evidence)?;
+        Ok(guarded)
     }
 
     async fn read<T: Serialize + crate::wire::product::output::PublicOutput>(
@@ -190,10 +274,31 @@ impl Client {
         evidence: &mut Evidence,
         from_wire: impl FnOnce(&RawValue, FieldNames) -> ShapeResult<T>,
     ) -> Result<T, Box<Error>> {
-        let value = self
-            .read_value(ctx, read, path, query, evidence, from_wire)
-            .await?;
-        if matches!(evidence.field_names(), FieldNames::Canonical) {
+        self.read_output(
+            ctx,
+            read,
+            (path, query),
+            evidence,
+            &Options::DEFAULT,
+            from_wire,
+        )
+        .await
+    }
+
+    async fn read_output<T: Serialize + crate::wire::product::output::PublicOutput>(
+        &self,
+        ctx: &RequestContext,
+        read: Read,
+        target: Target<'_>,
+        evidence: &mut Evidence,
+        options: &Options<'_>,
+        from_wire: impl FnOnce(&RawValue, FieldNames) -> ShapeResult<T>,
+    ) -> Result<T, Box<Error>> {
+        let document = self.document(ctx, read, target, evidence, options).await?;
+        let names = evidence.field_names();
+        let value =
+            decode(&document, names, from_wire).map_err(|issue| read.decode_error(issue))?;
+        if matches!(names, FieldNames::Canonical) {
             evidence.keep_decoded_operands(read.id, &value)?;
         }
         screen(evidence, value, read.id)
@@ -208,12 +313,11 @@ impl Client {
         evidence: &mut Evidence,
         from_wire: impl FnOnce(&RawValue, FieldNames) -> ShapeResult<T>,
     ) -> Result<T, Box<Error>> {
-        let document = self.document(ctx, read, path, query, evidence).await?;
+        let document = self
+            .document(ctx, read, (path, query), evidence, &Options::DEFAULT)
+            .await?;
         let names = evidence.field_names();
-        decode(&document, names, from_wire).map_err(|issue| match issue {
-            wire::ShapeIssue::Alias => Box::new(operation::unsafe_guard_response(read.id)),
-            wire::ShapeIssue::Invalid => shape(read.id, read.shape_error),
-        })
+        decode(&document, names, from_wire).map_err(|issue| read.decode_error(issue))
     }
 }
 

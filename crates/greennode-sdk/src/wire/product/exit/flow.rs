@@ -379,6 +379,18 @@ impl Producer {
     }
 }
 
+pub(in crate::wire::product) fn record_projection(
+    request: Option<&crate::wire::product::absence::RequestIdentity>,
+    value: &impl serde::Serialize,
+) {
+    if let Some(producer) = request.and_then(|request| request.flow_producer()) {
+        let body = Zeroizing::new(
+            serde_json::to_vec(value).expect("accepted response projection must serialize"),
+        );
+        producer.decoded(&body, &Shape::Any, false);
+    }
+}
+
 pub(in crate::wire::product) fn record_acknowledgement(
     request: Option<&crate::wire::product::absence::RequestIdentity>,
     id: &str,

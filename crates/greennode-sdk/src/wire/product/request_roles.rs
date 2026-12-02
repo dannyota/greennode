@@ -163,6 +163,7 @@ impl FlowRole {
         }
         if self.identifier
             || super::identifier::declared_wire(name)
+            || (operation == "volume.ListEncryptionTypes" && name == "key")
             || (operation.starts_with("iam.") && matches!(name, "root" | "policies" | "iamUsers"))
         {
             return Some(Self::identifier(label.unwrap_or("identifier")));
