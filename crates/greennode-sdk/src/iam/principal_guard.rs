@@ -17,6 +17,7 @@ use super::{
 use crate::wire::product::{
     evidence::Evidence,
     guard::{Guarded, SourceSet, decide_with_sources},
+    output::PublicOutput,
 };
 use crate::wire::strict_json::{Shape, ShapeField};
 use crate::{Failure, RequestContext};
@@ -120,7 +121,7 @@ impl Wire for WriteActions {
         scan: &crate::wire::product::output::FieldScan<'_>,
         identifier: bool,
     ) -> bool {
-        self.actions.scan_operands(scan, identifier) || self.names.scan_operands(scan, identifier)
+        self.actions.scan_operands(scan, identifier) || self.names.public_reflects(scan, false)
     }
 }
 

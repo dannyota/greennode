@@ -258,3 +258,175 @@ async fn declared_delete_refuses_acknowledgement_revoked_after_ownership_check()
         ]
     );
 }
+
+#[tokio::test]
+async fn policy_create_rechecks_normalized_actions_at_dispatch() {
+    let server = Server::start(vec![
+        response(
+            "200 OK",
+            br#"{"userId":"test-caller","userType":"iam-user"}"#,
+        ),
+        catalog(),
+        response("201 Created", br#"{"id":"created-policy"}"#),
+        response("200 OK", br#"{"id":"created-policy"}"#),
+    ]);
+    let client = provider_client(&server, vec![EARLY, EARLY, "iam:createpolicy", EARLY]);
+    let (ctx, _) = RequestContext::new();
+    let result = client.create_policy(&ctx, input()).await;
+    assert_eq!(server.requests(), 2);
+    assert_eq!(result.unwrap_err().write_dispatch(), WriteDispatch::NotSent);
+}
+
+#[tokio::test]
+async fn warm_policy_write_reports_cached_guard_refusals_at_dispatch() {
+    for (bearer, op) in [
+        ("test-caller", "iam.GetCallerIdentity"),
+        ("toy-catalogue-note", "iam.ListActions"),
+    ] {
+        let creation = || response("201 Created", br#"{"id":"created-policy"}"#);
+        let confirmation = || response("200 OK", br#"{"id":"created-policy"}"#);
+        let server = Server::start(vec![
+            response(
+                "200 OK",
+                br#"{"userId":"test-caller","userType":"iam-user"}"#,
+            ),
+            response(
+                "200 OK",
+                br#"[{"action":"CreatePolicy","label":"Write","note":"toy-catalogue-note"}]"#,
+            ),
+            creation(),
+            confirmation(),
+            creation(),
+            confirmation(),
+        ]);
+        let client = provider_client(&server, vec![EARLY, EARLY, EARLY, EARLY, bearer, EARLY]);
+        let (ctx, _) = RequestContext::new();
+        assert!(client.create_policy(&ctx, input()).await.is_ok());
+        let failure = client.create_policy(&ctx, input()).await.unwrap_err();
+        assert_eq!(server.requests(), 4);
+        assert_eq!(failure.write_dispatch(), WriteDispatch::NotSent);
+        let advice = failure
+            .error()
+            .detail::<crate::RecoveryAdvice>()
+            .map(|advice| advice.message());
+        assert_eq!(
+            advice,
+            Some(format!("iam: {op}: unsafe cached guard response").as_str())
+        );
+    }
+}
+
+#[tokio::test]
+async fn accepted_account_update_confirms_without_write_only_sources() {
+    let server = Server::start(vec![
+        response(
+            "200 OK",
+            br#"{"userId":"test-caller","userType":"iam-user","username":"toy-caller-name"}"#,
+        ),
+        catalog(),
+        response("200 OK", br#"{"data":[],"totalItems":0}"#),
+        response("200 OK", b""),
+        response(
+            "200 OK",
+            br#"{"id":"updated-account","description":"updated"}"#,
+        ),
+    ]);
+    let client = provider_client(&server, vec![EARLY, EARLY, EARLY, EARLY, "toy-caller-name"]);
+    let (ctx, _) = RequestContext::new();
+    let mut input = crate::iam::UpdateServiceAccountInput::new("updated-account");
+    input.description = Some("updated".into());
+    let result = client.update_service_account(&ctx, input).await;
+    assert_eq!(server.requests(), 5);
+    assert_eq!(result.unwrap().service_account.description, "updated");
+}
+
+#[tokio::test]
+async fn declared_delete_rechecks_revocation_at_handoff() {
+    use super::client;
+    use crate::iam::{Api, groups::CreatedId, wire::Body, writes::write_operation};
+    use crate::wire::product::{
+        evidence::{Evidence, SentCredentials},
+        operation,
+        options::{AttemptCheck, Options, Sources},
+        redirect::Retry,
+    };
+    use http::{Method, StatusCode};
+
+    for revoked in [false, true] {
+        let ack = json!({"id":"created-account", "description":LATE});
+        let create_peer = Server::start(vec![response("201 Created", ack.to_string().as_bytes())]);
+        let delete_peer = Server::start(vec![response("204 No Content", b"")]);
+        let creator = client(&create_peer, EARLY);
+        let cleaner = client(&delete_peer, EARLY);
+        let (ctx, _) = RequestContext::new();
+        RequestContext::with_response_screening(async {
+            let mut evidence = Evidence::for_write();
+            let create = write_operation(
+                "iam.CreateServiceAccount",
+                Method::POST,
+                "accounts-api/v1/service-accounts",
+                Retry::Once,
+                &[StatusCode::CREATED],
+            );
+            let created: CreatedId = creator
+                .write::<_, ()>(&ctx, Api::Accounts, &create, &[], None, &mut evidence)
+                .await
+                .unwrap();
+            let acknowledgement = created.acknowledged.unwrap();
+            let sibling = acknowledgement.clone();
+            let id = acknowledgement.recheck(&evidence).unwrap();
+            let sources = acknowledgement.sources();
+            let check = |_: &SentCredentials| {
+                std::thread::scope(|scope| {
+                    scope
+                        .spawn(|| {
+                            let mut sibling_evidence = Evidence::new();
+                            sibling_evidence.add_secret(&crate::Secret::new(if revoked {
+                                LATE
+                            } else {
+                                EARLY
+                            }));
+                            assert_eq!(sibling.recheck(&sibling_evidence).is_err(), revoked);
+                        })
+                        .join()
+                        .unwrap();
+                });
+                None
+            };
+            let delete = write_operation(
+                "iam.DeleteServiceAccount",
+                Method::DELETE,
+                "accounts-api/v1/service-accounts/{}",
+                Retry::Repeatable,
+                &[StatusCode::NO_CONTENT],
+            );
+            let mut jitter = || cleaner.session.retry_jitter();
+            let result = operation::execute_with_evidence::<Body<serde_json::Value>>(
+                cleaner.session.runtime(&ctx, &mut jitter).unwrap(),
+                cleaner.session.endpoints().dashboard.as_ref().unwrap(),
+                &delete,
+                &Options {
+                    sources: Sources::Declared(&sources),
+                    attempt_check: Some(AttemptCheck(&check)),
+                    ..Options::DEFAULT
+                },
+                &[id],
+                &[],
+                cleaner.session.bearer_source(),
+                bytes::Bytes::new(),
+                &mut evidence,
+            )
+            .await;
+            assert_eq!(delete_peer.requests(), usize::from(!revoked));
+            if revoked {
+                assert_eq!(
+                    result.err().unwrap().write_dispatch(),
+                    WriteDispatch::NotSent
+                );
+            } else {
+                assert!(result.is_ok());
+            }
+        })
+        .await;
+    }
+}

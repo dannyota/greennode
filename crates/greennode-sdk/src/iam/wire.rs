@@ -213,16 +213,22 @@ impl Wire for Value {
     }
 }
 
-pub(super) fn exact_value(raw: &RawValue) -> Result<Value, serde_json::Error> {
+pub(super) fn exact_value(
+    raw: &RawValue,
+    budget: &response::ScanBudget,
+) -> Result<Value, serde_json::Error> {
+    if !budget.charge(raw.get().len()) {
+        return Err(invalid("policy replacement work limit exceeded"));
+    }
     match raw.get().as_bytes().first() {
         Some(b'{') => serde_json::from_str::<BTreeMap<String, &RawValue>>(raw.get())?
             .into_iter()
-            .map(|(key, value)| Ok((key, exact_value(value)?)))
+            .map(|(key, value)| Ok((key, exact_value(value, budget)?)))
             .collect::<Result<_, _>>()
             .map(Value::Object),
         Some(b'[') => serde_json::from_str::<Vec<&RawValue>>(raw.get())?
             .into_iter()
-            .map(exact_value)
+            .map(|value| exact_value(value, budget))
             .collect::<Result<_, _>>()
             .map(Value::Array),
         _ => serde_json::from_str(raw.get()),

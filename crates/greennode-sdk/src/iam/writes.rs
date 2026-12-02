@@ -11,7 +11,7 @@ use crate::error::RecoveryAdvice;
 use crate::wire::product::{
     evidence::Evidence,
     guard::{CachedValue, Guarded, SourceSet, decide_with_sources},
-    operation::{self, Operation},
+    operation::{self, Operation, RefusedGuard},
     options::{Options, PasswordSlot, Sources},
     redirect::{Classification, Retry},
 };
@@ -192,6 +192,10 @@ impl Client {
         .map(|(_, Body(value))| value)
         .map_err(|failed| {
             let (error, _, dispatch) = failed.into_parts();
+            let error = match options.sources {
+                Sources::Declared(_) => cached_guard_attempt_error(error),
+                Sources::Legacy => error,
+            };
             let observed = ObservedResponse::status(&error).map(ObservedResponse::from_status);
             let error = super::wire::private_status_error(operation, error, evidence);
             let error = screen_error(error, evidence);
@@ -496,6 +500,21 @@ fn caller_reflected(caller: &super::GetCallerIdentityOutput, evidence: &Evidence
             .into_iter()
             .any(|v| evidence.text_reflects(v))
         || evidence.output_reflects(&Value::from(caller.account_id))
+}
+
+fn cached_guard_attempt_error(error: Error) -> Error {
+    if error.detail::<RefusedGuard>().is_some()
+        && let Some(op) = ["iam.GetCallerIdentity", "iam.ListActions"]
+            .into_iter()
+            .find(|op| {
+                error
+                    .api_error()
+                    .is_some_and(|api| api.is_for_operation(op))
+            })
+    {
+        return unsafe_cached_error(op);
+    }
+    error
 }
 
 fn unsafe_cached_error(op: &str) -> Error {

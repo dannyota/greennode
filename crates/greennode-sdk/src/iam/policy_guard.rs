@@ -1,6 +1,6 @@
 mod decode;
 
-use decode::{AttachmentId, AttachmentPage, PolicySnapshot, UserGroup, preservable_statements};
+use decode::{AttachmentId, AttachmentPage, PolicyReplacement, UserGroup};
 use std::collections::BTreeMap;
 use std::sync::LazyLock;
 
@@ -105,41 +105,40 @@ impl<'a> Guard<'a> {
     }
 
     pub(super) async fn policy<O>(&mut self, id: &str) -> Result<Policy, Failure<O>> {
-        Ok(self.checked_policy(id).await?.0.policy)
+        Ok(self.checked_policy(id).await?.0)
     }
 
     pub(super) async fn replacement_policy<O>(
         &mut self,
         id: &str,
     ) -> Result<(Policy, Value, SourceSet), Failure<O>> {
-        let (snapshot, sources) = self.checked_policy(id).await?;
-        let statements = snapshot
-            .statements
-            .as_deref()
-            .filter(|_| snapshot.complete)
-            .and_then(preservable_statements)
-            .ok_or_else(|| {
-                guard_refusal(
-                    "iam.GetPolicy: incomplete policy replacement snapshot",
-                    None,
-                )
-            })?;
-        self.check_response(GET_POLICY, &statements)?;
+        let (snapshot, sources): (PolicyReplacement, _) = self
+            .client
+            .fetch_policy(self.ctx, id, &self.sources, self.evidence)
+            .await
+            .map_err(guard_failed)?;
+        check_policy_identity(&snapshot.policy, id, self.evidence)?;
+        self.check_response(GET_POLICY, &snapshot.policy)?;
+        let statements = snapshot.statements.ok_or_else(|| {
+            guard_refusal(
+                "iam.GetPolicy: incomplete policy replacement snapshot",
+                None,
+            )
+        })?;
+        self.sources.extend(&sources);
         Ok((snapshot.policy, statements, sources))
     }
 
-    async fn checked_policy<O>(
-        &mut self,
-        id: &str,
-    ) -> Result<(PolicySnapshot, SourceSet), Failure<O>> {
-        let (snapshot, source) = self
+    async fn checked_policy<O>(&mut self, id: &str) -> Result<(Policy, SourceSet), Failure<O>> {
+        let (policy, source) = self
             .client
-            .policy_snapshot(self.ctx, id, &self.sources, self.evidence)
+            .fetch_policy(self.ctx, id, &self.sources, self.evidence)
             .await
             .map_err(guard_failed)?;
-        self.check_response(GET_POLICY, &snapshot.policy)?;
+        check_policy_identity(&policy, id, self.evidence)?;
+        self.check_response(GET_POLICY, &policy)?;
         self.sources.extend(&source);
-        Ok((snapshot, source))
+        Ok((policy, source))
     }
 
     pub(super) async fn attachments<O>(&mut self, id: &str) -> Result<Attachments, Failure<O>> {
@@ -431,9 +430,8 @@ impl<'a> Guard<'a> {
         for id in ids {
             self.check_ids([id])?;
             if !self.policies.contains_key(id) {
-                let (snapshot, source) = self.checked_policy(id).await?;
-                self.policies
-                    .insert(id.to_owned(), (snapshot.policy, source));
+                let (policy, source) = self.checked_policy(id).await?;
+                self.policies.insert(id.to_owned(), (policy, source));
             }
             if let Some((policy, source)) = self.policies.get(id) {
                 self.sources.extend(source);
@@ -527,13 +525,13 @@ fn action_is_privileged(pattern: &str, actions: &[String]) -> bool {
 
 #[expect(clippy::result_large_err, reason = "The SDK returns Failure by value")]
 impl Client {
-    async fn policy_snapshot<O>(
+    async fn fetch_policy<T: Wire + Serialize, O>(
         &self,
         ctx: &RequestContext,
         id: &str,
         sources: &SourceSet,
         evidence: &mut Evidence,
-    ) -> Result<(PolicySnapshot, SourceSet), Failure<O>> {
+    ) -> Result<(T, SourceSet), Failure<O>> {
         let response = self
             .fetch_source(
                 ctx,
@@ -544,14 +542,7 @@ impl Client {
                 evidence,
             )
             .await?;
-        let (snapshot, source): (PolicySnapshot, _) = take_source(response, evidence)?;
-        confirmed_identity(
-            &snapshot.policy.id,
-            id,
-            "iam.GetPolicy: policy identity is unproven",
-            evidence,
-        )?;
-        Ok((snapshot, source))
+        take_source(response, evidence)
     }
 
     pub(super) async fn confirm_policy<O>(
@@ -561,11 +552,25 @@ impl Client {
         sources: &SourceSet,
         evidence: &mut Evidence,
     ) -> Result<Policy, Failure<O>> {
-        let (snapshot, _) = self.policy_snapshot(ctx, id, sources, evidence).await?;
-        let mut policy = snapshot.policy;
+        let (mut policy, _) = self.fetch_policy(ctx, id, sources, evidence).await?;
+        check_policy_identity(&policy, id, evidence)?;
         policy.screen(evidence);
         Ok(policy)
     }
+}
+
+#[expect(clippy::result_large_err, reason = "The SDK returns Failure by value")]
+fn check_policy_identity<O>(
+    policy: &Policy,
+    id: &str,
+    evidence: &Evidence,
+) -> Result<(), Failure<O>> {
+    confirmed_identity(
+        &policy.id,
+        id,
+        "iam.GetPolicy: policy identity is unproven",
+        evidence,
+    )
 }
 
 #[cfg(test)]

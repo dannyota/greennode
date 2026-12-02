@@ -3,9 +3,13 @@ use std::collections::BTreeMap;
 use serde::Serialize;
 use serde_json::{Value, value::RawValue};
 
+use super::super::principal_guard::require_safe;
 use super::super::{
     Policy, PolicySummary,
     wire::{self, Wire},
+};
+use crate::wire::product::{
+    evidence::Evidence, operation::Operation, output::PublicOutput, response::active_budget,
 };
 use crate::wire::strict_json::{Shape, ShapeField};
 
@@ -121,16 +125,12 @@ fn raw_fields(raw: &RawValue) -> Result<BTreeMap<String, &RawValue>, serde_json:
 }
 
 #[derive(Default, Serialize)]
-#[serde(transparent)]
-pub(super) struct PolicySnapshot {
+pub(super) struct PolicyReplacement {
     pub(super) policy: Policy,
-    #[serde(skip)]
-    pub(super) complete: bool,
-    #[serde(skip)]
-    pub(super) statements: Option<Box<RawValue>>,
+    pub(super) statements: Option<Value>,
 }
 
-impl Wire for PolicySnapshot {
+impl Wire for PolicyReplacement {
     const SHAPE: Shape<'static> = Policy::SHAPE;
 
     fn decode(raw: &RawValue) -> Result<Self, serde_json::Error> {
@@ -140,9 +140,19 @@ impl Wire for PolicySnapshot {
             .all(|field| wire::field(&fields, field).is_some_and(|value| value.get() != "null"));
         Ok(Self {
             policy: Policy::decode(raw)?,
-            complete,
-            statements: wire::field(&fields, "statements").map(ToOwned::to_owned),
+            statements: wire::field(&fields, "statements")
+                .filter(|_| complete)
+                .and_then(preservable_statements),
         })
+    }
+
+    fn validate_source(&self, _: &Operation, evidence: &Evidence) -> Result<(), Box<crate::Error>> {
+        require_safe::<()>(
+            &self.statements,
+            "iam: iam.GetPolicy: unsafe guard response",
+            evidence,
+        )
+        .map_err(|failure| Box::new(failure.into_parts().0))
     }
 
     fn scan_operands(
@@ -150,13 +160,20 @@ impl Wire for PolicySnapshot {
         scan: &crate::wire::product::output::FieldScan<'_>,
         identifier: bool,
     ) -> bool {
-        self.policy.scan_operands(scan, identifier)
+        self.policy.scan_operands(scan, identifier) || self.statements.public_reflects(scan, false)
     }
 }
 
-pub(super) fn preservable_statements(raw: &RawValue) -> Option<Value> {
+fn preservable_statements(raw: &RawValue) -> Option<Value> {
+    let budget = active_budget()?;
+    if !budget.charge(raw.get().len()) {
+        return None;
+    }
     let statements: Vec<&RawValue> = serde_json::from_str(raw.get()).ok()?;
     for statement in statements {
+        if !budget.charge(statement.get().len()) {
+            return None;
+        }
         let fields: BTreeMap<String, &RawValue> = serde_json::from_str(statement.get()).ok()?;
         if fields.keys().any(|key| {
             !matches!(
@@ -167,5 +184,27 @@ pub(super) fn preservable_statements(raw: &RawValue) -> Option<Value> {
             return None;
         }
     }
-    wire::exact_value(raw).ok()
+    wire::exact_value(raw, &budget).ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::wire::product::response::{ScanBudget, with_budget};
+
+    #[test]
+    fn preserving_replacement_statements_charges_the_active_budget() {
+        let raw = serde_json::from_str::<&RawValue>(
+            r#"[{"effect":"allow","actions":["iam:ListActions"],"condition":{"equals":{"n":9007199254740993,"nil":null}}}]"#,
+        )
+        .unwrap();
+        let expected: Value = serde_json::from_str(raw.get()).unwrap();
+        let budget = ScanBudget::new(raw.get().len());
+        assert_eq!(
+            with_budget(&budget, || preservable_statements(raw)),
+            Some(expected)
+        );
+        assert!(budget.charge(budget.remaining() - 1));
+        assert!(with_budget(&budget, || preservable_statements(raw)).is_none());
+    }
 }

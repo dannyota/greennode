@@ -448,6 +448,11 @@ impl SourceSet {
         !self.invalid && self.receipts.is_empty()
     }
 
+    pub(crate) fn acknowledgements_current(&self) -> bool {
+        self.receipts()
+            .all(|proof| !proof.acknowledgement_revoked())
+    }
+
     pub(in crate::wire::product) fn receipts(&self) -> impl Iterator<Item = &RetainedReceipt> {
         self.receipts.values()
     }

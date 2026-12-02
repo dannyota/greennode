@@ -430,8 +430,9 @@ impl Client {
                 }
                 return Err(failed);
             }
+            drop(sources);
             let service_account = self
-                .confirm_account(ctx, id, &sources, &mut evidence)
+                .confirm_account(ctx, id, &SourceSet::default(), &mut evidence)
                 .await
                 .map_err(|failed| {
                     settle_update(
