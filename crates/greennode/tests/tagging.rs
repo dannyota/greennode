@@ -289,7 +289,7 @@ fn tagging_errors_have_baseline_messages() {
             assert_eq!(error["error"]["code"], "SystemTag");
             assert_eq!(
                 error["error"]["message"],
-                "tagging: key is a system tag: tagging.TagResource: key \"vng.zone\""
+                "tagging: key is a system tag: tagging.TagResource: Key must not be a system tag"
             );
         } else {
             assert_eq!(error["error"]["code"], "NotSettled");
@@ -307,12 +307,12 @@ fn system_tag_errors_match_baseline_goldens() {
         .enable_all()
         .build()
         .unwrap();
-    let system = r#"[{"key":"zone","value":"a","systemTag":true}]"#;
+    let system = r#"[{"key":"toy-system-key","value":"a","systemTag":true}]"#;
     let tag = |key: &'static str| {
         [
             "tag-resource",
             "--resource-id",
-            "res-1",
+            "toy-resource-id",
             "--resource-type",
             "SERVER",
             "--key",
@@ -325,7 +325,7 @@ fn system_tag_errors_match_baseline_goldens() {
         [
             "untag-resource",
             "--resource-id",
-            "res-1",
+            "toy-resource-id",
             "--resource-type",
             "SERVER",
             "--key",
@@ -333,16 +333,24 @@ fn system_tag_errors_match_baseline_goldens() {
         ]
     };
     let cases: [(&str, Vec<&str>, Option<&str>); 4] = [
-        ("system-tag-prefix", tag("vng.zone").to_vec(), None),
         (
-            "system-tag-untag-prefix",
-            untag("vng.a\"b\u{85}\u{e9}").to_vec(),
+            "system-tag-prefix",
+            tag("vng.toy-system-key").to_vec(),
             None,
         ),
-        ("system-tag-resource", tag("zone").to_vec(), Some(system)),
+        (
+            "system-tag-untag-prefix",
+            untag("vng.toy-system-key\"b\u{85}\u{e9}").to_vec(),
+            None,
+        ),
+        (
+            "system-tag-resource",
+            tag("toy-system-key").to_vec(),
+            Some(system),
+        ),
         (
             "system-tag-untag-resource",
-            untag("zone").to_vec(),
+            untag("toy-system-key").to_vec(),
             Some(system),
         ),
     ];
@@ -388,7 +396,11 @@ fn system_tag_errors_match_baseline_goldens() {
                 .join(format!("tests/fixtures/tagging/{name}.stderr.golden")),
         )
         .unwrap();
-        assert_eq!(String::from_utf8(stderr).unwrap(), golden, "{name}");
+        let stderr = String::from_utf8(stderr).unwrap();
+        assert!(!stderr.contains("toy-system-key") && !stderr.contains("toy-resource-id"));
+        let error: serde_json::Value = serde_json::from_str(&stderr).unwrap();
+        assert_eq!(error["error"]["code"], "SystemTag");
+        assert_eq!(stderr, golden, "{name}");
     }
 }
 

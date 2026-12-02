@@ -15,6 +15,10 @@ impl LocalError {
         }
     }
 
+    pub(crate) fn invalid_query() -> Self {
+        Self::usage("--query is not a valid JMESPath expression")
+    }
+
     pub fn read_only(source: &'static str) -> Self {
         Self {
             code: "ReadOnly",

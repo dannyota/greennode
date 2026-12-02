@@ -8,8 +8,8 @@ use crate::wire::product::evidence::Evidence;
 use crate::wire::strict_json::{Shape, field_matches};
 use crate::{Error, ErrorClass};
 
-use super::child_writes::{ChildTarget, ChildWriter, canonical_field};
-use super::deletes::{local, safe_text};
+use super::child_writes::{ChildWriter, canonical_field};
+use super::deletes::local;
 use super::pool_writes::MEMBER;
 use super::wire::{DecodeError, Envelope, Read};
 use super::{Pool, PoolMember, WriteError, guard};
@@ -180,48 +180,43 @@ pub(super) fn pool_and_embedded(
 
 pub(super) fn check_agree(
     write: &ChildWriter<'_>,
-    target: &ChildTarget<'_>,
     pool: &Pool,
     embedded: bool,
     members: &[PoolMember],
 ) -> Result<(), Box<Error>> {
-    let expected = key_set(write, target, "the pool read", &pool.members)?;
-    let observed = key_set(write, target, "ListPoolMembers", members)?;
+    let expected = key_set(write, "the pool read", &pool.members)?;
+    let observed = key_set(write, "ListPoolMembers", members)?;
     if embedded && expected != observed {
         let reason = format!(
             "the pool read named {} member(s) and ListPoolMembers named {}; the two reads disagree, nothing sent, retry",
             expected.len(),
             observed.len()
         );
-        return Err(busy(write, target, &reason));
+        return Err(busy(write, &reason));
     }
     Ok(())
 }
 
 fn key_set(
     write: &ChildWriter<'_>,
-    target: &ChildTarget<'_>,
     source: &str,
     members: &[PoolMember],
 ) -> Result<BTreeSet<(String, i64)>, Box<Error>> {
     let mut keys = BTreeSet::new();
     for member in members {
         if !keys.insert(key(&member.address, member.protocol_port)) {
-            let address = safe_text(&member.address, &write.evidence);
             let reason = format!(
-                "{source} names more than one member at {address}:{}; nothing sent, retry",
-                member.protocol_port
+                "{source} names more than one member at the same address and port; nothing sent, retry"
             );
-            return Err(busy(write, target, &reason));
+            return Err(busy(write, &reason));
         }
     }
     Ok(keys)
 }
 
-fn busy(write: &ChildWriter<'_>, target: &ChildTarget<'_>, reason: &str) -> Box<Error> {
-    let id = safe_text(target.id, &write.evidence);
+fn busy(write: &ChildWriter<'_>, reason: &str) -> Box<Error> {
     let message = format!(
-        "loadbalancer: resource busy: {}: pool {id}: {reason}",
+        "loadbalancer: resource busy: {}: pool: {reason}",
         write.operation
     );
     Box::new(

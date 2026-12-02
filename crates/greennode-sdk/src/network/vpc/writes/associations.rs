@@ -64,8 +64,7 @@ impl Client {
                 return Err(not_sent(write.local(
                     ErrorClass::NotFound,
                     &format!(
-                        "vngcloud: resource not found: {op}: subnet {subnet_id} in VPC {}",
-                        acl.vpc_id
+                        "vngcloud: resource not found: {op}: subnet does not belong to the ACL's VPC"
                     ),
                 )));
             }
@@ -186,8 +185,12 @@ impl Write<'_> {
         let op = request.id;
         let recheck = self.acl(self.ctx, id).await.map_err(not_sent)?;
         if !(change.unchanged)(&base, &recheck) {
-            return Err(not_sent(self.guard_error(NetworkWriteError::Busy,
-                &format!("{op}: network ACL {id} changed since it was read; nothing sent, run the call again"))));
+            return Err(not_sent(self.guard_error(
+                NetworkWriteError::Busy,
+                &format!(
+                    "{op}: network ACL changed since it was read; nothing sent, run the call again"
+                ),
+            )));
         }
         let _ = self
             .send(request, &[id], Some(body))

@@ -360,8 +360,7 @@ impl Selection<'_> {
     fn validate(&self, operation: &str) -> Result<(), Box<Error>> {
         if self.address.parse::<Ipv4Addr>().is_err() {
             return Err(invalid_input(&format!(
-                "{operation}: Address must be an IPv4 address, got {:?}",
-                self.address
+                "{operation} requires Address an IPv4 address"
             )));
         }
         check_port(operation, "Port", self.port)
@@ -413,15 +412,13 @@ impl Mutation<'_> {
                 if current.same_settings(&proposed) {
                     return Ok(false);
                 }
-                let location = member_location(selection, &write.evidence);
                 let message = format!(
-                    "{}: pool {} already has a member at {location}; use update-pool-member to change it",
-                    write.operation,
-                    safe_text(selection.pool, &write.evidence)
+                    "vngcloud: invalid input: {} requires Address and Port a member not already in the pool; use update-pool-member to change it",
+                    write.operation
                 );
                 return Err(Box::new(local(
                     ErrorClass::InvalidInput,
-                    &format!("vngcloud: invalid input: {message}"),
+                    &message,
                     &write.evidence,
                 )));
             }
@@ -429,11 +426,9 @@ impl Mutation<'_> {
             return Ok(true);
         }
         let Some(index) = found else {
-            let location = member_location(selection, &write.evidence);
             let message = format!(
-                "vngcloud: resource not found: {}: pool {} has no member at {location}",
-                write.operation,
-                safe_text(selection.pool, &write.evidence)
+                "vngcloud: resource not found: {}: pool has no member matching Address and Port",
+                write.operation
             );
             return Err(Box::new(local(
                 ErrorClass::NotFound,
@@ -465,20 +460,12 @@ impl Mutation<'_> {
     }
 }
 
-fn member_location(selection: &Selection<'_>, evidence: &Evidence) -> String {
-    format!(
-        "{}:{}",
-        safe_text(selection.address, evidence),
-        selection.port
-    )
-}
-
 fn check_port(operation: &str, field: &str, port: i64) -> Result<(), Box<Error>> {
     if (1..=65_535).contains(&port) {
         return Ok(());
     }
     Err(invalid_input(&format!(
-        "{operation}: {field} must be 1 to 65535, got {port}"
+        "{operation} requires {field} 1 to 65535"
     )))
 }
 
@@ -502,7 +489,7 @@ async fn prepare(
     let raw = write.read_data(pre, &MEMBERS, target.ids).await;
     write.ready_time(ctx, pre, Some(target))?;
     let members = member_state::read_members(&raw?, &write.evidence)?;
-    member_state::check_agree(write, target, &pool, embedded, &members)?;
+    member_state::check_agree(write, &pool, embedded, &members)?;
     Ok((pool, members))
 }
 

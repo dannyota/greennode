@@ -148,7 +148,7 @@ impl Client {
                         },
                     );
                 }
-                return Err(not_sent(write.local(ErrorClass::InvalidInput, &format!("vngcloud: invalid input: {op}: route table {id} already has a route to {want} with target {}; remove it first", entry.target))));
+                return Err(not_sent(write.local(ErrorClass::InvalidInput, &format!("vngcloud: invalid input: {op}: route table already has a matching route with a different target; remove it first"))));
             }
             entries.push(Entry {
                 destination: want,
@@ -193,9 +193,9 @@ impl Client {
                 .map(Entry::from)
                 .collect();
             match table.routes.len() - entries.len() {
-            0 => return Err(not_sent(write.local(ErrorClass::NotFound, &format!("vngcloud: resource not found: {op}: route table {id} has no route to {want}")))),
+            0 => return Err(not_sent(write.local(ErrorClass::NotFound, &format!("vngcloud: resource not found: {op}: route table has no route matching DestinationCIDR")))),
             1 => {},
-            count => return Err(not_sent(write.local(ErrorClass::InvalidInput, &format!("vngcloud: invalid input: {op}: route table {id} has {count} routes to {want}; remove is refused rather than guessing which to drop")))),
+            count => return Err(not_sent(write.local(ErrorClass::InvalidInput, &format!("vngcloud: invalid input: {op}: route table has {count} routes matching DestinationCIDR; remove is refused rather than guessing which to drop")))),
         }
             write
                 .replace_routes(REMOVE, id, table, entries, input.no_wait, |route_table| {
@@ -232,7 +232,7 @@ impl Write<'_> {
     async fn active_table(&mut self, op: &'static str, id: &str) -> Result<RouteTable, Error> {
         self.active(
             op,
-            &format!("route table {id}"),
+            "route table",
             async |write, ctx| write.table(ctx, id).await,
             |table| &table.status,
         )
@@ -252,7 +252,12 @@ impl Write<'_> {
         let recheck = self.table(self.ctx, id).await.map_err(not_sent)?;
         let previous: Vec<_> = base.routes.iter().map(Entry::from).collect();
         if !same_routes(&recheck.routes, &previous) {
-            return Err(not_sent(self.guard_error(NetworkWriteError::Busy, &format!("{op}: route table {id} changed since it was read; nothing sent, run the call again"))));
+            return Err(not_sent(self.guard_error(
+                NetworkWriteError::Busy,
+                &format!(
+                    "{op}: route table changed since it was read; nothing sent, run the call again"
+                ),
+            )));
         }
         if let Err(failure) = self
             .send_model(request, &[id], &ReplaceBody { routes: &entries })

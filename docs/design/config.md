@@ -352,7 +352,8 @@ paths, override paths, file contents, or raw filesystem errors.
   destination in the real legacy tree, including temp and lock files. Migration
   is manual. Keep a separate default disk cache and check cache paths against
   that tree when home is known.
-- Use fixed, value-free source labels in diagnostics and debug provenance.
+- Use fixed, value-free source labels in diagnostics and debug provenance; a
+  read-only refusal names no profile.
 - Treat a relative home directory as no home, and anchor every relative path
   override to the caller's working directory before probing; refuse a
   drive-relative or root-relative Windows path (`C:config`, `\config`). On

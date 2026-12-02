@@ -253,7 +253,7 @@ impl ListenerBody<'_> {
             || !self.client_certificate.is_empty()
         {
             return Err(invalid_input(&format!(
-                "{operation}: CertificateIDs, DefaultCertificateID, and ClientCertificateID are only valid when Protocol is HTTPS, got {protocol:?}"
+                "{operation} requires Protocol HTTPS when certificate fields are set"
             )));
         }
         check_certificate_ids(
@@ -323,8 +323,7 @@ impl Client {
             screen_input(&write.evidence, [input.protocol.as_str()]).map_err(not_sent)?;
             if ready.lb_type == "Layer 7" && !matches!(input.protocol.as_str(), "HTTP" | "HTTPS") {
                 return Err(not_sent(invalid_input(&format!(
-                    "{CREATE}: a Layer 7 load balancer accepts only HTTP and HTTPS listeners, got {:?}",
-                    input.protocol
+                    "{CREATE} requires Protocol HTTP or HTTPS for a Layer 7 load balancer"
                 ))));
             }
             let target = ChildTarget {
@@ -522,15 +521,18 @@ fn check_cidrs(operation: &str, cidrs: &[String]) -> Result<(), Box<Error>> {
         )));
     }
     for cidr in cidrs {
-        let (address, length) = cidr_parts(cidr).ok_or_else(|| invalid_input(&format!("{operation}: AllowedCIDRs entry must be an IPv4 CIDR prefix such as 10.0.0.0/24, got {cidr:?}")))?;
+        let (address, length) = cidr_parts(cidr).ok_or_else(|| {
+            invalid_input(&format!(
+                "{operation} requires AllowedCIDRs IPv4 CIDR prefixes"
+            ))
+        })?;
         let network = address
             & u32::MAX
                 .checked_shl(u32::from(32 - length))
                 .unwrap_or_default();
         if network != address {
-            let address = Ipv4Addr::from(network);
             return Err(invalid_input(&format!(
-                "{operation}: AllowedCIDRs entry must have no host bits set; got {cidr:?}, want \"{address}/{length}\""
+                "{operation} requires AllowedCIDRs IPv4 CIDR prefixes without host bits"
             )));
         }
     }

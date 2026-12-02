@@ -263,11 +263,19 @@ fn not_found_exits_four_with_safe_api_metadata() {
 
 #[test]
 fn invalid_query_wins_over_missing_credentials() {
-    let (status, stdout, stderr) = invoke(&["billing", "list-budgets", "--query", "["], None);
+    let (status, stdout, stderr) = invoke(
+        &["billing", "list-budgets", "--query", "['private-canary'"],
+        None,
+    );
     assert_eq!(status, ExitCode::from(2));
     assert!(stdout.is_empty());
     let error: serde_json::Value = serde_json::from_slice(&stderr).unwrap();
-    assert_eq!(error["error"]["message"], "invalid query");
+    assert!(!String::from_utf8_lossy(&stderr).contains("private-canary"));
+    assert_eq!(error["error"]["code"], "InvalidUsage");
+    assert_eq!(
+        error["error"]["message"],
+        "--query is not a valid JMESPath expression"
+    );
 }
 
 #[test]

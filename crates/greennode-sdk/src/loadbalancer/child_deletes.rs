@@ -350,27 +350,24 @@ impl Client {
         let rows: Vec<&RawValue> = serde_json::from_str(raw)
             .map_err(|_| LISTENERS.decode_error(evidence, DecodeError::InvalidShape))?;
         let mut seen = BTreeSet::new();
-        let mut used_by = None;
+        let mut in_use = false;
         for row in rows {
             let fields = Envelope::parse(row.get(), &LISTENERS, evidence)?;
             let id: String = canonical_field(&fields, &LISTENERS, evidence, "uuid")?;
             let default: String = canonical_field(&fields, &LISTENERS, evidence, "defaultPoolId")?;
             if (!evidence.text_reflects(&id) && !PathIds::WithUnderscore.allows(&id))
                 || (!default.is_empty() && !PathIds::WithUnderscore.allows(&default))
-                || !seen.insert(id.clone())
+                || !seen.insert(id)
             {
                 return Err(LISTENERS.decode_error(evidence, DecodeError::InvalidShape));
             }
             screen_input(evidence, [default.as_str()])?;
-            if default == child.id {
-                used_by.get_or_insert(id);
-            }
+            in_use |= default == child.id;
         }
-        if let Some(id) = used_by {
-            let id = safe_text(&id, evidence);
+        if in_use {
             let message = format!(
-                "loadbalancer: resource in use: {}: pool {} is used in listener {id} as its default pool",
-                child.operation, child.id
+                "loadbalancer: resource in use: {}: pool is used as a listener's default pool",
+                child.operation
             );
             return Err(Box::new(decide(evidence, |decision| {
                 resource_in_use(decision, local(ErrorClass::Api, &message, evidence))

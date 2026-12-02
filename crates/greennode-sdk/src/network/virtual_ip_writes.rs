@@ -332,7 +332,7 @@ impl Client {
             };
             if count != 0 {
                 let message = format!(
-                    "network: resource in use: {}: virtual IP {id} has {count} address pair(s) attached",
+                    "network: resource in use: {}: virtual IP has {count} address pair(s) attached",
                     DELETE.id
                 );
                 return Err(not_sent(

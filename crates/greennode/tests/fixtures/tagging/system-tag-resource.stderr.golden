@@ -1,1 +1,1 @@
-{"error":{"code":"SystemTag","message":"tagging: key is a system tag: tagging.TagResource: resource res-1: key \"zone\""}}
+{"error":{"code":"SystemTag","message":"tagging: key is a system tag: tagging.TagResource: Key must not be a system tag"}}

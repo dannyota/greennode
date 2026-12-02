@@ -256,3 +256,39 @@ fn update_accepts_case_folded_nested_input_fields() {
     assert!(body["upstreams"][0]["ipaddress"] == "192.0.2.22");
     assert!(body["upstreams"][0]["useSsl"] == true);
 }
+
+#[test]
+fn rule_action_diagnostics_omit_names_and_values() {
+    for (input, reason) in [
+        (
+            r#"{"SetRuleActions":[{"Name":"toy-action","Value":"toy-rule-value"}],"RemoveRuleActions":["toy-action"]}"#,
+            "requires RuleActions distinct action names",
+        ),
+        (
+            r#"{"SetRuleActions":[{"Name":"","Value":"toy-rule-value"}]}"#,
+            "requires every rule action name to be non-empty",
+        ),
+    ] {
+        let server = Server::start(vec![]);
+        let args = [
+            "cdn",
+            "update-web-accelerator",
+            "--cdn-id",
+            "cdn-1",
+            "--cli-input-json",
+            input,
+        ];
+        let (exit, stdout, stderr) = invoke(&args, &server, false, Some(KEY), true);
+        assert_eq!(exit, ExitCode::from(2));
+        assert!(stdout.is_empty());
+        let stderr = String::from_utf8(stderr).unwrap();
+        assert!(!stderr.contains("toy-action") && !stderr.contains("toy-rule-value"));
+        let error: serde_json::Value = serde_json::from_str(&stderr).unwrap();
+        assert_eq!(error["error"]["code"], "InvalidUsage");
+        assert_eq!(
+            error["error"]["message"],
+            format!("vngcloud: invalid input: cdn.UpdateWebAccelerator {reason}")
+        );
+        assert_eq!(server.requests(), 0);
+    }
+}

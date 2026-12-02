@@ -125,3 +125,33 @@ fn assert_golden(command: &str, format: &str, stdout: &[u8]) {
     ));
     assert_eq!(stdout, std::fs::read(path).unwrap(), "{command}/{format}");
 }
+
+#[tokio::test]
+async fn pool_diagnostics_omit_protocols() {
+    for (options, reads, fields) in [
+        (
+            &[(8, "toy-health-check")][..],
+            0,
+            "HealthCheckProtocol HTTP or HTTPS when HealthCheckPath is set",
+        ),
+        (
+            &[(6, "toy-pool-protocol")][..],
+            1,
+            "Protocol HTTP for a Layer 7 load balancer",
+        ),
+    ] {
+        let server = Server::start((0..reads).map(|_| response("200 OK", LB_READY)).collect());
+        let mut args = CREATE_ARGS.to_vec();
+        for &(index, value) in options {
+            args[index] = value;
+        }
+        args.extend(["--health-check-path", "/toy-path"]);
+        let result = invoke(&server, &args, false).await;
+        assert_value_free_usage(
+            result,
+            &format!("CreatePool requires {fields}"),
+            &["toy-health-check", "toy-pool-protocol", "toy-path"],
+        );
+        assert_eq!(server.requests(), reads);
+    }
+}

@@ -450,13 +450,16 @@ fn bucket_policy_member_spelling_matches_go_stderr() {
         &args(
             "put-bucket-policy",
             "json",
-            &["--policy", r#"{"statement":[]}"#],
+            &["--policy", r#"{"ſtatement":[]}"#],
         ),
         &server,
     );
     assert_eq!(status, ExitCode::from(2));
     assert!(stdout.is_empty());
     assert_eq!(server.requests(), 0);
+    assert!(!String::from_utf8_lossy(&stderr).contains("ſtatement"));
+    let error: serde_json::Value = serde_json::from_slice(&stderr).unwrap();
+    assert_eq!(error["error"]["code"], "InvalidUsage");
     assert_eq!(
         String::from_utf8_lossy(&stderr),
         include_str!("../fixtures/storage/put-bucket-policy-spelling.stderr.golden")

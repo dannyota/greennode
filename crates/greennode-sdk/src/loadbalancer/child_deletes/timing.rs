@@ -11,10 +11,8 @@ pub(super) fn check_ready_time(
         return Err(Box::new(context_error(end)));
     }
     if wait.check(clock).is_some() {
-        let lb = safe_text(child.load_balancer, evidence);
-        let id = safe_text(child.id, evidence);
         let message = format!(
-            "loadbalancer: resource busy: {}: load balancer {lb} or {} {id} is not ready within 10m0s; nothing sent",
+            "loadbalancer: resource busy: {}: load balancer or {} is not ready within 10m0s; nothing sent",
             child.operation, child.kind
         );
         return Err(Box::new(

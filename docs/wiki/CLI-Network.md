@@ -59,13 +59,13 @@ ResourceBusy, nothing sent. Matches --destination-cidr as a parsed prefix, not
 by its exact text. Adding a route to --destination-cidr that is already there
 with the same --target is a no-op: Changed is false and nothing is sent. The
 same --destination-cidr with a different --target already there is refused with
-InvalidUsage, naming the current target; remove-route the old one first. Reads
-the table again right before sending and refuses with ResourceBusy, nothing
-sent, if its routes changed since that first read; a write that lands in the
-moment between this re-read and the send can still be overwritten. Without
---no-wait, waits again after sending and confirms that a fresh read names
-exactly the routes just sent, which only catches a write that lands after this
-command's own send, not one from before it; a mismatch there is NotSettled.
+InvalidUsage; remove-route the old one first. Reads the table again right before
+sending and refuses with ResourceBusy, nothing sent, if its routes changed since
+that first read; a write that lands in the moment between this re-read and the
+send can still be overwritten. Without --no-wait, waits again after sending and
+confirms that a fresh read names exactly the routes just sent, which only
+catches a write that lands after this command's own send, not one from before
+it; a mismatch there is NotSettled.
 
 Sends one replacement PUT without retries, authentication replay, or redirects.
 An ambiguous send reconciles by reading and remains NotSettled; read the table

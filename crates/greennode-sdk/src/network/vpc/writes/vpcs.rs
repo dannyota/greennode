@@ -154,7 +154,7 @@ impl Client {
             let row = write.vpc(ctx, id).await.map_err(not_sent)?;
             if row.server_count > 0 || row.volume_count > 0 {
                 let message = format!(
-                    "{}: {resource} has {} server(s) and {} volume(s); delete them first",
+                    "{}: VPC has {} server(s) and {} volume(s); delete them first",
                     DELETE.id, row.server_count, row.volume_count
                 );
                 return Err(not_sent(write.in_use(&message)));
@@ -162,7 +162,7 @@ impl Client {
             let subnets = write.subnets(ctx, id).await.map_err(not_sent)?;
             if !subnets.is_empty() {
                 let message = format!(
-                    "{}: {resource} has {} subnet(s); delete them first",
+                    "{}: VPC has {} subnet(s); delete them first",
                     DELETE.id,
                     subnets.len()
                 );
@@ -242,7 +242,7 @@ impl Client {
                 _ => {
                     return Err(not_sent(write.guard_error(
                         NetworkWriteError::UnexpectedStatus,
-                        &format!("{op}: {resource} dnsStatus is {:?}", vpc.dns_status),
+                        &format!("{op}: VPC has an unexpected dnsStatus"),
                     )));
                 }
             }

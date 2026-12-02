@@ -292,9 +292,9 @@ These add to the names and paths in the
 - Help and usage text come from clap, so their wording and layout differ.
   Command names, flag names, and the stream and exit code of each help or usage
   path do not.
-- A usage error names the flag and a safe reason. It never repeats a supplied
-  value or a raw parser diagnostic. Dedicated file contents are checked after
-  read-only; ordinary `--cli-input-json file://` retains its earlier phase.
+- A usage error names a flag only for valid flag syntax, never its value or
+  parser text; other tokens get Go's generic text, `--query` its fixed text.
+  Dedicated files are read after read-only, `--cli-input-json` earlier.
 - `configure get` and `list` escape terminal control characters in displayed
   settings.
 - Any output failure after a confirmed write, not only a query failure or a

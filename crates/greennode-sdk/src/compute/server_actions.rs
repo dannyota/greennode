@@ -351,10 +351,9 @@ impl Client {
                 return Err(not_sent(invalid_preflight(&evidence)));
             }
             if server.flavor.flavor_id == input.flavor_id {
-                return Err(not_sent(evidence.screen_error(invalid_input(&format!(
-                    "{}: server {id} already has flavor {}",
-                    RESIZE.id, input.flavor_id
-                )))));
+                return Err(not_sent(evidence.screen_error(invalid_input(
+                    "compute.ResizeServer requires FlavorID a flavor different from the server current flavor",
+                ))));
             }
             require_status(&RESIZE, id, &server, &["ACTIVE", "STOPPED"], &evidence)
                 .map_err(|error| not_sent(*error))?;

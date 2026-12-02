@@ -63,7 +63,7 @@ enum Error {
     Sdk(Box<greennode_sdk::Error>),
     Legacy,
     Config(&'static str),
-    ReadOnly(String),
+    ReadOnly(&'static str),
     Usage(String),
     File(TargetSlot, String),
     #[cfg(unix)]
@@ -231,7 +231,7 @@ fn environment_latch(source: &dyn ConfigSource, flag: bool) -> Result<()> {
             }
         }
     }
-    enabled.map_or(Ok(()), |name| Err(Error::ReadOnly(name.to_owned())))
+    enabled.map_or(Ok(()), |name| Err(Error::ReadOnly(name)))
 }
 
 #[cfg(not(windows))]
@@ -283,10 +283,7 @@ impl Snapshot {
         if config.read_only(profile).map_err(|_| {
             Error::Config("read_only in the selected profile must be 1, true, 0, false, or empty")
         })? {
-            return Err(Error::ReadOnly(format!(
-                "read_only in profile {:?}",
-                super::escape(profile)
-            )));
+            return Err(Error::ReadOnly("read_only in profile"));
         }
         Ok((
             Self {

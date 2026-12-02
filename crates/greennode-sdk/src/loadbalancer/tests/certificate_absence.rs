@@ -257,3 +257,42 @@ async fn no_wait_load_balancer_delete_checks_discarded_transport_credentials() {
     assert_eq!(failure.write_dispatch(), WriteDispatch::MayHaveBeenSent);
     assert_eq!(server.requests(), 2);
 }
+
+#[tokio::test]
+async fn invalid_pem_types_are_absent_from_both_error_formats() {
+    let server = Server::start(vec![]);
+    let client = client(&server, CANARY);
+    let (ctx, _) = RequestContext::new();
+    let certificate = "-----BEGIN CERTIFICATE-----\nYQ==\n-----END CERTIFICATE-----\n";
+    let wrong = "-----BEGIN TOY-PEM-----\nYQ==\n-----END TOY-PEM-----\n";
+    for (field, expected) in [
+        ("Certificate", "Certificate PEM CERTIFICATE blocks"),
+        (
+            "CertificateChain",
+            "CertificateChain PEM CERTIFICATE blocks",
+        ),
+        (
+            "PrivateKey",
+            "PrivateKey a PEM block whose type ends in PRIVATE KEY",
+        ),
+    ] {
+        let mut input =
+            ImportCertificateInput::new("toy-certificate", CERTIFICATE_TYPE_TLS, certificate);
+        match field {
+            "Certificate" => input.certificate = wrong.into(),
+            "CertificateChain" => input.certificate_chain = wrong.into(),
+            _ => input.private_key = Secret::new(wrong),
+        }
+        let failure = client.import_certificate(&ctx, input).await.unwrap_err();
+        assert_eq!(failure.write_dispatch(), crate::WriteDispatch::NotSent);
+        let error = failure.error();
+        assert_eq!(error.class(), ErrorClass::InvalidInput);
+        assert!(!format!("{error}").contains("TOY-PEM"));
+        assert!(!format!("{failure:?}").contains("TOY-PEM"));
+        assert_eq!(
+            error.api_error().unwrap().message(),
+            format!("vngcloud: invalid input: loadbalancer.ImportCertificate requires {expected}")
+        );
+    }
+    assert_eq!(server.requests(), 0);
+}

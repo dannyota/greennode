@@ -390,7 +390,7 @@ impl Client {
             screen_input(&write.evidence, [protocol.as_str()]).map_err(not_sent)?;
             if ready.lb_type == "Layer 7" && protocol != "HTTP" {
                 return Err(not_sent(invalid_input(&format!(
-                    "{CREATE}: a Layer 7 load balancer accepts only HTTP pools, got {protocol:?}"
+                    "{CREATE} requires Protocol HTTP for a Layer 7 load balancer"
                 ))));
             }
             let target = ChildTarget {
@@ -564,7 +564,7 @@ fn check_http_fields(operation: &str, protocol: &str, values: [&str; 5]) -> Resu
             .find(|(_, value)| !value.is_empty())
     {
         return Err(invalid_input(&format!(
-            "{operation}: {field} is only valid when HealthCheckProtocol is HTTP or HTTPS, got {protocol:?}"
+            "{operation} requires HealthCheckProtocol HTTP or HTTPS when {field} is set"
         )));
     }
     Ok(())

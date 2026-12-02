@@ -304,6 +304,87 @@ pub(super) fn refuse_configure_write(stderr: &mut dyn Write) -> ExitCode {
     ExitCode::from(2)
 }
 
+fn unknown_flag(error: &clap::Error) -> Option<&str> {
+    use clap::error::{ContextKind, ContextValue, ErrorKind};
+    if error.kind() != ErrorKind::UnknownArgument {
+        return None;
+    }
+    let ContextValue::String(arg) = error.get(ContextKind::InvalidArg)? else {
+        return None;
+    };
+    (arg.starts_with('-') && arg != "-").then_some(arg)
+}
+
+fn command_operand(command: &Command, args: &[&OsString]) -> Option<usize> {
+    let mut tokens = args.iter().enumerate();
+    while let Some((index, token)) = tokens.next() {
+        let bytes = token.as_encoded_bytes();
+        if bytes == b"--" {
+            break;
+        }
+        if bytes.is_empty() {
+            continue;
+        }
+        if !bytes.starts_with(b"-") {
+            return Some(index);
+        }
+        if !bytes.contains(&b'=') && (bytes.starts_with(b"--") || bytes.len() == 2) {
+            let flag = command.get_arguments().find(|arg| match bytes {
+                [b'-', b'-', name @ ..] => {
+                    arg.get_long().is_some_and(|long| long.as_bytes() == name)
+                }
+                [b'-', short] => arg.get_short() == Some(char::from(*short)),
+                _ => false,
+            });
+            if flag.is_none_or(|arg| {
+                arg.get_action().takes_values()
+                    && arg
+                        .get_num_args()
+                        .is_none_or(|range| range.min_values() > 0)
+            }) {
+                tokens.next();
+            }
+        }
+    }
+    None
+}
+
+fn flag_error(
+    name: &str,
+    args: &[OsString],
+    registry: &crate::services::Registry,
+    matches: Option<&clap::ArgMatches>,
+) -> super::dispatch::LocalError {
+    let mut path = String::from("greennode");
+    if args.iter().skip(1).any(|arg| {
+        arg.to_string_lossy()
+            .split_once('=')
+            .is_some_and(|(flag, _)| flag == name)
+    }) {
+        let mut root = command_with_registry(registry);
+        root.build();
+        let mut command = &root;
+        let mut operands: Vec<_> = args.iter().skip(1).collect();
+        while let Some(index) = command_operand(command, &operands)
+            && let Some(name) = operands[index].to_str()
+            && let Some(child) = command.find_subcommand(name)
+        {
+            path.push(' ');
+            path.push_str(child.get_name());
+            operands.remove(index);
+            command = child;
+        }
+    } else {
+        let mut current = matches;
+        while let Some((name, child)) = current.and_then(clap::ArgMatches::subcommand) {
+            path.push(' ');
+            path.push_str(name);
+            current = Some(child);
+        }
+    }
+    super::dispatch::LocalError::usage(format!("{path}: invalid flag or flag value"))
+}
+
 pub(super) fn parse(
     args: Vec<OsString>,
     stdout: &mut dyn Write,
@@ -318,22 +399,51 @@ pub(super) fn parse(
         }
         Err(error) => {
             use clap::error::{ContextKind, ContextValue, ErrorKind};
-            let message = match error.kind() {
+            let diagnostic = command_with_registry(registry)
+                .ignore_errors(true)
+                .try_get_matches_from(args.iter().cloned())
+                .ok();
+            let error = match error.kind() {
                 ErrorKind::ValueValidation | ErrorKind::InvalidValue
                     if matches!(error.get(ContextKind::InvalidArg), Some(ContextValue::String(arg))
                         if arg.split_ascii_whitespace().next() == Some("--transfer-timeout")) =>
                 {
-                    "invalid duration for --transfer-timeout"
+                    super::dispatch::LocalError::usage("invalid duration for --transfer-timeout")
                 }
-                clap::error::ErrorKind::InvalidSubcommand => "unknown command",
-                clap::error::ErrorKind::UnknownArgument => "unknown argument or flag",
-                clap::error::ErrorKind::InvalidValue => "invalid flag value",
-                _ => "invalid command usage",
+                ErrorKind::InvalidSubcommand => {
+                    super::dispatch::LocalError::usage("unknown command")
+                }
+                ErrorKind::UnknownArgument => {
+                    let flag = unknown_flag(&error).filter(|name| {
+                        args.iter()
+                            .enumerate()
+                            .skip(1)
+                            .find(|(_, arg)| *arg == "--")
+                            .is_none_or(|(separator, _)| {
+                                command_with_registry(registry)
+                                    .try_get_matches_from(args[..separator].iter().cloned())
+                                    .is_err_and(|prefix| unknown_flag(&prefix) == Some(name))
+                            })
+                    });
+                    match flag {
+                        Some(token) => {
+                            let name = token.split_once('=').map_or(token, |(name, _)| name);
+                            if name
+                                .strip_prefix("--")
+                                .is_some_and(crate::services::valid_name)
+                            {
+                                super::dispatch::LocalError::usage(format!("unknown flag: {name}"))
+                            } else {
+                                flag_error(name, &args, registry, diagnostic.as_ref())
+                            }
+                        }
+                        None => super::dispatch::LocalError::usage("unknown argument or flag"),
+                    }
+                }
+                ErrorKind::InvalidValue => super::dispatch::LocalError::usage("invalid flag value"),
+                _ => super::dispatch::LocalError::usage("invalid command usage"),
             };
-            let error = super::dispatch::LocalError::usage(message);
-            if let Ok(diagnostic) = command_with_registry(registry)
-                .ignore_errors(true)
-                .try_get_matches_from(args)
+            if let Some(diagnostic) = diagnostic
                 && let Some((_, handler, matches)) = registry.select(&diagnostic)
                 && let Some(preflight) = handler.parse_preflight
             {

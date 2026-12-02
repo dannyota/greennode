@@ -231,14 +231,6 @@ pub(super) fn config_error(message: impl std::fmt::Display) -> LocalError {
     }
 }
 
-pub(super) fn read_only(source: impl std::fmt::Display) -> LocalError {
-    LocalError {
-        code: "ReadOnly",
-        message: format!("read-only: refused by {source}").into(),
-        exit: 2,
-    }
-}
-
 #[expect(
     clippy::disallowed_methods,
     reason = "Go read-only setting tokens are ASCII"
@@ -279,7 +271,7 @@ pub(super) fn pre_config(
             active
         };
         if let Some(source) = source {
-            return Err(read_only(source));
+            return Err(LocalError::read_only(source));
         }
     }
     Ok(())

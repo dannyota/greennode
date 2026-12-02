@@ -119,10 +119,13 @@ impl Client {
             write.check(DELETE.id, &[], &[("DHCPOptionsID", id)])?;
             let current = write.dhcp(id).await.map_err(not_sent)?;
             if current.uuid != *id {
-                return Err(not_sent(write.local(ErrorClass::Api, &format!("{}: get returned DHCP options set {:?} instead of the requested {id:?}; refusing to delete an unexpected set", DELETE.id, current.uuid))));
+                return Err(not_sent(write.local(ErrorClass::Api, &format!("{}: get returned a different DHCP options set; refusing to delete an unexpected set", DELETE.id))));
             }
             if !current.vpc_ids.is_empty() {
-                return Err(not_sent(write.in_use(&format!("{}: DHCP options set {id} is attached to VPC(s) {}; detach it from every VPC first", DELETE.id, current.vpc_ids.join(", ")))));
+                return Err(not_sent(write.in_use(&format!(
+                    "{}: DHCP options set is attached to a VPC; detach it from every VPC first",
+                    DELETE.id
+                ))));
             }
             let _ = write.send(DELETE, &[id], None).await?;
             Ok(DeleteDhcpOptionsOutput {})
@@ -216,7 +219,7 @@ impl Write<'_> {
                 "clearing it"
             };
             return Err(not_sent(self.guard_error(NetworkWriteError::DefaultResource,
-                &format!("{op}: VPC {id} has Private DNS enabled or a system DHCP options set; {action} would cut it off from its private zones"))));
+                &format!("{op}: VPC has Private DNS enabled or a system DHCP options set; {action} would cut it off from its private zones"))));
         }
         let body = if let Some(id) = options {
             let target = self.dhcp(id).await.map_err(not_sent)?;
@@ -226,16 +229,13 @@ impl Write<'_> {
             if target.name.starts_with(SYSTEM) {
                 return Err(not_sent(self.guard_error(
                     NetworkWriteError::DefaultResource,
-                    &format!("{op}: DHCP options set {id} is a system set"),
+                    &format!("{op}: DHCP options set is a system set"),
                 )));
             }
             if target.status != "ACTIVE" {
                 return Err(not_sent(self.guard_error(
                     NetworkWriteError::Busy,
-                    &format!(
-                        "{op}: DHCP options set {id} is {}, not ACTIVE",
-                        target.status
-                    ),
+                    &format!("{op}: DHCP options set is not ACTIVE"),
                 )));
             }
             json!({"dhcpOptionId": id})

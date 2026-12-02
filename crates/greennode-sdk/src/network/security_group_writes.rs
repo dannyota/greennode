@@ -417,7 +417,7 @@ impl Client {
                 .map_err(not_sent)?;
             if !servers.items.is_empty() {
                 let message = format!(
-                    "network: security group in use: {}: security group {id} has {} server(s) attached",
+                    "network: security group in use: {}: security group has {} server(s) attached",
                     op.id,
                     servers.items.len()
                 );
@@ -536,7 +536,7 @@ impl Client {
                 .map_err(not_sent)?;
             if rules.iter().all(|row| row.id != rule) {
                 let message = format!(
-                    "vngcloud: resource not found: {}: security group rule {rule} not found in security group {group}",
+                    "vngcloud: resource not found: {}: security group does not contain the requested rule",
                     op.id
                 );
                 return Err(not_sent(typed_error(
@@ -557,10 +557,8 @@ impl Client {
 #[expect(clippy::result_large_err, reason = "SDK errors are returned by value")]
 fn check_system(op: &str, group: &SecurityGroup, evidence: &Evidence) -> Result<(), Error> {
     if group.system || group.is_system {
-        let message = format!(
-            "network: system security group: {op}: security group {} is a system group",
-            group.id
-        );
+        let message =
+            format!("network: system security group: {op}: security group is a system group");
         return Err(
             typed_error(ErrorClass::Api, "SystemSecurityGroup", &message, evidence)
                 .with_detail(SystemSecurityGroup),

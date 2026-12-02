@@ -14,3 +14,8 @@ into crates/greennode/tests/fixtures/storage/.
 
 Object goldens run the Go CLI against fixture clients or local guard
 refusals. The download destination is normalized to @destination@.
+
+Use vngcloud v1.8.4, commit ec33b5b19c710f67dc862d48f6534166da3e30b8,
+to regenerate put-bucket-policy-spelling.stderr.golden:
+
+    go test ./internal/cli -run '^TestStorageBucketGoldens$/^policy-member-spelling$' -count=1

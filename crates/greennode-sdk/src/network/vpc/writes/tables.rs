@@ -121,7 +121,7 @@ impl Client {
                 .map_err(not_sent)?;
             if subnets.iter().any(|subnet| subnet.route_table_id == *id) {
                 return Err(not_sent(write.in_use(&format!(
-                    "{op}: route table {id} is named by a subnet of its VPC"
+                    "{op}: route table is named by a subnet of its VPC"
                 ))));
             }
             if vpc.route_table_id == *id
@@ -130,7 +130,7 @@ impl Client {
                     .any(|subnet| subnet.route_table_id.is_empty())
             {
                 return Err(not_sent(write.guard_error(NetworkWriteError::DefaultResource,
-                &format!("{op}: route table {id} is the VPC's main route table and a subnet names no route table, so it relies on this one"))));
+                &format!("{op}: route table is the VPC's main route table and a subnet names no route table, so it relies on this one"))));
             }
             let _ = write.send(DELETE, &[id], None).await?;
             if input.no_wait {

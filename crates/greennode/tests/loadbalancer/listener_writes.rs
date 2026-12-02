@@ -214,3 +214,50 @@ async fn listener_json_refuses_unknown_insert_header_fields_before_any_request()
     assert!(String::from_utf8_lossy(&stderr).contains("--cli-input-json"));
     assert_eq!(server.requests(), 0);
 }
+
+#[tokio::test]
+async fn listener_diagnostics_omit_cidrs_and_protocol() {
+    for (protocol, cidr, cert, requests, field) in [
+        (
+            "HTTPS",
+            "toy-bad-cidr",
+            "toy-cert",
+            0,
+            "AllowedCIDRs IPv4 CIDR prefixes",
+        ),
+        (
+            "HTTPS",
+            "192.0.2.23/24",
+            "toy-cert",
+            0,
+            "AllowedCIDRs IPv4 CIDR prefixes without host bits",
+        ),
+        (
+            "toy-protocol",
+            "10.0.0.0/24",
+            "toy-cert",
+            0,
+            "Protocol HTTPS when certificate fields are set",
+        ),
+        (
+            "toy-protocol",
+            "10.0.0.0/24",
+            "",
+            1,
+            "Protocol HTTP or HTTPS for a Layer 7 load balancer",
+        ),
+    ] {
+        let server = Server::start((0..requests).map(|_| response("200 OK", PARENT)).collect());
+        let mut args = CREATE.to_vec();
+        args[6] = protocol;
+        args[10] = cert;
+        args.extend(["--allowed-cidrs", cidr, "--yes"]);
+        let result = invoke(&server, &args, false).await;
+        assert_value_free_usage(
+            result,
+            &format!("CreateListener requires {field}"),
+            &["toy-bad-cidr", "192.0.2.23", "toy-protocol", "toy-cert"],
+        );
+        assert_eq!(server.requests(), requests);
+    }
+}
