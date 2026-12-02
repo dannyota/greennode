@@ -379,6 +379,18 @@ impl Producer {
     }
 }
 
+pub(in crate::wire::product) fn record_projection(
+    request: Option<&crate::wire::product::absence::RequestIdentity>,
+    value: &impl serde::Serialize,
+) {
+    if let Some(producer) = request.and_then(|request| request.flow_producer()) {
+        let body = Zeroizing::new(
+            serde_json::to_vec(value).expect("accepted response projection must serialize"),
+        );
+        producer.decoded(&body, &Shape::Any, false);
+    }
+}
+
 pub(in crate::wire::product) fn record_acknowledgement(
     request: Option<&crate::wire::product::absence::RequestIdentity>,
     id: &str,
@@ -465,6 +477,7 @@ impl Ledger {
     fn matches(
         &self,
         sources: Option<&SourceSet>,
+        implicit_project: Option<(&str, &Producer)>,
     ) -> Result<BTreeMap<Fingerprint, Candidate>, Box<Error>> {
         let mut declared = BTreeSet::new();
         for receipt in sources.into_iter().flat_map(SourceSet::receipts) {
@@ -483,6 +496,8 @@ impl Ledger {
             }
             declared.insert(id);
         }
+        let implicit_project =
+            implicit_project.map(|(id, producer)| (Scalar::Text(id).exact(), producer));
         let mut candidates = BTreeMap::new();
         for (id, producer) in &self.producers {
             let disposition = producer.disposition.lock().expect("flow disposition lock");
@@ -494,11 +509,14 @@ impl Ledger {
                 let candidate = Candidate {
                     producer: producer.operation,
                     field,
-                    allowed,
+                    allowed: allowed
+                        || implicit_project.is_some_and(|(expected, source)| {
+                            value == expected && std::ptr::eq(source, producer.as_ref())
+                        }),
                 };
                 candidates
                     .entry(value)
-                    .and_modify(|previous: &mut Candidate| previous.allowed |= allowed)
+                    .and_modify(|previous: &mut Candidate| previous.allowed |= candidate.allowed)
                     .or_insert(candidate);
             }
         }
@@ -525,6 +543,7 @@ fn refusal(producer: &'static str, field: &'static str, issue: &str) -> Box<Erro
 pub(in crate::wire::product) fn validate(
     occurrence: Occurrence,
     sources: Option<&SourceSet>,
+    implicit_project: Option<(&str, &Producer)>,
     path: &[&str],
     request: &Request,
     url: &url::Url,
@@ -535,7 +554,7 @@ pub(in crate::wire::product) fn validate(
     }
     LEDGER.with(|ledger| {
         let ledger = ledger.borrow();
-        let candidates = ledger.matches(sources)?;
+        let candidates = ledger.matches(sources, implicit_project)?;
         if candidates.is_empty() {
             return Ok(());
         }

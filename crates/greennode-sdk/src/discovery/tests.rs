@@ -209,7 +209,7 @@ async fn paced_discovery_rejects_plain_text_on_a_nonaccepted_201() {
     let base = crate::endpoint::Base::parse(&server.origin).unwrap();
     let (ctx, _) = RequestContext::new();
     let mut limit = NoLimit(Pacing::new(Duration::ZERO));
-    let error = read_projects_with_evidence(
+    let Err(error) = read_projects_with_evidence(
         Runtime {
             configured_credentials: None,
             client: &clients,
@@ -225,10 +225,12 @@ async fn paced_discovery_rejects_plain_text_on_a_nonaccepted_201() {
         "han-1",
         &mut Evidence::new(),
         Some(&mut limit),
-        false,
+        (false, false),
     )
     .await
-    .unwrap_err();
+    else {
+        panic!("expected discovery refusal");
+    };
     let api = error.api_error().unwrap();
     assert_eq!(api.status(), Some(201));
     assert_eq!(api.code(), "InvalidResponse");

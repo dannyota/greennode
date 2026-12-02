@@ -1,8 +1,8 @@
-use crate::wire::product::guard::{CachedProof, Guarded};
+use crate::wire::product::guard::{CachedProof, CachedValue, Guarded, ReceiptClass, SourceSet};
 use crate::wire::product::{
     DiscoveryDocument,
     evidence::Evidence,
-    operation::{self, Operation},
+    operation::{self, Operation, Output, RouteAuth},
     options::{Options, Pacing},
     redirect::{Classification, Retry},
     retry,
@@ -21,6 +21,38 @@ use tokio::sync::{Mutex, MutexGuard};
 pub(crate) enum ProjectRead {
     Id,
     Metadata,
+    GuardedMetadata,
+}
+
+pub(crate) struct ProjectMetadata {
+    project: Project,
+    proof: Guarded<()>,
+}
+
+impl ProjectMetadata {
+    pub(crate) fn from_selection(
+        (project, proof): (Project, Option<Guarded<()>>),
+    ) -> Result<Self, Box<Error>> {
+        let proof =
+            proof.ok_or_else(|| Box::new(operation::unsafe_guard_response(LIST_PROJECTS)))?;
+        Ok(Self { project, proof })
+    }
+
+    #[allow(
+        dead_code,
+        reason = "Endpoint tag requests adopt declared sources separately"
+    )]
+    pub(crate) fn sources(&self) -> Result<&SourceSet, Box<Error>> {
+        self.proof.sources()
+    }
+}
+
+impl std::ops::Deref for ProjectMetadata {
+    type Target = Project;
+
+    fn deref(&self) -> &Self::Target {
+        &self.project
+    }
 }
 
 pub(crate) trait InventoryLimits: Send {
@@ -34,7 +66,7 @@ pub(crate) trait InventoryLimits: Send {
 pub(crate) struct Discovery {
     selected: Mutex<Option<Project>>,
     published: std::sync::RwLock<Option<std::sync::Arc<str>>>,
-    proof: std::sync::RwLock<Option<(std::sync::Arc<str>, CachedProof)>>,
+    proof: std::sync::RwLock<Option<CachedValue<std::sync::Arc<str>>>>,
     configured: bool,
     #[cfg(test)]
     before_publish: Option<Box<dyn Fn() + Send + Sync>>,
@@ -54,11 +86,17 @@ pub(crate) fn leads_with_session_project(discovery: Option<&Discovery>, path: &[
 }
 
 impl Discovery {
-    pub(crate) fn proof_retained(&self, evidence: &Evidence) -> bool {
-        self.proof
+    fn cached_proof(&self) -> Option<(std::sync::Arc<str>, CachedProof)> {
+        let cache = self
+            .proof
             .read()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .as_ref()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let (id, proof) = cache.as_ref()?.get();
+        Some((id.clone(), proof.clone()))
+    }
+
+    pub(crate) fn proof_retained(&self, evidence: &Evidence) -> bool {
+        self.cached_proof()
             .is_some_and(|(_, proof)| proof.retained_in(evidence))
     }
 
@@ -67,15 +105,12 @@ impl Discovery {
         inputs: &[&[u8]],
         url: &url::Url,
         body: &[u8],
-        credentials: &SentCredentials,
+        (credentials, sources): (&SentCredentials, Option<&SourceSet>),
         budget: &crate::wire::product::response::ScanBudget,
-    ) -> Option<Box<Error>> {
-        let cached = self
-            .proof
-            .read()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .clone();
-        let (id, proof) = cached?;
+    ) -> Result<Option<(std::sync::Arc<str>, CachedProof)>, Box<Error>> {
+        let Some((id, proof)) = self.cached_proof() else {
+            return Ok(None);
+        };
         let invalid = || Box::new(operation::unsafe_guard_response(LIST_PROJECTS));
         let mut found = false;
         for input in inputs {
@@ -85,7 +120,7 @@ impl Discovery {
                     break;
                 }
                 Some(false) => {}
-                None => return Some(invalid()),
+                None => return Err(invalid()),
             }
         }
         if !found {
@@ -99,23 +134,24 @@ impl Discovery {
                         break;
                     }
                     Some(false) => {}
-                    None => return Some(invalid()),
+                    None => return Err(invalid()),
                 }
             }
         }
         if !found {
             match json_contains(body, &id, budget) {
                 Some(value) => found = value,
-                None => return Some(invalid()),
+                None => return Err(invalid()),
             }
         }
         if found {
             if !budget.credit(proof.input_bytes()) {
-                return Some(invalid());
+                return Err(invalid());
             }
-            return proof.recheck_with(credentials, budget).err();
+            proof.recheck_for_attempt(sources, credentials, budget)?;
+            return Ok(Some((id, proof)));
         }
-        None
+        Ok(None)
     }
 
     pub(crate) fn new(project_id: Option<String>, region: &str) -> Self {
@@ -168,7 +204,10 @@ impl Discovery {
         clock: &dyn Clock,
     ) -> Result<Option<String>, Box<Error>> {
         let state = self.lock(ctx, clock).await?;
-        Ok(state.as_ref().map(|project| project.id.clone()))
+        Ok(self.cached_proof().map_or_else(
+            || state.as_ref().map(|project| project.id.clone()),
+            |(id, _)| Some(id.to_string()),
+        ))
     }
 
     pub(crate) async fn require(
@@ -194,6 +233,7 @@ impl Discovery {
     ) -> Result<Project, Box<Error>> {
         self.require_with_limits(runtime, base, source, region, read, evidence, None)
             .await
+            .map(|(project, _)| project)
     }
 
     #[expect(
@@ -209,16 +249,11 @@ impl Discovery {
         read: ProjectRead,
         evidence: &mut Evidence,
         mut limits: Option<&mut dyn InventoryLimits>,
-    ) -> Result<Project, Box<Error>> {
+    ) -> Result<(Project, Option<Guarded<()>>), Box<Error>> {
         let ctx = runtime.ctx.child_with_deadline(runtime.deadline);
         let clock = runtime.clock;
         let mut state = self.lock(&ctx, clock).await?;
-        if let Some((_, proof)) = self
-            .proof
-            .read()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .as_ref()
-        {
+        if let Some((_, proof)) = self.cached_proof() {
             if proof.retained_in(evidence) {
                 proof.recheck(evidence)?;
             } else {
@@ -228,17 +263,33 @@ impl Discovery {
         if matches!(read, ProjectRead::Id)
             && let Some(project) = &*state
         {
-            return Ok(project.clone());
+            return Ok((project.clone(), None));
         }
         if let Some(limits) = limits.as_deref_mut() {
             limits.reserve()?;
         }
-        let canonical = evidence.guards_reads();
+        let declared = matches!(read, ProjectRead::GuardedMetadata);
+        let canonical = declared || evidence.guards_reads();
         let guard_scope = evidence.guard_reads();
-        let projects =
-            read_projects_with_evidence(runtime, base, source, region, evidence, limits, canonical)
-                .await?;
+        let checkpoint = evidence.guard_checkpoint();
+        let selection = read_projects_with_evidence(
+            runtime,
+            base,
+            source,
+            region,
+            evidence,
+            limits,
+            (canonical, declared),
+        )
+        .await;
         drop(guard_scope);
+        let (projects, metadata) = match selection {
+            Ok(selection) => selection,
+            Err(error) => {
+                evidence.discard_guards_after(checkpoint);
+                return Err(error);
+            }
+        };
         let selected = select(projects, region, state.as_ref())?;
         if evidence.id_reflects(&selected.id) {
             return Err(invalid_response(StatusCode::OK));
@@ -256,8 +307,10 @@ impl Discovery {
             *self
                 .proof
                 .write()
-                .unwrap_or_else(std::sync::PoisonError::into_inner) =
-                Some((std::sync::Arc::from(selected.id.as_str()), proof));
+                .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(CachedValue::new(
+                std::sync::Arc::from(selected.id.as_str()),
+                proof,
+            ));
         }
         *self
             .published
@@ -265,7 +318,7 @@ impl Discovery {
             .unwrap_or_else(std::sync::PoisonError::into_inner) =
             Some(std::sync::Arc::from(selected.id.as_str()));
         *state = Some(selected.clone());
-        Ok(selected)
+        Ok((selected, metadata))
     }
 }
 
@@ -282,9 +335,10 @@ pub(crate) async fn read_projects(
         region,
         &mut Evidence::new(),
         None,
-        false,
+        (false, false),
     )
     .await
+    .map(|(projects, _)| projects)
 }
 
 async fn read_projects_with_evidence(
@@ -294,30 +348,41 @@ async fn read_projects_with_evidence(
     region: &str,
     evidence: &mut Evidence,
     limits: Option<&mut dyn InventoryLimits>,
-    canonical: bool,
-) -> Result<Vec<Project>, Box<Error>> {
+    (canonical, declared): (bool, bool),
+) -> Result<(Vec<Project>, Option<Guarded<()>>), Box<Error>> {
     let op = projects_operation();
     let ctx = runtime.ctx;
     let clock = runtime.clock;
     let pacing = limits.as_deref().map(InventoryLimits::pacing);
-    let (status, document) = operation::execute_with_evidence::<DiscoveryDocument>(
+    let options = Options {
+        pacing,
+        project_discovery: true,
+        response_guard: pacing.map(|_| guard_estimate_project_response as _),
+        ..Options::DEFAULT
+    };
+    let reply = operation::execute_raw(
         runtime,
         base,
         &op,
-        &Options {
-            pacing,
-            project_discovery: true,
-            response_guard: pacing.map(|_| guard_estimate_project_response as _),
-            ..Options::DEFAULT
-        },
+        &options,
         &[],
         &[],
-        source,
+        RouteAuth::Bearer(source),
         bytes::Bytes::new(),
         evidence,
     )
     .await
-    .map_err(|failure| Box::new(failure.into_parts().0))?;
+    .map_err(|failure| {
+        Box::new(
+            failure
+                .into_parts()
+                .0
+                .screen_diagnostic_fallback(|text| evidence.text_reflects(text)),
+        )
+    })?;
+    let status = reply.status;
+    let document = DiscoveryDocument::decode_response(&op, &reply)
+        .map_err(|error| Box::new(evidence.screen_error(*error)))?;
     if let Some(limits) = limits.as_deref() {
         if let Some(end) = ctx.check(clock) {
             return Err(Box::new(end.into()));
@@ -366,8 +431,22 @@ async fn read_projects_with_evidence(
     {
         return Err(invalid_response(StatusCode::OK));
     }
+    let metadata = if declared {
+        let receipt = reply
+            .clean_receipt()
+            .ok_or_else(|| invalid_response(status))?;
+        Some(
+            receipt
+                .guard_source(&projects, ReceiptClass::Ordinary, evidence)?
+                .try_map(evidence, |_| Ok(()))?,
+        )
+    } else {
+        if evidence.guards_reads() {
+            evidence.keep_decoded_operands(LIST_PROJECTS, &projects)?;
+        }
+        None
+    };
     if evidence.guards_reads() {
-        evidence.keep_decoded_operands(LIST_PROJECTS, &projects)?;
         evidence.recheck_read_proofs()?;
     }
     let rows = projects.len();
@@ -388,7 +467,7 @@ async fn read_projects_with_evidence(
     if let Some(limits) = limits {
         limits.account(rows, document.raw_len)?;
     }
-    Ok(projects)
+    Ok((projects, metadata))
 }
 
 fn decoded_url_contains(

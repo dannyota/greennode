@@ -3,7 +3,7 @@ use crate::quote::{
     input,
     request::{self, Product, Request, decode},
 };
-use crate::wire::product::{evidence::Evidence, options::AttemptCheck};
+use crate::wire::product::{evidence::Evidence, guard::SourceSet, options::AttemptCheck};
 use crate::{ApiError, Error, ErrorClass, Failure, RequestContext, WriteDispatch};
 use serde::Serialize;
 use serde_json::Value;
@@ -113,7 +113,18 @@ impl Client {
         input: GetQuoteInput,
         evidence: &mut Evidence,
     ) -> Result<GetQuoteOutput, Failure<GetQuoteOutput>> {
-        self.quote(ctx, input, evidence, false, None).await
+        self.quote(ctx, input, evidence, false, None, None).await
+    }
+
+    pub(crate) async fn quote_with_sources(
+        &self,
+        ctx: &RequestContext,
+        input: GetQuoteInput,
+        evidence: &mut Evidence,
+        sources: &SourceSet,
+    ) -> Result<GetQuoteOutput, Failure<GetQuoteOutput>> {
+        self.quote(ctx, input, evidence, false, None, Some(sources))
+            .await
     }
 
     pub(crate) async fn compute_quote_with_evidence(
@@ -124,7 +135,7 @@ impl Client {
         require_totals: bool,
         attempt_check: Option<AttemptCheck<'_>>,
     ) -> Result<GetQuoteOutput, Failure<GetQuoteOutput>> {
-        self.quote(ctx, input, evidence, require_totals, attempt_check)
+        self.quote(ctx, input, evidence, require_totals, attempt_check, None)
             .await
     }
 
@@ -135,6 +146,7 @@ impl Client {
         evidence: &mut Evidence,
         require_totals: bool,
         attempt_check: Option<AttemptCheck<'_>>,
+        sources: Option<&SourceSet>,
     ) -> Result<GetQuoteOutput, Failure<GetQuoteOutput>> {
         let failure = |error| Failure::new(error, None, WriteDispatch::NotAWrite);
         if input.resource_type.is_empty() {
@@ -154,22 +166,30 @@ impl Client {
             &input.action
         };
         let body = input::regional(&input.resource_type, action, input.resource_info.as_ref());
-        let raw = request::exchange_with_attempt(
-            &self.session,
-            ctx,
-            evidence,
-            Request {
-                operation: OP,
-                template: "v1/price",
-                product: Product::Portal,
-                path: &[],
-                query: &[],
-                body: Some(&body),
-            },
-            None,
-            attempt_check,
-        )
-        .await
+        let request = Request {
+            operation: OP,
+            template: "v1/price",
+            product: Product::Portal,
+            path: &[],
+            query: &[],
+            body: Some(&body),
+        };
+        let raw = match sources {
+            Some(sources) => {
+                request::exchange_with_sources(&self.session, ctx, evidence, request, sources).await
+            }
+            None => {
+                request::exchange_with_attempt(
+                    &self.session,
+                    ctx,
+                    evidence,
+                    request,
+                    None,
+                    attempt_check,
+                )
+                .await
+            }
+        }
         .map_err(|error| Box::new(evidence.screen_error(*error)));
         let numeric = evidence.credentials().has_numeric_product_credential();
         let result = match raw {

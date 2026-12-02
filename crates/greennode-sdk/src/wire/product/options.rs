@@ -96,13 +96,6 @@ impl std::fmt::Debug for DispatchObservation<'_> {
 #[derive(Clone, Copy)]
 pub(crate) enum Sources<'a> {
     Legacy,
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "service requests migrate under docs/design/sdk-sources.md"
-        )
-    )]
     Declared(&'a super::guard::SourceSet),
 }
 

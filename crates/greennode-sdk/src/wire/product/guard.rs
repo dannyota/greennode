@@ -602,13 +602,6 @@ impl<T> Guarded<T> {
             + self.sources.input_bytes().unwrap_or(0)
     }
 
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "source consumers migrate under docs/design/sdk-sources.md"
-        )
-    )]
     pub(crate) fn sources(&self) -> Result<&SourceSet, Box<Error>> {
         (self.proofs.is_empty() && !self.sources.is_empty())
             .then_some(&self.sources)

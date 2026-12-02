@@ -10,7 +10,7 @@ use crate::quote::{
     input,
     request::{self, Product, Request, decode},
 };
-use crate::wire::product::options::PathIds;
+use crate::wire::product::{guard::SourceSet, options::PathIds};
 use crate::{Error, Failure, RequestContext, WriteDispatch};
 
 use super::wire::{failure, invalid};
@@ -133,6 +133,46 @@ struct Discovery<'a> {
     allow_partial: bool,
 }
 
+#[derive(Default)]
+struct QuoteGroups {
+    indexes: HashMap<Value, usize>,
+    groups: Vec<QuoteGroup>,
+}
+
+struct QuoteGroup {
+    body: Value,
+    rows: Vec<usize>,
+    sources: SourceSet,
+}
+
+impl QuoteGroups {
+    fn add(&mut self, row: &VolumePrice, index: usize, types: &SourceSet, encryptions: &SourceSet) {
+        let body = input::volume(
+            &row.zone_id,
+            row.type_id(),
+            row.size_gb,
+            &row.encryption_type_id,
+        );
+        let next = self.groups.len();
+        let group = *self.indexes.entry(body.clone()).or_insert(next);
+        if group == next {
+            let mut sources = SourceSet::default();
+            if !row.encryption_type_id.is_empty() {
+                sources.extend(encryptions);
+            }
+            self.groups.push(QuoteGroup {
+                body,
+                rows: Vec::new(),
+                sources,
+            });
+        }
+        if let Some(group) = self.groups.get_mut(group) {
+            group.rows.push(index);
+            group.sources.extend(types);
+        }
+    }
+}
+
 #[expect(
     clippy::result_large_err,
     reason = "The public API returns Failure by value"
@@ -218,27 +258,29 @@ fn validate(input: &ListVolumePricesInput) -> Result<(), Box<Error>> {
 impl Discovery<'_> {
     async fn discover(&mut self, input: &ListVolumePricesInput) -> Result<(), Box<Error>> {
         let project = self.catalog.project().await?;
-        let zones = self.catalog.zones(&project, OP).await?;
-        if !input.zone_id.is_empty() && !zones.iter().any(|zone| zone.id == input.zone_id) {
-            return Err(invalid("vngcloud: invalid input: unknown ZoneID"));
+        let zones = self.catalog.zones_source(&project, OP).await?;
+        let zone_rows = zones.recheck(&self.catalog.evidence)?;
+        let zone_sources = zones.sources()?;
+        let mut lookup_sources = SourceSet::default();
+        if !input.zone_id.is_empty() {
+            if !zone_rows.iter().any(|zone| zone.id == input.zone_id) {
+                return Err(invalid("vngcloud: invalid input: unknown ZoneID"));
+            }
+            lookup_sources.extend(zone_sources);
         }
-        let parents = self.catalog.volume_parents(&project, OP).await?;
-        let encryptions = self.catalog.encryptions(&project, OP).await?;
-        let all_encryption = matches!(input.encryption.as_str(), "" | "all");
-        let mut choices = Vec::new();
-        if all_encryption || input.encryption == "none" {
-            choices.push("");
-        }
-        choices.extend(
-            encryptions
-                .iter()
-                .filter(|row| all_encryption || input.encryption == row.key)
-                .map(|row| row.key.as_str()),
-        );
-        for parent in parents {
+        let parents = self
+            .catalog
+            .volume_parents_source(&project, OP, &lookup_sources)
+            .await?;
+        let (choices, encryption_sources) = self
+            .encryption_choices(&project, &input.encryption, &lookup_sources)
+            .await?;
+        lookup_sources.extend(parents.sources()?);
+        let mut quotes = QuoteGroups::default();
+        for parent in parents.recheck(&self.catalog.evidence)? {
             let types = match self
                 .catalog
-                .volume_types(&project, &parent.id, true, OP)
+                .volume_types_source(&project, &parent.id, OP, &lookup_sources)
                 .await
             {
                 Ok(types) => types,
@@ -249,7 +291,8 @@ impl Discovery<'_> {
                     continue;
                 }
             };
-            for volume_type in types {
+            let type_sources = types.sources()?;
+            for volume_type in types.recheck(&self.catalog.evidence)? {
                 if (!input.volume_type_id.is_empty()
                     && input.volume_type_id != volume_type.quote_id())
                     || (input.iops > 0 && input.iops != volume_type.iops)
@@ -261,7 +304,7 @@ impl Discovery<'_> {
                 } else {
                     input.size
                 };
-                for zone in zones
+                for zone in zone_rows
                     .iter()
                     .filter(|zone| input.zone_id.is_empty() || input.zone_id == zone.id)
                 {
@@ -301,7 +344,7 @@ impl Discovery<'_> {
                             volume_type: kind,
                             zone_id: zone.id.clone(),
                             zone_name: zone.name.clone(),
-                            encryption_type_id: (*encryption).into(),
+                            encryption_type_id: encryption.clone(),
                             zone_enabled: zone.enabled,
                             size_gb: size,
                             price_per_gb: None,
@@ -319,47 +362,69 @@ impl Discovery<'_> {
                             }
                             continue;
                         }
+                        if row.price.status == "unknown" {
+                            quotes.add(
+                                &row,
+                                self.out.items.len(),
+                                type_sources,
+                                &encryption_sources,
+                            );
+                        }
                         self.out.items.push(row);
                     }
                 }
             }
         }
-        self.quote().await
+        drop(encryption_sources);
+        lookup_sources.extend(zone_sources);
+        self.quote(quotes.groups, &lookup_sources).await
     }
 
-    async fn quote(&mut self) -> Result<(), Box<Error>> {
-        let mut group_indexes = HashMap::new();
-        let mut groups = Vec::<(Value, Vec<usize>)>::new();
-        for (index, item) in self
-            .out
-            .items
-            .iter()
-            .enumerate()
-            .filter(|(_, row)| row.price.status == "unknown")
-        {
-            let body = input::volume(
-                &item.zone_id,
-                item.type_id(),
-                item.size_gb,
-                &item.encryption_type_id,
-            );
-            let next = groups.len();
-            let group = *group_indexes.entry(body.clone()).or_insert(next);
-            if group == next {
-                groups.push((body, Vec::new()));
-            }
-            if let Some((_, indexes)) = groups.get_mut(group) {
-                indexes.push(index);
-            }
+    async fn encryption_choices(
+        &mut self,
+        project: &str,
+        encryption: &str,
+        sources: &SourceSet,
+    ) -> Result<(Vec<String>, SourceSet), Box<Error>> {
+        let encryptions = self
+            .catalog
+            .encryptions_source(project, OP, sources)
+            .await?;
+        let all = matches!(encryption, "" | "all");
+        let mut choices = Vec::new();
+        if all || encryption == "none" {
+            choices.push(String::new());
         }
+        let unencrypted = choices.len();
+        choices.extend(
+            encryptions
+                .recheck(&self.catalog.evidence)?
+                .iter()
+                .filter(|row| all || encryption == row.key)
+                .map(|row| row.key.clone()),
+        );
+        let sources = if choices.len() > unencrypted {
+            encryptions.sources()?.clone()
+        } else {
+            SourceSet::default()
+        };
+        Ok((choices, sources))
+    }
+
+    async fn quote(
+        &mut self,
+        groups: Vec<QuoteGroup>,
+        sources: &SourceSet,
+    ) -> Result<(), Box<Error>> {
         if let Err(error) = self.catalog.preflight(groups.len()) {
             self.record(OP, "quotes", error)?;
             return Ok(());
         }
-        for (body, indexes) in groups {
-            let result = self.quote_group(&body).await;
+        for mut group in groups {
+            group.sources.extend(sources);
+            let result = self.quote_group(&group.body, &group.sources).await;
             let mut stop = false;
-            for index in indexes {
+            for index in group.rows {
                 let Some(row) = self.out.items.get_mut(index) else {
                     continue;
                 };
@@ -396,7 +461,11 @@ impl Discovery<'_> {
         Ok(())
     }
 
-    async fn quote_group(&mut self, body: &Value) -> Result<DiscoveryPrice, Box<Error>> {
+    async fn quote_group(
+        &mut self,
+        body: &Value,
+        sources: &SourceSet,
+    ) -> Result<DiscoveryPrice, Box<Error>> {
         if self.catalog.evidence.output_reflects(body) {
             return Err(invalid(
                 "vngcloud: invalid input: request contains credential material",
@@ -404,14 +473,17 @@ impl Discovery<'_> {
         }
         let raw = self
             .catalog
-            .exchange(Request {
-                operation: QUOTE,
-                template: "v1/price",
-                product: Product::Portal,
-                path: &[],
-                query: &[],
-                body: Some(body),
-            })
+            .exchange_with_sources(
+                Request {
+                    operation: QUOTE,
+                    template: "v1/price",
+                    product: Product::Portal,
+                    path: &[],
+                    query: &[],
+                    body: Some(body),
+                },
+                sources,
+            )
             .await?;
         let data = catalog::value(QUOTE, &raw)?;
         let price = decode::monthly(QUOTE, &data)?;

@@ -309,3 +309,37 @@ pub(crate) fn estimate(op: &'static str, raw: &Value, storage: bool) -> Result<Q
         breakdown_mismatch,
     })
 }
+
+pub(in crate::quote) fn catalogue_source<T: crate::wire::product::output::PublicOutput>(
+    reply: &crate::wire::product::sender::Response,
+    evidence: &crate::wire::product::evidence::Evidence,
+    (operation, validation_op): (&'static str, &'static str),
+    decode: impl FnOnce(&[u8]) -> Result<T, Box<Error>>,
+) -> Result<crate::wire::product::guard::Guarded<T>, Box<Error>> {
+    use crate::wire::product::guard::ReceiptClass;
+
+    reply.decode_projection(|body| {
+        if body.is_empty() {
+            return Err(super::invalid(validation_op, reply.status.as_u16()));
+        }
+        let invalid = || {
+            Box::new(super::api(
+                operation,
+                Some(reply.status.as_u16()),
+                "InvalidResponse",
+                "response failed to decode; body withheld",
+                false,
+            ))
+        };
+        let raw = crate::go_json::raw_message(body)
+            .map_err(|()| invalid())?
+            .ok_or_else(invalid)?;
+        let value = decode(raw)?;
+        let proof = reply
+            .clean_receipt()
+            .ok_or_else(|| super::invalid(operation, reply.status.as_u16()))?
+            .guard_source(value, ReceiptClass::Page, evidence)?;
+        proof.recheck(evidence)?;
+        Ok(proof)
+    })
+}

@@ -47,6 +47,7 @@ fn static_config(server: &Server) -> Config {
 struct Rotating {
     sent: AtomicUsize,
     values: [&'static str; 2],
+    after: usize,
 }
 impl CredentialsProvider for Rotating {
     fn token<'a>(
@@ -54,7 +55,7 @@ impl CredentialsProvider for Rotating {
         _: &'a RequestContext,
     ) -> Pin<Box<dyn Future<Output = Result<Token, Error>> + Send + 'a>> {
         Box::pin(async move {
-            let index = self.sent.fetch_add(1, Ordering::SeqCst).min(1);
+            let index = usize::from(self.sent.fetch_add(1, Ordering::SeqCst) >= self.after);
             Ok(Token::new(Secret::new(self.values[index]), None))
         })
     }
@@ -73,6 +74,7 @@ fn rotating_config(server: &Server, values: [&'static str; 2]) -> Config {
         ConfigOptions::default().with_credentials_provider(Arc::new(Rotating {
             sent: AtomicUsize::new(0),
             values,
+            after: 1,
         })),
     )
 }
@@ -367,7 +369,7 @@ async fn account_uses_an_exact_positive_integer_and_sends_no_account_header() {
             let (ctx, _) = RequestContext::new();
             let result = account(config.session(), &ctx, &mut Evidence::new()).await;
             if let Some(expected) = expected {
-                assert!(result.unwrap().0.expose_secret() == expected);
+                assert!(result.unwrap().id.expose_secret() == expected);
             } else {
                 invalid_at(&result.err().unwrap(), 200);
             }
@@ -495,7 +497,7 @@ async fn put_refuses_duplicate_and_aliased_response_fields() {
                 config.session(),
                 &ctx,
                 "put-test",
-                &AccountId(Secret::new("123456")),
+                &AccountId::fixture("123456"),
                 setting(),
                 &mut Evidence::new(),
             )

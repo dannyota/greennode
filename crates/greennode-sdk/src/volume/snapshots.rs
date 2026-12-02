@@ -1,14 +1,17 @@
 use std::collections::HashSet;
 
-use crate::wire::product::{evidence::Evidence, options::PathIds};
+use crate::wire::product::{
+    evidence::Evidence,
+    guard::{Guarded, ReceiptClass, SourceSet, decide_with_sources},
+    options::PathIds,
+};
+use crate::wire::strict_json::FieldNames;
 use crate::{Error, ErrorClass, Failure, List, PagedList, RequestContext};
+use serde_json::value::RawValue;
 
 use super::inventory::{paged, response_id};
-use super::wire::{Object, PAGE_SHAPE, invalid, screen, shape};
-use super::{
-    Client, ListVolumesInput, Read, Snapshot, SnapshotBackend, SnapshotPolicy, output, page_query,
-    path_id,
-};
+use super::wire::{Object, PAGE_SHAPE, ShapeResult, invalid, screen, shape};
+use super::{Client, Read, Snapshot, SnapshotBackend, SnapshotPolicy, output, page_query, path_id};
 
 const SNAPSHOTS: Read = Read::vserver(
     "volume.ListSnapshots",
@@ -123,7 +126,29 @@ impl Client {
             &[&project, id],
             &[("page", &page), ("size", &size)],
             evidence,
-            |raw, names| paged(raw, names, "items", "totalPages", "totalItems"),
+            snapshot_page,
+        )
+        .await
+    }
+
+    async fn snapshots_source(
+        &self,
+        ctx: &RequestContext,
+        id: &str,
+        page: i64,
+        evidence: &mut Evidence,
+        sources: &SourceSet,
+    ) -> Result<Guarded<ListSnapshotsOutput>, Box<Error>> {
+        path_id(SNAPSHOTS.id, "VolumeID", id)?;
+        let project = self.project(ctx, evidence).await?;
+        let (page, size) = page_query(page, 0);
+        self.read_source(
+            ctx,
+            SNAPSHOTS,
+            (&[&project, id], &[("page", &page), ("size", &size)]),
+            evidence,
+            (sources, ReceiptClass::Page),
+            snapshot_page,
         )
         .await
     }
@@ -144,34 +169,31 @@ impl Client {
         ctx: &RequestContext,
     ) -> Result<ListAllSnapshotsOutput, Box<Error>> {
         let mut evidence = Evidence::new();
-        let volumes = pages(
+        let (volumes, inventory) = pages(
             ctx,
             self,
+            &mut evidence,
+            SourceSet::default(),
             |volume: &super::Volume| Some(volume.uuid.as_str()),
             PathIds::Strict,
-            async |page| {
-                self.volumes(
-                    ctx,
-                    &ListVolumesInput {
-                        page,
-                        ..ListVolumesInput::default()
-                    },
-                    &mut evidence,
-                )
-                .await
-            },
+            async |page, evidence, sources| self.volumes_source(ctx, page, evidence, sources).await,
         )
         .await?;
         let mut items = Vec::new();
         let mut seen = HashSet::new();
         for volume in volumes {
             let id = volume.uuid.as_str();
-            let snapshots = pages(
+            let (snapshots, _) = pages(
                 ctx,
                 self,
+                &mut evidence,
+                inventory.clone(),
                 |snapshot: &Snapshot| (snapshot.volume_id == id).then(|| snapshot_id(snapshot)),
                 PathIds::WithUnderscore,
-                async |page| self.snapshots(ctx, id, page, 0, &mut evidence).await,
+                async |page, evidence, sources| {
+                    self.snapshots_source(ctx, id, page, evidence, sources)
+                        .await
+                },
             )
             .await?;
             for snapshot in snapshots {
@@ -254,6 +276,10 @@ impl Client {
     }
 }
 
+fn snapshot_page(raw: &RawValue, names: FieldNames) -> ShapeResult<ListSnapshotsOutput> {
+    paged(raw, names, "items", "totalPages", "totalItems")
+}
+
 fn snapshot_id(snapshot: &Snapshot) -> &str {
     if snapshot.id.is_empty() {
         &snapshot.uuid
@@ -272,17 +298,25 @@ fn incomplete() -> Box<Error> {
 async fn pages<T>(
     ctx: &RequestContext,
     client: &Client,
+    evidence: &mut Evidence,
+    mut sources: SourceSet,
     identity: impl Fn(&T) -> Option<&str>,
     ids: PathIds,
-    mut fetch: impl AsyncFnMut(i64) -> Result<PagedList<T>, Box<Error>>,
-) -> Result<Vec<T>, Box<Error>> {
+    mut fetch: impl AsyncFnMut(
+        i64,
+        &mut Evidence,
+        &SourceSet,
+    ) -> Result<Guarded<PagedList<T>>, Box<Error>>,
+) -> Result<(Vec<T>, SourceSet), Box<Error>> {
     let mut items = Vec::new();
     let mut seen = HashSet::new();
     let mut totals = None;
     for page in 1..=MAX_PAGES {
         ctx.check(client.session.clock())
             .map_or(Ok(()), |end| Err(Box::new(end.into())))?;
-        let out = fetch(page).await?;
+        let guarded = fetch(page, evidence, &sources).await?;
+        sources.extend(guarded.sources()?);
+        let out = guarded.into_checked(evidence)?;
         ctx.check(client.session.clock())
             .map_or(Ok(()), |end| Err(Box::new(end.into())))?;
         if !(0..=MAX_PAGES).contains(&out.total_page)
@@ -298,7 +332,8 @@ async fn pages<T>(
             && out.total_page <= 1
             && (0..=1).contains(&out.page)
         {
-            return Ok(items);
+            let items = decide_with_sources(evidence, &sources, |_| items)?;
+            return Ok((items, sources));
         }
         let observed = (out.total_page, out.total_item, out.page_size);
         if out.page != page
@@ -323,7 +358,8 @@ async fn pages<T>(
         }
         if page == out.total_page {
             return if count == out.total_item {
-                Ok(items)
+                let items = decide_with_sources(evidence, &sources, |_| items)?;
+                Ok((items, sources))
             } else {
                 Err(incomplete())
             };

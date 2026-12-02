@@ -4,7 +4,7 @@ use serde_json::{Value, json};
 
 use crate::pricing::{GetQuoteInput, GetQuoteOutput};
 use crate::quote::input;
-use crate::wire::product::evidence::Evidence;
+use crate::wire::product::{evidence::Evidence, guard::SourceSet, operation::RefusedGuard};
 use crate::{Failure, RequestContext};
 
 use super::inventory::response_id;
@@ -100,17 +100,34 @@ impl Client {
             self.guard_body(ctx, &mut evidence, &json!([input.volume_id, input.size]))
                 .map_err(failure)?;
             let current = self
-                .volume(ctx, &input.volume_id, &mut evidence)
+                .volume_source(ctx, &input.volume_id, &mut evidence)
                 .await
-                .map_err(failure)?;
+                .map_err(|error| {
+                    if error.class() == crate::ErrorClass::Api
+                        && error.detail::<RefusedGuard>().is_some()
+                    {
+                        failure(Box::new(
+                            crate::Error::new(crate::ErrorClass::InvalidInput).with_cause(*error),
+                        ))
+                    } else {
+                        failure(error)
+                    }
+                })?;
+            let volume = current.recheck(&evidence).map_err(failure)?;
             self.guard_body(
                 ctx,
                 &mut evidence,
-                &json!([current.size, current.volume_type_id]),
+                &json!([volume.size, volume.volume_type_id]),
             )
             .map_err(failure)?;
-            let (_, _, quote) = resize_bodies(OP, &input, &current).map_err(failure)?;
-            self.request_volume_quote(ctx, quote, &mut evidence)
+            let quote = current
+                .try_map(&evidence, |volume| {
+                    resize_bodies(OP, &input, &volume).map(|(_, _, quote)| quote)
+                })
+                .map_err(failure)?;
+            let sources = quote.sources().map_err(failure)?.clone();
+            let quote = quote.into_checked(&evidence).map_err(failure)?;
+            self.request_volume_quote_using(ctx, quote, &mut evidence, Some(&sources))
                 .await
                 .map_err(failure)
         })
@@ -122,12 +139,27 @@ impl Client {
         quote: GetQuoteInput,
         evidence: &mut Evidence,
     ) -> Result<GetQuoteOutput, Box<crate::Error>> {
-        self.guard_body(ctx, evidence, &json!(quote.resource_info))?;
-        let output = self
-            .pricing
-            .quote_with_evidence(ctx, quote, evidence)
+        self.request_volume_quote_using(ctx, quote, evidence, None)
             .await
-            .map_err(|error| Box::new(error.into_parts().0))?;
+    }
+
+    async fn request_volume_quote_using(
+        &self,
+        ctx: &RequestContext,
+        quote: GetQuoteInput,
+        evidence: &mut Evidence,
+        sources: Option<&SourceSet>,
+    ) -> Result<GetQuoteOutput, Box<crate::Error>> {
+        self.guard_body(ctx, evidence, &json!(quote.resource_info))?;
+        let output = match sources {
+            Some(sources) => {
+                self.pricing
+                    .quote_with_sources(ctx, quote, evidence, sources)
+                    .await
+            }
+            None => self.pricing.quote_with_evidence(ctx, quote, evidence).await,
+        }
+        .map_err(|error| Box::new(error.into_parts().0))?;
         screen(evidence, output, "pricing.GetQuote")
     }
 }

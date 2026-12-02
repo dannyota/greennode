@@ -164,6 +164,11 @@ impl Response {
         }
     }
 
+    #[cfg(any(test, feature = "test-support"))]
+    pub(crate) fn record_projection(&self, value: &impl serde::Serialize) {
+        super::super::exit::flow::record_projection(self.request.as_ref(), value);
+    }
+
     pub(crate) fn decode_projection<T>(
         &self,
         decode: impl FnOnce(&[u8]) -> Result<T, Box<crate::Error>>,
