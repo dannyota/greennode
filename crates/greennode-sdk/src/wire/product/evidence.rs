@@ -592,6 +592,14 @@ impl Evidence {
         })
     }
 
+    pub(super) fn screen_history_with(matcher: &response::BodyMatcher<'_>, body: &[u8]) -> Screen {
+        if !matcher.budget().charge(body.len().saturating_mul(2)) {
+            return Screen::Indeterminate;
+        }
+        let text = crate::model::wire::go_json(body);
+        peer::history_decoded_reflects(matcher, text.as_bytes())
+    }
+
     pub(crate) fn output_number_reflects(&self, amount: f64, include_sdk_json: bool) -> bool {
         crate::output_number::reflects(amount, &self.credentials, include_sdk_json)
     }

@@ -1,16 +1,16 @@
-use super::wire::{field, valid_id};
+use super::wire::{StorageData, field, valid_id};
 use super::write::{
     Settlement, local_error, not_sent, preflight, rejection, unsettled, write_operation,
 };
 use super::{
-    Client, Instance, ListDatabaseFlavorsInput, ListDatabaseNetworksInput,
-    ListDatabaseStorageTypesInput,
+    Client, ENGINE_VERSIONS, EngineVersion, FLAVORS, Flavor, Instance, NETWORKS, Network,
+    STORAGE_TYPES, ZONES, Zone,
 };
-use crate::wire::product::guard::Guarded;
 use crate::wire::product::{
     evidence::Evidence,
+    guard::{Guarded, SourceSet},
     operation::{self, Operation, Output},
-    options::{Options, PathIds},
+    options::{Options, PathIds, Sources},
     sender::Response,
 };
 use crate::wire::strict_json::Shape;
@@ -124,14 +124,11 @@ impl Client {
             self.write_provenance()?;
             let mut evidence = Evidence::for_write();
             evidence.add_operation_password(&input.password);
-            let engine = Guarded::read_preflight(
-                &mut evidence,
-                async |evidence| self.plan_create(ctx, &input, evidence).await,
-                |error| not_sent(*error),
-            )
-            .await?
-            .into_checked(&evidence)
-            .map_err(|error| not_sent(*error))?;
+            let plan = self.plan_create(ctx, &input, &mut evidence).await?;
+            let engine = plan
+                .recheck(&evidence)
+                .map_err(|error| not_sent(*error))?
+                .clone();
             let package = input.flavor_id.to_string();
             let body = create_body(&input, &engine, &package)
                 .map_err(|_| not_sent(Error::new(ErrorClass::InvalidInput)))?;
@@ -142,6 +139,7 @@ impl Client {
                 false,
             );
             let options = Options {
+                sources: Sources::Declared(plan.sources().map_err(|error| not_sent(*error))?),
                 headers: &[("user-type", "IAM_USER")],
                 identifier_paths: <CreateBody<'_> as crate::wire::product::request_roles::RequestModel>::IDENTIFIER_PATHS,
                 password_slot: Some(crate::wire::product::options::PasswordSlot::DatabaseUser(
@@ -176,6 +174,7 @@ impl Client {
                     }));
                 }
             };
+            drop(plan);
             let Some((_, acknowledged)) = reply
                 .into_id(|row| row.instance_id(&evidence))
                 .map_err(|error| Failure::new(*error, None, WriteDispatch::MayHaveBeenSent))?
@@ -239,107 +238,151 @@ impl Client {
         ctx: &RequestContext,
         input: &CreateDatabaseInstanceInput,
         evidence: &mut Evidence,
-    ) -> Result<String, Failure<CreateDatabaseInstanceOutput>> {
+    ) -> Result<Guarded<String>, Failure<CreateDatabaseInstanceOutput>> {
+        let empty = SourceSet::default();
+        let refused = |error: Box<Error>| not_sent(*error);
         let versions = self
-            .engine_versions(ctx, evidence)
+            .read_catalogue_source::<Vec<EngineVersion>>(
+                ctx,
+                ENGINE_VERSIONS,
+                &[],
+                evidence,
+                &empty,
+            )
             .await
             .map_err(|failure| preflight(failure, "ListDatabaseEngineVersions"))?;
-        let mut engines = versions
-            .items
-            .iter()
-            .filter(|v| crate::go_text::go_equal_fold(&v.r#type, "mysql") && v.version == VERSION);
-        let engine = engines.next().ok_or_else(|| {
-            not_sent(bad_field(
-                "engine",
-                "MySQL 8.0 is not offered by the catalog",
-            ))
-        })?;
-        if engines.any(|other| other.r#type != engine.r#type) {
-            return Err(not_sent(bad_field("engine", "is ambiguous in the catalog")));
-        }
+        let engine = versions
+            .try_map(evidence, |versions| {
+                let mut engines = versions.into_iter().filter(|version| {
+                    crate::go_text::go_equal_fold(&version.r#type, "mysql")
+                        && version.version == VERSION
+                });
+                let engine = engines.next().ok_or_else(|| {
+                    Box::new(bad_field(
+                        "engine",
+                        "MySQL 8.0 is not offered by the catalog",
+                    ))
+                })?;
+                if engines.any(|other| other.r#type != engine.r#type) {
+                    return Err(Box::new(bad_field("engine", "is ambiguous in the catalog")));
+                }
+                Ok(engine.r#type)
+            })
+            .map_err(refused)?;
         let zones = self
-            .zones(ctx, evidence)
+            .read_catalogue_source::<Vec<Zone>>(ctx, ZONES, &[], evidence, &empty)
             .await
             .map_err(|failure| preflight(failure, "ListDatabaseZones"))?;
-        if !zones.items.iter().any(|zone| zone.uuid == input.zone_id) {
-            return Err(not_sent(bad_field("ZoneID", "is not a database zone")));
-        }
+        let eligibility = zones
+            .with_proofs_of(&engine)
+            .try_map(evidence, |zones| {
+                if zones.iter().any(|zone| zone.uuid == input.zone_id) {
+                    return Ok(());
+                }
+                Err(Box::new(bad_field("ZoneID", "is not a database zone")))
+            })
+            .map_err(refused)?;
+        let engine = engine.with_proofs_of(&eligibility);
+        let spelling = engine.recheck(evidence).map_err(refused)?;
+        let flavor_query =
+            super::flavor_query(spelling, VERSION, &input.zone_id).ok_or_else(|| {
+                preflight::<(), _>(
+                    super::failure(super::invalid_input()),
+                    "ListDatabaseFlavors",
+                )
+            })?;
         let flavors = self
-            .flavors(
+            .read_catalogue_source::<Vec<Flavor>>(
                 ctx,
-                ListDatabaseFlavorsInput {
-                    engine: engine.r#type.clone(),
-                    engine_version: VERSION.to_owned(),
-                    zone_id: input.zone_id.clone(),
-                },
+                FLAVORS,
+                &flavor_query,
                 evidence,
+                engine.sources().map_err(refused)?,
             )
             .await
             .map_err(|failure| preflight(failure, "ListDatabaseFlavors"))?;
-        if !flavors
-            .items
-            .iter()
-            .any(|flavor| i64::from(flavor.id) == input.flavor_id)
-        {
-            return Err(not_sent(bad_field(
-                "FlavorID",
-                "is not offered for MySQL 8.0 in the zone",
-            )));
-        }
+        let flavors = flavors
+            .with_proofs_of(&engine)
+            .try_map(evidence, |flavors| {
+                if flavors
+                    .iter()
+                    .any(|flavor| i64::from(flavor.id) == input.flavor_id)
+                {
+                    return Ok(());
+                }
+                Err(Box::new(bad_field(
+                    "FlavorID",
+                    "is not offered for MySQL 8.0 in the zone",
+                )))
+            })
+            .map_err(refused)?;
+        let query = [("zoneId", input.zone_id.as_str())];
         let types = self
-            .storage_types(
+            .read_catalogue_source::<StorageData>(
                 ctx,
-                ListDatabaseStorageTypesInput {
-                    zone_id: input.zone_id.clone(),
-                },
+                STORAGE_TYPES,
+                &query,
                 evidence,
+                flavors.sources().map_err(refused)?,
             )
             .await
             .map_err(|failure| preflight(failure, "ListDatabaseStorageTypes"))?;
-        let mut storage = types
-            .items
-            .iter()
-            .filter(|row| row.r#type == input.storage_type_id);
-        let chosen = storage
-            .next()
-            .ok_or_else(|| not_sent(bad_field("StorageTypeID", "is not offered in the zone")))?;
-        if storage.next().is_some() {
-            return Err(not_sent(bad_field(
-                "StorageTypeID",
-                "is ambiguous in the zone",
-            )));
-        }
-        if !(i64::from(chosen.min_volume_size)..=i64::from(chosen.max_volume_size))
-            .contains(&input.storage_size)
-        {
-            return Err(not_sent(bad_field(
-                "StorageSize",
-                "is outside the storage type bounds",
-            )));
-        }
+        let storage = types
+            .with_proofs_of(&flavors)
+            .try_map(evidence, |types| {
+                let mut storage = types
+                    .data
+                    .iter()
+                    .filter(|row| row.r#type == input.storage_type_id);
+                let chosen = storage.next().ok_or_else(|| {
+                    Box::new(bad_field("StorageTypeID", "is not offered in the zone"))
+                })?;
+                if storage.next().is_some() {
+                    return Err(Box::new(bad_field(
+                        "StorageTypeID",
+                        "is ambiguous in the zone",
+                    )));
+                }
+                if !(i64::from(chosen.min_volume_size)..=i64::from(chosen.max_volume_size))
+                    .contains(&input.storage_size)
+                {
+                    return Err(Box::new(bad_field(
+                        "StorageSize",
+                        "is outside the storage type bounds",
+                    )));
+                }
+                Ok(())
+            })
+            .map_err(refused)?;
         let networks = self
-            .networks(
+            .read_catalogue_source::<Vec<Network>>(
                 ctx,
-                ListDatabaseNetworksInput {
-                    zone_id: input.zone_id.clone(),
-                },
+                NETWORKS,
+                &query,
                 evidence,
+                storage.sources().map_err(refused)?,
             )
             .await
             .map_err(|failure| preflight(failure, "ListDatabaseNetworks"))?;
-        if !networks.items.iter().any(|network| {
-            network.uuid == input.vpc_id
-                && network
-                    .subnets
-                    .iter()
-                    .any(|subnet| subnet.uuid == input.subnet_id)
-        }) {
-            return Err(not_sent(bad_field(
-                "SubnetID",
-                "is not a subnet of VPCID in the zone",
-            )));
-        }
-        Ok(engine.r#type.clone())
+        let network = networks
+            .with_proofs_of(&storage)
+            .try_map(evidence, |networks| {
+                if networks.iter().any(|network| {
+                    network.uuid == input.vpc_id
+                        && network
+                            .subnets
+                            .iter()
+                            .any(|subnet| subnet.uuid == input.subnet_id)
+                }) {
+                    return Ok(());
+                }
+                Err(Box::new(bad_field(
+                    "SubnetID",
+                    "is not a subnet of VPCID in the zone",
+                )))
+            })
+            .map_err(refused)?;
+        Ok(engine.with_proofs_of(&network))
     }
 }
 

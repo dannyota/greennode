@@ -83,3 +83,134 @@ async fn catalogue_rechecks_platform_key_as_a_route_identifier() {
         assert_eq!(server.requests(), attempts);
     }
 }
+
+#[tokio::test]
+async fn server_groups_recheck_all_offset_sources() {
+    inventory_sources(false).await;
+}
+
+#[tokio::test]
+async fn server_security_groups_recheck_completeness_sources() {
+    inventory_sources(true).await;
+}
+
+async fn inventory_sources(security_groups: bool) {
+    for (dirty_page, requests) in [(1, 2), (2, 2), (0, 3)] {
+        let replies =
+            ["z", "a", "m"]
+                .into_iter()
+                .enumerate()
+                .map(|(index, id)| {
+                    let page = index + 1;
+                    let mut row = serde_json::json!({"uuid": format!("parent-{id}")});
+                    let members = if security_groups {
+                        "secGroups"
+                    } else {
+                        "servers"
+                    };
+                    row[members] = serde_json::json!([{"uuid": format!("member-{id}")}]);
+                    if page == dirty_page {
+                        row["unused"] = serde_json::json!("later-receipt-bearer");
+                    }
+                    response(&serde_json::json!({
+                "listData":[row], "page":page, "pageSize":1, "totalPage":3, "totalItem":3,
+            }).to_string())
+                })
+                .collect();
+        let server = TestServer::start(replies);
+        let client = receipt_client(&server, 2);
+        let (ctx, _) = RequestContext::new();
+        let result =
+            crate::testing::flow_check_scope("compute aggregate page chain", &[], None, async {
+                if security_groups {
+                    client
+                        .list_server_security_groups(&ctx, ListServerSecurityGroupsInput::default())
+                        .await
+                        .map(|output| {
+                            output
+                                .items
+                                .into_iter()
+                                .map(|row| row.uuid)
+                                .collect::<Vec<_>>()
+                        })
+                        .map_err(|failure| failure.partial().is_none())
+                } else {
+                    client
+                        .list_server_group_members(&ctx, ListServerGroupMembersInput::default())
+                        .await
+                        .map(|output| {
+                            output
+                                .items
+                                .into_iter()
+                                .map(|row| row.uuid)
+                                .collect::<Vec<_>>()
+                        })
+                        .map_err(|failure| failure.partial().is_none())
+                }
+            })
+            .await;
+        assert_eq!(server.requests(), requests, "dirty page {dirty_page}");
+        for (index, head) in server.heads().iter().enumerate() {
+            let route = if security_groups {
+                format!("GET /v2/project-1/servers?page={}&size=10000 ", index + 1)
+            } else {
+                format!("GET /v2/project-1/serverGroups?limit=10000&name=&offset={index} ")
+            };
+            assert!(head.starts_with(route.as_bytes()));
+        }
+        if dirty_page == 0 {
+            assert_eq!(
+                result,
+                Ok(["member-z", "member-a", "member-m"]
+                    .map(str::to_owned)
+                    .into())
+            );
+        } else {
+            assert_eq!(result, Err(true));
+        }
+    }
+}
+
+#[tokio::test]
+async fn flavor_fanout_rechecks_zone_source() {
+    for (note, rotates_at, requests) in [
+        ("later-receipt-bearer", 1, 1),
+        ("later-receipt-bearer", 2, 2),
+        ("ordinary", 2, 3),
+    ] {
+        let server = TestServer::start(vec![
+            response(&format!(
+                r#"{{"flavorZones":[{{"id":"flavor-zone-z","zoneId":"zone-1","unused":"{note}"}},{{"id":"flavor-zone-a","zoneId":"zone-1"}}]}}"#
+            )),
+            response(r#"{"flavors":[{"id":"flavor-z"}]}"#),
+            response(r#"{"flavors":[{"id":"flavor-a"}]}"#),
+        ]);
+        let client = receipt_client(&server, rotates_at);
+        let (ctx, _) = RequestContext::new();
+        let result = crate::testing::flow_check_scope(
+            "compute flavor fan-out",
+            &[],
+            None,
+            client.list_flavors(
+                &ctx,
+                ListFlavorsInput {
+                    zone_id: "zone-1".into(),
+                    ..Default::default()
+                },
+            ),
+        )
+        .await;
+        assert_eq!(server.requests(), requests);
+        if requests == 3 {
+            let rows = result.unwrap().items;
+            assert_eq!(
+                rows.iter()
+                    .map(|row| row.flavor_zone_id.as_str())
+                    .collect::<Vec<_>>(),
+                ["flavor-zone-z", "flavor-zone-a"]
+            );
+        } else {
+            assert!(result.unwrap_err().partial().is_none());
+        }
+    }
+}

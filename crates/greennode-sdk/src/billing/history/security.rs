@@ -1,5 +1,9 @@
 use crate::error::SafeText;
-use crate::wire::product::{operation::Operation, response, sender::SentCredentials};
+use crate::wire::product::{
+    operation::{Operation, RefusedGuard},
+    response,
+    sender::SentCredentials,
+};
 use crate::{ApiError, Error, ErrorClass, LoginError, ServiceAccountLoginError};
 use http::StatusCode;
 
@@ -70,7 +74,7 @@ pub(super) fn safe_request_error(
     message: &'static str,
 ) -> Error {
     let api = error.api_error();
-    if api.is_some_and(|api| api.message() == message) {
+    if error.detail::<RefusedGuard>().is_some() || api.is_some_and(|api| api.message() == message) {
         return error;
     }
     if let Some(login) = error.login_error() {

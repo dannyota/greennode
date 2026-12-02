@@ -1,7 +1,10 @@
-use crate::wire::product::evidence::Evidence;
+use crate::wire::product::{
+    evidence::Evidence,
+    guard::{Guarded, ReceiptClass, SourceSet, decide_with_sources},
+};
 use crate::{Failure, List, RequestContext};
 
-use super::wire::{GuardRead, Read, ReadStyle, invalid_input};
+use super::wire::{Read, ReadStyle, invalid_input};
 use super::*;
 
 const ZONES: Read = Read::new(
@@ -24,9 +27,11 @@ impl Client {
     ) -> Result<ListFlavorZonesOutput, Failure<ListFlavorZonesOutput>> {
         crate::wire::product::exit::finish!(async {
             let mut evidence = Evidence::new();
-            let zones = self
-                .flavor_zones(ctx, &input.zone_id, &mut evidence, None)
-                .await?;
+            let envelope = self.read(ctx, &ZONES, &[], &[], &mut evidence).await?;
+            let mut zones: Vec<FlavorZone> = envelope.field("flavorZones", &ZONES, &evidence)?;
+            if !input.zone_id.is_empty() {
+                zones.retain(|row| row.zone_id == input.zone_id);
+            }
             Ok(List {
                 items: ZONES.retain(zones, &evidence)?,
             })
@@ -46,19 +51,41 @@ impl Client {
                 )));
             }
             let mut evidence = Evidence::new();
+            let empty = SourceSet::default();
+            let mut zone_proof = None;
             let ids = if input.flavor_zone_id.is_empty() {
-                self.flavor_zones(ctx, &input.zone_id, &mut evidence, Some(GuardRead(&ZONES)))
-                    .await?
+                let zones: Guarded<Vec<FlavorZone>> = self
+                    .read_source(
+                        ctx,
+                        &ZONES,
+                        &[],
+                        &mut evidence,
+                        (&empty, ReceiptClass::Ordinary),
+                        |envelope, evidence| envelope.field("flavorZones", &ZONES, evidence),
+                    )
+                    .await?;
+                let (zones, proof) = zones
+                    .into_checked_parts(&evidence)
+                    .map_err(|error| failure(*error))?;
+                zone_proof = Some(proof);
+                zones
                     .into_iter()
+                    .filter(|zone| zone.zone_id == input.zone_id)
                     .map(|zone| zone.id)
                     .collect()
             } else {
                 vec![input.flavor_zone_id]
             };
+            let sources = zone_proof
+                .as_ref()
+                .map_or(Ok(&empty), Guarded::sources)
+                .map_err(|error| failure(*error))?;
             let mut items = Vec::new();
             for id in ids {
                 FLAVORS.path("FlavorZoneID", &id).map_err(failure)?;
-                let rows = self.read(ctx, &FLAVORS, &[&id], &[], &mut evidence).await?;
+                let rows = self
+                    .read_with_sources(ctx, &FLAVORS, &[&id], &[], &mut evidence, sources)
+                    .await?;
                 let flavors: Vec<Flavor> = rows.field("flavors", &FLAVORS, &evidence)?;
                 for mut flavor in flavors
                     .into_iter()
@@ -73,27 +100,12 @@ impl Client {
                     items.push(flavor);
                 }
             }
-            Ok(List {
-                items: FLAVORS.retain(items, &evidence)?,
+            decide_with_sources(&evidence, sources, |decision| {
+                Ok(List {
+                    items: FLAVORS.retain(items, decision.evidence())?,
+                })
             })
+            .map_err(|error| failure(*error))?
         })
-    }
-
-    async fn flavor_zones<O>(
-        &self,
-        ctx: &RequestContext,
-        zone: &str,
-        evidence: &mut Evidence,
-        guard: Option<GuardRead<'_>>,
-    ) -> Result<Vec<FlavorZone>, Failure<O>> {
-        let envelope = match guard {
-            Some(guard) => self.read_guard(ctx, guard, &[], &[], evidence).await?,
-            None => self.read(ctx, &ZONES, &[], &[], evidence).await?,
-        };
-        let mut rows: Vec<FlavorZone> = envelope.field("flavorZones", &ZONES, evidence)?;
-        if !zone.is_empty() {
-            rows.retain(|row| row.zone_id == zone);
-        }
-        Ok(rows)
     }
 }

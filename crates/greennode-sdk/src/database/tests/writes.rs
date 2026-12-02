@@ -1,4 +1,5 @@
 mod case_tests;
+mod sources;
 
 use super::*;
 use crate::testing::{Product, with_write_loopback};
@@ -62,10 +63,15 @@ async fn create_checks_catalogs_sends_once_and_settles() {
     responses.push(response("200 OK", DETAIL));
     let server = Server::start(responses);
     let (ctx, _) = RequestContext::new();
-    let output = fixture(&server)
-        .create_database_instance(&ctx, create_input())
-        .await
-        .unwrap();
+    let client = fixture(&server);
+    let output = crate::testing::flow_check_scope(
+        "database create catalogue control",
+        &[],
+        None,
+        client.create_database_instance(&ctx, create_input()),
+    )
+    .await
+    .unwrap();
     assert_eq!(output.instance.id, "db-1");
     assert_eq!(server.requests(), 7);
     let heads = server.heads();

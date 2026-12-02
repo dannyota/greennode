@@ -13,6 +13,7 @@ pub(crate) enum ReceiptPolicy {
     All,
     Transport,
     Guard,
+    BillingHistory,
     PrivateIssuance(&'static [&'static str]),
 }
 
@@ -118,6 +119,9 @@ impl<'a> CleanReceipt<'a> {
                 _ => None,
             };
             let mut proof = Proof::new(self.request.operation(), self.body, self.clean);
+            if matches!(self.policy, ReceiptPolicy::BillingHistory) {
+                proof.billing_history();
+            }
             if let Some(slot) = self.slot {
                 if slot.discovery {
                     proof.discovery_stream();
@@ -233,5 +237,27 @@ impl<'a> CleanReceipt<'a> {
             PendingOperands::Acknowledged(id),
         )?;
         AcknowledgedId::new(id, proof)
+    }
+}
+
+impl<T> Guarded<T> {
+    pub(crate) fn into_checked_parts(
+        self,
+        evidence: &Evidence,
+    ) -> Result<(T, Guarded<()>), Box<Error>> {
+        self.recheck(evidence)?;
+        let Self {
+            value,
+            proofs,
+            sources,
+        } = self;
+        Ok((
+            value,
+            Guarded {
+                value: (),
+                proofs,
+                sources,
+            },
+        ))
     }
 }

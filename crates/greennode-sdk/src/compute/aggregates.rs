@@ -1,9 +1,13 @@
 use std::collections::HashSet;
 
-use crate::wire::product::{evidence::Evidence, options::PathIds};
+use crate::wire::product::{
+    evidence::Evidence,
+    guard::{Guarded, ReceiptClass, SourceSet, decide_with_sources},
+    options::PathIds,
+};
 use crate::{Failure, List, PagedList, RequestContext};
 
-use super::inventory::LIST_GROUPS;
+use super::inventory::{LIST_GROUPS, LIST_SERVERS, parse_page};
 use super::wire::{Read, ReadStyle};
 use super::*;
 
@@ -26,7 +30,26 @@ impl Client {
             let mut walk = Inventory::default();
             let mut items = Vec::new();
             for page in 1..=50 {
-                let rows = self.server_page(ctx, page, 0, &mut evidence).await?;
+                let ctx = self.server_deadline(ctx);
+                let rows = self
+                    .read_source(
+                        &ctx,
+                        &LIST_SERVERS,
+                        &[
+                            ("page", &page.to_string()),
+                            ("size", &crate::DEFAULT_PAGE_SIZE.to_string()),
+                        ],
+                        &mut evidence,
+                        (
+                            walk.sources().map_err(|error| failure(*error))?,
+                            ReceiptClass::Page,
+                        ),
+                        |envelope, evidence| {
+                            parse_page::<Server, _>(envelope, &LIST_SERVERS, evidence, true, false)
+                        },
+                    )
+                    .await?;
+                let rows = walk.bind(rows, &evidence)?;
                 let complete = walk
                     .account(page, &rows, |row| &row.uuid)
                     .ok_or_else(|| failure(SECURITY.invalid(&evidence)))?;
@@ -42,9 +65,7 @@ impl Client {
                     }));
                 }
                 if complete {
-                    return Ok(List {
-                        items: SECURITY.retain(items, &evidence)?,
-                    });
+                    return walk.finish(items, &SECURITY, &evidence);
                 }
             }
             Err(failure(SECURITY.invalid(&evidence)))
@@ -63,15 +84,31 @@ impl Client {
             let mut items = Vec::new();
             for page in 1..=50 {
                 let rows = self
-                    .group_page(
+                    .read_source(
                         ctx,
-                        &ListServerGroupsInput {
-                            offset: walk.count,
-                            ..ListServerGroupsInput::default()
-                        },
+                        &LIST_GROUPS,
+                        &[
+                            ("limit", &crate::DEFAULT_PAGE_SIZE.to_string()),
+                            ("name", ""),
+                            ("offset", &walk.count.to_string()),
+                        ],
                         &mut evidence,
+                        (
+                            walk.sources().map_err(|error| failure(*error))?,
+                            ReceiptClass::Page,
+                        ),
+                        |envelope, evidence| {
+                            parse_page::<ServerGroup, _>(
+                                envelope,
+                                &LIST_GROUPS,
+                                evidence,
+                                true,
+                                false,
+                            )
+                        },
                     )
                     .await?;
+                let rows = walk.bind(rows, &evidence)?;
                 let complete = walk
                     .account(page, &rows, |row| &row.uuid)
                     .ok_or_else(|| failure(LIST_GROUPS.invalid(&evidence)))?;
@@ -87,9 +124,7 @@ impl Client {
                     }));
                 }
                 if complete {
-                    return Ok(List {
-                        items: MEMBERS.retain(items, &evidence)?,
-                    });
+                    return walk.finish(items, &MEMBERS, &evidence);
                 }
             }
             Err(failure(LIST_GROUPS.invalid(&evidence)))
@@ -102,9 +137,47 @@ struct Inventory {
     meta: Option<(i64, i64, i64)>,
     count: i64,
     ids: HashSet<String>,
+    start: SourceSet,
+    pages: Option<Guarded<()>>,
 }
 
+#[expect(
+    clippy::result_large_err,
+    reason = "The public API returns Failure by value"
+)]
 impl Inventory {
+    fn sources(&self) -> Result<&SourceSet, Box<crate::Error>> {
+        self.pages
+            .as_ref()
+            .map_or(Ok(&self.start), Guarded::sources)
+    }
+
+    fn bind<T, O>(&mut self, page: Guarded<T>, evidence: &Evidence) -> Result<T, Failure<O>> {
+        let (rows, source) = page
+            .into_checked_parts(evidence)
+            .map_err(|error| failure(*error))?;
+        self.pages = Some(match self.pages.take() {
+            Some(pages) => source.with_proofs_of(&pages),
+            None => source,
+        });
+        Ok(rows)
+    }
+
+    fn finish<T: crate::model::wire::WireField>(
+        &self,
+        items: Vec<T>,
+        read: &Read,
+        evidence: &Evidence,
+    ) -> Result<List<T>, Failure<List<T>>> {
+        let sources = self.sources().map_err(|error| failure(*error))?;
+        decide_with_sources(evidence, sources, |decision| {
+            Ok(List {
+                items: read.retain(items, decision.evidence())?,
+            })
+        })
+        .map_err(|error| failure(*error))?
+    }
+
     fn account<T>(
         &mut self,
         page: i64,

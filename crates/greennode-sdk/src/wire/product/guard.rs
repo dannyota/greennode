@@ -151,7 +151,7 @@ pub(super) fn check_proofs_with(
         proof.policies().find_map(|policy| {
             let matcher = match policy {
                 ReceiptPolicy::All => &all,
-                ReceiptPolicy::Guard => &guard,
+                ReceiptPolicy::Guard | ReceiptPolicy::BillingHistory => &guard,
                 ReceiptPolicy::Transport | ReceiptPolicy::PrivateIssuance(_) => &transport,
             };
             proof.check(matcher)
@@ -602,13 +602,6 @@ impl<T> Guarded<T> {
             + self.sources.input_bytes().unwrap_or(0)
     }
 
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "source consumers migrate under docs/design/sdk-sources.md"
-        )
-    )]
     pub(crate) fn sources(&self) -> Result<&SourceSet, Box<Error>> {
         (self.proofs.is_empty() && !self.sources.is_empty())
             .then_some(&self.sources)

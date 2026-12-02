@@ -1,0 +1,158 @@
+use super::*;
+
+use crate::{CredentialsProvider, Token};
+use std::{
+    future::Future,
+    pin::Pin,
+    sync::atomic::{AtomicUsize, Ordering},
+};
+
+struct Rotating(AtomicUsize, usize, &'static str);
+impl CredentialsProvider for Rotating {
+    fn token<'a>(
+        &'a self,
+        _: &'a RequestContext,
+    ) -> Pin<Box<dyn Future<Output = Result<Token, Error>> + Send + 'a>> {
+        let value = if self.0.fetch_add(1, Ordering::Relaxed) < self.1 {
+            "initial-canary"
+        } else {
+            self.2
+        };
+        Box::pin(async move { Ok(Token::new(Secret::new(value), None)) })
+    }
+
+    fn invalidate<'a>(
+        &'a self,
+        _: &'a RequestContext,
+        _: &'a Secret,
+    ) -> Pin<Box<dyn Future<Output = Result<(), Error>> + Send + 'a>> {
+        Box::pin(async { Ok(()) })
+    }
+}
+
+fn rotating_history_client(server: &Server, rotates_at: usize, later: &'static str) -> Client {
+    let config = Config::new(
+        ConfigOptions::default()
+            .with_region("hcm-3".into())
+            .with_credentials_provider(Arc::new(Rotating(0.into(), rotates_at, later)))
+            .with_endpoint_overrides(EndpointOverrides {
+                billing: Some(server.origin.clone()),
+                ..Default::default()
+            }),
+    )
+    .unwrap();
+    config
+        .session()
+        .set_test_product_root(server.root_der.clone());
+    Client::new(&config)
+}
+
+#[tokio::test]
+async fn walk_refuses_previous_rows_with_later_unicode_credentials() {
+    const LATER: &str = "future-canary-ŋ";
+    let first = payment_row(
+        1,
+        &format!("prefix {} suffix", crate::go_text::go_upper(LATER)),
+    );
+    let second = payment_row(2, "ordinary");
+    let server = Server::start(vec![
+        response("200 OK", page_body(1, 2, &first).as_bytes()),
+        response("200 OK", page_body(2, 2, &second).as_bytes()),
+    ]);
+    let (ctx, _) = RequestContext::new();
+    let client = rotating_history_client(&server, 1, LATER);
+    let result = crate::testing::flow_check_scope(
+        "billing history Unicode page",
+        &[],
+        None,
+        client.list_payments(
+            &ctx,
+            ListPaymentsInput {
+                all: true,
+                ..payments()
+            },
+        ),
+    )
+    .await;
+    assert_eq!(server.requests(), 1);
+    assert!(result.unwrap_err().partial().is_none());
+}
+
+#[tokio::test]
+async fn billing_history_rechecks_earlier_page_before_continuing() {
+    let mut actual = Vec::new();
+    let mut expected = Vec::new();
+    for payment in [false, true] {
+        for (note, requests) in [("future-page-bearer", 2), ("ordinary note", 3)] {
+            let replies = (1..=3).map(|page| {
+                let row = if payment {
+                    payment_row(page, "ordinary")
+                } else {
+                    format!(r#"{{"transactionID":{page},"transactionType":2,"creditStatus":true,"transactionValue":5,"cumulativeValue":5,"sourceReference":null,"description":null,"userServiceReference":null,"invoiceId":null,"createTimeStamp":"2024-11-11T18:00:00+00:00"}}"#)
+                };
+                let mut body: serde_json::Value = serde_json::from_str(&page_body(page, 3, &row)).unwrap();
+                if page == 1 {
+                    body["data"]["content"][0]["unused"] = serde_json::json!(note);
+                }
+                response("200 OK", body.to_string().as_bytes())
+            }).collect();
+            let server = Server::start(replies);
+            let client = rotating_history_client(&server, 2, "future-page-bearer");
+            let (ctx, _) = RequestContext::new();
+            let ids =
+                crate::testing::flow_check_scope("billing history page chain", &[], None, async {
+                    if payment {
+                        client
+                            .list_payments(
+                                &ctx,
+                                ListPaymentsInput {
+                                    all: true,
+                                    ..payments()
+                                },
+                            )
+                            .await
+                            .map(|output| {
+                                output
+                                    .items
+                                    .into_iter()
+                                    .map(|row| row.id)
+                                    .collect::<Vec<_>>()
+                            })
+                            .map_err(|failure| failure.partial().is_none())
+                    } else {
+                        client
+                            .list_transactions(
+                                &ctx,
+                                ListTransactionsInput {
+                                    all: true,
+                                    end_date: "2024-11-30".into(),
+                                    size: 1,
+                                    ..ListTransactionsInput::new("2024-11-01")
+                                },
+                            )
+                            .await
+                            .map(|output| {
+                                output
+                                    .items
+                                    .into_iter()
+                                    .map(|row| row.id)
+                                    .collect::<Vec<_>>()
+                            })
+                            .map_err(|failure| failure.partial().is_none())
+                    }
+                })
+                .await;
+            actual.push((payment, server.requests(), ids));
+            expected.push((
+                payment,
+                requests,
+                if requests == 2 {
+                    Err(true)
+                } else {
+                    Ok(vec![1, 2, 3])
+                },
+            ));
+        }
+    }
+    assert_eq!(actual, expected);
+}

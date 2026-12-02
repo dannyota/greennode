@@ -530,7 +530,7 @@ fn incomplete_server_inventory<O>(evidence: &Evidence) -> Failure<O> {
     clippy::result_large_err,
     reason = "The public API returns Failure by value"
 )]
-fn parse_page<T: WireField, O>(
+pub(super) fn parse_page<T: WireField, O>(
     envelope: Envelope,
     read: &Read,
     evidence: &Evidence,

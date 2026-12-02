@@ -1,7 +1,10 @@
 use super::model::*;
 use crate::error::SafeText;
 use crate::wire::product::{
+    evidence::Evidence,
+    guard::{Guarded, ReceiptClass},
     operation::{self, Operation, Output, RefusedGuard},
+    output::{FieldScan, PublicOutput},
     sender::{Response, SentCredentials},
 };
 use crate::wire::strict_json::{Shape, ShapeField, field_matches};
@@ -77,6 +80,32 @@ impl<T: Data> Output for Envelope<T> {
                 return Err(invalid());
             }
             Ok(output)
+        })
+    }
+}
+
+#[derive(Default, Deserialize)]
+pub(super) struct SourcedEnvelope<T> {
+    #[serde(skip)]
+    pub(super) guarded: Option<Guarded<T>>,
+}
+
+impl<T: Data + PublicOutput> Output for SourcedEnvelope<T> {
+    const SCHEMA: Shape<'static> = Envelope::<T>::SCHEMA;
+
+    fn reflected_response(operation: &Operation, response: &Response) -> Box<Error> {
+        Envelope::<T>::reflected_response(operation, response)
+    }
+
+    fn decode_response(operation: &Operation, response: &Response) -> Result<Self, Box<Error>> {
+        let value = Envelope::<T>::decode_response(operation, response)?.data;
+        let receipt = response
+            .clean_receipt()
+            .ok_or_else(|| Box::new(operation::unsafe_guard_response(operation.id)))?;
+        let evidence = Evidence::from_credentials(&response.credentials);
+        let guarded = receipt.guard_source(value, ReceiptClass::Ordinary, &evidence)?;
+        Ok(Self {
+            guarded: Some(guarded),
         })
     }
 }
@@ -199,6 +228,15 @@ pub(super) struct StorageData {
     pub(super) project_id: String,
     pub(super) data: Vec<StorageType>,
 }
+crate::error::debug_record!(StorageData { project_id, data });
+
+impl PublicOutput for StorageData {
+    fn public_reflects(&self, scan: &FieldScan<'_>, identifier: bool) -> bool {
+        scan.field(&self.project_id, identifier, "projectId", "ProjectID")
+            || scan.field(&self.data, identifier, "data", "Items")
+    }
+}
+
 impl Data for StorageData {
     const SHAPE: Shape<'static> = Shape::Object(&[
         field("projectId", Shape::Any),

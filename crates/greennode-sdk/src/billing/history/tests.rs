@@ -1,3 +1,6 @@
+#[path = "tests/sources.rs"]
+mod sources;
+
 use super::*;
 
 const TRANSACTIONS: &[u8] = include_bytes!("../fixtures/ListTransactions.json");
@@ -237,90 +240,6 @@ async fn walks_refuse_duplicates_and_excessive_page_counts() {
         assert!(partial.is_none());
         assert_eq!(server.requests(), count);
     }
-}
-
-#[tokio::test]
-async fn walk_sanitizes_previous_rows_with_later_credentials() {
-    use crate::{CredentialsProvider, Token};
-    use std::{
-        future::Future,
-        pin::Pin,
-        sync::atomic::{AtomicUsize, Ordering},
-    };
-    const LATER: &str = "future-canary-ŋ";
-
-    struct Rotating(AtomicUsize);
-    impl CredentialsProvider for Rotating {
-        fn token<'a>(
-            &'a self,
-            _: &'a RequestContext,
-        ) -> Pin<Box<dyn Future<Output = Result<Token, Error>> + Send + 'a>> {
-            let value = if self.0.fetch_add(1, Ordering::Relaxed) == 0 {
-                "initial-canary"
-            } else {
-                LATER
-            };
-            Box::pin(async move { Ok(Token::new(Secret::new(value), None)) })
-        }
-
-        fn invalidate<'a>(
-            &'a self,
-            _: &'a RequestContext,
-            _: &'a Secret,
-        ) -> Pin<Box<dyn Future<Output = Result<(), Error>> + Send + 'a>> {
-            Box::pin(async { Ok(()) })
-        }
-    }
-
-    let first = payment_row(
-        1,
-        &format!("prefix {} suffix", crate::go_text::go_upper(LATER)),
-    );
-    let second = payment_row(2, "ordinary");
-    let server = Server::start(vec![
-        response("200 OK", page_body(1, 2, &first).as_bytes()),
-        response("200 OK", page_body(2, 2, &second).as_bytes()),
-    ]);
-    let config = Config::new(
-        ConfigOptions::default()
-            .with_region("hcm-3".into())
-            .with_credentials_provider(Arc::new(Rotating(AtomicUsize::new(0))))
-            .with_endpoint_overrides(EndpointOverrides {
-                billing: Some(server.origin.clone()),
-                ..Default::default()
-            }),
-    )
-    .unwrap();
-    config
-        .session()
-        .set_test_product_root(server.root_der.clone());
-    let (ctx, _) = RequestContext::new();
-    let output = Client::new(&config)
-        .list_payments(
-            &ctx,
-            ListPaymentsInput {
-                all: true,
-                ..payments()
-            },
-        )
-        .await
-        .unwrap();
-    assert_eq!(
-        (
-            output.page,
-            output.page_size,
-            output.total_page,
-            output.total_item
-        ),
-        (1, 2, 1, 2)
-    );
-    assert_eq!(
-        output.items.iter().map(|row| row.id).collect::<Vec<_>>(),
-        [1, 2]
-    );
-    assert!(output.items[0].description.as_deref() == Some("prefix [redacted] suffix"));
-    assert!(output.items[1].description.as_deref() == Some("ordinary"));
-    assert_eq!(server.requests(), 2);
 }
 
 #[tokio::test]
