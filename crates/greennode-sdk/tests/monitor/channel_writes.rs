@@ -51,7 +51,7 @@ async fn create_channel_validates_otp_once_and_projects_the_authoritative_respon
 }
 
 #[tokio::test]
-async fn flow_check_requires_the_bound_validation_code_for_channel_create() {
+async fn flow_check_accepts_the_bound_validation_code_for_channel_create() {
     let server = Server::start(vec![
         response("200 OK", r#"{"code":"op-1"}"#),
         response("200 OK", CREATED),
@@ -68,14 +68,8 @@ async fn flow_check_requires_the_bound_validation_code_for_channel_create() {
         client.create_channel(&ctx, input),
     )
     .await;
-    assert_eq!((result.is_ok(), server.requests()), (false, 1));
-    let failure = result.unwrap_err();
-    let api = failure.error().api_error().unwrap();
-    assert_eq!(
-        (api.operation(), api.code()),
-        ("monitor.CreateChannel", "ResponseSourceCheck")
-    );
-    assert_eq!(failure.write_dispatch(), WriteDispatch::NotSent);
+    assert_eq!(result.unwrap().channel.id, "channel-new");
+    assert_eq!(server.requests(), 2);
 }
 
 #[tokio::test]

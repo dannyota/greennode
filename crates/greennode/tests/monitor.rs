@@ -127,6 +127,19 @@ macro_rules! body {
     };
 }
 
+#[test]
+fn channel_lookup_refuses_reflection_outside_the_output_fields() {
+    let clean = body!("remaining_channels");
+    let mut page: serde_json::Value = serde_json::from_str(clean).unwrap();
+    page["ignored"] = serde_json::json!(TOKEN);
+    let server = Server::start(vec![response(&page.to_string())]);
+    let (exit, stdout, stderr) = invoke(&["get-channel", "--channel-id", "channel-1"], &server);
+    assert_eq!(server.requests(), 1);
+    assert_eq!(exit, ExitCode::from(1));
+    assert!(stdout.is_empty());
+    assert!(!stderr.is_empty());
+}
+
 macro_rules! case {
     ($operation:literal, $flags:expr, $responses:expr) => {
         (

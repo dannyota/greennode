@@ -5,6 +5,7 @@ mod create;
 mod delete;
 mod fold_table;
 mod model;
+mod request;
 mod types;
 
 #[cfg(test)]
@@ -13,7 +14,7 @@ mod retained_guards;
 
 pub use types::*;
 
-use http::{Method, StatusCode};
+use http::Method;
 use serde::Serialize;
 use serde_json::Value;
 use std::time::Duration;
@@ -26,17 +27,19 @@ use super::write::{
 };
 use super::{Client, invalid_input};
 use crate::endpoint::Base;
-use crate::quote::{catalog::unique, request};
+use crate::quote::catalog::unique;
+use crate::quote::request as quote_request;
 use crate::wire::product::{
     evidence::Evidence,
-    guard::Guarded,
-    operation::{Operation, RefusedGuard},
+    guard::{Guarded, SourceSet, decide_with_sources},
+    operation::Operation,
     options::PathIds,
     sender::Response,
 };
-use crate::wire::strict_json::{self, Shape, ShapeField};
+use crate::wire::strict_json::{self, Shape};
 use crate::{Error, ErrorClass, Failure, RequestContext, WriteDispatch};
 use model::{Group, ListenerWire, Member, Parent, PoolWire};
+use request::GuardModel;
 
 const POOLS: &str = "v1/global-load-balancers/{}/global-pools";
 const POOL: &str = "v1/global-load-balancers/{}/global-pools/{}";
@@ -65,7 +68,7 @@ impl Client {
     #[allow(clippy::result_large_err)]
     fn start_child<O>(&self, id: &'static str) -> Result<Child<'_>, Failure<O>> {
         let write = self.start_write(id)?;
-        let vserver = request::Product::Regional
+        let vserver = quote_request::Product::Regional
             .endpoint(&self.session)
             .map(Base::configured_url);
         let trusted = vserver
@@ -106,121 +109,9 @@ impl Child<'_> {
         }
     }
 
-    async fn read_guard<T: WireField>(
-        &mut self,
-        ctx: &RequestContext,
-        template: &'static str,
-        path: &[&str],
-        regional: bool,
-    ) -> Result<Guarded<T>, Box<Error>> {
-        self.read_guard_reply(ctx, template, path, regional)
-            .await?
-            .try_map(&self.0.evidence, |reply| match reply {
-                GuardReply::Present(value) => Ok(value),
-                GuardReply::Absent(error) => Err(error),
-            })
-    }
-
-    async fn read_guard_reply<T: WireField>(
-        &mut self,
-        ctx: &RequestContext,
-        template: &'static str,
-        path: &[&str],
-        regional: bool,
-    ) -> Result<Guarded<GuardReply<T>>, Box<Error>> {
-        let checkpoint = self.0.evidence.guard_checkpoint();
-        let op = guard_operation(self.0.id, template);
-        let session = &self.0.client.session;
-        let base = if regional {
-            request::Product::Regional.endpoint(session)
-        } else {
-            session.endpoints().global_load_balancer.as_ref()
-        };
-        let reply = self
-            .0
-            .guard_on(ctx, &op, base, path)
-            .await
-            .map_err(|failure| {
-                let error = failure.into_parts().0;
-                if error
-                    .detail::<crate::wire::product::operation::MalformedGuard>()
-                    .is_some()
-                {
-                    return Box::new(error.with_outer_detail(DecodeError::MalformedJson));
-                }
-                if error.detail::<RefusedGuard>().is_some() {
-                    return Box::new(error);
-                }
-                if error.api_error().is_some_and(|api| {
-                    api.is_for_operation(self.0.id) && api.observed_status().is_none()
-                }) && !error.has_identity(ErrorClass::InvalidInput)
-                {
-                    let invalid = self.invalid(DecodeError::InvalidShape);
-                    Box::new(
-                        crate::wire::product::operation::TerminalGuardRedirect::preserve(
-                            *invalid, &error,
-                        ),
-                    )
-                } else {
-                    Box::new(error)
-                }
-            })?;
-        if !reply.status.is_client_error()
-            && !reply.status.is_server_error()
-            && reply.status != StatusCode::OK
-        {
-            return Err(self.invalid(DecodeError::InvalidShape));
-        }
-        if reply.status != StatusCode::OK {
-            let error = Box::new(reply.with_absence(rejected_response(
-                &op,
-                &reply,
-                None,
-                Some(PROVIDER_TEXT),
-            )));
-            if crate::confirms_absence(&error, op.id, "GET", op.template)
-                || (reply.reflection.clean().is_some() && internal_error(&reply))
-            {
-                reply
-                    .clean_receipt()
-                    .ok_or_else(|| self.invalid(DecodeError::ReflectedCredential))?
-                    .guard(())?
-                    .retain_carried(&mut self.0.evidence)?;
-                return Guarded::from_checkpoint(
-                    GuardReply::Absent(error),
-                    &self.0.evidence,
-                    checkpoint,
-                );
-            }
-            return Err(error);
-        }
-        let receipt = reply
-            .clean_receipt()
-            .ok_or_else(|| self.invalid(DecodeError::ReflectedCredential))?;
-        let result: T = receipt.decode(|body| {
-            if body.is_empty() || super::wire::go_json(body).trim() == "null" {
-                return Err(self.invalid(DecodeError::InvalidShape));
-            }
-            let result = decode_canonical(&op, body, &T::SHAPE).map_err(|error| {
-                self.invalid(
-                    error
-                        .detail::<DecodeError>()
-                        .copied()
-                        .unwrap_or(DecodeError::InvalidShape),
-                )
-            })?;
-            if !reply.reflection.is_clean() {
-                return Err(self.invalid(DecodeError::ReflectedCredential));
-            }
-            Ok(result)
-        })?;
-        reply.accept_read();
-        Guarded::from_checkpoint(GuardReply::Present(result), &self.0.evidence, checkpoint)
-    }
-
     fn invalid(&self, detail: DecodeError) -> Box<Error> {
         Box::new(
-            request::api(
+            quote_request::api(
                 self.0.id,
                 (!self.0.evidence.text_reflects("200")).then_some(200),
                 "InvalidResponse",
@@ -231,50 +122,22 @@ impl Child<'_> {
         )
     }
 
-    #[allow(clippy::result_large_err)]
-    async fn send<O: Serialize>(
-        &mut self,
-        ctx: &RequestContext,
-        template: &'static str,
-        method: Method,
-        path: &[&str],
-        body: Option<&Value>,
-        partial: impl FnOnce(&Self) -> Option<O>,
-    ) -> Result<Response, Failure<O>> {
-        let op = write_operation(self.0.id, template, method);
-        match self.0.request(ctx, &op, path, body).await {
-            Ok(reply) if op.success.contains(&reply.status) => Ok(reply),
-            Ok(reply) if reply.status.is_client_error() => Err(Failure::new(
-                rejected_response(&op, &reply, None, Some(PROVIDER_TEXT)),
-                None,
-                WriteDispatch::MayHaveBeenSent,
-            )),
-            Ok(_) => Err(self
-                .0
-                .finish(Settlement::Unknown("request unconfirmed"), partial(self))),
-            Err(failure) => Err(self.0.rejection_with_message(
-                failure,
-                partial(self),
-                "request unconfirmed",
-                Some(PROVIDER_TEXT),
-            )),
-        }
-    }
-
     fn acceptance(
         &mut self,
         reply: &Response,
         template: &'static str,
         valid: impl FnOnce(&model::Acceptance) -> bool,
     ) -> Result<Option<Guarded<model::Acceptance>>, Box<Error>> {
-        let Some(receipt) = reply.clean_receipt() else {
+        let op = guard_operation(self.0.id, template);
+        let Ok(value) = reply.decode_accepted_projection(|body| {
+            let value = decode_canonical(&op, body, &model::Acceptance::SHAPE)?;
+            valid(&value)
+                .then_some(value)
+                .ok_or_else(|| self.invalid(DecodeError::InvalidShape))
+        }) else {
             return Ok(None);
         };
-        let op = guard_operation(self.0.id, template);
-        let Ok(value) = receipt.decode(|body| {
-            let value = decode_canonical(&op, body, &model::Acceptance::SHAPE).map_err(|_| ())?;
-            valid(&value).then_some(value).ok_or(())
-        }) else {
+        let Some(receipt) = reply.clean_receipt() else {
             return Ok(None);
         };
         let guarded = receipt.guard(value)?;
@@ -290,9 +153,10 @@ impl Child<'_> {
         &mut self,
         ctx: &RequestContext,
         glb: &str,
+        sources: &SourceSet,
     ) -> Result<Guarded<Parent>, Box<Error>> {
         let guarded = self
-            .read_guard::<Parent>(ctx, PARENT, &[glb], false)
+            .read_guard::<Parent>(ctx, PARENT, &[glb], false, sources)
             .await?;
         let parent = guarded.recheck(&self.0.evidence)?;
         if parent.id != glb
@@ -311,8 +175,9 @@ impl Child<'_> {
         &mut self,
         ctx: &RequestContext,
         glb: &str,
+        sources: &SourceSet,
     ) -> Result<Guarded<Vec<PoolWire>>, Box<Error>> {
-        self.list(ctx, POOLS, &[glb], |row: &PoolWire| &row.id)
+        self.list(ctx, POOLS, &[glb], sources, |row: &PoolWire| &row.id)
             .await
     }
 
@@ -320,30 +185,35 @@ impl Child<'_> {
         &mut self,
         ctx: &RequestContext,
         glb: &str,
+        sources: &SourceSet,
     ) -> Result<Guarded<Vec<ListenerWire>>, Box<Error>> {
-        self.list(ctx, LISTENERS, &[glb], |row: &ListenerWire| &row.id)
-            .await
+        self.list(ctx, LISTENERS, &[glb], sources, |row: &ListenerWire| {
+            &row.id
+        })
+        .await
     }
 
     async fn groups(
         &mut self,
         ctx: &RequestContext,
         glb: &str,
+        sources: &SourceSet,
         pool: &str,
     ) -> Result<Guarded<Vec<Group>>, Box<Error>> {
-        self.list(ctx, GROUPS, &[glb, pool], |row: &Group| &row.id)
+        self.list(ctx, GROUPS, &[glb, pool], sources, |row: &Group| &row.id)
             .await
     }
 
-    async fn list<T: WireField>(
+    async fn list<T: GuardModel>(
         &mut self,
         ctx: &RequestContext,
         template: &'static str,
         path: &[&str],
+        sources: &SourceSet,
         id: impl Fn(&T) -> &str,
     ) -> Result<Guarded<Vec<T>>, Box<Error>> {
         let rows = self
-            .read_guard::<Vec<T>>(ctx, template, path, false)
+            .read_guard::<Vec<T>>(ctx, template, path, false, sources)
             .await?;
         self.unique(
             rows.recheck(&self.0.evidence)?.iter().map(id),
@@ -360,14 +230,15 @@ impl Child<'_> {
         unique(self.0.id, ids, rule).map_err(|_| self.invalid(DecodeError::InvalidShape))
     }
 
-    async fn no_listeners(&mut self, ctx: &RequestContext, glb: &str) -> Result<(), Box<Error>> {
-        if self
-            .listeners(ctx, glb)
-            .await?
-            .recheck(&self.0.evidence)?
-            .is_empty()
-        {
-            Ok(())
+    async fn no_listeners(
+        &mut self,
+        ctx: &RequestContext,
+        glb: &str,
+        sources: &SourceSet,
+    ) -> Result<Guarded<Vec<ListenerWire>>, Box<Error>> {
+        let rows = self.listeners(ctx, glb, sources).await?;
+        if rows.recheck(&self.0.evidence)?.is_empty() {
+            Ok(rows)
         } else {
             Err(refuse("the load balancer has a listener"))
         }
@@ -377,11 +248,12 @@ impl Child<'_> {
         &mut self,
         ctx: &RequestContext,
         glb: &str,
+        sources: &SourceSet,
         id: &str,
         name: &str,
     ) -> Result<Guarded<PoolWire>, Box<Error>> {
         let guarded = self
-            .read_guard::<PoolWire>(ctx, POOL, &[glb, id], false)
+            .read_guard::<PoolWire>(ctx, POOL, &[glb, id], false, sources)
             .await?;
         let pool = guarded.recheck(&self.0.evidence)?;
         if pool.id != id
@@ -410,6 +282,7 @@ impl Child<'_> {
         &mut self,
         ctx: &RequestContext,
         glb: &str,
+        sources: &SourceSet,
         pool: &str,
         group: &str,
     ) -> Result<Guarded<Group>, Box<Error>> {
@@ -417,7 +290,7 @@ impl Child<'_> {
             return Err(self.invalid(DecodeError::InvalidShape));
         }
         let guarded = self
-            .read_guard::<Group>(ctx, GROUP, &[glb, pool, group], false)
+            .read_guard::<Group>(ctx, GROUP, &[glb, pool, group], false, sources)
             .await?;
         let row = guarded.recheck(&self.0.evidence)?;
         if row.id != group
@@ -448,19 +321,22 @@ impl Child<'_> {
         &mut self,
         ctx: &RequestContext,
         glb: &str,
+        sources: &SourceSet,
         pool: &str,
         group: Option<&str>,
         name: &str,
     ) -> Result<Guarded<Chain>, Box<Error>> {
-        let checkpoint = self.0.evidence.guard_checkpoint();
-        let pools = self.pools(ctx, glb).await?;
+        let pools = self.pools(ctx, glb, sources).await?;
         if !matches!(pools.recheck(&self.0.evidence)?.as_slice(), [row] if row.id == pool) {
             return Err(refuse(
                 "the load balancer must hold exactly the expected pool",
             ));
         }
-        let pool_detail = self.exact_pool(ctx, glb, pool, name).await?;
-        let rows = self.groups(ctx, glb, pool).await?;
+        let mut sources = sources.clone();
+        sources.extend(pools.sources()?);
+        let pool_detail = self.exact_pool(ctx, glb, &sources, pool, name).await?;
+        sources.extend(pool_detail.sources()?);
+        let rows = self.groups(ctx, glb, &sources, pool).await?;
         let [row] = rows.recheck(&self.0.evidence)?.as_slice() else {
             return Err(refuse(
                 "the pool must hold exactly the expected member group",
@@ -471,21 +347,16 @@ impl Child<'_> {
                 "the pool must hold exactly the expected member group",
             ));
         }
-        let group = self.exact_group(ctx, glb, pool, &row.id).await?;
+        sources.extend(rows.sources()?);
+        let group = self.exact_group(ctx, glb, &sources, pool, &row.id).await?;
         let evidence = &self.0.evidence;
-        pools.recheck(evidence)?;
-        rows.recheck(evidence)?;
-        let chain = Chain {
-            pool: pool_detail.into_checked(evidence)?,
-            group: group.into_checked(evidence)?,
-        };
-        Guarded::from_checkpoint(chain, evidence, checkpoint)
+        let (pool, pool_proof) = pool_detail.into_checked_parts(evidence)?;
+        group
+            .with_proofs_of(&pools)
+            .with_proofs_of(&pool_proof)
+            .with_proofs_of(&rows)
+            .try_map(evidence, |group| Ok(Chain { pool, group }))
     }
-}
-
-enum GuardReply<T> {
-    Present(T),
-    Absent(Box<Error>),
 }
 
 fn decode_canonical<T: serde::de::DeserializeOwned + Default>(
@@ -494,25 +365,6 @@ fn decode_canonical<T: serde::de::DeserializeOwned + Default>(
     shape: &Shape<'_>,
 ) -> Result<T, Box<Error>> {
     decode_with(op, body, shape, strict_json::validate_canonical_shape)
-}
-
-fn internal_error(reply: &Response) -> bool {
-    if reply.status != StatusCode::INTERNAL_SERVER_ERROR || !reply.reflection.is_clean() {
-        return false;
-    }
-    let op = guard_operation("", "");
-    let shape = Shape::Object(&[ShapeField {
-        name: "code",
-        shape: Shape::Any,
-    }]);
-    #[derive(Default, serde::Deserialize)]
-    struct Code {
-        code: Option<String>,
-    }
-    reply.clean_receipt().is_some_and(|receipt| {
-        decode_canonical::<Code>(&op, receipt.body(), &shape)
-            .is_ok_and(|envelope| envelope.code.as_deref() == Some("internal_error"))
-    })
 }
 
 #[expect(

@@ -98,7 +98,7 @@ pub(in crate::globalloadbalancer) fn pool_input() -> CreatePoolInput {
         8080,
     )
 }
-fn listener_input() -> CreateListenerInput {
+pub(in crate::globalloadbalancer) fn listener_input() -> CreateListenerInput {
     CreateListenerInput::new(
         "glb-1",
         "demo-listener",

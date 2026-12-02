@@ -1,17 +1,28 @@
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 use super::super::wire::{WireField, deserialize_field};
 use super::super::{Listener, Pool, PoolHealthMonitor, PoolMember, PoolMemberDetail};
-use crate::wire::product::evidence::Evidence;
+use crate::wire::product::{
+    evidence::Evidence,
+    output::{FieldScan, PublicOutput},
+};
 use crate::wire::strict_json::{Shape, ShapeField};
 
 macro_rules! guard_model {
     ($name:ident { $($field:ident : $type:ty => $wire:literal),* $(,)? }) => {
-        #[derive(Default, Deserialize)]
+        #[derive(Default, Deserialize, Serialize)]
         #[serde(default)]
         pub(super) struct $name {
             $(#[serde(rename = $wire, deserialize_with = "deserialize_field")]
             pub(super) $field: $type,)*
+        }
+
+        crate::error::debug_record!($name unit);
+
+        impl PublicOutput for $name {
+            fn public_reflects(&self, scan: &FieldScan<'_>, identifier: bool) -> bool {
+                $(scan.field(&self.$field, identifier, $wire, stringify!($field)) ||)* false
+            }
         }
 
         impl WireField for $name {
@@ -164,7 +175,7 @@ impl From<ListenerWire> for Listener {
     }
 }
 
-#[derive(Default, Deserialize)]
+#[derive(Default, Deserialize, Serialize)]
 #[serde(transparent)]
 pub(super) struct PackageId(Option<Box<serde_json::value::RawValue>>);
 
@@ -183,5 +194,13 @@ impl WireField for PackageId {
 
     fn redact(&mut self, _: &Evidence) -> bool {
         true
+    }
+}
+
+crate::error::debug_record!(PackageId unit);
+
+impl PublicOutput for PackageId {
+    fn public_reflects(&self, scan: &FieldScan<'_>, identifier: bool) -> bool {
+        self.0.public_reflects(scan, identifier)
     }
 }

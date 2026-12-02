@@ -1,8 +1,8 @@
 use std::time::Duration;
 
 use super::super::{
-    status::{decode_quota, read_synthetic_detail},
-    wire::{Object, Reader},
+    status::{DetailRead, decode_quota, read_synthetic_detail},
+    wire::Reader,
 };
 use super::state::{
     Attempt, Goal, Kind, Observation, OrderReference, POLL, Snapshot, field, unsettled,
@@ -12,7 +12,11 @@ use crate::model::wire::WireField;
 use crate::monitor::settlement::Wait;
 use crate::monitor::wire::{CredentialObserver, Family};
 use crate::monitor::{Client, Quota};
-use crate::wire::product::evidence::Evidence;
+use crate::wire::product::{
+    absence::AbsenceRoute,
+    evidence::Evidence,
+    guard::{SourceSet, decide_with_sources},
+};
 use crate::{Error, ErrorClass, RequestContext};
 
 impl Client {
@@ -23,16 +27,27 @@ impl Client {
         op: &'static str,
         bound: Duration,
     ) -> Result<Option<Quota>, Error> {
-        let result = if bound.is_zero() {
-            self.observe_attempt(ctx, attempt).await
-        } else {
+        let result = async {
+            let goal = attempt
+                .goal_sources
+                .sources(&attempt.evidence)
+                .map_err(|error| *error)?;
+            let mut poll = attempt
+                .poll_sources
+                .sources(&attempt.evidence)
+                .map_err(|error| *error)?;
+            if bound.is_zero() {
+                return self.observe_attempt(ctx, attempt, (&goal, &mut poll)).await;
+            }
             let mut wait = Wait::new(ctx, self.session.clock(), POLL, bound);
             crate::wire::product::guard::guarded_poll!(attempt.evidence, {
                 let turn = match wait.next().await {
                     Ok(turn) => turn,
                     Err(error) => break Err(error),
                 };
-                let outcome = self.observe_attempt(turn, attempt).await;
+                let outcome = self
+                    .observe_attempt(turn, attempt, (&goal, &mut poll))
+                    .await;
                 if let Err(error) = wait.check() {
                     break Err(error);
                 }
@@ -41,7 +56,8 @@ impl Client {
                     other => break other,
                 }
             })
-        };
+        }
+        .await;
         if crate::wire::product::exit::admission_exhausted() {
             if let Some(mut retained) = self.quota_ledger.get(attempt.kind)? {
                 retained.order_id = OrderReference::Missing;
@@ -55,14 +71,8 @@ impl Client {
                 self.quota_ledger.clear(attempt.kind)?;
                 Ok(attempt.evidence.can_retain_partial().then_some(quota))
             }
-            Ok(None) => {
-                self.quota_ledger.put(attempt)?;
-                Err(unsettled(op, None))
-            }
-            Err(error) => {
-                self.quota_ledger.put(attempt)?;
-                Err(unsettled(op, Some(error)))
-            }
+            Ok(None) => Err(unsettled(op, None)),
+            Err(error) => Err(unsettled(op, Some(error))),
         };
         outcome.map_err(|error| {
             if attempt.evidence.can_retain_partial() {
@@ -77,6 +87,7 @@ impl Client {
         &self,
         ctx: &RequestContext,
         attempt: &mut Attempt,
+        (goal_sources, poll_sources): (&SourceSet, &mut SourceSet),
     ) -> Result<Option<Quota>, Error> {
         let kind = attempt.kind;
         let strict_absence = kind == Kind::Synthetic
@@ -88,9 +99,20 @@ impl Client {
             Goal::RenewSetting { .. } => true,
             goal => goal.synthetic_candidate(snapshot),
         };
-        let observe = |credentials: &crate::wire::product::evidence::SentCredentials, uses_id| {
-            self.quota_ledger.observe(kind, credentials, uses_id)
+        let eligibility = |credentials: &crate::wire::product::evidence::SentCredentials,
+                           uses_id| {
+            self.quota_ledger
+                .check_observation(kind, credentials, uses_id)
         };
+        let dispatched = |credentials: &crate::wire::product::evidence::SentCredentials| {
+            self.quota_ledger.observe(kind, credentials);
+        };
+        let observe = CredentialObserver {
+            eligibility: &eligibility,
+            dispatched: &dispatched,
+        };
+        let mut sources = goal_sources.clone();
+        sources.extend(poll_sources);
         let observed = self
             .observe_quota_matching(
                 ctx,
@@ -98,43 +120,59 @@ impl Client {
                 attempt.op,
                 &mut attempt.evidence,
                 detail,
-                (strict_absence, Some(&observe)),
+                (strict_absence, Some(observe), &sources),
             )
             .await;
         if let Some(retained) = self.quota_ledger.get(kind)? {
             attempt.merge_retained(&retained);
         }
-        let observed = observed?;
-        let Observation::Present(fresh) = observed else {
-            if let Goal::Delete { before } = &attempt.goal {
-                return Ok(Some(before.quota.clone()));
+        let (observed, current) = observed?;
+        let mut confirmation = goal_sources.clone();
+        confirmation.extend(&current);
+        attempt.poll_sources = current.clone().into_cached().map_err(|error| *error)?;
+        self.quota_ledger.retain_poll_sources(attempt)?;
+        *poll_sources = current;
+        decide_with_sources(&attempt.evidence, &confirmation, |_| {
+            if !attempt.evidence.can_retain_partial() {
+                return Err(without_quota_evidence(Error::new(ErrorClass::Api)));
             }
-            return Ok(None);
-        };
-        if !attempt.evidence.can_retain_partial() {
-            return Err(without_quota_evidence(Error::new(ErrorClass::Api)));
-        }
-        if !ready(&attempt.goal, &fresh) {
-            return Ok(None);
-        }
-        if let Goal::RenewSetting { before, .. } = &attempt.goal {
-            return Ok(Some(before.quota.clone()));
-        }
-        Ok(Some(fresh.quota))
+            match (observed, &attempt.goal) {
+                (Observation::Absent(_), Goal::Delete { before }) => Ok(Some(before.quota.clone())),
+                (Observation::Present(fresh), goal) if ready(goal, &fresh) => {
+                    if let Goal::RenewSetting { before, .. } = goal {
+                        Ok(Some(before.quota.clone()))
+                    } else {
+                        Ok(Some(fresh.quota))
+                    }
+                }
+                _ => Ok(None),
+            }
+        })
+        .map_err(|error| *error)?
     }
 
-    pub(super) async fn observe_quota(
+    pub(super) async fn observe_quota_sources(
         &self,
         ctx: &RequestContext,
         kind: Kind,
         op: &'static str,
         evidence: &mut Evidence,
-        detail: bool,
-        strict_absence: bool,
-    ) -> Result<Observation, Error> {
-        self.observe_quota_matching(ctx, kind, op, evidence, |_| detail, (strict_absence, None))
-            .await
+        (detail, strict_absence, sources): (bool, bool, &mut SourceSet),
+    ) -> Result<(Observation, SourceSet), Error> {
+        let (observation, current) = self
+            .observe_quota_matching(
+                ctx,
+                kind,
+                op,
+                evidence,
+                |_| detail,
+                (strict_absence, None, sources),
+            )
+            .await?;
+        sources.extend(&current);
+        Ok((observation, current))
     }
+
     async fn observe_quota_matching(
         &self,
         ctx: &RequestContext,
@@ -142,96 +180,54 @@ impl Client {
         op: &'static str,
         evidence: &mut Evidence,
         detail: impl FnOnce(&Snapshot) -> bool,
-        (strict_absence, observe): (bool, Option<CredentialObserver<'_>>),
-    ) -> Result<Observation, Error> {
+        (strict_absence, observe, upstream): (bool, Option<CredentialObserver<'_>>, &SourceSet),
+    ) -> Result<(Observation, SourceSet), Error> {
         let mut reader = Reader::new(self, ctx, op);
         reader.observe = observe;
+        reader.upstream = upstream.clone();
         reader.read.family = Family::Quota {
             no_redirect: strict_absence && kind == Kind::Synthetic,
         };
         reader.evidence = std::mem::replace(evidence, Evidence::for_write());
-        let _guard = reader.evidence.guard_reads();
         let result = async {
-            let response = reader.get_status(kind.current(), &[], strict_absence).await;
-            let (status, raw, absence) = match response {
-                Ok(value) => value,
-                Err(error)
-                    if !strict_absence
-                        && reader
-                            .evidence
-                            .use_absence(
-                                &error,
-                                crate::wire::product::absence::AbsenceRoute::global(
-                                    op,
-                                    "GET",
-                                    kind.current(),
-                                ),
-                                &[],
-                            )
-                            .map_err(|error| *error)? =>
-                {
-                    return Ok(Observation::Absent(error));
+            let expected = strict_absence.then(|| kind.absent());
+            let response = reader
+                .source_or_absence(kind.current(), &[], expected, decode_quota)
+                .await;
+            let (quota, current) = match response {
+                Ok(bound) => bound,
+                Err(error) => {
+                    let target = AbsenceRoute::global(op, "GET", kind.current());
+                    let Some(proof) = error.absence_sources(target, &[]) else {
+                        return Err(error);
+                    };
+                    return decide_with_sources(&reader.evidence, &proof, |_| {
+                        Observation::Absent(error)
+                    })
+                    .map(|absence| (absence, proof))
+                    .map_err(|error| *error);
                 }
-                Err(error) => return Err(error),
             };
-            if let Some(absence) = absence {
-                let absent = Object::of(&raw).is_some_and(|body| {
-                    body.len() == 1
-                        && body.text("message").is_some_and(|msg| {
-                            msg == kind.absent() && !reader.evidence.text_reflects(&msg)
-                        })
-                });
-                let error = reader
-                    .read
-                    .error(
-                        Some(status.as_u16()),
-                        "NotFound",
-                        "quota response withheld",
-                        false,
-                        &reader.evidence,
-                    )
-                    .with_clean_absence(Some(absence));
-                return if absent
-                    && reader
-                        .evidence
-                        .use_absence(
-                            &error,
-                            crate::wire::product::absence::AbsenceRoute::global(
-                                op,
-                                "GET",
-                                kind.current(),
-                            ),
-                            &[],
-                        )
-                        .map_err(|error| *error)?
-                {
-                    Ok(Observation::Absent(error))
-                } else {
-                    Err(error)
-                };
-            }
-            let quota = reader.decode(decode_quota(&raw))?;
+            reader.sources = Some(current);
             let mut snapshot = Snapshot {
                 quota: quota.to_model(),
                 details: None,
             };
             snapshot.screen_decisions(&reader)?;
-            reader
-                .evidence
-                .keep_decoded_operands(op, &snapshot.quota)
-                .map_err(|error| *error)?;
             if kind == Kind::Synthetic && detail(&snapshot) {
-                snapshot.details = Some(read_synthetic_detail(&quota, &mut reader).await?.into());
+                snapshot.details = Some(
+                    read_synthetic_detail(&quota, &mut reader, DetailRead::Source)
+                        .await?
+                        .into(),
+                );
                 snapshot.screen_decisions(&reader)?;
             }
-            let checked = crate::wire::product::guard::Guarded::latest(snapshot, &reader.evidence)
-                .and_then(|snapshot| snapshot.into_checked(&reader.evidence))
-                .map_err(|error| *error)?;
-            reader
-                .evidence
-                .recheck_read_proofs()
-                .map_err(|error| *error)?;
-            Ok(Observation::Present(checked))
+            let current = reader.sources.take().unwrap_or_default();
+            decide_with_sources(&reader.evidence, &current, |_| {
+                Observation::Present(snapshot)
+            })
+            .map(|present| (present, current))
+            .map_err(|error| *error)
         }
         .await;
         *evidence = reader.evidence;

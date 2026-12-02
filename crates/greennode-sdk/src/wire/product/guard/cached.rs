@@ -1,4 +1,4 @@
-use super::{Evidence, Guarded, ScanBudget, guard_refusal};
+use super::{Evidence, Guarded, ScanBudget, SourceSet, guard_refusal};
 use crate::Error;
 use crate::wire::product::{
     evidence::SentCredentials,
@@ -7,6 +7,36 @@ use crate::wire::product::{
 
 #[derive(Clone)]
 pub(crate) struct CachedProof(CachedReceipt);
+
+#[derive(Clone, Default)]
+pub(crate) struct CachedSources(Vec<CachedReceipt>);
+
+impl SourceSet {
+    pub(crate) fn into_cached(self) -> Result<CachedSources, Box<Error>> {
+        if self.is_empty() {
+            return Ok(CachedSources::default());
+        }
+        self.detach()
+            .map(CachedSources)
+            .ok_or_else(|| guard_refusal(""))
+    }
+}
+
+impl CachedSources {
+    pub(crate) fn sources(&self, evidence: &Evidence) -> Result<SourceSet, Box<Error>> {
+        if self.0.is_empty() {
+            return Ok(SourceSet::default());
+        }
+        let sources = SourceSet::import(&self.0, evidence)?;
+        #[cfg(any(test, feature = "test-support"))]
+        if crate::wire::product::exit::flow::active() {
+            for receipt in &self.0 {
+                receipt.proof().record_cached_flow();
+            }
+        }
+        Ok(sources)
+    }
+}
 
 pub(crate) struct CachedValue<T> {
     value: T,
@@ -147,6 +177,43 @@ impl CachedProof {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn sources(evidence: &mut Evidence, id: &'static str) -> SourceSet {
+        assert!(evidence.keep_guard_for_test(id, b"{}"));
+        Guarded::declared((), evidence.last_guard().unwrap())
+            .sources()
+            .unwrap()
+            .clone()
+    }
+
+    #[tokio::test]
+    async fn cached_sources_refuse_an_invalid_set_and_an_overfull_attachment() {
+        use crate::wire::product::exit;
+        let first = exit::scope(async { sources(&mut Evidence::new(), "test.first") }).await;
+        let (second, cached) = exit::scope(async {
+            let mut evidence = Evidence::new();
+            let second = sources(&mut evidence, "test.second");
+            let mut combined = second.clone();
+            combined.extend(&sources(&mut evidence, "test.third"));
+            (second, combined.into_cached().unwrap())
+        })
+        .await;
+        let mut invalid = first;
+        invalid.extend(&second);
+        assert!(invalid.into_cached().is_err());
+        let second = second.into_cached().unwrap();
+        exit::scope(async {
+            let mut evidence = Evidence::new();
+            for _ in 0..511 {
+                assert!(evidence.keep_guard_for_test("test.reserve", b"{}"));
+            }
+            assert!(cached.sources(&evidence).is_err());
+            let first_attachment = second.sources(&evidence).unwrap();
+            assert!(second.sources(&evidence).is_ok());
+            drop(first_attachment);
+        })
+        .await;
+    }
 
     #[test]
     fn cache_refuses_zero_or_multiple_declared_receipts() {

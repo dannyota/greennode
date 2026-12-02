@@ -393,7 +393,7 @@ async fn exchange_validated_with_attempt(
             req,
             body,
             evidence,
-            (session.bearer_source(), identifiers),
+            (session.bearer_source(), identifiers, options.sources),
         )
         .await
         .and_then(|raw| {

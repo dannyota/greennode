@@ -7,9 +7,13 @@ use time::OffsetDateTime;
 use super::Client;
 use super::quota::{QuotaTimestamp, integer};
 use super::response_times::{safe_time, serialize_time};
-use super::wire::{Family, Read, check_path_id, decode_typed, failure};
+use super::wire::{Family, Read, ReadGuards, check_path_id, decode_typed, failure};
 use crate::model::timestamp::{Layout, parse_timestamp};
-use crate::wire::product::{evidence::Evidence, options::PathIds};
+use crate::wire::product::{
+    evidence::Evidence,
+    guard::{SourceSet, decide_with_sources},
+    options::PathIds,
+};
 use crate::wire::strict_json::{Shape, ShapeField};
 use crate::{Error, ErrorClass, Failure, RequestContext};
 
@@ -232,7 +236,7 @@ impl Client {
         crate::wire::product::exit::finish!("monitor.GetCheckAlarm", async {
             super::credit_inputs(&[&input.check_id]);
             check_path_id(UPTIME.id, "CheckID", &input.check_id)?;
-            let (alarm, _) = self
+            let (alarm, _, _) = self
                 .read_alarm(ctx, UPTIME.id, &input.check_id, &mut Evidence::new())
                 .await
                 .map_err(failure)?;
@@ -246,48 +250,116 @@ impl Client {
         op: &'static str,
         check_id: &str,
         evidence: &mut Evidence,
-    ) -> Result<(CheckAlarm, i64), Error> {
+    ) -> Result<(CheckAlarm, i64, SourceSet), Error> {
         let uptime = Read { id: op, ..UPTIME };
         let definition = Read {
             id: op,
             ..DEFINITION
         };
-        let raw = self.read(ctx, &uptime, &[check_id], &[], evidence).await?;
-        let snapshot = decode_typed::<Option<Snapshot>>(&raw, &SNAPSHOT, &uptime, evidence)?
-            .ok_or_else(|| uptime.invalid(evidence))?;
-        let frequency = snapshot
-            .options
-            .and_then(|options| options.test_frequency)
-            .map(|value| value.0)
-            .ok_or_else(|| uptime.invalid(evidence))?;
-        if snapshot.id.as_deref() != Some(check_id) || evidence.id_reflects(check_id) {
-            return Err(uptime.invalid(evidence));
-        }
-        let reference = snapshot
-            .history_alarm
-            .ok_or_else(|| uptime.invalid(evidence))?;
-        if reference.is_empty() {
-            return Err(Error::new(ErrorClass::NotFound).with_cause(uptime.error(
-                None,
-                "NotFound",
-                "check has no alarm reference",
-                false,
+        let (selected, mut sources) = self
+            .read_source(
+                ctx,
+                &uptime,
+                (&[check_id], &[]),
                 evidence,
-            )));
-        }
-        if !safe_id(&reference, evidence) {
-            return Err(uptime.invalid(evidence));
-        }
-        let raw = self
-            .read(ctx, &definition, &[&reference], &[], evidence)
+                ReadGuards::default(),
+                |raw, evidence| {
+                    let snapshot =
+                        decode_typed::<Option<Snapshot>>(&raw, &SNAPSHOT, &uptime, evidence)?
+                            .ok_or_else(|| uptime.invalid(evidence))?;
+                    if snapshot.id.as_deref() != Some(check_id) || evidence.id_reflects(check_id) {
+                        return Err(uptime.invalid(evidence));
+                    }
+                    let frequency = snapshot
+                        .options
+                        .and_then(|options| options.test_frequency)
+                        .map(|value| value.0)
+                        .ok_or_else(|| uptime.invalid(evidence))?;
+                    let alarm_id = snapshot
+                        .history_alarm
+                        .ok_or_else(|| uptime.invalid(evidence))?;
+                    if !alarm_id.is_empty() && !safe_id(&alarm_id, evidence) {
+                        return Err(uptime.invalid(evidence));
+                    }
+                    Ok(AlarmSource {
+                        alarm_id,
+                        frequency,
+                    })
+                },
+            )
             .await?;
-        let data = decode_typed::<Option<Envelope>>(&raw, &ENVELOPE, &definition, evidence)?
-            .and_then(|envelope| envelope.data)
-            .ok_or_else(|| definition.invalid(evidence))?;
-        if !safe_id(&reference, evidence) || evidence.id_reflects(check_id) {
-            return Err(definition.invalid(evidence));
+        if selected.alarm_id.is_empty() {
+            return decide_with_sources(evidence, &sources, |_| {
+                Err(Error::new(ErrorClass::NotFound).with_cause(uptime.error(
+                    None,
+                    "NotFound",
+                    "check has no alarm reference",
+                    false,
+                    evidence,
+                )))
+            })
+            .map_err(|error| *error)?;
         }
-        Ok((project_alarm(data, &definition, evidence)?, frequency))
+        let reference = selected.alarm_id.as_str();
+        let guards = ReadGuards {
+            sources: Some(&sources),
+            ..ReadGuards::default()
+        };
+        let project = |raw: Box<RawValue>, evidence: &Evidence| {
+            let data = decode_typed::<Option<Envelope>>(&raw, &ENVELOPE, &definition, evidence)?
+                .and_then(|envelope| envelope.data)
+                .ok_or_else(|| definition.invalid(evidence))?;
+            if !safe_id(reference, evidence) || evidence.id_reflects(check_id) {
+                return Err(definition.invalid(evidence));
+            }
+            project_alarm(data, &definition, evidence)
+        };
+        let alarm = if op == UPTIME.id {
+            let (_, alarm, _, _) = self
+                .read_status_projected(
+                    ctx,
+                    &definition,
+                    (&[reference], &[]),
+                    evidence,
+                    guards,
+                    project,
+                )
+                .await?;
+            decide_with_sources(evidence, &sources, |_| alarm).map_err(|error| *error)?
+        } else {
+            let (alarm, proof) = self
+                .read_source(
+                    ctx,
+                    &definition,
+                    (&[reference], &[]),
+                    evidence,
+                    guards,
+                    project,
+                )
+                .await?;
+            sources.extend(&proof);
+            alarm
+        };
+        Ok((alarm, selected.frequency, sources))
+    }
+}
+
+#[derive(Serialize)]
+struct AlarmSource {
+    alarm_id: String,
+    frequency: i64,
+}
+
+crate::error::debug_record!(AlarmSource unit);
+
+impl crate::wire::product::output::PublicOutput for AlarmSource {
+    fn public_reflects(
+        &self,
+        scan: &crate::wire::product::output::FieldScan<'_>,
+        identifier: bool,
+    ) -> bool {
+        scan.field(&self.alarm_id, identifier, "alarm_id", "alarm_id")
+            || scan.field(&self.frequency, identifier, "frequency", "frequency")
     }
 }
 

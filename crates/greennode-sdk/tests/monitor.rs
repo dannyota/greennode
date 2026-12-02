@@ -36,6 +36,9 @@ mod timestamps;
 #[path = "monitor/synthetic_quotes.rs"]
 mod synthetic_quotes;
 
+#[path = "monitor/sources.rs"]
+mod sources;
+
 use greennode_sdk::monitor::{
     Client, GetDashboardInput, ListCheckResponseTimesInput, ListDashboardsInput,
 };

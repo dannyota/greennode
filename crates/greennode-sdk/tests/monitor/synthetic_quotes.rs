@@ -231,7 +231,7 @@ fn redirect(location: &str) -> Response {
 }
 
 #[tokio::test]
-async fn renewal_reads_follow_redirects() {
+async fn renewal_quota_source_refuses_redirects() {
     let server = Server::start(vec![
         redirect("/billing-api/v1/synthetic/quota-moved"),
         response("200 OK", RENEWAL),
@@ -242,11 +242,8 @@ async fn renewal_reads_follow_redirects() {
         .quote_renew_synthetic_quota(&ctx, RenewSyntheticQuotaInput::new("2099-01-01T00:00:00Z"))
         .await
         .unwrap_err();
-    assert_eq!(
-        error.error().detail::<ErrorDetail>(),
-        Some(&ErrorDetail::QuotaChanged)
-    );
-    assert_eq!(server.requests(), 3);
+    assert!(error.error().api_error().is_some());
+    assert_eq!(server.requests(), 1);
 }
 
 #[tokio::test]
@@ -367,9 +364,8 @@ async fn refused_redirect_keeps_its_status_on_reads_and_quotes() {
 }
 
 #[tokio::test]
-async fn renewal_catalog_reads_refuse_redirects_but_quota_reads_follow() {
+async fn renewal_catalog_sources_refuse_redirects() {
     let server = Server::start(vec![
-        redirect("/billing-api/v1/synthetic/quota-moved"),
         response("200 OK", RENEWAL),
         response("200 OK", DETAIL),
         redirect("/elsewhere"),
@@ -379,7 +375,7 @@ async fn renewal_catalog_reads_refuse_redirects_but_quota_reads_follow() {
         .quote_renew_synthetic_quota(&ctx, RenewSyntheticQuotaInput::new("2099-02-01T00:00:00Z"))
         .await
         .unwrap_err();
-    assert_eq!(server.requests(), 4);
+    assert_eq!(server.requests(), 3);
     let api = error.error().api_error().unwrap();
     assert_eq!(api.status(), Some(307));
 }

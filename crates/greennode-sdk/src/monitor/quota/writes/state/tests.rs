@@ -302,3 +302,31 @@ async fn overfull_delete_evidence_cannot_settle_a_pending_attempt() {
     assert_eq!(server.requests(), 0);
     assert!(client.quota_ledger.get(Kind::Synthetic).unwrap().is_some());
 }
+
+#[tokio::test]
+async fn refused_poll_route_does_not_record_the_bearer_in_the_ledger() {
+    let server = Server::start(vec![]);
+    let client = pending_create(&server, "billing-api", 0);
+    {
+        let mut pending = client.quota_ledger.pending.lock().unwrap();
+        pending.get_mut(&Kind::Synthetic).unwrap().evidence = Evidence::new();
+    }
+    let (ctx, _) = RequestContext::new();
+    let result = client
+        .create_synthetic_quota(
+            &ctx,
+            crate::monitor::CreateSyntheticQuotaInput::new("class-1", "unit_1", 10),
+        )
+        .await;
+    let failure = result.unwrap_err();
+    assert_eq!(failure.write_dispatch(), WriteDispatch::MayHaveBeenSent);
+    assert_eq!(server.requests(), 0);
+    let retained = client.quota_ledger.get(Kind::Synthetic).unwrap().unwrap();
+    assert!(
+        !retained
+            .evidence
+            .credentials()
+            .contains_exact("billing-api", false)
+    );
+    assert!(retained.evidence.can_retain_partial());
+}

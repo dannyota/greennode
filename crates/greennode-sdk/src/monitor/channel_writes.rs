@@ -1,3 +1,4 @@
+use crate::wire::product::guard::SourceSet;
 mod ack;
 mod privacy;
 
@@ -223,7 +224,7 @@ impl Client {
                 &input.otp,
             )
             .map_err(|error| not_sent(error.into_error(CREATE.id, &evidence)))?;
-            let code = self
+            let (code, validation) = self
                 .channel_code(
                     ctx,
                     &CREATE,
@@ -234,7 +235,7 @@ impl Client {
                         otp: &input.otp,
                     },
                     &mut evidence,
-                    &mut privacy,
+                    (&mut privacy, &SourceSet::default()),
                 )
                 .await?;
             let body = json!({"name":input.name,"type":input.r#type,"address":input.address,"header":header,"otpCode":code.expose_secret()});
@@ -246,6 +247,7 @@ impl Client {
                     Some(&crate::model::sorted_value::sorted(&body)),
                     &mut evidence,
                     SendGuard {
+                        sources: Some(&validation),
                         privacy: Some(&privacy),
                         ..SendGuard::default()
                     },
@@ -325,7 +327,7 @@ impl Client {
                 &input.otp,
             )
             .map_err(|error| not_sent(error.into_error(UPDATE.id, &evidence)))?;
-            let mut channel = self
+            let (mut channel, mut sources) = self
                 .find_channel(
                     ctx,
                     &input.channel_id,
@@ -374,7 +376,7 @@ impl Client {
                 (&input.otp, &Secret::new("")),
             )
             .map_err(not_sent)?;
-            let code = self
+            let (code, validation) = self
                 .channel_code(
                     ctx,
                     &UPDATE,
@@ -385,9 +387,10 @@ impl Client {
                         otp: &input.otp,
                     },
                     &mut evidence,
-                    &mut privacy,
+                    (&mut privacy, &sources),
                 )
                 .await?;
+            sources.extend(&validation);
             let body = json!({"id":channel.id,"name":channel.name,"type":channel.r#type,"address":channel.address,"header":channel.raw_header,"otpCode":code.expose_secret()});
             let update = if code.expose_secret().is_empty() {
                 Mutation {
@@ -405,6 +408,7 @@ impl Client {
                     Some(&crate::model::sorted_value::sorted(&body)),
                     &mut evidence,
                     SendGuard {
+                        sources: Some(&sources),
                         privacy: Some(&privacy),
                         ..SendGuard::default()
                     },
@@ -492,10 +496,10 @@ impl Client {
         owner: &Mutation,
         challenge: Challenge<'_>,
         evidence: &mut Evidence,
-        privacy: &mut Evidence,
-    ) -> Result<Secret, Failure<T>> {
+        (privacy, sources): (&mut Evidence, &SourceSet),
+    ) -> Result<(Secret, SourceSet), Failure<T>> {
         if challenge.otp.expose_secret().is_empty() {
-            return Ok(Secret::new(""));
+            return Ok((Secret::new(""), SourceSet::default()));
         }
         let mutation = Mutation {
             retry: Retry::NonIdempotent,
@@ -510,6 +514,7 @@ impl Client {
                 Some(&crate::model::sorted_value::sorted(&body)),
                 evidence,
                 SendGuard {
+                    sources: Some(sources),
                     privacy: Some(privacy),
                     ..SendGuard::default()
                 },

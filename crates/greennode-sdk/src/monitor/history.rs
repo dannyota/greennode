@@ -1,6 +1,6 @@
 use super::check_alarm::AlarmTimestamp;
 use super::response_times::{milliseconds, safe_time, serialize_time};
-use super::wire::{Family, Read, check_path_id, decode_typed, failure};
+use super::wire::{Family, Read, ReadGuards, check_path_id, decode_typed, failure};
 use super::{Client, ResponseField};
 use crate::model::timestamp::{Layout, parse_timestamp};
 use crate::model::wire::{Field, WireField};
@@ -186,7 +186,7 @@ impl Client {
         if milliseconds(start) >= milliseconds(end) {
             return Err(invalid_range());
         }
-        let (alarm, frequency) = self
+        let (alarm, frequency, sources) = self
             .read_alarm(ctx, HISTORY.id, &input.check_id, &mut evidence)
             .await?;
         let locations: Vec<_> = alarm
@@ -197,13 +197,16 @@ impl Client {
             })
             .collect();
         if locations.is_empty() && !input.location_id.is_empty() {
-            return Err(Error::new(ErrorClass::NotFound).with_cause(HISTORY.error(
-                None,
-                "NotFound",
-                "check location not found",
-                false,
-                &evidence,
-            )));
+            return crate::wire::product::guard::decide_with_sources(&evidence, &sources, |_| {
+                Err(Error::new(ErrorClass::NotFound).with_cause(HISTORY.error(
+                    None,
+                    "NotFound",
+                    "check location not found",
+                    false,
+                    &evidence,
+                )))
+            })
+            .map_err(|error| *error)?;
         }
         let mut remaining = 32 << 20;
         let mut items = Vec::new();
@@ -238,13 +241,16 @@ impl Client {
                 ..HISTORY
             };
             let (_, raw, _, original_len) = self
-                .read_status(
+                .read_status_guarded(
                     ctx,
                     &read,
                     &[&location.alarm_id],
                     &query,
                     &mut evidence,
-                    false,
+                    ReadGuards {
+                        sources: Some(&sources),
+                        ..ReadGuards::default()
+                    },
                 )
                 .await?;
             remaining = remaining.saturating_sub(original_len);
@@ -304,11 +310,14 @@ impl Client {
                 &right.id,
             ))
         });
-        Ok(ListCheckAlarmHistoryOutput {
-            items: output,
-            start,
-            end,
+        crate::wire::product::guard::decide_with_sources(&evidence, &sources, |_| {
+            ListCheckAlarmHistoryOutput {
+                items: output,
+                start,
+                end,
+            }
         })
+        .map_err(|error| *error)
     }
 }
 

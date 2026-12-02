@@ -2,7 +2,9 @@ use std::{collections::HashMap, net::Ipv4Addr};
 
 use super::alias::{fold, same_alias};
 use super::model::{Package, Parent, Region, Server, Subnet, Vpc};
-use super::{Child, DecodeError, Error, Guarded, PACKAGES, RequestContext, active, ids, refuse};
+use super::{
+    Child, DecodeError, Error, Guarded, PACKAGES, RequestContext, SourceSet, active, ids, refuse,
+};
 use crate::wire::product::options::PathIds;
 
 impl Child<'_> {
@@ -29,11 +31,16 @@ impl Child<'_> {
         ctx: &RequestContext,
         parent: &Guarded<Parent>,
     ) -> Result<Guarded<String>, Box<Error>> {
-        let checkpoint = self.0.evidence.guard_checkpoint();
-        let regions = self.read_guard(ctx, "v1/regions", &[], false).await?;
-        let packages = self.read_guard(ctx, PACKAGES, &[], false).await?;
+        let sources = parent.sources()?;
+        let regions = self
+            .read_guard(ctx, "v1/regions", &[], false, sources)
+            .await?;
+        let packages = self.read_guard(ctx, PACKAGES, &[], false, sources).await?;
         let region = self.catalog_region(parent, &regions, &packages)?;
-        Ok(Guarded::from_checkpoint(region, &self.0.evidence, checkpoint)?.with_proofs_of(parent))
+        regions
+            .with_proofs_of(&packages)
+            .with_proofs_of(parent)
+            .try_map(&self.0.evidence, |_| Ok(region))
     }
 
     fn catalog_region(
@@ -96,6 +103,7 @@ impl Child<'_> {
         server: &str,
         vpc: &str,
         subnet: &str,
+        sources: &SourceSet,
     ) -> Result<Guarded<String>, Box<Error>> {
         ids(
             self.0.id,
@@ -105,12 +113,11 @@ impl Child<'_> {
                 ("BackendSubnetID", subnet),
             ],
         )?;
-        let checkpoint = self.0.evidence.guard_checkpoint();
         let server_row = self
-            .read_guard(ctx, "v2/{}/servers/{}", &[project, server], true)
+            .read_guard(ctx, "v2/{}/servers/{}", &[project, server], true, sources)
             .await?;
         let vpc_row = self
-            .read_guard(ctx, "v2/{}/networks/{}", &[project, vpc], true)
+            .read_guard(ctx, "v2/{}/networks/{}", &[project, vpc], true, sources)
             .await?;
         let subnet_row = self
             .read_guard(
@@ -118,11 +125,15 @@ impl Child<'_> {
                 "v2/{}/networks/{}/subnets/{}",
                 &[project, vpc, subnet],
                 true,
+                sources,
             )
             .await?;
         let address =
             self.placement_address((server, vpc, subnet), &server_row, &vpc_row, &subnet_row)?;
-        Guarded::from_checkpoint(address, &self.0.evidence, checkpoint)
+        server_row
+            .with_proofs_of(&vpc_row)
+            .with_proofs_of(&subnet_row)
+            .try_map(&self.0.evidence, |_| Ok(address))
     }
 
     fn placement_address(

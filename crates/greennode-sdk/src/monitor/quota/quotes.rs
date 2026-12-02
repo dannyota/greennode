@@ -1,7 +1,6 @@
 use std::collections::HashSet;
 
 use crate::model::timestamp::{Layout, parse_timestamp};
-use http::StatusCode;
 use serde_json::{Value, json};
 
 use super::super::{
@@ -11,9 +10,10 @@ use super::super::{
 use super::catalog::{ACTIVE, OfferIssue, QuoteOffer, quote_offer};
 use super::notification::{NotificationKind, notification_kind, notification_reader};
 use super::status::{
-    ErrorDetail, QuotaTimestamp, decode_quota, notification_packages, read_synthetic_detail,
+    DetailRead, ErrorDetail, QuotaTimestamp, decode_quota, notification_packages,
+    read_synthetic_detail,
 };
-use super::wire::{Object, Reader};
+use super::wire::Reader;
 use super::{Screen, output};
 use crate::quote::request::{self, Product, Request};
 use crate::wire::product::{evidence::Evidence, options::PathIds};
@@ -197,8 +197,9 @@ impl Client {
             "a notification quota already exists",
         )
         .await?;
-        let raw = reader.get(package_route, &[]).await?;
-        let packages = reader.decode(notification_packages(&raw))?;
+        let packages = reader
+            .source(package_route, &[], notification_packages)
+            .await?;
         let mut seen = HashSet::new();
         let mut selected = None;
         for package in &packages {
@@ -340,9 +341,8 @@ impl Client {
         let mut reader = Reader::new(self, ctx, RENEW);
         reader.read.family = Family::Quota { no_redirect: false };
         self.validate_quote_inputs(ctx, &mut reader.evidence, &[&input.expected_end_time])?;
-        let raw = reader.get(SOURCE_QUOTA, &[]).await?;
-        let quota = reader.decode(decode_quota(&raw))?;
-        let detail = read_synthetic_detail(&quota, &mut reader).await?;
+        let quota = reader.source(SOURCE_QUOTA, &[], decode_quota).await?;
+        let detail = read_synthetic_detail(&quota, &mut reader, DetailRead::Source).await?;
         if [
             &quota.id_fields.id,
             &quota.id_fields.package_id,
@@ -474,7 +474,7 @@ async fn finish_quote(
         return Err(reader.invalid());
     }
     let op = reader.read.id;
-    let raw = request::exchange(
+    let raw = request::exchange_with_sources(
         &client.session,
         ctx,
         &mut reader.evidence,
@@ -489,7 +489,7 @@ async fn finish_quote(
             query: &[],
             body: Some(&terms.body),
         },
-        None,
+        reader.sources.as_ref().unwrap_or(&Default::default()),
     )
     .await
     .map_err(|error| *error)?;
@@ -518,37 +518,38 @@ async fn finish_quote(
     if !output.screen(&reader.evidence) {
         return Err(reader.invalid());
     }
-    Ok(output)
+    crate::wire::product::guard::decide_with_sources(
+        &reader.evidence,
+        reader.sources.as_ref().unwrap_or(&Default::default()),
+        |_| output,
+    )
+    .map_err(|error| *error)
 }
 
 async fn require_absent(
     reader: &mut Reader<'_>,
     route: &'static str,
-    expected: &str,
+    expected: &'static str,
     exists: &str,
 ) -> Result<(), Error> {
-    let (status, raw, absence) = reader.get_status(route, &[], true).await?;
-    if status == StatusCode::OK {
-        reader.decode(decode_quota(&raw))?;
-        return Err(usage(reader.read.id, exists));
-    }
-    if absence.is_some()
-        && Object::of(&raw).is_some_and(|body| {
-            body.len() == 1
-                && body.text("message").is_some_and(|message| {
-                    message == expected && !reader.evidence.text_reflects(&message)
-                })
-        })
+    match reader
+        .source_or_absence(route, &[], Some(expected), decode_quota)
+        .await
     {
-        return Ok(());
+        Ok(_) => Err(usage(reader.read.id, exists)),
+        Err(error) => {
+            let target =
+                crate::wire::product::absence::AbsenceRoute::global(reader.read.id, "GET", route);
+            let Some(proof) = error.absence_sources(target, &[]) else {
+                return Err(error);
+            };
+            reader
+                .sources
+                .get_or_insert_with(Default::default)
+                .extend(&proof);
+            Ok(())
+        }
     }
-    Err(reader.read.error(
-        Some(404),
-        "NotFound",
-        "quota response withheld",
-        false,
-        &reader.evidence,
-    ))
 }
 
 pub(super) fn usage(operation: &str, reason: &str) -> Error {

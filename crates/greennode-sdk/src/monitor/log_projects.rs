@@ -1,9 +1,11 @@
+mod pages;
+
 use super::inventory::{get_input, id, list_input, output, page_values, plain, strict};
 use super::wire::{ReadGuards, check_path_id, failure, input_error, requires_failure};
 use super::{Client, ResponseField};
 use crate::model::wire::{Field, WireField, model};
 use crate::quote::request::{self, Product, Request, monitor::LOG_QUOTE};
-use crate::wire::product::evidence::Evidence;
+use crate::wire::product::{evidence::Evidence, guard::SourceSet};
 use crate::wire::strict_json::{Shape, ShapeField};
 use crate::{Error, Failure, List, PagedList, RequestContext};
 use serde::Serialize;
@@ -521,10 +523,13 @@ impl Client {
             ));
         }
         let terms = self
-            .prepare_log_order(ctx, LOG_QUOTE, &input, &mut evidence)
+            .prepare_log_order(ctx, LOG_QUOTE, &input, &mut evidence, SourceSet::default())
             .await?;
-        self.price_log_order(ctx, LOG_QUOTE, &terms, &mut evidence)
-            .await
+        let (quote, _) = self
+            .price_log_order(ctx, LOG_QUOTE, &terms, &mut evidence)
+            .await?;
+        crate::wire::product::guard::decide_with_sources(&evidence, &terms.sources, |_| quote)
+            .map_err(|error| *error)
     }
 
     pub(super) async fn prepare_log_order(
@@ -533,9 +538,32 @@ impl Client {
         op: &'static str,
         input: &CreateLogProjectInput,
         evidence: &mut Evidence,
+        mut sources: SourceSet,
     ) -> Result<LogOrder, Error> {
         let read = super::wire::Read { id: op, ..QUOTE };
-        let classes = self.log_classes(ctx, op, evidence).await?;
+        let catalogue = super::wire::Read { id: op, ..CLASSES };
+        let (classes, proof) = self
+            .read_source(
+                ctx,
+                &catalogue,
+                (&[], &[]),
+                evidence,
+                ReadGuards {
+                    sources: Some(&sources),
+                    ..ReadGuards::default()
+                },
+                |raw, evidence| {
+                    super::wire::decode_typed::<Field<Vec<ClassWire>>>(
+                        &raw,
+                        &CLASS_GUARD,
+                        &catalogue,
+                        evidence,
+                    )
+                    .map(|classes| classes.0)
+                },
+            )
+            .await?;
+        sources.extend(&proof);
         let name = if input.class.is_empty() {
             "Basic"
         } else {
@@ -589,6 +617,8 @@ impl Client {
         }
         let body = json!({"redirectUrl":"https://vmonitor.console.vngcloud.vn/quota-usages/log","packageId":retention.package_id,"quantity":quantity,"buyWith":{},"monthPeriod":1,"projectName":input.name,"projectDescription":input.description,"pay":true});
         Ok(LogOrder {
+            sources,
+            cap: input.max_price,
             body,
             class_id: class.id.clone(),
             package_id: retention.package_id.clone(),
@@ -601,85 +631,48 @@ impl Client {
         op: &'static str,
         terms: &LogOrder,
         evidence: &mut Evidence,
-    ) -> Result<QuoteCreateLogProjectOutput, Error> {
+    ) -> Result<(QuoteCreateLogProjectOutput, SourceSet), Error> {
         let read = super::wire::Read { id: op, ..QUOTE };
         let ids = [terms.class_id.as_str(), terms.package_id.as_str()];
-        let raw = request::exchange(
-            &self.session,
-            ctx,
-            evidence,
-            Request {
-                operation: op,
-                template: QUOTE.route,
-                product: Product::Monitor {
-                    identifiers: &ids,
-                    no_redirect: false,
-                },
-                path: &[],
-                query: &[],
-                body: Some(&terms.body),
+        let req = Request {
+            operation: op,
+            template: QUOTE.route,
+            product: Product::Monitor {
+                identifiers: &ids,
+                no_redirect: false,
             },
-            None,
-        )
-        .await
-        .map_err(|error| *error)?;
+            path: &[],
+            query: &[],
+            body: Some(&terms.body),
+        };
+        let (raw, proof) = if op == LOG_QUOTE {
+            let raw =
+                request::exchange_with_sources(&self.session, ctx, evidence, req, &terms.sources)
+                    .await
+                    .map_err(|error| *error)?;
+            (raw, SourceSet::default())
+        } else {
+            request::monitor::exchange_order_price(
+                &self.session,
+                ctx,
+                evidence,
+                req,
+                (&terms.sources, 0.0, terms.cap),
+            )
+            .await
+            .map_err(|error| *error)?
+        };
         let mut quote: QuoteCreateLogProjectOutput = output(&raw, &Shape::Any, &read, evidence)?;
         if ids.iter().any(|id| evidence.id_reflects(id)) || !quote.redact(evidence) {
             return Err(read.invalid(evidence));
         }
-        Ok(quote)
-    }
-    pub(super) async fn log_project_page_guard(
-        &self,
-        ctx: &RequestContext,
-        mutation: &super::mutation::Mutation,
-        name: &str,
-        page: i64,
-        evidence: &mut Evidence,
-    ) -> Result<PagedList<LogProject>, Error> {
-        let read = super::wire::Read {
-            id: mutation.id,
-            ..LIST
-        };
-        let page = page.to_string();
-        let query = [("page", page.as_str()), ("size", "100"), ("query", name)];
-        let (_, raw, _, _) = self
-            .read_status_guarded(ctx, &read, &[], &query, evidence, ReadGuards::page())
-            .await?;
-        let wire: ProjectPage = super::wire::decode_typed(&raw, &GUARDED_PAGE, &read, evidence)?;
-        let ProjectPage {
-            items: Some(items),
-            page: Some(page),
-            size: Some(page_size),
-            total: Some(total_item),
-            pages: Some(total_page),
-        } = wire
-        else {
-            return Err(super::settlement::name_failure(mutation, evidence));
-        };
-        if items
-            .iter()
-            .any(|project| !super::log_project_writes::safe_project_guard(project, evidence))
-        {
-            return Err(mutation.invalid(200, evidence));
-        }
-        let values = PagedList {
-            items,
-            page,
-            page_size,
-            total_item,
-            total_page,
-        };
-        evidence
-            .keep_decoded_operands(read.id, &values)
-            .map_err(|error| *error)?;
-        let guarded = crate::wire::product::guard::Guarded::latest(values, evidence)
-            .map_err(|error| *error)?;
-        guarded.into_checked(evidence).map_err(|error| *error)
+        Ok((quote, proof))
     }
 }
 
 pub(super) struct LogOrder {
+    pub(super) sources: SourceSet,
+    cap: f64,
     pub(super) body: serde_json::Value,
     pub(super) class_id: String,
     pub(super) package_id: String,

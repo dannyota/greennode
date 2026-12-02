@@ -1,3 +1,4 @@
+use crate::wire::product::guard::SourceSet;
 use crate::wire::product::options::PathIds;
 use http::{Method, StatusCode};
 use serde_json::json;
@@ -11,8 +12,8 @@ use crate::{Error, ErrorClass, Failure, RequestContext, WriteDispatch};
 use super::super::Screen;
 use super::super::notification::notification_kind;
 use super::state::{
-    Attempt, Goal, Kind, Observation, SendState, Snapshot, field, invalid, mutation, price_guard,
-    quota_error, result, screen_quota, unsettled, validate_cap, validate_profile,
+    Attempt, Goal, Kind, SendState, Snapshot, field, invalid, mutation, price_guard, quota_error,
+    result, screen_quota, unsettled, validate_cap, validate_profile,
 };
 
 const DELETE_NOTIFY: &str = "monitor.DeleteNotificationQuota";
@@ -316,11 +317,19 @@ impl Client {
             Err(error) => return initial(error),
         };
         evidence.absorb(initial_evidence.credentials());
-        let before = match self
-            .observe_quota(ctx, input.kind, input.op, &mut evidence, true, false)
+        let mut sources = SourceSet::default();
+        let (before, goal_sources) = match self
+            .observe_quota_sources(
+                ctx,
+                input.kind,
+                input.op,
+                &mut evidence,
+                (true, false, &mut sources),
+            )
             .await
-            .and_then(Observation::present)
-        {
+            .and_then(|(observation, proof)| {
+                observation.present().map(|snapshot| (snapshot, proof))
+            }) {
             Ok(value) => value,
             Err(error) => return initial(error),
         };
@@ -376,25 +385,31 @@ impl Client {
                         ctx,
                         input.op,
                         input.kind,
-                        &[before.id(), before.package(), &details.class_id],
-                        &body,
-                        &mut evidence,
+                        (&[before.id(), before.package(), &details.class_id], &body),
+                        (&mut evidence, &mut sources),
+                        (0.0, input.cap),
                     )
                     .await
                 {
                     Ok(quote) => quote,
                     Err(error) => return initial(error),
                 };
-                if let Err(error) = price_guard(input.op, &mut evidence, 0.0, quote, input.cap) {
+                if let Err(error) = price_guard(input.op, &evidence, 0.0, quote, input.cap) {
                     return initial(error);
                 }
             }
         }
         let mut out = LifecycleResult::prepared(before.quota.clone());
         let refreshed = self
-            .observe_quota(ctx, input.kind, input.op, &mut evidence, true, false)
+            .observe_quota_sources(
+                ctx,
+                input.kind,
+                input.op,
+                &mut evidence,
+                (true, false, &mut sources),
+            )
             .await
-            .and_then(Observation::present);
+            .and_then(|(observation, _)| observation.present());
         let fresh = match refreshed {
             Ok(fresh) => fresh,
             Err(error) => return prepared_error(&input, project, out, error, &evidence),
@@ -437,7 +452,13 @@ impl Client {
                 Goal::RenewSetting { before, enabled },
             ),
         };
+        let goal_sources = match goal_sources.into_cached() {
+            Ok(cached) => cached,
+            Err(error) => return prepared_error(&input, project, out, *error, &evidence),
+        };
         let mut attempt = Attempt::new(input.op, input.kind, goal, evidence);
+        attempt.goal_sources = goal_sources;
+        attempt.sources = sources;
         let parts = if body.is_some() {
             std::slice::from_ref(&id)
         } else {
