@@ -161,7 +161,7 @@ async fn guard_redirect_is_terminal() {
 
 #[tokio::test]
 async fn terminal_redirect_option_stops_malformed_307_before_resending() {
-    assert!(!crate::wire::product::options::Options::DEFAULT.terminal_redirect);
+    const { assert!(!crate::wire::product::options::Options::DEFAULT.terminal_redirect) };
     for (terminal_redirect, expected) in [(false, (200, 2, 1)), (true, (307, 1, 0))] {
         let server = Server::start(vec![
             response(
