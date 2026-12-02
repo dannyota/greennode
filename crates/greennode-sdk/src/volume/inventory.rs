@@ -5,12 +5,13 @@ use serde_json::value::RawValue;
 use crate::wire::product::{
     evidence::Evidence,
     guard::{Guarded, ReceiptClass, SourceSet},
-    options::PathIds,
+    operation::{self, Reflection, RouteAuth},
+    options::{AttemptCheck, Options, PathIds, Sources},
 };
 use crate::{Error, Failure, List, PagedList, RequestContext};
 
 use super::wire::{DETAIL_SHAPE, FromWire, Object, PAGE_SHAPE, Redact, ShapeResult, api, screen};
-use super::{Client, Read, Volume, output, page_query, path_id};
+use super::{Client, Read, Volume, decode, output, page_query, path_id};
 
 const VOLUMES: Read = Read::vserver("volume.ListVolumes", "v2/{}/volumes", PAGE_SHAPE);
 pub(super) const VOLUME: Read = Read::vserver("volume.GetVolume", "v2/{}/volumes/{}", DETAIL_SHAPE);
@@ -231,6 +232,45 @@ impl Client {
         Ok(current)
     }
 
+    pub(crate) async fn get_volume_source(
+        &self,
+        ctx: &RequestContext,
+        id: &str,
+        evidence: &mut Evidence,
+        sources: &SourceSet,
+    ) -> Result<Guarded<Volume>, Box<Error>> {
+        path_id(VOLUME.id, "VolumeID", id)?;
+        let project = self.project(ctx, evidence).await?;
+        let carried = (evidence.guard_checkpoint() != 0)
+            .then(|| Guarded::from_checkpoint((), evidence, 0))
+            .transpose()?;
+        let check = |credentials: &_| {
+            carried.as_ref().and_then(|proof| {
+                proof
+                    .recheck(&Evidence::from_credentials(credentials))
+                    .err()
+            })
+        };
+        self.read_inventory_source(
+            ctx,
+            VOLUME,
+            &[&project, id],
+            evidence,
+            &Options {
+                sources: Sources::Declared(sources),
+                attempt_check: carried.as_ref().map(|_| AttemptCheck(&check)),
+                ..Options::DEFAULT
+            },
+            |raw, names| {
+                let (volume, _) = decode_volume_detail(raw, names, id)
+                    .map_err(|issue| VOLUME.decode_error(issue))?;
+                require_status(&volume)?;
+                Ok(volume)
+            },
+        )
+        .await
+    }
+
     /// Reads the backing volume mapping.
     pub async fn get_underlying_volume(
         &self,
@@ -293,23 +333,102 @@ impl Client {
             &[&project, id],
             &[],
             evidence,
+            decode_volumes_by_server,
+        )
+        .await
+    }
+
+    pub(crate) async fn list_volumes_by_server_source(
+        &self,
+        ctx: &RequestContext,
+        id: &str,
+        evidence: &mut Evidence,
+    ) -> Result<Guarded<ListVolumesByServerOutput>, Box<Error>> {
+        path_id(BY_SERVER.id, "ServerID", id)?;
+        let project = self.project(ctx, evidence).await?;
+        self.read_inventory_source(
+            ctx,
+            BY_SERVER,
+            &[&project, id],
+            evidence,
+            &Options::DEFAULT,
             |raw, names| {
-                let items = if raw.get().starts_with('[') {
-                    Vec::from_wire(raw, names)?
-                } else if raw.get() == "null" {
-                    Vec::new()
-                } else {
-                    let values = Object::parse(raw, names)?;
-                    let volumes = values.optional("volumes")?;
-                    let data = values.optional("data")?;
-                    let list_data = values.optional("listData")?;
-                    volumes.or(data).or(list_data).unwrap_or_default()
-                };
-                Ok(List { items })
+                decode_volumes_by_server(raw, names).map_err(|issue| BY_SERVER.decode_error(issue))
             },
         )
         .await
     }
+
+    async fn read_inventory_source<T: Serialize + crate::wire::product::output::PublicOutput>(
+        &self,
+        ctx: &RequestContext,
+        read: Read,
+        path: &[&str],
+        evidence: &mut Evidence,
+        options: &Options<'_>,
+        from_wire: impl FnOnce(&RawValue, FieldNames) -> Result<T, Box<Error>>,
+    ) -> Result<Guarded<T>, Box<Error>> {
+        let mut jitter = || self.session.retry_jitter();
+        let (runtime, base) = self.prepare_read(ctx, read, (path, &[]), evidence, &mut jitter)?;
+        let operation = read.operation(Reflection::Guard);
+        let reply = operation::execute_raw(
+            runtime,
+            base,
+            &operation,
+            options,
+            path,
+            &[],
+            RouteAuth::Bearer(self.session.bearer_source()),
+            bytes::Bytes::new(),
+            evidence,
+        )
+        .await
+        .map_err(|failure| Box::new(failure.into_parts().0))?;
+        reply.classify(
+            operation.id,
+            operation.success,
+            (true, operation.sensitive, operation.retry),
+            false,
+        )?;
+        let guarded = reply.decode_source(evidence, |body| {
+            let text = crate::model::wire::go_json(body);
+            let raw = serde_json::from_str(&text).map_err(|_| {
+                Box::new(api(
+                    read.id,
+                    None,
+                    "",
+                    "response failed to decode; body withheld",
+                ))
+            })?;
+            decode(
+                &super::Document(Some(raw)),
+                FieldNames::Canonical,
+                |raw, names| Ok(from_wire(raw, names)),
+            )
+            .map_err(|issue| read.decode_error(issue))?
+        })?;
+        guarded.recheck(evidence)?;
+        reply.accept_read();
+        Ok(guarded)
+    }
+}
+
+fn decode_volumes_by_server(
+    raw: &RawValue,
+    names: FieldNames,
+) -> ShapeResult<ListVolumesByServerOutput> {
+    let items = if raw.get().starts_with('[') {
+        Vec::from_wire(raw, names)?
+    } else if raw.get() == "null" {
+        Vec::new()
+    } else {
+        let values = Object::parse(raw, names)?;
+        let volumes = values.optional("volumes")?;
+        let data = values.optional("data")?;
+        let list_data = values.optional("listData")?;
+        volumes.or(data).or(list_data).unwrap_or_default()
+    };
+    Ok(List { items })
 }
 
 fn volume_page(raw: &RawValue, names: FieldNames) -> ShapeResult<ListVolumesOutput> {

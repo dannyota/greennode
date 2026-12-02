@@ -101,53 +101,45 @@ async fn warmed_endpoint_cache_requires_source_in_fresh_scope() {
     assert_eq!(server.requests(), 2);
     let result = crate::testing::flow_check_scope(
         "warmed_endpoint_cache_requires_source_in_fresh_scope",
-        &["network.GetEndpoint"],
+        &[],
         None,
-        get(),
-    )
-    .await;
-    assert_eq!((result.is_ok(), server.requests()), (false, 2));
-    let error = result.unwrap_err();
-    let api = error.error().api_error().unwrap();
-    assert_eq!(api.operation(), "network.ListVNetworkRegions");
-    assert_eq!(api.code(), "ResponseSourceCheck");
-
-    crate::testing::flow_check_scope("declared_endpoint_cache", &[], None, async {
         RequestContext::with_response_screening(async {
             use super::super::inventory::{InventoryRead, InventoryStyle, Selection};
-            use crate::wire::product::options::{Options, Sources};
+            use crate::wire::product::guard::SourceSet;
 
             let cached = client.endpoint_zone.get().unwrap();
-            let zone = cached.get();
+            let (zone, _) = cached.get();
             let mut evidence = client.request_evidence(&ctx).unwrap();
-            let sources = cached.proof.as_ref().unwrap().sources(&evidence).unwrap();
             let route = InventoryRead {
                 id: "network.GetEndpoint",
                 template: "vnetwork/v1/{}/{}/endpoints/{}",
                 style: InventoryStyle::Plain,
             };
             let base = crate::endpoint::Base::parse(&server.origin).unwrap();
-            let result = client
+            client
                 .inventory(
                     &ctx,
                     &base,
                     route,
-                    Selection {
-                        path: &[zone, "proj-1", "endpoint-1"],
-                        query: &[],
-                        options: Options {
-                            sources: Sources::Declared(&sources),
-                            ..Options::DEFAULT
-                        },
-                    },
+                    Selection::path(&[&zone.uuid, "proj-1", "endpoint-1"])
+                        .with_sources(&SourceSet::default()),
                     &mut evidence,
                 )
-                .await;
-            assert!(result.is_ok());
-        })
-        .await;
-    })
+                .await
+        }),
+    )
     .await;
+    assert_eq!((result.is_ok(), server.requests()), (false, 2));
+    let error = result.unwrap_err();
+    let api = error.api_error().unwrap();
+    assert_eq!(api.operation(), "network.ListVNetworkRegions");
+    assert_eq!(api.code(), "ResponseSourceCheck");
+
+    assert!(
+        crate::testing::flow_check_scope("declared_endpoint_cache", &[], None, get())
+            .await
+            .is_ok()
+    );
     assert_eq!(server.requests(), 3);
     assert!(server.heads()[2].starts_with(b"GET /vnetwork/v1/zone-1/proj-1/endpoints/endpoint-1 "));
 }
@@ -331,4 +323,86 @@ async fn region_name_fallback_zone_keeps_the_senders_error() {
 fn assert_senders_refusal(error: &Error) {
     assert_eq!(error.class(), ErrorClass::InvalidInput);
     assert!(error.api_error().is_none());
+}
+
+#[tokio::test]
+async fn cold_endpoint_region_source_refuses_dependent_read() {
+    endpoint_region_source_refuses_dependent_read(false).await;
+}
+
+#[tokio::test]
+async fn cached_endpoint_region_source_refuses_dependent_read() {
+    endpoint_region_source_refuses_dependent_read(true).await;
+}
+
+async fn endpoint_region_source_refuses_dependent_read(cached: bool) {
+    use super::paid_receipts::{LATER, rotated_options};
+
+    let detail = include_str!("../../../tests/fixtures/network/get_endpoint.json");
+    for fallback in [false, true] {
+        if cached && fallback {
+            continue;
+        }
+        for extra in ["ordinary fixture value", LATER] {
+            let mut body: serde_json::Value = serde_json::from_str(ZONE_BODY).unwrap();
+            if fallback {
+                body["data"] = serde_json::json!([]);
+            }
+            body["ignored"] = serde_json::json!(extra);
+            let server = Server::start(vec![
+                response("200 OK", &body.to_string()),
+                response("200 OK", detail),
+                response("200 OK", detail),
+            ]);
+            let options =
+                rotated_options(if cached { 2 } else { 1 }).with_project_id("proj-1".into());
+            let config =
+                Config::new(with_product_loopback(Product::Vnetwork, options, &server)).unwrap();
+            let client = Client::new(&config);
+            let (ctx, _) = RequestContext::new();
+            let get = || client.get_endpoint(&ctx, GetEndpointInput::new("endpoint-1"));
+            if cached {
+                get().await.unwrap();
+            }
+            let result = get().await;
+            let allowed = extra != LATER;
+            assert_eq!(
+                (result.is_ok(), server.requests()),
+                (allowed, 1 + usize::from(cached) + usize::from(allowed)),
+                "cached: {cached}, fallback: {fallback}"
+            );
+            if allowed {
+                let zone = if fallback { "hcm-3" } else { "zone-1" };
+                let head = format!("GET /vnetwork/v1/{zone}/proj-1/endpoints/endpoint-1 ");
+                assert!(server.heads().last().unwrap().starts_with(head.as_bytes()));
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn nat_region_source_stops_on_the_first_malformed_redirect() {
+    let server = Server::start(
+        (0..4)
+            .map(|_| Response::Http {
+                status: "307 Temporary Redirect".into(),
+                headers: vec![
+                    ("Location".into(), "/other#fragment".into()),
+                    ("Content-Length".into(), "2".into()),
+                ],
+                body: b"{}".to_vec(),
+            })
+            .collect(),
+    );
+    let options = options()
+        .with_clock(crate::testing::retry_clock())
+        .with_project_id("proj-1".into());
+    let config = Config::new(with_product_loopback(Product::Vnetwork, options, &server)).unwrap();
+    let failure = Client::new(&config)
+        .get_nat_instance(&RequestContext::new().0, GetNatInstanceInput::new("nat-1"))
+        .await
+        .unwrap_err();
+    assert_eq!(server.requests(), 1);
+    assert!(server.heads()[0].starts_with(b"GET /vnetwork/v1/regions "));
+    assert!(crate::wire::product::operation::TerminalGuardRedirect::is_in(failure.error()));
 }

@@ -1084,7 +1084,7 @@ fn third() {}
             (
                 "compute/server_writes.rs",
                 "delete_server",
-                ".get_volume_with_evidence(ctx, &volume_id, &mut evidence)",
+                ".get_volume_source(ctx, &volume_id, &mut evidence, &volume_sources)",
             ),
             (
                 "compute/server_groups.rs",

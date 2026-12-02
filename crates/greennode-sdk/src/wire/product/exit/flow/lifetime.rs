@@ -1,4 +1,4 @@
-use super::{Disposition, Producer, active};
+use super::{Disposition, Producer};
 use std::sync::Arc;
 
 #[derive(Default)]
@@ -23,24 +23,6 @@ impl Producer {
         let mut disposition = self.disposition.lock().expect("flow disposition lock");
         if matches!(*disposition, Disposition::Unopened) {
             *disposition = Disposition::Pending;
-        }
-    }
-}
-
-#[derive(Clone)]
-pub(crate) struct CachedIdentifier(Arc<Producer>);
-
-impl CachedIdentifier {
-    pub(crate) fn new(operation: &'static str) -> Self {
-        Self(Arc::new(Producer::new(operation)))
-    }
-
-    pub(crate) fn register(&self, value: &str) {
-        if active() {
-            if !self.0.is_decoded() {
-                self.0.record_identifier(value, "cached identifier");
-            }
-            self.0.register_cached();
         }
     }
 }

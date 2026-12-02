@@ -1,7 +1,10 @@
-use super::{Catalog, IMAGES, array, exact, unique, wire_field};
+use super::{Catalog, IMAGES, Product, Request, array, exact, unique, value, wire_field};
+use crate::wire::product::guard::{Guarded, SourceSet};
 use crate::{Error, quote::request::invalid, wire::product::options::PathIds};
 use serde::Deserialize;
 use serde_json::Value;
+
+const IMAGES_ROUTE: &str = "v1/{}/images/os";
 
 #[derive(Clone, Debug, Deserialize, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -51,34 +54,65 @@ impl Catalog<'_> {
             .regional(
                 IMAGES,
                 IMAGES,
-                "v1/{}/images/os",
+                IMAGES_ROUTE,
                 &[project],
                 &[("zoneId", zone)],
             )
             .await?;
-        let rows: Vec<Image> = array(
-            IMAGES,
-            &raw,
-            Some("images"),
-            &["id", "imageType", "imageVersion", "licence", "packageLimit"],
-        )?;
-        unique(
-            IMAGES,
-            rows.iter().map(|row| row.id.as_str()),
-            PathIds::Strict,
-        )?;
-        for row in &rows {
-            if row.image_type.is_empty() || row.image_version.is_empty() {
-                return Err(invalid(IMAGES, 200));
-            }
-            if let Some(limits) = &row.package_limit {
-                exact(IMAGES, limits, &["cpu", "memory", "diskSize"])?;
-            }
-        }
+        let rows = decode_images(&raw)?;
         self.rows(rows.len())?;
         self.retain_operands(IMAGES, &rows)?;
         Ok(rows)
     }
+
+    pub(crate) async fn images_source(
+        &mut self,
+        project: &str,
+        zone: &str,
+        sources: &SourceSet,
+    ) -> Result<Guarded<Vec<Image>>, Box<Error>> {
+        self.guard_source(
+            Request {
+                operation: IMAGES,
+                template: IMAGES_ROUTE,
+                product: Product::Regional,
+                path: &[project],
+                query: &[("zoneId", zone)],
+                body: None,
+            },
+            IMAGES,
+            sources,
+            |raw| {
+                let rows = decode_images(&value(IMAGES, raw)?)?;
+                let count = rows.len();
+                Ok((rows, count))
+            },
+        )
+        .await
+    }
+}
+
+fn decode_images(raw: &Value) -> Result<Vec<Image>, Box<Error>> {
+    let rows: Vec<Image> = array(
+        IMAGES,
+        raw,
+        Some("images"),
+        &["id", "imageType", "imageVersion", "licence", "packageLimit"],
+    )?;
+    unique(
+        IMAGES,
+        rows.iter().map(|row| row.id.as_str()),
+        PathIds::Strict,
+    )?;
+    for row in &rows {
+        if row.image_type.is_empty() || row.image_version.is_empty() {
+            return Err(invalid(IMAGES, 200));
+        }
+        if let Some(limits) = &row.package_limit {
+            exact(IMAGES, limits, &["cpu", "memory", "diskSize"])?;
+        }
+    }
+    Ok(rows)
 }
 
 impl crate::wire::product::output::PublicOutput for Image {

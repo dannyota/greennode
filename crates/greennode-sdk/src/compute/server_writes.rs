@@ -1,4 +1,4 @@
-use crate::wire::product::guard::{Decision, decide};
+use crate::wire::product::guard::{Decision, decide, decide_with_sources};
 use std::collections::HashSet;
 
 use crate::model::wire::{Field, go_json};
@@ -336,11 +336,20 @@ impl Client {
             {
                 return Err(not_sent(delete_inventory_error(&evidence)));
             }
-            let volumes = self
+            let checkpoint = evidence.guard_checkpoint();
+            let inventory = self
                 .volume
-                .list_volumes_by_server_with_evidence(ctx, id, &mut evidence)
+                .list_volumes_by_server_source(ctx, id, &mut evidence)
                 .await
                 .map_err(|error| not_sent(*error))?;
+            let volume_sources = inventory
+                .sources()
+                .map_err(|error| not_sent(*error))?
+                .clone();
+            let volumes = inventory
+                .into_checked(&evidence)
+                .map_err(|error| not_sent(*error))?;
+            let mut settlement_sources = volume_sources.clone();
             let boot = &server.boot_volume_id;
             let mut ids = Vec::with_capacity(volumes.items.len());
             let mut unique = HashSet::new();
@@ -365,12 +374,13 @@ impl Client {
             self.send_mutation(ctx, &DELETE, &[id], Some(&body), false, &mut evidence)
                 .await
                 .map(drop)?;
+            evidence.discard_guards_after(checkpoint);
             if !input.no_wait {
                 if let Err(error) = self
                     .settle_server(ctx, id, Settlement::Deleted, &mut server, &mut evidence)
                     .await
                 {
-                    let partial = decide(&evidence, |decision| {
+                    let partial = decide_with_sources(&evidence, &settlement_sources, |decision| {
                         delete_output(decision, ids, input.delete_volumes)
                     })
                     .ok()
@@ -391,10 +401,15 @@ impl Client {
                     for volume_id in ids {
                         let result = self
                             .volume
-                            .get_volume_with_evidence(ctx, &volume_id, &mut evidence)
+                            .get_volume_source(ctx, &volume_id, &mut evidence, &volume_sources)
                             .await;
                         match result {
-                            Ok(_) => kept.push(volume_id),
+                            Ok(volume) => {
+                                settlement_sources.extend(volume.sources().map_err(|error| {
+                                    Failure::new(*error, None, WriteDispatch::MayHaveBeenSent)
+                                })?);
+                                kept.push(volume_id);
+                            }
                             Err(error)
                                 if evidence
                                     .use_absence(&error, VOLUME_ABSENCE, &[&volume_id])
@@ -402,9 +417,11 @@ impl Client {
                                         Failure::new(*error, None, WriteDispatch::MayHaveBeenSent)
                                     })? => {}
                             Err(error) => {
-                                let partial = decide(&evidence, |decision| {
-                                    delete_output(decision, kept, false)
-                                })
+                                let partial = decide_with_sources(
+                                    &evidence,
+                                    &settlement_sources,
+                                    |decision| delete_output(decision, kept, false),
+                                )
                                 .ok()
                                 .flatten();
                                 return Err(Failure::new(
@@ -423,7 +440,7 @@ impl Client {
                     ids = kept;
                 }
             }
-            decide(&evidence, |decision| {
+            decide_with_sources(&evidence, &settlement_sources, |decision| {
                 delete_output(decision, ids, input.delete_volumes)
             })
             .map_err(|error| {
