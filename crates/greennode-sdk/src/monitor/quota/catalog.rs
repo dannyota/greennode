@@ -132,9 +132,11 @@ impl Client {
         crate::wire::product::exit::finish!("monitor.ListSyntheticPackages", async {
             let mut reader = Reader::new(self, ctx, "monitor.ListSyntheticPackages");
             let mut classes = read_classes(&mut reader).await.map_err(failure)?;
+            let class_source = reader.sources.take();
             let raw = reader.get(V1_PACKAGES, &[]).await.map_err(failure)?;
             let mut packages = reader.decode(v1_packages(&raw)).map_err(failure)?;
             let settings = read_settings(&mut reader).await.map_err(failure)?;
+            let settings_source = std::mem::replace(&mut reader.sources, class_source).unwrap_or_default();
             read_class_packages(&mut reader, &mut classes)
                 .await
                 .map_err(failure)?;
@@ -206,12 +208,14 @@ impl Client {
             if !output.screen(&reader.evidence) {
                 return Err(failure(reader.invalid()));
             }
-            Ok(output)
+            let mut sources = reader.sources.take().unwrap_or_default();
+            sources.extend(&settings_source);
+            crate::wire::product::guard::decide_with_sources(&reader.evidence, &sources, |_| output).map_err(|error| failure(*error))
         }; monitor)
     }
 }
 
-#[derive(PartialEq)]
+#[derive(PartialEq, serde::Serialize)]
 pub(super) struct Class {
     id: String,
     name: String,
@@ -222,7 +226,7 @@ pub(super) struct Class {
     packages: Vec<SyntheticClassPackage>,
 }
 
-#[derive(PartialEq)]
+#[derive(PartialEq, serde::Serialize)]
 struct ClassOption {
     output: SyntheticClassOption,
     status: String,
@@ -258,11 +262,30 @@ impl crate::wire::product::output::PublicOutput for ClassOption {
     }
 }
 
-#[derive(PartialEq)]
+#[derive(PartialEq, serde::Serialize)]
 pub(super) struct Settings {
     periods: Vec<i64>,
     maximum: i64,
     payment_method: String,
+}
+
+crate::error::debug_record!(Settings unit);
+
+impl crate::wire::product::output::PublicOutput for Settings {
+    fn public_reflects(
+        &self,
+        scan: &crate::wire::product::output::FieldScan<'_>,
+        identifier: bool,
+    ) -> bool {
+        scan.field(&self.periods, identifier, "periods", "periods")
+            || scan.field(&self.maximum, identifier, "maximum", "maximum")
+            || scan.field(
+                &self.payment_method,
+                identifier,
+                "payment_method",
+                "payment_method",
+            )
+    }
 }
 
 impl Settings {
@@ -277,27 +300,11 @@ impl Settings {
 }
 
 pub(super) async fn read_classes(reader: &mut Reader<'_>) -> Result<Vec<Class>, Error> {
-    let _guard = reader.evidence.guard_reads();
-    let raw = reader.get(CLASSES, &[]).await?;
-    let classes = reader.decode(classes(&raw))?;
-    reader
-        .evidence
-        .keep_decoded_operands(reader.read.id, &classes)
-        .map_err(|error| *error)?;
-    let checked = crate::wire::product::guard::Guarded::latest_direct(
-        classes,
-        &reader.evidence,
-        reader.read.id,
-    )
-    .map_err(|error| *error)?;
-    checked
-        .into_checked(&reader.evidence)
-        .map_err(|error| *error)
+    reader.source(CLASSES, &[], classes).await
 }
 
 pub(super) async fn read_settings(reader: &mut Reader<'_>) -> Result<Settings, Error> {
-    let raw = reader.get(SETTINGS, &[]).await?;
-    reader.decode(settings(&raw))
+    reader.source(SETTINGS, &[], settings).await
 }
 
 pub(super) async fn read_class_packages(
@@ -312,16 +319,21 @@ pub(super) async fn read_class_packages(
         return Err(reader.invalid());
     }
     classes.sort_by(|a, b| (a.priority, &a.name, &a.id).cmp(&(b.priority, &b.name, &b.id)));
+    let upstream = reader.sources.clone();
+    let mut joined = upstream.clone().unwrap_or_default();
     for class in classes.iter_mut() {
         if reader.evidence.id_reflects(&class.id) {
             return Err(reader.invalid());
         }
-        let raw = reader.get(CLASS_PACKAGES, &[&class.id]).await?;
-        class.packages = reader.decode(class_packages(&raw))?;
+        reader.sources.clone_from(&upstream);
+        class.packages = reader
+            .source(CLASS_PACKAGES, &[&class.id], class_packages)
+            .await?;
+        if let Some(proof) = &reader.sources {
+            joined.extend(proof);
+        }
     }
-    reader
-        .decision_ids
-        .extend(class_ids(classes).map(str::to_owned));
+    reader.sources = Some(joined);
     Ok(())
 }
 

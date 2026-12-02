@@ -3,16 +3,19 @@ use std::{future::Future, pin::Pin};
 use serde_json::value::RawValue;
 
 use super::{Request, check_response};
+use crate::config::session::Session;
 use crate::endpoint::Base;
 use crate::model::wire::go_json;
 use crate::wire::product::{
     evidence::Evidence,
-    operation::{self, Operation, Output},
-    options::Options,
+    guard::SourceSet,
+    operation::{self, Operation, Output, Reflection, RouteAuth},
+    options::{Options, Sources},
     sender::{self, BearerSource, BearerToken},
 };
 use crate::wire::strict_json::{Shape, ShapeField, validate_canonical_shape};
 use crate::{ApiError, Error, ErrorClass, RequestContext, Secret, error::SafeText};
+use http::{Method, StatusCode};
 
 struct ScopedBearer<'a> {
     source: &'a dyn BearerSource,
@@ -73,31 +76,41 @@ impl Output for MonitorDocument {
 
     fn decode_response(op: &Operation, response: &sender::Response) -> Result<Self, Box<Error>> {
         check_response(op, response)?;
-        if is_log_price(op.id) {
-            return response.decode_projection(|body| {
-                log_document(op, response.status, body).map(|raw| Self(Some(raw)))
-            });
-        }
         response.decode_projection(|body| {
-            if body.is_empty() {
-                return Err(Box::new(invalid(op.id)));
-            }
-            let text = go_json(body);
-            let raw: Box<RawValue> = serde_json::from_str(&text).map_err(|_| {
-                Box::new(error(
-                    op.id,
-                    Some(200),
-                    "InvalidResponse",
-                    "quota response withheld",
-                    false,
-                ))
-            })?;
-            validate_canonical_shape(raw.get().as_bytes(), &Self::SCHEMA, raw.get().len())
-                .map_err(|_| Box::new(invalid(op.id)))?;
-            price(&raw).ok_or_else(|| Box::new(invalid(op.id)))?;
-            Ok(Self(Some(raw)))
+            document(op, response.status, body).map(|(raw, _)| Self(Some(raw)))
         })
     }
+}
+
+fn document(
+    op: &Operation,
+    status: StatusCode,
+    body: &[u8],
+) -> Result<(Box<RawValue>, f64), Box<Error>> {
+    if is_log_price(op.id) {
+        return log_document(op, status, body);
+    }
+    if body.is_empty() {
+        return Err(Box::new(invalid(op.id)));
+    }
+    let text = go_json(body);
+    let raw: Box<RawValue> = serde_json::from_str(&text).map_err(|_| {
+        Box::new(error(
+            op.id,
+            Some(200),
+            "InvalidResponse",
+            "quota response withheld",
+            false,
+        ))
+    })?;
+    validate_canonical_shape(
+        raw.get().as_bytes(),
+        &MonitorDocument::SCHEMA,
+        raw.get().len(),
+    )
+    .map_err(|_| Box::new(invalid(op.id)))?;
+    let quoted = price(&raw).ok_or_else(|| Box::new(invalid(op.id)))?;
+    Ok((raw, quoted))
 }
 
 pub(crate) fn price(raw: &RawValue) -> Option<f64> {
@@ -126,9 +139,9 @@ pub(super) async fn exchange(
     req: Request<'_>,
     body: bytes::Bytes,
     evidence: &mut Evidence,
-    auth: (&dyn BearerSource, &[&str]),
+    auth: (&dyn BearerSource, &[&str], Sources<'_>),
 ) -> Result<Box<RawValue>, Box<Error>> {
-    let (source, identifiers) = auth;
+    let (source, identifiers, sources) = auth;
     if let Some(configured) = runtime.configured_credentials {
         evidence.absorb(configured);
     }
@@ -147,7 +160,7 @@ pub(super) async fn exchange(
         base,
         operation,
         &Options {
-            recheck_guards: true,
+            sources,
             ..Options::DEFAULT
         },
         req.path,
@@ -164,6 +177,160 @@ pub(super) async fn exchange(
             failure.into_parts().0,
             evidence,
         ))),
+    }
+}
+
+pub(crate) async fn exchange_order_price(
+    session: &Session,
+    ctx: &RequestContext,
+    evidence: &mut Evidence,
+    req: Request<'_>,
+    (sources, listed, cap): (&SourceSet, f64, f64),
+) -> Result<(Box<RawValue>, SourceSet), Box<Error>> {
+    let super::Product::Monitor {
+        identifiers,
+        no_redirect,
+    } = req.product
+    else {
+        return Err(Box::new(Error::new(ErrorClass::InvalidInput)));
+    };
+    let base = req
+        .product
+        .endpoint(session)
+        .ok_or_else(|| Box::new(Error::new(ErrorClass::InvalidConfig)))?;
+    let operation = Operation {
+        id: req.operation,
+        template: req.template,
+        method: Method::POST,
+        class: crate::wire::product::redirect::Classification::Read,
+        retry: crate::wire::product::redirect::Retry::Repeatable,
+        success: &[StatusCode::OK],
+        cap: if is_log_price(req.operation) {
+            8 << 20
+        } else {
+            1 << 20
+        },
+        allow_recovery: true,
+        allow_empty: false,
+        no_output: false,
+        keep_status: false,
+        raw_body: false,
+        overflow_overrides_status: false,
+        sensitive: false,
+        reflection: Reflection::Guard,
+        no_redirect,
+        report_redirect: no_redirect,
+        retry_config: crate::wire::product::retry::Config::default(),
+    };
+    let body = req
+        .body
+        .map(crate::model::sorted_value::to_vec)
+        .transpose()
+        .map_err(|_| Box::new(Error::new(ErrorClass::InvalidInput)))?
+        .map_or_else(bytes::Bytes::new, bytes::Bytes::from);
+    let mut jitter = || session.retry_jitter();
+    let runtime = session.runtime(ctx, &mut jitter)?;
+    if let Some(configured) = runtime.configured_credentials {
+        evidence.absorb(configured);
+    }
+    if identifiers.iter().any(|id| evidence.id_reflects(id)) {
+        return Err(Box::new(
+            evidence.screen_error(credential_conflict(operation.id)),
+        ));
+    }
+    let source = ScopedBearer {
+        source: session.bearer_source(),
+        identifiers,
+        operation: operation.id,
+    };
+    let response = operation::execute_raw(
+        runtime,
+        base,
+        &operation,
+        &Options {
+            sources: Sources::Declared(sources),
+            ..Options::DEFAULT
+        },
+        req.path,
+        req.query,
+        RouteAuth::Bearer(&source),
+        body,
+        evidence,
+    )
+    .await
+    .map_err(|failure| {
+        Box::new(failure_error(
+            operation.id,
+            failure.into_parts().0,
+            evidence,
+        ))
+    })?;
+    check_response(&operation, &response)
+        .map_err(|error| Box::new(failure_error(operation.id, *error, evidence)))?;
+    let projected = response.decode_source(evidence, |body| {
+        let (raw, quoted) = document(&operation, response.status, body)?;
+        Ok(OrderPriceDocument {
+            raw,
+            decision: PriceDecision {
+                guard: quoted.max(listed),
+                cap,
+            },
+        })
+    })?;
+    let (document, proof) = projected.into_checked_parts(evidence)?;
+    Ok((document.raw, proof.sources()?.clone()))
+}
+
+#[derive(serde::Serialize)]
+struct OrderPriceDocument {
+    #[serde(skip)]
+    raw: Box<RawValue>,
+    decision: PriceDecision,
+}
+
+crate::error::debug_record!(OrderPriceDocument unit);
+
+impl crate::wire::product::output::PublicOutput for OrderPriceDocument {
+    fn public_reflects(
+        &self,
+        scan: &crate::wire::product::output::FieldScan<'_>,
+        identifier: bool,
+    ) -> bool {
+        scan.field(&self.decision, identifier, "decision", "decision")
+    }
+}
+
+#[derive(serde::Serialize)]
+struct PriceDecision {
+    guard: f64,
+    cap: f64,
+}
+
+crate::error::debug_record!(PriceDecision unit);
+
+impl crate::wire::product::output::PublicOutput for PriceDecision {
+    fn public_reflects(
+        &self,
+        scan: &crate::wire::product::output::FieldScan<'_>,
+        identifier: bool,
+    ) -> bool {
+        scan.field(&self.guard, identifier, "guard", "guard")
+            || scan.field(&self.cap, identifier, "cap", "cap")
+            || [self.guard, self.cap].into_iter().any(|value| {
+                scan.field(&format!("{value:.0}"), false, "price", "price")
+                    || scan.field(
+                        &crate::output_number::fixed_two(value),
+                        false,
+                        "price",
+                        "price",
+                    )
+            })
+            || scan.field(
+                &format!("{:.0} {:.0}", self.guard, self.cap),
+                false,
+                "price",
+                "price",
+            )
     }
 }
 
@@ -257,7 +424,7 @@ fn log_document(
     op: &Operation,
     status: http::StatusCode,
     body: &[u8],
-) -> Result<Box<RawValue>, Box<Error>> {
+) -> Result<(Box<RawValue>, f64), Box<Error>> {
     use crate::model::wire::Field;
     use crate::wire::strict_json::validate_exact_shape;
     use serde::Deserialize;
@@ -351,6 +518,6 @@ fn log_document(
             "quote response had an invalid create price",
             false,
         ))),
-        Some(_) => Ok(raw),
+        Some(quoted) => Ok((raw, quoted)),
     }
 }

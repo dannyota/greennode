@@ -1,7 +1,7 @@
 mod acknowledgement;
 pub(crate) use acknowledgement::DetachedAcknowledgement;
 mod cached;
-pub(crate) use cached::{CachedProof, CachedValue};
+pub(crate) use cached::{CachedProof, CachedSources, CachedValue};
 mod proof;
 pub(super) use proof::{BoundId, Proof};
 mod receipt;

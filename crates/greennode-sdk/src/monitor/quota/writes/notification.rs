@@ -12,6 +12,7 @@ use crate::monitor::mutation::not_sent;
 use crate::monitor::{Client, CreateNotificationQuotaInput, Quota};
 use crate::quote::request::{self, Product, Request};
 use crate::wire::product::evidence::Evidence;
+use crate::wire::product::guard::SourceSet;
 use crate::{Error, Failure, RequestContext, WriteDispatch};
 use http::{Method, StatusCode};
 use serde_json::{Value, json};
@@ -70,20 +71,21 @@ impl Client {
             let mut evidence = self
                 .write_evidence(ctx, &[&input.package_id])
                 .map_err(not_sent)?;
-            self.require_absent_quota(ctx, kind, CREATE, &mut evidence)
+            let mut sources = SourceSet::default();
+            self.require_absent_quota(ctx, kind, CREATE, &mut evidence, &mut sources)
                 .await
                 .map_err(not_sent)?;
-            let (package, listed) = self
-                .notification_package(ctx, kind, &input.package_id, &mut evidence)
+            let (package, listed, goal_sources) = self
+                .notification_package(ctx, kind, &input.package_id, &mut evidence, &mut sources)
                 .await
                 .map_err(not_sent)?;
             let body = json!({"redirectUrl":"","packageId":package,"quantity":1});
             let quoted = self
-                .quota_offer_price(ctx, CREATE, kind, &[&package], &body, &mut evidence)
+                .quota_offer_price(ctx, CREATE, kind, (&[&package], &body), (&mut evidence, &mut sources), (listed, input.max_price))
                 .await
                 .map_err(not_sent)?;
-            price_guard(CREATE, &mut evidence, listed, quoted, input.max_price).map_err(not_sent)?;
-            self.require_absent_quota(ctx, kind, CREATE, &mut evidence)
+            price_guard(CREATE, &evidence, listed, quoted, input.max_price).map_err(not_sent)?;
+            self.require_absent_quota(ctx, kind, CREATE, &mut evidence, &mut sources)
                 .await
                 .map_err(not_sent)?;
             let order = json!({"monthPeriod":1,"packageId":package,"redirectUrl":NOTIFICATION_REDIRECT,"pay":true});
@@ -96,6 +98,8 @@ impl Client {
                 },
                 evidence,
             );
+            attempt.sources = sources;
+            attempt.goal_sources = goal_sources.into_cached().map_err(|error| not_sent(*error))?;
             let send = self
                 .send_quota(ctx, &request, &[], Some(&order), &[&package], &mut attempt)
                 .await
@@ -169,13 +173,14 @@ impl Client {
         kind: Kind,
         op: &'static str,
         evidence: &mut Evidence,
+        sources: &mut SourceSet,
     ) -> Result<(), Error> {
         match self
-            .observe_quota(ctx, kind, op, evidence, false, true)
+            .observe_quota_sources(ctx, kind, op, evidence, (false, true, sources))
             .await?
         {
-            Observation::Absent(_) => Ok(()),
-            Observation::Present(_) => Err(invalid(
+            (Observation::Absent(_), _) => Ok(()),
+            (Observation::Present(_), _) => Err(invalid(
                 op,
                 if kind == Kind::Synthetic {
                     "synthetic quota already exists"
@@ -191,14 +196,16 @@ impl Client {
         kind: Kind,
         requested: &str,
         evidence: &mut Evidence,
-    ) -> Result<(String, f64), Error> {
+        sources: &mut SourceSet,
+    ) -> Result<(String, f64, SourceSet), Error> {
         let mut reader = Reader::new(self, ctx, CREATE);
         reader.read.family = crate::monitor::wire::Family::Quota { no_redirect: false };
         reader.evidence = std::mem::replace(evidence, Evidence::for_write());
-        let _guard = reader.evidence.guard_reads();
+        reader.upstream = sources.clone();
         let answer = async {
-            let raw = reader.get(kind.packages(), &[]).await?;
-            let list = reader.decode(notification_packages(&raw))?;
+            let (list, receipt) = reader
+                .source_or_absence(kind.packages(), &[], None, notification_packages)
+                .await?;
             let mut seen = HashSet::new();
             let mut selected = None;
             for item in &list {
@@ -221,40 +228,44 @@ impl Client {
             if package.id.contains(crate::monitor::GO_REDACTED) {
                 return Err(reader.invalid());
             }
-            Ok((package.id.clone(), reader.decode(package.price)?))
+            Ok((package.id.clone(), reader.decode(package.price)?, receipt))
         }
         .await;
         *evidence = reader.evidence;
-        answer
+        let (package, price, receipt) = answer?;
+        sources.extend(&receipt);
+        Ok((package, price, receipt))
     }
     pub(super) async fn quota_offer_price(
         &self,
         ctx: &RequestContext,
         op: &'static str,
         kind: Kind,
-        ids: &[&str],
-        body: &Value,
-        evidence: &mut Evidence,
+        (ids, body): (&[&str], &Value),
+        (evidence, sources): (&mut Evidence, &mut SourceSet),
+        (listed, cap): (f64, f64),
     ) -> Result<f64, Error> {
-        let raw = request::exchange(
+        let req = Request {
+            operation: op,
+            template: kind.price(),
+            product: Product::Monitor {
+                identifiers: ids,
+                no_redirect: op == "monitor.CreateSyntheticQuota",
+            },
+            path: &[],
+            query: &[],
+            body: Some(body),
+        };
+        let (raw, proof) = request::monitor::exchange_order_price(
             &self.session,
             ctx,
             evidence,
-            Request {
-                operation: op,
-                template: kind.price(),
-                product: Product::Monitor {
-                    identifiers: ids,
-                    no_redirect: op == "monitor.CreateSyntheticQuota",
-                },
-                path: &[],
-                query: &[],
-                body: Some(body),
-            },
-            None,
+            req,
+            (sources, listed, cap),
         )
         .await
         .map_err(|error| *error)?;
+        sources.extend(&proof);
         let price = request::monitor::price(&raw)
             .ok_or_else(|| mutation(op, "", &Method::POST, OK, false).invalid(200, evidence))?;
         if ids.iter().any(|id| evidence.id_reflects(id)) || quota_price_reflects(price, evidence) {
