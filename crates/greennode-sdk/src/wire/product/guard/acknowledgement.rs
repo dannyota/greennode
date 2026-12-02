@@ -19,6 +19,10 @@ impl DetachedAcknowledgement {
             self.id.revoked.store(true, Ordering::Relaxed);
             return Err(self.proof.proof().refusal());
         };
+        #[cfg(any(test, feature = "test-support"))]
+        if super::super::exit::flow::active() {
+            proof.record_cached_flow();
+        }
         Ok(AcknowledgedId {
             id: self.id.clone(),
             proof,
