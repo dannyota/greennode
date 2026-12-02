@@ -176,6 +176,7 @@ impl Catalog<'_> {
         &mut self,
         project: &str,
         validation_op: &'static str,
+        sources: &SourceSet,
     ) -> Result<Guarded<Vec<VolumeParent>>, Box<Error>> {
         self.guard_source(
             super::Request {
@@ -187,7 +188,7 @@ impl Catalog<'_> {
                 body: None,
             },
             validation_op,
-            &SourceSet::default(),
+            sources,
             |raw| decode_volume_parents(validation_op, raw),
         )
         .await
@@ -282,6 +283,7 @@ impl Catalog<'_> {
         &mut self,
         project: &str,
         validation_op: &'static str,
+        sources: &SourceSet,
     ) -> Result<Guarded<Vec<Encryption>>, Box<Error>> {
         self.guard_source(
             super::Request {
@@ -293,7 +295,7 @@ impl Catalog<'_> {
                 body: None,
             },
             validation_op,
-            &SourceSet::default(),
+            sources,
             |raw| {
                 let rows = decode_encryptions(validation_op, &super::value(validation_op, raw)?)?;
                 let count = rows.len();

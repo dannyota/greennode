@@ -260,30 +260,27 @@ impl Discovery<'_> {
         let project = self.catalog.project().await?;
         let zones = self.catalog.zones_source(&project, OP).await?;
         let zone_rows = zones.recheck(&self.catalog.evidence)?;
-        if !input.zone_id.is_empty() && !zone_rows.iter().any(|zone| zone.id == input.zone_id) {
-            return Err(invalid("vngcloud: invalid input: unknown ZoneID"));
+        let zone_sources = zones.sources()?;
+        let mut lookup_sources = SourceSet::default();
+        if !input.zone_id.is_empty() {
+            if !zone_rows.iter().any(|zone| zone.id == input.zone_id) {
+                return Err(invalid("vngcloud: invalid input: unknown ZoneID"));
+            }
+            lookup_sources.extend(zone_sources);
         }
-        let parents = self.catalog.volume_parents_source(&project, OP).await?;
-        let parent_sources = parents.sources()?;
-        let encryptions = self.catalog.encryptions_source(&project, OP).await?;
-        let encryption_sources = encryptions.sources()?;
-        let encryption_rows = encryptions.recheck(&self.catalog.evidence)?;
-        let all_encryption = matches!(input.encryption.as_str(), "" | "all");
-        let mut choices = Vec::new();
-        if all_encryption || input.encryption == "none" {
-            choices.push("");
-        }
-        choices.extend(
-            encryption_rows
-                .iter()
-                .filter(|row| all_encryption || input.encryption == row.key)
-                .map(|row| row.key.as_str()),
-        );
+        let parents = self
+            .catalog
+            .volume_parents_source(&project, OP, &lookup_sources)
+            .await?;
+        let (choices, encryption_sources) = self
+            .encryption_choices(&project, &input.encryption, &lookup_sources)
+            .await?;
+        lookup_sources.extend(parents.sources()?);
         let mut quotes = QuoteGroups::default();
         for parent in parents.recheck(&self.catalog.evidence)? {
             let types = match self
                 .catalog
-                .volume_types_source(&project, &parent.id, OP, parent_sources)
+                .volume_types_source(&project, &parent.id, OP, &lookup_sources)
                 .await
             {
                 Ok(types) => types,
@@ -347,7 +344,7 @@ impl Discovery<'_> {
                             volume_type: kind,
                             zone_id: zone.id.clone(),
                             zone_name: zone.name.clone(),
-                            encryption_type_id: (*encryption).into(),
+                            encryption_type_id: encryption.clone(),
                             zone_enabled: zone.enabled,
                             size_gb: size,
                             price_per_gb: None,
@@ -370,7 +367,7 @@ impl Discovery<'_> {
                                 &row,
                                 self.out.items.len(),
                                 type_sources,
-                                encryption_sources,
+                                &encryption_sources,
                             );
                         }
                         self.out.items.push(row);
@@ -378,9 +375,40 @@ impl Discovery<'_> {
                 }
             }
         }
-        let mut sources = zones.sources()?.clone();
-        sources.extend(parent_sources);
-        self.quote(quotes.groups, &sources).await
+        drop(encryption_sources);
+        lookup_sources.extend(zone_sources);
+        self.quote(quotes.groups, &lookup_sources).await
+    }
+
+    async fn encryption_choices(
+        &mut self,
+        project: &str,
+        encryption: &str,
+        sources: &SourceSet,
+    ) -> Result<(Vec<String>, SourceSet), Box<Error>> {
+        let encryptions = self
+            .catalog
+            .encryptions_source(project, OP, sources)
+            .await?;
+        let all = matches!(encryption, "" | "all");
+        let mut choices = Vec::new();
+        if all || encryption == "none" {
+            choices.push(String::new());
+        }
+        let unencrypted = choices.len();
+        choices.extend(
+            encryptions
+                .recheck(&self.catalog.evidence)?
+                .iter()
+                .filter(|row| all || encryption == row.key)
+                .map(|row| row.key.clone()),
+        );
+        let sources = if choices.len() > unencrypted {
+            encryptions.sources()?.clone()
+        } else {
+            SourceSet::default()
+        };
+        Ok((choices, sources))
     }
 
     async fn quote(

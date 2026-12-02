@@ -246,15 +246,15 @@ impl Client {
             .ok_or_else(|| Box::new(operation::unsafe_guard_response(read.id)))?;
         let value = receipt.decode(|body| {
             let text = crate::model::wire::go_json(body);
-            let document = Document(serde_json::from_str(&text).map_err(|_| {
+            let raw = serde_json::from_str(&text).map_err(|_| {
                 Box::new(api(
                     read.id,
                     None,
                     "",
                     "response failed to decode; body withheld",
                 ))
-            })?);
-            let value = decode(&document, FieldNames::Canonical, from_wire)
+            })?;
+            let value = decode(&Document(Some(raw)), FieldNames::Canonical, from_wire)
                 .map_err(|issue| read.decode_error(issue))?;
             #[cfg(any(test, feature = "test-support"))]
             reply.record_projection(&value);

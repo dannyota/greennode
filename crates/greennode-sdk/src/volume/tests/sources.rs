@@ -376,3 +376,128 @@ async fn inventory_refuses_encoded_reflections() {
     assert!(error.partial().is_none());
     assert!(!format!("{error:?}").contains(TOKEN));
 }
+
+#[tokio::test]
+async fn volume_price_discovery_rechecks_explicit_zone_before_each_lookup() {
+    let targets = [
+        "/server/v1/project-1/zones",
+        ZONE_TARGET,
+        "/server/v1/project-1/volumes/encryption_types",
+        "/server/v1/project-1/parent-price/volume_types",
+        "/portal/v1/price",
+    ];
+    let mut observed = Vec::new();
+    for (extra, rotate_after) in [(ORDINARY, 1), (LATE, 1), (LATE, 2), (LATE, 3)] {
+        let server = Server::start(vec![
+            reply(json!({"data":[{"uuid":"price-zone","isEnabled":true,"ignored":extra}]})),
+            response(r#"{"volumeTypeZones":[{"id":"parent-price"}]}"#),
+            response("[]"),
+            response(
+                r#"{"volumeTypes":[{"id":"price-disk","name":"SSD","minSize":7,"maxSize":20}]}"#,
+            ),
+            response(r#"{"optimumPrice":70}"#),
+        ]);
+        let (ctx, _) = RequestContext::new();
+        let client = rotating(&server, rotate_after);
+        let result = flow(
+            "volume_price_discovery_rechecks_explicit_zone_before_each_lookup",
+            client.list_volume_prices(
+                &ctx,
+                ListVolumePricesInput {
+                    zone_id: "price-zone".into(),
+                    encryption: "none".into(),
+                    ..Default::default()
+                },
+            ),
+        )
+        .await;
+        let count = server.requests();
+        assert_targets(&server, &targets[..count]);
+        if extra == LATE {
+            assert_refused(result);
+        } else {
+            assert_eq!(result.unwrap().items.len(), 1);
+        }
+        observed.push(count);
+    }
+    assert_eq!(observed, [5, 1, 2, 3]);
+}
+
+#[tokio::test]
+async fn volume_type_fanout_accepts_null_zone_list() {
+    let server = Server::start(vec![response("null")]);
+    let client = client(&server, "hcm-3");
+    let (ctx, _) = RequestContext::new();
+    let result = flow(
+        "volume_type_fanout_accepts_null_zone_list",
+        client.list_volume_types(
+            &ctx,
+            ListVolumeTypesInput {
+                zone_id: "zone-fixture".into(),
+                ..Default::default()
+            },
+        ),
+    )
+    .await;
+    assert_targets(
+        &server,
+        &["/server/v1/project-1/volume_type_zones?zoneId=zone-fixture"],
+    );
+    assert!(result.unwrap().items.is_empty());
+}
+
+#[tokio::test]
+async fn unencrypted_volume_prices_release_unused_catalogue_receipt() {
+    const TYPE_CATALOGUES: usize = 998;
+    let parents: Vec<_> = (0..TYPE_CATALOGUES)
+        .map(|index| json!({"id":format!("parent-{index}")}))
+        .collect();
+    let server = Server::start(
+        [
+            response(r#"{"data":[{"uuid":"price-zone","isEnabled":true}]}"#),
+            reply(json!({"volumeTypeZones":parents})),
+            response(r#"[{"key":"aes_1"}]"#),
+        ]
+        .into_iter()
+        .chain((0..TYPE_CATALOGUES).map(|_| {
+            response(
+                r#"{"volumeTypes":[{"id":"price-disk","name":"SSD","minSize":7,"maxSize":20}]}"#,
+            )
+        }))
+        .chain([response(r#"{"optimumPrice":70}"#)])
+        .collect(),
+    );
+    let (ctx, _) = RequestContext::new();
+    let client = client_with_options(
+        &server,
+        "hcm-3",
+        ConfigOptions::default().with_clock(crate::testing::retry_clock()),
+    );
+    let result = flow(
+        "unencrypted_volume_prices_release_unused_catalogue_receipt",
+        client.list_volume_prices(
+            &ctx,
+            ListVolumePricesInput {
+                encryption: "none".into(),
+                max_requests: 1100,
+                ..Default::default()
+            },
+        ),
+    )
+    .await;
+    assert_eq!(server.requests(), TYPE_CATALOGUES + 4);
+    let out = result.unwrap();
+    assert_eq!(out.items.len(), TYPE_CATALOGUES);
+    assert!(
+        out.items
+            .iter()
+            .all(|row| row.price.monthly_price == Some(70.0))
+    );
+    assert!(
+        server
+            .heads()
+            .last()
+            .unwrap()
+            .starts_with(b"POST /portal/v1/price ")
+    );
+}
