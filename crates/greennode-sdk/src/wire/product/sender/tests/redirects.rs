@@ -161,10 +161,8 @@ async fn guard_redirect_is_terminal() {
 
 #[tokio::test]
 async fn terminal_redirect_option_stops_malformed_307_before_resending() {
-    for terminal_redirect in [
-        crate::wire::product::options::Options::DEFAULT.terminal_redirect,
-        true,
-    ] {
+    assert!(!crate::wire::product::options::Options::DEFAULT.terminal_redirect);
+    for (terminal_redirect, expected) in [(false, (200, 2, 1)), (true, (307, 1, 0))] {
         let server = Server::start(vec![
             response(
                 "307 Temporary Redirect",
@@ -199,11 +197,6 @@ async fn terminal_redirect_option_stops_malformed_307_before_resending() {
         )
         .await
         .unwrap();
-        let expected = if terminal_redirect {
-            (307, 1, 0)
-        } else {
-            (200, 2, 1)
-        };
         assert_eq!(
             (
                 reply.status.as_u16(),
