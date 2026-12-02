@@ -78,7 +78,7 @@ impl Response {
             write_response: matches!(op.class, redirect::Classification::Write),
             transport_screen: std::sync::OnceLock::new(),
             #[cfg(any(test, feature = "test-support"))]
-            flow_typed: false,
+            flow: Default::default(),
             request: inputs.descriptor.map(|descriptor| {
                 let mode = if absence::is_not_found_status(reply.status) {
                     absence::ClassifiedMode::NotFound
@@ -156,7 +156,7 @@ impl Response {
 
     pub(crate) fn accept_read(&self) {
         #[cfg(any(test, feature = "test-support"))]
-        if !self.flow_typed {
+        if !self.flow.typed {
             self.record_flow(&crate::wire::strict_json::Shape::Any);
         }
         if let Some(read) = &self.pending_read {
@@ -185,7 +185,7 @@ impl Response {
         self.decode_projection(|body| {
             let value = decode(body)?;
             #[cfg(any(test, feature = "test-support"))]
-            if !self.flow_typed {
+            if !self.flow.typed {
                 self.record_flow(&T::SCHEMA);
             }
             Ok(value)
@@ -197,6 +197,10 @@ impl Response {
         decode: impl FnOnce(&[u8]) -> Result<T, Box<crate::Error>>,
     ) -> Result<T, Box<crate::Error>> {
         if self.project_output && self.approval_current() && self.work.charge(0) {
+            #[cfg(any(test, feature = "test-support"))]
+            if let Some(producer) = &self.flow.producer {
+                producer.expose_body();
+            }
             return response::with_budget(&self.work, || decode(&self.body));
         }
         let receipt = self.clean_receipt().ok_or_else(|| {
@@ -228,12 +232,12 @@ impl Response {
                 && matches!(self.receipt_policy, guard::ReceiptPolicy::Transport)
         });
         let receipt = receipt.ok_or_else(|| self.unconfirmed_acknowledgement(operation))?;
-        if !self.work.charge(receipt.body().len().saturating_mul(4)) {
+        if !self.work.charge(self.body.len().saturating_mul(4)) {
             return Err(self.unconfirmed_acknowledgement(operation));
         }
         let result = response::with_budget(&self.work, || decode(receipt.body()));
         #[cfg(any(test, feature = "test-support"))]
-        if !self.flow_typed {
+        if !self.flow.typed {
             if result.is_ok() {
                 self.record_flow(&crate::wire::strict_json::Shape::Any);
             } else {

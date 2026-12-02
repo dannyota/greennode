@@ -48,7 +48,7 @@ impl Fixture {
     async fn producer(&self, evidence: &mut Evidence) -> sender::Response {
         let producer = Operation {
             id: "database.ListDatabaseEngineVersions",
-            cap: 512,
+            cap: 4 << 20,
             ..declaration()
         };
         execute_raw(
@@ -313,4 +313,54 @@ async fn flow_check_exempts_one_independent_operand() {
         );
     }
     assert_eq!(observed, [(true, true, false, 3), (true, true, true, 4)]);
+}
+
+#[tokio::test]
+async fn cache_flow_limits_apply_only_during_scoped_access() {
+    use crate::wire::product::guard::CachedValue;
+    use std::fmt::Write;
+
+    let mut reply = String::from("{\"ids\":[\"first\"");
+    for index in 0..131_072 {
+        write!(reply, ",\"n-{index}\"").unwrap();
+    }
+    reply.push_str("]}");
+    let peer = Fixture::new(&[reply.as_bytes()]);
+    let cache = crate::RequestContext::with_response_screening(async {
+        let mut evidence = Evidence::new();
+        let reply = peer.producer(&mut evidence).await;
+        reply.decode_projection(|_| Ok(())).unwrap();
+        let proof = reply
+            .clean_receipt()
+            .unwrap()
+            .guard(())
+            .unwrap()
+            .into_cached_legacy()
+            .unwrap();
+        CachedValue::new("cached", proof)
+    })
+    .await;
+    assert!(*cache.get().0 == "cached");
+    assert_eq!(peer.server.requests(), 1);
+    let task = tokio::spawn(flow_check_scope(
+        "cache_flow_limit",
+        &[],
+        None,
+        async move {
+            crate::RequestContext::with_response_screening(async {
+                let _ = cache.get();
+            })
+            .await;
+        },
+    ));
+    let failure = task
+        .await
+        .expect_err("scoped cache access must enforce the operand limit");
+    let panic = failure.into_panic();
+    let diagnostic = panic
+        .downcast_ref::<&str>()
+        .copied()
+        .or_else(|| panic.downcast_ref::<String>().map(String::as_str))
+        .unwrap();
+    assert!(diagnostic.contains("flow check response operand limit exceeded"));
 }

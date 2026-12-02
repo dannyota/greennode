@@ -202,7 +202,7 @@ pub(crate) async fn execute_with_evidence<T: Output>(
     #[cfg(any(test, feature = "test-support"))]
     let response = {
         let mut response = response;
-        response.flow_typed = true;
+        response.flow.typed = true;
         response
     };
     let output = T::decode_response(operation, &response).map_err(|error| {
@@ -566,6 +566,7 @@ async fn send_route<T>(
         } else if !operation.no_output {
             request.start_flow(false);
         }
+        response.flow.producer = request.flow_producer().cloned();
     }
     response.receipt.pool = evidence.receipt_pool();
     response.receipt.class = if catalogue_guard || options.catalogue_stream {

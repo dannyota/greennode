@@ -154,7 +154,8 @@ impl Client {
                     &evidence,
                 )
             })?;
-            let mut group = decode_data::<ServerGroup>(receipt.body(), &CREATE, &evidence)
+            let mut group = receipt
+                .decode(|body| decode_data::<ServerGroup>(body, &CREATE, &evidence))
                 .map_err(|error| {
                     ambiguous_create(
                         Failure::new(*error, None, WriteDispatch::MayHaveBeenSent),

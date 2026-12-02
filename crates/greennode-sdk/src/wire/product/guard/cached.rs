@@ -15,22 +15,12 @@ pub(crate) struct CachedValue<T> {
 
 impl<T> CachedValue<T> {
     pub(crate) fn new(value: T, proof: CachedProof) -> Self {
-        #[cfg(any(test, feature = "test-support"))]
-        proof.0.proof().record_cached_flow();
         Self { value, proof }
     }
 
     pub(crate) fn get(&self) -> (&T, &CachedProof) {
         #[cfg(any(test, feature = "test-support"))]
-        if let Some(producer) = self
-            .proof
-            .0
-            .proof()
-            .request()
-            .and_then(crate::wire::product::absence::RequestIdentity::flow_producer)
-        {
-            producer.register_cached();
-        }
+        self.proof.register_flow();
         (&self.value, &self.proof)
     }
 }
@@ -51,6 +41,13 @@ impl Guarded<()> {
 }
 
 impl CachedProof {
+    #[cfg(any(test, feature = "test-support"))]
+    pub(crate) fn register_flow(&self) {
+        if crate::wire::product::exit::flow::active() {
+            self.0.proof().record_cached_flow();
+        }
+    }
+
     fn attach(&self, pool: Option<ReceiptPool>) -> Result<RetainedReceipt, Box<Error>> {
         pool.and_then(|pool| self.0.attach(&pool))
             .ok_or_else(|| self.0.proof().refusal())

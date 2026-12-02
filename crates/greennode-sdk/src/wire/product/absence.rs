@@ -155,6 +155,7 @@ impl RequestIdentity {
             .copied()
             .unwrap_or(&crate::wire::strict_json::Shape::Any);
         self.record_producer(producer, body, shape);
+        producer.register_cached();
     }
 
     #[cfg(any(test, feature = "test-support"))]

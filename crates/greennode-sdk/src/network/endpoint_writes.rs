@@ -315,7 +315,11 @@ impl Client {
                         .clean_receipt()
                         .ok_or_else(|| Box::new(invalid(DELETE.id, scope.evidence)));
                     let accepted = receipt.and_then(|receipt| {
-                        checked_response(DELETE.id, &go_json(receipt.body()), scope.evidence)
+                        receipt
+                            .decode(|body| {
+                                checked_response(DELETE.id, &go_json(body), scope.evidence)
+                                    .map(drop)
+                            })
                             .map_err(Box::new)?;
                         receipt.guard(())
                     });

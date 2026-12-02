@@ -60,7 +60,23 @@ impl<'a> CleanReceipt<'a> {
     }
 
     pub(crate) fn body(&self) -> &[u8] {
+        #[cfg(any(test, feature = "test-support"))]
+        if let Some(producer) = self.request.flow_producer() {
+            producer.expose_body();
+        }
         self.body
+    }
+
+    pub(crate) fn decode<T, E>(&self, decode: impl FnOnce(&[u8]) -> Result<T, E>) -> Result<T, E> {
+        let result = decode(self.body());
+        #[cfg(any(test, feature = "test-support"))]
+        if result.is_ok() {
+            self.request
+                .record_flow(self.body, &crate::wire::strict_json::Shape::Any);
+        } else if let Some(producer) = self.request.flow_producer() {
+            producer.discard();
+        }
+        result
     }
 
     #[cfg(test)]

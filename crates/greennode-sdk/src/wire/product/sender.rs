@@ -138,7 +138,7 @@ pub(crate) struct Response {
     transport_screen: std::sync::OnceLock<Screen>,
     pub(super) request: Option<super::absence::RequestIdentity>,
     #[cfg(any(test, feature = "test-support"))]
-    pub(super) flow_typed: bool,
+    pub(super) flow: super::exit::flow::ReplyDisposition,
 }
 crate::error::debug_record!(Response unit without_detail);
 

@@ -92,24 +92,26 @@ impl Mutation {
         let receipt = response
             .clean_receipt()
             .ok_or_else(|| Error::new(ErrorClass::NotSettled).with_cause(self.invalid(evidence)))?;
-        let text = go_json(receipt.body());
-        if !text.is_empty() && serde_json::from_str::<&RawValue>(&text).is_err() {
-            return Err(api(
-                self.id,
-                None,
-                "",
-                "response failed to decode; body withheld",
-                evidence,
-            ));
-        }
-        let invalid = |()| self.invalid(evidence);
-        let fields = Fields::decode(if text.is_empty() || text == "null" {
-            "{}"
-        } else {
-            &text
+        receipt.decode(|body| {
+            let text = go_json(body);
+            if !text.is_empty() && serde_json::from_str::<&RawValue>(&text).is_err() {
+                return Err(api(
+                    self.id,
+                    None,
+                    "",
+                    "response failed to decode; body withheld",
+                    evidence,
+                ));
+            }
+            let invalid = |()| self.invalid(evidence);
+            let fields = Fields::decode(if text.is_empty() || text == "null" {
+                "{}"
+            } else {
+                &text
+            })
+            .map_err(invalid)?;
+            strict_field(&fields, "data").map_err(invalid)
         })
-        .map_err(invalid)?;
-        strict_field(&fields, "data").map_err(invalid)
     }
 }
 

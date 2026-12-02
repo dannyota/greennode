@@ -3,18 +3,22 @@ use crate::wire::product::{guard::SourceSet, request_roles, sender::Request};
 use crate::wire::strict_json::{Shape, field_matches};
 use crate::{ApiError, Error};
 use hmac::{Hmac, KeyInit, Mac};
-use serde::{Deserialize, Deserializer};
 use serde_json::value::RawValue;
 use sha2::Sha256;
 use std::{
     borrow::Cow,
     cell::RefCell,
-    cmp::Ordering,
     collections::{BTreeMap, BTreeSet},
     future::Future,
     sync::{Arc, Mutex, OnceLock},
 };
 use zeroize::Zeroizing;
+
+mod json;
+mod lifetime;
+use json::{array, check_json, object, scalar, wipe_cow};
+pub(crate) use lifetime::CachedIdentifier;
+pub(in crate::wire::product) use lifetime::ReplyDisposition;
 
 const MAX_PRODUCERS: usize = 4096;
 const MAX_FIELDS: usize = 131_072;
@@ -146,6 +150,10 @@ pub(in crate::wire::product) struct Occurrence {
     checked: bool,
 }
 
+pub(in crate::wire::product) fn active() -> bool {
+    LEDGER.try_with(|_| ()).is_ok()
+}
+
 pub(in crate::wire::product) fn request(
     operation: &'static str,
     declared: bool,
@@ -180,9 +188,13 @@ pub(in crate::wire::product) struct Producer {
 }
 
 enum Disposition {
+    Unopened,
     Pending,
     Discarded,
-    Decoded(BTreeSet<Field>),
+    Decoded {
+        fields: BTreeSet<Field>,
+        projected: bool,
+    },
 }
 
 fn identity(producer: &Arc<Producer>) -> usize {
@@ -193,7 +205,7 @@ impl Producer {
     pub(in crate::wire::product) fn new(operation: &'static str) -> Self {
         Self {
             operation,
-            disposition: Mutex::new(Disposition::Pending),
+            disposition: Mutex::new(Disposition::Unopened),
         }
     }
 
@@ -217,7 +229,13 @@ impl Producer {
         shape: &Shape<'static>,
         leading: bool,
     ) {
-        if self.is_decoded() {
+        if matches!(
+            *self.disposition.lock().expect("flow disposition lock"),
+            Disposition::Decoded {
+                projected: true,
+                ..
+            }
+        ) {
             return;
         }
         let mut fields = BTreeSet::new();
@@ -247,36 +265,59 @@ impl Producer {
                 0,
             );
         }
-        self.publish(fields);
+        self.publish(fields, true);
     }
 
-    fn acknowledgement(self: &Arc<Self>, id: &str) {
-        if !self.is_decoded() {
-            let mut fields = BTreeSet::new();
-            insert(
-                &mut fields,
-                Scalar::Text(id),
-                request_roles::FlowRole::identifier("acknowledged ID"),
-            );
-            self.publish(fields);
-        }
+    fn record_identifier(self: &Arc<Self>, id: &str, label: &'static str) {
+        let mut fields = BTreeSet::new();
+        insert(
+            &mut fields,
+            Scalar::Text(id),
+            request_roles::FlowRole::identifier(label),
+        );
+        self.publish(fields, false);
     }
 
     fn is_decoded(&self) -> bool {
         matches!(
             *self.disposition.lock().expect("flow disposition lock"),
-            Disposition::Decoded(_)
+            Disposition::Decoded { .. }
         )
     }
 
-    fn publish(self: &Arc<Self>, fields: BTreeSet<Field>) {
+    fn publish(self: &Arc<Self>, added: BTreeSet<Field>, projected: bool) {
+        let count = {
+            let mut disposition = self.disposition.lock().expect("flow disposition lock");
+            match &mut *disposition {
+                Disposition::Decoded {
+                    fields,
+                    projected: prior,
+                } => {
+                    let before = fields.len();
+                    fields.extend(added);
+                    *prior |= projected;
+                    fields.len() - before
+                }
+                _ => {
+                    let count = added.len();
+                    *disposition = Disposition::Decoded {
+                        fields: added,
+                        projected,
+                    };
+                    count
+                }
+            }
+        };
+        self.charge(count);
+    }
+
+    fn charge(self: &Arc<Self>, count: usize) {
         let _ = LEDGER.try_with(|ledger| {
             let mut ledger = ledger.borrow_mut();
             if ledger.producers.contains_key(&identity(self)) {
-                ledger.charge(fields.len());
+                ledger.charge(count);
             }
         });
-        *self.disposition.lock().expect("flow disposition lock") = Disposition::Decoded(fields);
     }
 
     fn collect(
@@ -330,7 +371,7 @@ impl Producer {
     pub(in crate::wire::product) fn register_cached(self: &Arc<Self>) {
         let _ = LEDGER.try_with(|ledger| {
             let disposition = self.disposition.lock().expect("flow disposition lock");
-            let Disposition::Decoded(fields) = &*disposition else {
+            let Disposition::Decoded { fields, .. } = &*disposition else {
                 return;
             };
             ledger.borrow_mut().register(self, fields.len());
@@ -345,7 +386,7 @@ pub(in crate::wire::product) fn record_acknowledgement(
     if let Some(producer) =
         request.and_then(crate::wire::product::absence::RequestIdentity::flow_producer)
     {
-        producer.acknowledgement(id);
+        producer.record_identifier(id, "acknowledged ID");
     }
 }
 
@@ -445,7 +486,7 @@ impl Ledger {
         let mut candidates = BTreeMap::new();
         for (id, producer) in &self.producers {
             let disposition = producer.disposition.lock().expect("flow disposition lock");
-            let Disposition::Decoded(fields) = &*disposition else {
+            let Disposition::Decoded { fields, .. } = &*disposition else {
                 continue;
             };
             let allowed = declared.contains(id);
@@ -565,102 +606,4 @@ pub(in crate::wire::product) fn validate(
         }
         Ok(())
     })
-}
-
-fn wipe_cow(input: Cow<'_, str>) -> Zeroizing<String> {
-    Zeroizing::new(input.into_owned())
-}
-
-fn shrink_slot(slot: &mut String, length: usize) {
-    let tail = Zeroizing::new(slot.split_off(length));
-    slot.extend(std::iter::repeat_n('\0', tail.len()));
-    slot.truncate(length);
-}
-
-fn check_json(
-    raw: &RawValue,
-    slot: &mut String,
-    check: &impl Fn(&str, Scalar<'_>) -> Result<(), Box<Error>>,
-    depth: usize,
-) -> Result<(), Box<Error>> {
-    use std::fmt::Write;
-    assert!(depth < 128, "flow check request nesting limit exceeded");
-    let before = slot.len();
-    match raw.get().as_bytes().first() {
-        Some(b'{') => {
-            for (key, child) in object(raw) {
-                slot.push('/');
-                for ch in key.0.chars() {
-                    match ch {
-                        '~' => slot.push_str("~0"),
-                        '/' => slot.push_str("~1"),
-                        _ => slot.push(ch),
-                    }
-                }
-                check_json(child, slot, check, depth + 1)?;
-                shrink_slot(slot, before);
-            }
-        }
-        Some(b'[') => {
-            for (index, child) in array(raw).into_iter().enumerate() {
-                write!(slot, "/{index}").expect("string write is infallible");
-                check_json(child, slot, check, depth + 1)?;
-                shrink_slot(slot, before);
-            }
-        }
-        _ => scalar(raw, |value| check(slot, value))?,
-    }
-    Ok(())
-}
-
-struct Key(Zeroizing<String>);
-
-impl<'de> Deserialize<'de> for Key {
-    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        String::deserialize(deserializer).map(|text| Self(Zeroizing::new(text)))
-    }
-}
-
-impl PartialEq for Key {
-    fn eq(&self, other: &Self) -> bool {
-        self.cmp(other) == Ordering::Equal
-    }
-}
-
-impl Eq for Key {}
-
-impl PartialOrd for Key {
-    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
-        Some(self.cmp(other))
-    }
-}
-
-impl Ord for Key {
-    fn cmp(&self, other: &Self) -> Ordering {
-        self.0.as_str().cmp(other.0.as_str())
-    }
-}
-
-fn object(raw: &RawValue) -> BTreeMap<Key, &RawValue> {
-    serde_json::from_str(raw.get()).unwrap_or_else(|_| panic!("invalid flow check object"))
-}
-
-fn array(raw: &RawValue) -> Vec<&RawValue> {
-    serde_json::from_str(raw.get()).unwrap_or_else(|_| panic!("invalid flow check array"))
-}
-
-fn scalar<E>(raw: &RawValue, check: impl FnOnce(Scalar<'_>) -> Result<(), E>) -> Result<(), E> {
-    let value = raw.get();
-    match value.as_bytes().first() {
-        Some(b'"') => {
-            let text = Zeroizing::new(
-                serde_json::from_str::<String>(value)
-                    .unwrap_or_else(|_| panic!("invalid flow check string")),
-            );
-            check(Scalar::Text(&text))
-        }
-        Some(b'-' | b'0'..=b'9') => check(Scalar::Number(value)),
-        Some(b't' | b'f') => check(Scalar::Boolean(value)),
-        _ => Ok(()),
-    }
 }

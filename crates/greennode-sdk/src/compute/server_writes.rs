@@ -535,31 +535,33 @@ fn create_id(
         }]),
     }]);
     let receipt = reply.clean_receipt().ok_or_else(invalid)?;
-    let body = receipt.body();
-    let id = if body.is_empty() {
-        String::new()
-    } else {
-        let text = go_json(body);
-        strict_json::validate_exact_shape(text.as_bytes(), &SHAPE, text.len())
-            .map_err(|_| invalid())?;
-        serde_json::from_str::<Option<Acknowledgement>>(&text)
-            .map_err(|_| invalid())?
-            .and_then(|ack| ack.data)
-            .and_then(|data| data.uuid)
-            .map_or_else(String::new, |uuid| uuid.0)
-    };
-    if id.is_empty() {
-        return Err(Box::new(api(
-            CREATE.id,
-            Some(202),
-            "",
-            CREATE_UNKNOWN,
-            evidence,
-        )));
-    }
-    if evidence.id_reflects(&id) || path_id(CREATE.id, "ServerID", &id).is_err() {
-        return Err(invalid());
-    }
+    let id = receipt.decode(|body| {
+        let id = if body.is_empty() {
+            String::new()
+        } else {
+            let text = go_json(body);
+            strict_json::validate_exact_shape(text.as_bytes(), &SHAPE, text.len())
+                .map_err(|_| invalid())?;
+            serde_json::from_str::<Option<Acknowledgement>>(&text)
+                .map_err(|_| invalid())?
+                .and_then(|ack| ack.data)
+                .and_then(|data| data.uuid)
+                .map_or_else(String::new, |uuid| uuid.0)
+        };
+        if id.is_empty() {
+            return Err(Box::new(api(
+                CREATE.id,
+                Some(202),
+                "",
+                CREATE_UNKNOWN,
+                evidence,
+            )));
+        }
+        if evidence.id_reflects(&id) || path_id(CREATE.id, "ServerID", &id).is_err() {
+            return Err(invalid());
+        }
+        Ok(id)
+    })?;
     receipt.bind_id(&id)
 }
 

@@ -74,7 +74,6 @@ pub(crate) use vpc::{exposure_invalid, read_security_group_exposure};
 use std::sync::{Arc, OnceLock};
 
 use crate::config::Session;
-use crate::wire::product::guard::CachedValue;
 use crate::{Config, Error, Failure, WriteDispatch};
 
 /// Client for network operations.
@@ -82,8 +81,40 @@ use crate::{Config, Error, Failure, WriteDispatch};
 pub struct Client {
     session: Arc<Session>,
     region: String,
-    endpoint_zone: Arc<OnceLock<CachedValue<String>>>,
-    endpoint_verified_zone: Arc<OnceLock<CachedValue<String>>>,
+    endpoint_zone: Arc<OnceLock<EndpointZone>>,
+    endpoint_verified_zone: Arc<OnceLock<EndpointZone>>,
+}
+
+#[derive(Clone)]
+struct EndpointZone {
+    value: String,
+    #[cfg(any(test, feature = "test-support"))]
+    flow: crate::wire::product::exit::flow::CachedIdentifier,
+    #[cfg(test)]
+    proof: Option<crate::wire::product::guard::CachedProof>,
+}
+
+impl EndpointZone {
+    fn new(value: String, _operation: &'static str) -> Self {
+        Self {
+            value,
+            #[cfg(any(test, feature = "test-support"))]
+            flow: crate::wire::product::exit::flow::CachedIdentifier::new(_operation),
+            #[cfg(test)]
+            proof: None,
+        }
+    }
+
+    fn get(&self) -> &String {
+        #[cfg(test)]
+        if let Some(proof) = &self.proof {
+            proof.register_flow();
+            return &self.value;
+        }
+        #[cfg(any(test, feature = "test-support"))]
+        self.flow.register(&self.value);
+        &self.value
+    }
 }
 
 impl Client {

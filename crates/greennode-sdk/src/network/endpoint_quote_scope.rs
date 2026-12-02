@@ -7,17 +7,16 @@ use crate::endpoint::{Base, vnetwork_regional_gateway};
 use crate::model::wire::{Field, go_json};
 use crate::wire::product::{
     evidence::Evidence,
-    guard::{CachedValue, Guarded},
     options::{Options, PathIds},
 };
 use crate::{Error, ErrorClass, RequestContext};
 
-use super::Client;
 use super::endpoint_filters::{Filter, FilterField};
 use super::endpoint_quote::{OP, QuoteCreateEndpointInput, fields, local_error};
 use super::inventory::Selection;
 use super::nat_catalog::reflects;
 use super::wire::{Fields, PAGING, Read, Style};
+use super::{Client, EndpointZone};
 
 const PROJECTS: Read = Read::new(OP, "v1/projects", Style::EndpointQuote);
 const REGIONS: Read = PROJECTS.at("vnetwork/v1/regions", Style::EndpointQuote);
@@ -171,24 +170,17 @@ impl<'a> EndpointQuote<'a> {
             let zone = region(&go_json(&zone_body), evidence)?;
             super::mutations::guard_operands(regions.id, zone, evidence)?
         } else if let Some(cached) = client.endpoint_verified_zone.get() {
-            cached.get().0.clone()
+            cached.get().clone()
         } else {
-            let guard = evidence.guard_reads();
             let zone_body = client.read(ctx, &base, regions, &[], evidence).await?;
-            drop(guard);
             let zone = region(&go_json(&zone_body), evidence)?;
-            let proof = Guarded::latest_direct((), evidence, regions.id)
-                .and_then(Guarded::into_cached_legacy)
-                .map_err(|error| evidence.screen_error(*error))?;
             let cached = client
                 .endpoint_verified_zone
-                .get_or_init(|| CachedValue::new(zone.clone(), proof.clone()));
-            if cached.get().0 != &zone {
+                .get_or_init(|| EndpointZone::new(zone.clone(), regions.id));
+            if cached.value != zone {
                 return Err(REGIONS.invalid(evidence));
             }
-            let _ = client
-                .endpoint_zone
-                .set(CachedValue::new(zone.clone(), proof));
+            let _ = client.endpoint_zone.set(cached.clone());
             zone
         };
         if evidence.id_reflects(&project) || evidence.id_reflects(&zone) {

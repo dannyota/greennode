@@ -117,9 +117,10 @@ async fn warmed_endpoint_cache_requires_source_in_fresh_scope() {
             use super::super::inventory::{InventoryRead, InventoryStyle, Selection};
             use crate::wire::product::options::{Options, Sources};
 
-            let (zone, proof) = client.endpoint_zone.get().unwrap().get();
+            let cached = client.endpoint_zone.get().unwrap();
+            let zone = cached.get();
             let mut evidence = client.request_evidence(&ctx).unwrap();
-            let sources = proof.sources(&evidence).unwrap();
+            let sources = cached.proof.as_ref().unwrap().sources(&evidence).unwrap();
             let route = InventoryRead {
                 id: "network.GetEndpoint",
                 template: "vnetwork/v1/{}/{}/endpoints/{}",
