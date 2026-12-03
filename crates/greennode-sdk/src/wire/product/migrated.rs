@@ -10,6 +10,7 @@ const SERVICES: &[&str] = &[
     "network",
     "tagging",
     "vks",
+    "iam",
 ];
 
 pub(super) fn covers(id: &str) -> bool {
@@ -57,5 +58,8 @@ mod tests {
         assert!(!covers("vkss.GetCluster"));
         assert!(!covers("tagging"));
         assert!(!covers("vks"));
+        assert!(covers("iam.GetUser"));
+        assert!(!covers("iams.GetUser"));
+        assert!(!covers("iam"));
     }
 }

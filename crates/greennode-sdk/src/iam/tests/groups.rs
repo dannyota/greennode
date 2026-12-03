@@ -616,6 +616,6 @@ async fn mfa_noop_rechecks_the_target_proof_with_the_last_guard_bearer() {
                 );
             }
         }
-        assert_eq!(server.requests(), 5);
+        assert_eq!(server.requests(), if allowed { 5 } else { 4 });
     }
 }

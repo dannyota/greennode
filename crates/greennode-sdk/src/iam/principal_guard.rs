@@ -7,8 +7,7 @@ use serde_json::value::RawValue;
 
 use super::wire::{self, Wire};
 use super::writes::{
-    check_cached_actions, confirmed_identity, guard_failed, guard_refusal, keep_actions_check,
-    not_sent, take_source,
+    check_cached_actions, confirmed_identity, guard_failed, guard_refusal, not_sent, take_source,
 };
 use super::{
     Action, Api, Client, LIST_CAP, OBJECT_CAP, Operation, Policy, PolicySummary, WriteError,
@@ -216,17 +215,6 @@ impl Client {
         Ok(())
     }
 
-    pub(super) async fn guard_write_actions<O>(
-        &self,
-        ctx: &RequestContext,
-        sensitive: bool,
-        evidence: &mut Evidence,
-    ) -> Result<Vec<String>, Failure<O>> {
-        self.load_write_actions(ctx, sensitive, true, &SourceSet::default(), evidence)
-            .await
-            .map(|(actions, _)| actions)
-    }
-
     pub(super) async fn write_action_source<O>(
         &self,
         ctx: &RequestContext,
@@ -234,31 +222,14 @@ impl Client {
         sources: &SourceSet,
         evidence: &mut Evidence,
     ) -> Result<(Vec<String>, SourceSet), Failure<O>> {
-        self.load_write_actions(ctx, sensitive, false, sources, evidence)
-            .await
-    }
-
-    async fn load_write_actions<O>(
-        &self,
-        ctx: &RequestContext,
-        sensitive: bool,
-        legacy: bool,
-        sources: &SourceSet,
-        evidence: &mut Evidence,
-    ) -> Result<(Vec<String>, SourceSet), Failure<O>> {
         let mut slot = self.lock_bounded(&self.guard.write_actions, ctx).await?;
         if let Some(cached) = slot.as_ref() {
             let (names, proof) = cached.get();
             check_cached_actions(names, evidence)?;
-            let sources = if legacy {
-                keep_actions_check(names, evidence).map_err(|error| not_sent(*error))?;
-                SourceSet::default()
-            } else {
-                proof
-                    .recheck(evidence)
-                    .map_err(|_| super::writes::unsafe_cached("iam.ListActions"))?;
-                proof.sources(evidence).map_err(|error| not_sent(*error))?
-            };
+            proof
+                .recheck(evidence)
+                .map_err(|_| super::writes::unsafe_cached("iam.ListActions"))?;
+            let sources = proof.sources(evidence).map_err(|error| not_sent(*error))?;
             return Ok((names.clone(), sources));
         }
         let actions: Guarded<WriteActions> = self
@@ -286,11 +257,7 @@ impl Client {
             })
             .and_then(Guarded::into_cached)
             .map_err(|error| not_sent(*error))?;
-        let (names, proof) = cached.get();
-        if legacy {
-            proof.retain(evidence).map_err(|error| not_sent(*error))?;
-            keep_actions_check(names, evidence).map_err(|error| not_sent(*error))?;
-        }
+        let (names, _) = cached.get();
         let names = names.clone();
         *slot = Some(cached);
         Ok((names, source))
@@ -302,20 +269,23 @@ impl Client {
         op: &'static str,
         route: &'static str,
         id: (&str, &str),
+        sources: &SourceSet,
         evidence: &mut Evidence,
-    ) -> Result<Vec<String>, Failure<O>> {
-        let page: AttachmentPage = self
-            .fetch(
+    ) -> Result<(Vec<String>, SourceSet), Failure<O>> {
+        let page: Guarded<AttachmentPage> = self
+            .fetch_source(
                 ctx,
                 Api::Policies,
                 &guard_read(op, route, LIST_CAP),
-                &[id],
-                &[("pageNumber", "0"), ("pageSize", "10000")],
+                (&[id], &[("pageNumber", "0"), ("pageSize", "10000")]),
+                sources,
                 evidence,
             )
             .await
             .map_err(guard_failed)?;
-        checked_policy_ids(page, op, evidence)
+        let (page, page_source) = take_source(page, evidence)?;
+        let ids = checked_policy_ids(page, op, evidence)?;
+        Ok((ids, page_source))
     }
 
     pub(super) async fn policy_ids_are_privileged<O>(
@@ -323,23 +293,24 @@ impl Client {
         ctx: &RequestContext,
         ids: Vec<String>,
         actions: &[String],
-        seen: &mut HashMap<String, Policy>,
+        seen: &mut HashMap<String, (Policy, SourceSet)>,
+        sources: &mut SourceSet,
         evidence: &mut Evidence,
     ) -> Result<bool, Failure<O>> {
         for id in ids {
             if evidence.id_reflects(&id) {
                 return Err(guard_refusal("IAM policy identity withheld", None));
             }
-            let policy = match seen.entry(id) {
-                std::collections::hash_map::Entry::Occupied(entry) => entry.into_mut(),
-                std::collections::hash_map::Entry::Vacant(entry) => {
-                    let policy = self.fetch_guard_policy(ctx, entry.key(), evidence).await?;
-                    entry.insert(policy)
+            if !seen.contains_key(&id) {
+                let fetched = self.fetch_guard_policy(ctx, &id, sources, evidence).await?;
+                seen.insert(id.clone(), fetched);
+            }
+            if let Some((policy, policy_source)) = seen.get(&id) {
+                sources.extend(policy_source);
+                require_safe(policy, "iam: iam.GetPolicy: unsafe policy", evidence)?;
+                if policy_has_write_actions(policy, actions) {
+                    return Ok(true);
                 }
-            };
-            require_safe(policy, "iam: iam.GetPolicy: unsafe policy", evidence)?;
-            if policy_has_write_actions(policy, actions) {
-                return Ok(true);
             }
         }
         Ok(false)
@@ -349,19 +320,21 @@ impl Client {
         &self,
         ctx: &RequestContext,
         id: &str,
+        sources: &SourceSet,
         evidence: &mut Evidence,
-    ) -> Result<Policy, Failure<O>> {
-        let policy: Policy = self
-            .fetch(
+    ) -> Result<(Policy, SourceSet), Failure<O>> {
+        let policy: Guarded<Policy> = self
+            .fetch_source(
                 ctx,
                 Api::Policies,
                 &guard_read("iam.GetPolicy", POLICY, OBJECT_CAP),
-                &[("PolicyID", id)],
-                &[],
+                (&[("PolicyID", id)], &[]),
+                sources,
                 evidence,
             )
             .await
             .map_err(guard_failed)?;
+        let (policy, policy_source) = take_source(policy, evidence)?;
         confirmed_identity(
             &policy.id,
             id,
@@ -369,7 +342,7 @@ impl Client {
             evidence,
         )
         .map_err(guard_failed)?;
-        Ok(policy)
+        Ok((policy, policy_source))
     }
 }
 

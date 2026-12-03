@@ -106,6 +106,26 @@ impl Client {
         query: &[(&str, &str)],
         evidence: &mut Evidence,
     ) -> Result<T, Failure<O>> {
+        self.fetch_with_sources(
+            ctx,
+            api,
+            operation,
+            (ids, query),
+            &SourceSet::default(),
+            evidence,
+        )
+        .await
+    }
+
+    async fn fetch_with_sources<T: Wire, O>(
+        &self,
+        ctx: &RequestContext,
+        api: Api,
+        operation: &Operation,
+        (ids, query): (Pairs<'_>, Pairs<'_>),
+        sources: &SourceSet,
+        evidence: &mut Evidence,
+    ) -> Result<T, Failure<O>> {
         let path = validate_ids(operation.id, ids)?;
         let session = &self.session;
         let base = self.read_base(api)?;
@@ -117,11 +137,15 @@ impl Client {
             evidence.absorb(configured);
         }
         check_read_operands(&path, query, evidence)?;
+        let sources = Sources::Declared(sources);
         let (_, Body(output)) = operation::execute_with_evidence::<Body<T>>(
             runtime,
             base,
             operation,
-            &Options::DEFAULT,
+            &Options {
+                sources,
+                ..Options::DEFAULT
+            },
             &path,
             query,
             session.bearer_source(),
@@ -129,17 +153,7 @@ impl Client {
             evidence,
         )
         .await
-        .map_err(|error| {
-            read_failure(operation, Sources::Legacy, error.into_parts().0, evidence)
-        })?;
-        if matches!(
-            evidence.field_names(),
-            crate::wire::strict_json::FieldNames::Canonical
-        ) {
-            evidence
-                .keep_decoded_operands(operation.id, &wire::WireOperands(&output))
-                .map_err(|error| failure(*error))?;
-        }
+        .map_err(|error| read_failure(operation, sources, error.into_parts().0, evidence))?;
         Ok(output)
     }
 

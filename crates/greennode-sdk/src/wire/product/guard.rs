@@ -1094,7 +1094,7 @@ fn third() {}
             (
                 "iam/groups.rs",
                 "create_group",
-                ".fetch_group(ctx, id, false, &mut evidence)",
+                ".confirm_group(ctx, id, &receipt.sources(), &mut evidence)",
             ),
             (
                 "iam/groups.rs",

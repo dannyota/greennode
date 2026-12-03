@@ -6,7 +6,12 @@ use super::user_writes::{accepted, definite_refusal, uncertain_write, user_write
 use super::writes::{guard_failed, not_sent, settle};
 use super::{Api, Client, UserDetail, invalid_input};
 use crate::error::SafeText;
-use crate::wire::product::{evidence::Evidence, redirect::Retry};
+use crate::wire::product::{
+    evidence::Evidence,
+    guard::{SourceSet, decide_with_sources},
+    options::Sources,
+    redirect::Retry,
+};
 use crate::{ApiError, Error, Failure, RequestContext};
 
 const ENABLE: &str = "iam.EnableUserMFA";
@@ -108,7 +113,7 @@ impl Client {
             ))));
         }
         let mut evidence = self.write_evidence(ctx, op, &[("UserID", id)], &[method])?;
-        let target = self.guard_user(ctx, op, id, true, &mut evidence).await?;
+        let (target, sources) = self.guard_user(ctx, op, id, true, &mut evidence).await?;
         let output = |enabled, changed, evidence: &Evidence| UserMfaWriteOutput {
             method: if evidence.text_reflects(method) {
                 "<redacted>"
@@ -119,7 +124,7 @@ impl Client {
             enabled,
             changed,
         };
-        let noop = crate::wire::product::guard::decide(&evidence, |decision| {
+        let noop = decide_with_sources(&evidence, &sources, |decision| {
             let (verified, active) = google_state(&target).ok_or_else(|| unavailable(op))?;
             let evidence = decision.evidence();
             if enable && !verified || evidence.text_reflects(method) {
@@ -144,7 +149,14 @@ impl Client {
             &[StatusCode::NO_CONTENT],
         );
         let response_failure = match self
-            .write::<Value, _>(ctx, Api::Accounts, &operation, &[id], None, &mut evidence)
+            .write_with_sources::<Value, _>(
+                ctx,
+                Api::Accounts,
+                &operation,
+                &[id],
+                (None, Sources::Declared(&sources)),
+                &mut evidence,
+            )
             .await
         {
             Ok(_) => None,
@@ -152,10 +164,16 @@ impl Client {
             Err(failure) if accepted(&failure) => Some(failure),
             Err(failure) => return Err(uncertain_write(failure, op, None, &evidence)),
         };
+        drop(sources);
         let confirmed = self
-            .fetch_verified_user(ctx, op, id, &mut evidence)
+            .fetch_verified_user(ctx, op, id, &SourceSet::default(), &mut evidence)
             .await
-            .and_then(|user| google_state(&user).ok_or_else(|| unavailable(op)));
+            .and_then(|(user, confirm_source)| {
+                decide_with_sources(&evidence, &confirm_source, |_| {
+                    google_state(&user).ok_or_else(|| unavailable(op))
+                })
+                .map_err(|error| not_sent(*error))?
+            });
         let state = confirmed.as_ref().ok().map(|(_, enabled)| *enabled);
         let confirmation_failure = match confirmed {
             Ok((verified, active))

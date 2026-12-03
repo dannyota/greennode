@@ -1,12 +1,20 @@
 use std::collections::{BTreeMap, HashMap};
 
+use serde::Serialize;
 use serde_json::value::RawValue;
 
 use super::principal_guard::{guard_read, optional_field, require_safe};
 use super::wire::{ObservedResponse, Wire};
-use super::writes::{confirmed_identity, error_reason, guard_failed, guard_refusal, not_sent};
+use super::writes::{
+    confirmed_identity, error_reason, guard_failed, guard_refusal, not_sent, take_source,
+};
 use super::{Api, Client, LIST_CAP, OBJECT_CAP, Operation, UserDetail, WriteError, read_operation};
-use crate::wire::product::{evidence::Evidence, options::PathIds};
+use crate::wire::product::{
+    evidence::Evidence,
+    guard::{Guarded, SourceSet, decide_with_sources},
+    operation::RefusedGuard,
+    options::PathIds,
+};
 use crate::wire::strict_json::{Shape, ShapeField};
 use crate::{Error, ErrorClass, Failure, RecoveryAdvice, RequestContext};
 
@@ -15,6 +23,40 @@ const USER_POLICIES: &str = "policies-api/v1/user-attachments/iam-users/{}/polic
 const USER_GROUPS: &str = "policies-api/v1/user-attachments/iam-users/{}/groups";
 
 #[derive(Default)]
+pub(super) enum CreateAck {
+    #[default]
+    Empty,
+    Object(Box<crate::wire::product::guard::AcknowledgedId>),
+}
+
+impl Wire for CreateAck {
+    const SHAPE: Shape<'static> = Shape::Object(&[ShapeField {
+        name: "id",
+        shape: Shape::Any,
+    }]);
+
+    fn decode(_: &RawValue) -> Result<Self, serde_json::Error> {
+        Ok(Self::Empty)
+    }
+
+    fn decode_acknowledgement(
+        raw: &RawValue,
+        receipt: crate::wire::product::guard::CleanReceipt<'_>,
+    ) -> Result<Self, crate::iam::wire::AcknowledgementError> {
+        let fields: BTreeMap<String, &RawValue> = serde_json::from_str(raw.get())?;
+        let id = super::wire::field(&fields, "id")
+            .map(|raw| serde_json::from_str::<String>(raw.get()))
+            .transpose()?
+            .unwrap_or_default();
+        Ok(if id.is_empty() {
+            Self::Empty
+        } else {
+            Self::Object(Box::new(receipt.bind_id(&id)?))
+        })
+    }
+}
+
+#[derive(Default, Serialize)]
 struct UserGroup {
     id: String,
     policies: Option<Vec<String>>,
@@ -40,6 +82,10 @@ impl Wire for UserGroup {
             policies: optional_field(&fields, "policies")?,
         })
     }
+
+    fn scan_operands(&self, scan: &crate::wire::product::output::FieldScan<'_>, _: bool) -> bool {
+        self.id.scan_operands(scan, true) || self.policies.scan_operands(scan, true)
+    }
 }
 
 #[expect(clippy::result_large_err, reason = "The SDK returns Failure by value")]
@@ -49,23 +95,25 @@ impl Client {
         ctx: &RequestContext,
         op: &'static str,
         id: &str,
+        sources: &SourceSet,
         evidence: &mut Evidence,
-    ) -> Result<UserDetail, Failure<O>> {
+    ) -> Result<(UserDetail, SourceSet), Failure<O>> {
         let operation = Operation {
             sensitive: true,
             reflection: crate::wire::product::operation::Reflection::Refuse,
             ..read_operation(op, USER, OBJECT_CAP, false)
         };
-        let user: Option<UserDetail> = self
-            .fetch(
+        let user: Guarded<Option<UserDetail>> = self
+            .fetch_source(
                 ctx,
                 Api::Accounts,
                 &operation,
-                &[("UserID", id)],
-                &[],
+                (&[("UserID", id)], &[]),
+                sources,
                 evidence,
             )
             .await?;
+        let (user, user_source) = take_source(user, evidence)?;
         let invalid = || {
             guard_refusal(
                 &format!("iam: {op}: target identity or origin is unproven"),
@@ -80,7 +128,7 @@ impl Client {
             return Err(invalid());
         }
         require_safe(&user, "IAM user response withheld", evidence)?;
-        Ok(user)
+        Ok((user, user_source))
     }
 
     pub(super) async fn guard_user<O>(
@@ -90,27 +138,33 @@ impl Client {
         id: &str,
         administer: bool,
         evidence: &mut Evidence,
-    ) -> Result<UserDetail, Failure<O>> {
-        let caller = self.require_classified_caller(ctx, op, evidence).await?;
+    ) -> Result<(UserDetail, SourceSet), Failure<O>> {
+        let (caller, mut sources) = self.classified_caller_source(ctx, op, evidence).await?;
         if caller.user_type == "iam-user" {
             if !PathIds::Strict.allows(&caller.user_id) || evidence.id_reflects(&caller.user_id) {
-                return Err(super::writes::proved_refusal(
-                    evidence,
-                    super::writes::ProofRefusal::Privileged,
-                    &format!(
-                        "iam: refused: target is protected: {op}: caller identity is unusable"
-                    ),
-                ));
+                return Err(decide_with_sources(evidence, &sources, |decision| {
+                    super::writes::decided_refusal(
+                        decision,
+                        super::writes::ProofRefusal::Privileged,
+                        &format!(
+                            "iam: refused: target is protected: {op}: caller identity is unusable"
+                        ),
+                    )
+                })
+                .unwrap_or_else(|error| not_sent(*error)));
             }
             if crate::go_text::go_equal_fold(&caller.user_id, id) {
-                return Err(guard_refusal(
-                    &format!("iam: refused: target is the caller: {op}"),
-                    Some(WriteError::SelfChange),
-                ));
+                return Err(decide_with_sources(evidence, &sources, |_| {
+                    guard_refusal(
+                        &format!("iam: refused: target is the caller: {op}"),
+                        Some(WriteError::SelfChange),
+                    )
+                })
+                .unwrap_or_else(|error| not_sent(*error)));
             }
         }
-        let target = self
-            .fetch_verified_user(ctx, op, id, evidence)
+        let (target, target_source) = self
+            .fetch_verified_user(ctx, op, id, &sources, evidence)
             .await
             .map_err(|failure: Failure<O>| {
                 if failure.error().detail::<ObservedResponse>().is_some()
@@ -119,44 +173,61 @@ impl Client {
                         .api_error()
                         .and_then(crate::ApiError::observed_status)
                         .is_some()
+                    || failure.error().detail::<RefusedGuard>().is_some()
+                    || failure
+                        .error()
+                        .detail::<RecoveryAdvice>()
+                        .is_some_and(|advice| {
+                            advice.message().contains("unsafe cached guard response")
+                        })
                 {
                     guard_failed(failure)
                 } else {
                     unproven_origin(op, Some(failure.into_parts().0), evidence)
                 }
             })?;
+        sources.extend(&target_source);
         if !administer {
-            return Ok(target);
+            return Ok((target, sources));
         }
-        let actions = self.guard_write_actions(ctx, true, evidence).await?;
-        let direct = self
-            .paged_policy_ids(ctx, op, USER_POLICIES, ("UserID", id), evidence)
+        let (actions, action_source) = self
+            .write_action_source(ctx, true, &sources, evidence)
             .await?;
+        sources.extend(&action_source);
+        let (direct, direct_source) = self
+            .paged_policy_ids(ctx, op, USER_POLICIES, ("UserID", id), &sources, evidence)
+            .await?;
+        sources.extend(&direct_source);
         let mut seen = HashMap::new();
-        let protected = |evidence: &Evidence| {
-            super::writes::proved_refusal(
-                evidence,
-                super::writes::ProofRefusal::Privileged,
-                &format!("{op}: iam: refused: target is protected"),
-            )
+        let protected = |evidence: &Evidence, sources: &SourceSet| {
+            decide_with_sources(evidence, sources, |decision| {
+                super::writes::decided_refusal(
+                    decision,
+                    super::writes::ProofRefusal::Privileged,
+                    &format!("{op}: iam: refused: target is protected"),
+                )
+            })
+            .unwrap_or_else(|error| not_sent(*error))
         };
         if self
-            .policy_ids_are_privileged(ctx, direct, &actions, &mut seen, evidence)
+            .policy_ids_are_privileged(ctx, direct, &actions, &mut seen, &mut sources, evidence)
             .await?
         {
-            return Err(protected(evidence));
+            return Err(protected(evidence, &sources));
         }
-        let groups: Option<Vec<UserGroup>> = self
-            .fetch(
+        let groups: Guarded<Option<Vec<UserGroup>>> = self
+            .fetch_source(
                 ctx,
                 Api::Policies,
                 &guard_read(op, USER_GROUPS, LIST_CAP),
-                &[("UserID", id)],
-                &[],
+                (&[("UserID", id)], &[]),
+                &sources,
                 evidence,
             )
             .await
             .map_err(guard_failed)?;
+        let (groups, groups_source) = take_source(groups, evidence)?;
+        sources.extend(&groups_source);
         let groups = groups.ok_or_else(|| {
             guard_refusal(
                 &format!("iam: guard: {op}: attachment list was null or missing"),
@@ -174,17 +245,24 @@ impl Client {
                 )
             })?;
             if self
-                .policy_ids_are_privileged(ctx, policies, &actions, &mut seen, evidence)
+                .policy_ids_are_privileged(
+                    ctx,
+                    policies,
+                    &actions,
+                    &mut seen,
+                    &mut sources,
+                    evidence,
+                )
                 .await?
             {
-                return Err(protected(evidence));
+                return Err(protected(evidence, &sources));
             }
         }
         if evidence.id_reflects(id) || evidence.id_reflects(&target.id) {
             return Err(unproven_origin(op, None, evidence));
         }
         require_safe(&target, "IAM user response withheld", evidence)?;
-        Ok(target)
+        Ok((target, sources))
     }
 }
 
