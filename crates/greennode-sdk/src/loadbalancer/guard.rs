@@ -4,10 +4,55 @@ use serde_json::value::RawValue;
 
 use crate::Error;
 use crate::model::wire::WireField;
-use crate::wire::product::evidence::Evidence;
+use crate::wire::product::{
+    evidence::Evidence,
+    output::{FieldScan, PublicOutput},
+};
 use crate::wire::strict_json::{FieldNames, Shape, ShapeField, validate_canonical_shape};
 
 use super::wire::{DecodeError, Read};
+
+#[derive(serde::Serialize)]
+pub(super) struct ProgressState {
+    pub(super) uuid: String,
+    pub(super) progress_status: String,
+}
+
+crate::error::debug_record!(ProgressState unit);
+
+impl PublicOutput for ProgressState {
+    fn public_reflects(&self, scan: &FieldScan<'_>, identifier: bool) -> bool {
+        scan.field(&self.uuid, identifier, "uuid", "uuid")
+            || scan.field(
+                &self.progress_status,
+                identifier,
+                "progressStatus",
+                "progress_status",
+            )
+    }
+}
+
+#[derive(serde::Serialize)]
+pub(super) struct ParentState {
+    pub(super) uuid: String,
+    pub(super) r#type: String,
+    pub(super) progress_status: String,
+}
+
+crate::error::debug_record!(ParentState unit);
+
+impl PublicOutput for ParentState {
+    fn public_reflects(&self, scan: &FieldScan<'_>, identifier: bool) -> bool {
+        scan.field(&self.uuid, identifier, "uuid", "uuid")
+            || scan.field(&self.r#type, identifier, "type", "type")
+            || scan.field(
+                &self.progress_status,
+                identifier,
+                "progressStatus",
+                "progress_status",
+            )
+    }
+}
 
 macro_rules! shape {
     ($($key:literal),* ; $($nested:literal => $shape:expr),* $(,)?) => {
@@ -31,6 +76,15 @@ pub(super) const LOAD_BALANCER: Shape<'_> = shape!(
 );
 
 pub(super) const CERTIFICATE: Shape<'_> = shape!("uuid", "name", "certificateType", "expiredAt", "importedAt", "notAfter", "keyAlgorithm", "serial", "subject", "domainName", "inUse", "issuer", "signatureAlgorithm", "notBefore", "subjectAlternativeNames";);
+pub(super) const MONITOR: Shape<'_> = shape!("timeout", "createdAt", "updatedAt", "domainName",
+    "httpVersion", "healthCheckProtocol", "interval", "healthyThreshold", "unhealthyThreshold",
+    "healthCheckMethod", "healthCheckPath", "successCode", "progressStatus", "displayStatus";);
+pub(super) const MEMBER: Shape<'_> = shape!("uuid", "address", "protocolPort", "weight", "monitorPort",
+    "subnetId", "name", "poolId", "typeCreate", "backup", "displayStatus", "createdAt",
+    "updateAt", "createdBy", "progressStatus";);
+pub(super) const POOL: Shape<'_> = shape!("uuid", "name", "protocol", "description", "loadBalanceMethod",
+    "displayStatus", "progressStatus", "stickiness", "tlsEncryption";
+    "members" => Shape::Array(&MEMBER), "healthMonitor" => MONITOR);
 
 pub(super) fn parse<T: WireField>(
     read: &Read,

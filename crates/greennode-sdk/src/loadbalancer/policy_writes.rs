@@ -2,7 +2,7 @@ use http::Method;
 use serde::{Serialize, Serializer, ser::SerializeStruct};
 
 use crate::wire::{
-    product::options::PathIds,
+    product::{guard::SourceSet, options::PathIds},
     strict_json::{Shape, ShapeField},
 };
 use crate::{Error, Failure, RequestContext, WriteDispatch};
@@ -312,13 +312,16 @@ impl Client {
                 .lock_load_balancer(ctx, &input.load_balancer_id)
                 .await
                 .map_err(|error| not_sent(Box::new(error)))?;
-            write.ready(ctx, None).await.map_err(not_sent)?;
+            let ready = write
+                .ready_parent(ctx, &SourceSet::default())
+                .await
+                .map_err(not_sent)?;
             let target = ChildTarget {
                 read: &LIST_POLICIES,
                 ..policy_target("", &ids)
             };
             let response = write
-                .send(ctx, Method::POST, &target, bytes, None)
+                .send(ctx, Method::POST, &target, bytes, None, &ready.sources)
                 .await
                 .map_err(|failure| write.create_failure(failure, "list-policies"))?;
             let uuid = write.acknowledged_id(&response, "list-policies", input.no_wait)?;
@@ -388,10 +391,13 @@ impl Client {
                 .await
                 .map_err(|error| not_sent(Box::new(error)))?;
             let target = policy_target(&input.policy_id, &ids);
-            let ready = write.ready(ctx, Some(&target)).await.map_err(not_sent)?;
-            let policy: Policy = GET_POLICY
-                .parse(ready.child.as_deref().unwrap_or("null"), &write.evidence)
+            let ready = write
+                .ready_child::<Policy>(ctx, &target, &SourceSet::default(), |row| {
+                    &row.progress_status
+                })
+                .await
                 .map_err(not_sent)?;
+            let policy = ready.child;
             let action = input.action.as_deref().unwrap_or(&policy.action);
             let redirect = Redirect {
                 pool: merge_redirect(
@@ -423,7 +429,14 @@ impl Client {
             let body = redirect.into_body("", action, rules);
             let bytes = encode_body(&body, &write.evidence).map_err(not_sent)?;
             write
-                .send(ctx, Method::PUT, &target, bytes, Some(&target))
+                .send(
+                    ctx,
+                    Method::PUT,
+                    &target,
+                    bytes,
+                    Some(&target),
+                    &ready.sources,
+                )
                 .await
                 .map(drop)?;
             let fallback = if input.no_wait {
@@ -597,4 +610,5 @@ async fn settle(
             (&row.uuid, &row.progress_status)
         })
         .await
+        .map(drop)
 }

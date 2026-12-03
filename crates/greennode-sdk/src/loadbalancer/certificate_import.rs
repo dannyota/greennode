@@ -196,7 +196,14 @@ impl Client {
             screen_input(&evidence, [body.name, body.r#type])
                 .map_err(|error| super::write::not_sent(*error))?;
             let result = self
-                .send_once(ctx, &REQUEST, &[], body, &mut evidence)
+                .send_once(
+                    ctx,
+                    &REQUEST,
+                    &[],
+                    body,
+                    &crate::wire::product::guard::SourceSet::default(),
+                    &mut evidence,
+                )
                 .await;
             let advice = format!(
                 "{OP}: import may have already reached the server; check with list-certificates --name {:?}, then match exactly",

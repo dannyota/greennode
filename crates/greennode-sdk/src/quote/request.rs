@@ -193,6 +193,7 @@ fn check_response(op: &Operation, response: &sender::Response) -> Result<(), Box
         .map(drop)
 }
 
+#[cfg(test)]
 pub(crate) async fn exchange(
     session: &Session,
     ctx: &RequestContext,
@@ -304,8 +305,8 @@ pub(crate) async fn exchange_direct_response_with_sources(
         overflow_overrides_status: false,
         sensitive: false,
         reflection: operation::Reflection::Guard,
-        no_redirect: true,
-        report_redirect: true,
+        no_redirect: pricing_quote,
+        report_redirect: pricing_quote,
         retry_config: retry::Config::default(),
     };
     let body = req

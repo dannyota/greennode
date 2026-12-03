@@ -5,12 +5,12 @@ use zeroize::Zeroizing;
 
 use crate::wire::product::{
     evidence::Evidence,
-    guard::{CleanReceipt, Guarded},
+    guard::{CleanReceipt, Guarded, ReceiptClass, SourceSet},
     operation::{self, Operation, RouteAuth},
-    options::Options,
+    options::{Options, Sources},
     redirect::{Classification, Retry},
     response, retry,
-    sender::{Response, SentCredentials},
+    sender::Response,
 };
 use crate::{ApiError, Error, ErrorClass, Failure, RecoveryAdvice, RequestContext, WriteDispatch};
 
@@ -37,6 +37,7 @@ impl Client {
         request: &Write,
         ids: &[&str],
         body: impl Serialize,
+        sources: &SourceSet,
         evidence: &mut Evidence,
     ) -> Result<Response, Failure<O>> {
         let session = &self.session;
@@ -85,6 +86,7 @@ impl Client {
             base,
             &op,
             &Options {
+                sources: Sources::Declared(sources),
                 receipt_policy: if request.sensitive {
                     crate::wire::product::guard::ReceiptPolicy::Transport
                 } else {
@@ -152,17 +154,20 @@ impl crate::error::ReceiptDetail for BusyRefusal {}
 impl BusyRefusal {
     pub(super) fn from_receipt(
         receipt: CleanReceipt<'_>,
-        credentials: &SentCredentials,
+        evidence: &Evidence,
         busy: impl FnOnce(&str) -> bool,
     ) -> Result<Option<Self>, Box<Error>> {
-        if response::inspect_error_message(&receipt, credentials, busy) == Some(true) {
-            return receipt.guard(()).map(Self).map(Some);
+        if response::inspect_error_message(&receipt, evidence.credentials(), busy) == Some(true) {
+            return receipt
+                .guard_source((), ReceiptClass::Ordinary, evidence)
+                .map(Self)
+                .map(Some);
         }
         Ok(None)
     }
 
-    pub(super) fn retain(&self, evidence: &mut Evidence) -> Result<(), Box<Error>> {
-        self.0.retain(evidence)
+    pub(super) fn sources(&self) -> Result<&SourceSet, Box<Error>> {
+        self.0.sources()
     }
 }
 

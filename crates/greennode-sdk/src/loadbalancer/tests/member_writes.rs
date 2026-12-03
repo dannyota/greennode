@@ -357,9 +357,16 @@ async fn member_send_step_refuses_an_expired_pre_write_bound_with_the_pool_only_
         read: &crate::loadbalancer::member_state::MEMBERS,
         ..crate::loadbalancer::pool_writes::pool_target("pool-1", &ids)
     };
-    let error = member_writes::send_replacement(&ctx, &pre, &mut write, &route, "{}".into())
-        .await
-        .unwrap_err();
+    let error = member_writes::send_replacement(
+        &ctx,
+        &pre,
+        &mut write,
+        &route,
+        "{}".into(),
+        &crate::wire::product::guard::SourceSet::default(),
+    )
+    .await
+    .unwrap_err();
     assert_eq!(
         error.detail::<crate::RecoveryAdvice>().unwrap().message(),
         "loadbalancer: resource busy: loadbalancer.AddPoolMember: pool is not ready; nothing sent"

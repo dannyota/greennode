@@ -1,14 +1,15 @@
 use http::Method;
 use serde::{Serialize, Serializer, ser::SerializeStruct};
 
-use crate::wire::strict_json::{Shape, ShapeField};
+use crate::wire::product::guard::SourceSet;
 use crate::{Error, Failure, RequestContext, WriteDispatch};
 
 use super::child_writes::{BOUND, ChildTarget, ChildWriter, WriteResult, encode_body, not_sent};
+pub(super) use super::guard::MEMBER;
+use super::guard::{self, MONITOR, POOL};
 use super::pool_output::PoolProjection;
 use super::wire::{DecodeError, Read, invalid_input, screen_input};
-use super::{Client, HealthMonitor, Pool, guard};
-use guard::shape;
+use super::{Client, HealthMonitor, Pool};
 
 const CREATE: &str = "loadbalancer.CreatePool";
 const UPDATE: &str = "loadbalancer.UpdatePool";
@@ -198,16 +199,6 @@ impl Serialize for UpdatePoolOutput {
     }
 }
 
-const MONITOR: Shape<'_> = shape!("timeout", "createdAt", "updatedAt", "domainName",
-    "httpVersion", "healthCheckProtocol", "interval", "healthyThreshold", "unhealthyThreshold",
-    "healthCheckMethod", "healthCheckPath", "successCode", "progressStatus", "displayStatus";);
-pub(super) const MEMBER: Shape<'_> = shape!("uuid", "address", "protocolPort", "weight", "monitorPort",
-    "subnetId", "name", "poolId", "typeCreate", "backup", "displayStatus", "createdAt",
-    "updateAt", "createdBy", "progressStatus";);
-const POOL: Shape<'_> = shape!("uuid", "name", "protocol", "description", "loadBalanceMethod",
-    "displayStatus", "progressStatus", "stickiness", "tlsEncryption";
-    "members" => Shape::Array(&MEMBER), "healthMonitor" => MONITOR);
-
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct PoolBody {
@@ -386,7 +377,10 @@ impl Client {
                 .lock_load_balancer(ctx, &load_balancer_id)
                 .await
                 .map_err(|error| not_sent(Box::new(error)))?;
-            let ready = write.ready(ctx, None).await.map_err(not_sent)?;
+            let ready = write
+                .ready_parent(ctx, &SourceSet::default())
+                .await
+                .map_err(not_sent)?;
             screen_input(&write.evidence, [protocol.as_str()]).map_err(not_sent)?;
             if ready.lb_type == "Layer 7" && protocol != "HTTP" {
                 return Err(not_sent(invalid_input(&format!(
@@ -399,7 +393,7 @@ impl Client {
                 ..pool_target("", &ids)
             };
             let response = write
-                .send(ctx, Method::POST, &target, bytes, None)
+                .send(ctx, Method::POST, &target, bytes, None, &ready.sources)
                 .await
                 .map_err(|failure| write.create_failure(failure, "list-pools"))?;
             let uuid = write.acknowledged_id(&response, "list-pools", no_wait)?;
@@ -460,21 +454,27 @@ impl Client {
                 .lock_load_balancer(ctx, &input.load_balancer_id)
                 .await
                 .map_err(|error| not_sent(Box::new(error)))?;
-            let ready = write.ready(ctx, Some(&target)).await.map_err(not_sent)?;
-            let pool: Pool = GET_POOL
-                .parse(ready.child.as_deref().unwrap_or("null"), &write.evidence)
-                .map_err(not_sent)?;
-            let row = write
-                .read_data(ctx, &GET_MONITOR, &ids)
+            let ready = write
+                .ready_child::<Pool>(ctx, &target, &SourceSet::default(), |row| {
+                    &row.progress_status
+                })
                 .await
                 .map_err(not_sent)?;
-            let monitor: HealthMonitor =
-                guard::parse(&GET_MONITOR, &row, &MONITOR, &write.evidence).map_err(not_sent)?;
-            if monitor.health_check_protocol.is_empty() {
-                return Err(not_sent(
-                    GET_MONITOR.decode_error(&write.evidence, DecodeError::InvalidShape),
-                ));
-            }
+            let pool = ready.child;
+            let monitor = write
+                .read_typed(ctx, &GET_MONITOR, &ids, &ready.sources, |row, evidence| {
+                    let monitor: HealthMonitor =
+                        guard::parse(&GET_MONITOR, row, &MONITOR, evidence)?;
+                    if monitor.health_check_protocol.is_empty() {
+                        return Err(GET_MONITOR.decode_error(evidence, DecodeError::InvalidShape));
+                    }
+                    Ok(monitor)
+                })
+                .await
+                .map_err(not_sent)?;
+            let mut write_sources = ready.sources;
+            write_sources.extend(monitor.sources().map_err(not_sent)?);
+            let monitor = monitor.into_checked(&write.evidence).map_err(not_sent)?;
             screen_input(
                 &write.evidence,
                 [pool.protocol.as_str(), &monitor.health_check_protocol],
@@ -483,7 +483,14 @@ impl Client {
             let body = merged(&input, &pool, &monitor).map_err(not_sent)?;
             let bytes = encode_body(&body, &write.evidence).map_err(not_sent)?;
             write
-                .send(ctx, Method::PUT, &target, bytes, Some(&target))
+                .send(
+                    ctx,
+                    Method::PUT,
+                    &target,
+                    bytes,
+                    Some(&target),
+                    &write_sources,
+                )
                 .await
                 .map(drop)?;
             let fallback = if input.no_wait {
@@ -514,11 +521,20 @@ fn merged(
         UPDATE,
         &monitor.health_check_protocol,
         [
-            or_blank(&input.health_check_path),
-            or_blank(&input.health_check_method),
-            or_blank(&input.health_check_http_version),
-            or_blank(&input.health_check_domain_name),
-            or_blank(&input.health_check_success_code),
+            input.health_check_path.as_deref().unwrap_or_default(),
+            input.health_check_method.as_deref().unwrap_or_default(),
+            input
+                .health_check_http_version
+                .as_deref()
+                .unwrap_or_default(),
+            input
+                .health_check_domain_name
+                .as_deref()
+                .unwrap_or_default(),
+            input
+                .health_check_success_code
+                .as_deref()
+                .unwrap_or_default(),
         ],
     )?;
     let mut health_monitor = MonitorBody {
@@ -586,14 +602,10 @@ fn nonempty(value: String) -> Option<String> {
 
 fn merge_string(input: &Option<String>, current: &Option<String>) -> String {
     input
-        .as_ref()
-        .or(current.as_ref())
-        .cloned()
+        .as_deref()
+        .or(current.as_deref())
         .unwrap_or_default()
-}
-
-fn or_blank(value: &Option<String>) -> &str {
-    value.as_deref().unwrap_or_default()
+        .into()
 }
 
 fn protocol_bool(protocol: &str, input: Option<bool>, current: bool) -> Option<bool> {
@@ -641,7 +653,9 @@ async fn finish<O>(
         Ok(())
     } else {
         let wait = ctx.child_with_deadline(write.client.session.clock().monotonic_now() + BOUND);
-        settle_until(ctx, &wait, write, target, creating, &mut pool).await
+        settle_until(ctx, &wait, write, target, creating, &mut pool)
+            .await
+            .map(drop)
     };
     write
         .check_acknowledgement(target)
@@ -653,11 +667,11 @@ async fn finish<O>(
         (Ok(()), Ok(output)) => Ok(output),
         (Ok(()), Err(error)) => Err(Failure::new(*error, None, WriteDispatch::MayHaveBeenSent)),
         (Err(error), retained) => {
-            let partial = if write.evidence.can_retain_partial() {
-                retained.ok()
-            } else {
-                None
-            };
+            let partial = write
+                .evidence
+                .can_retain_partial()
+                .then_some(())
+                .and(retained.ok());
             Err(Failure::new(
                 *error,
                 partial,
@@ -674,7 +688,7 @@ pub(super) async fn settle_until(
     target: &ChildTarget<'_>,
     creating: bool,
     last: &mut Pool,
-) -> Result<(), Box<Error>> {
+) -> Result<SourceSet, Box<Error>> {
     write
         .settle_child(ctx, wait, target, creating, last, |row: &Pool| {
             (&row.uuid, &row.progress_status)
