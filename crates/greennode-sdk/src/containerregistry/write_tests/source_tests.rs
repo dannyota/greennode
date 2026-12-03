@@ -224,6 +224,38 @@ async fn repository_settlement_keeps_original_error_when_trigger_later_reflects(
 }
 
 #[tokio::test]
+async fn repository_settlement_keeps_original_error_when_fallback_inventory_later_reflects() {
+    let server = Server::start(vec![
+        response("202 Accepted", r#"{"uuid":"repo-1","name":"images"}"#),
+        response(
+            "500 Internal Server Error",
+            r#"{"code":"FixtureServerError","message":"temporary failure"}"#,
+        ),
+        response(
+            "200 OK",
+            r#"{"data":[{"uuid":"other-repo","name":"other","backendName":"synthetic-bearer-3"}],"totalPage":1,"totalItem":1}"#,
+        ),
+        response("200 OK", r#"{"uuid":"repo-1","name":"images"}"#),
+    ]);
+    let failure = with_rotating_bearer(&server)
+        .create_repository(
+            &RequestContext::new().0,
+            CreateRepositoryInput::new("images", 4),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(server.requests(), 3);
+    assert_eq!(failure.write_dispatch(), WriteDispatch::MayHaveBeenSent);
+    assert_eq!(failure.error().class(), ErrorClass::NotSettled);
+    assert!(failure.error().chain().any(|layer| {
+        layer
+            .api_error()
+            .is_some_and(|api| api.observed_status() == Some(500))
+    }));
+    assert!(!format!("{failure:?}").contains("synthetic-bearer-3"));
+}
+
+#[tokio::test]
 async fn registry_source_decoder_shares_the_response_budget() {
     #[derive(Debug, Default, Deserialize, Serialize)]
     struct BudgetProbe {}
