@@ -5,7 +5,9 @@ use super::{
 use crate::RequestContext;
 use crate::wire::product::{
     evidence::Evidence,
+    guard::{SourceSet, decide_with_sources},
     operation::{self, Operation, Output},
+    options::{Options, Sources},
     redirect::{Classification, Retry},
     retry,
 };
@@ -82,8 +84,17 @@ impl Client {
             return Err(not_sent(Error::new(ErrorClass::InvalidInput).with_detail("greennode: invalid input: vks.DeleteCluster: ClusterID must be non-empty and contain only letters, digits, and hyphens")));
         }
         let mut evidence = Evidence::for_write();
-        self.cluster_state(ctx, &input.cluster_id, &mut evidence)
+        let empty = SourceSet::default();
+        let preflight = self
+            .cluster_state(ctx, &input.cluster_id, &empty, &mut evidence)
             .await
+            .map_err(|error| not_sent(*error))?;
+        let preflight_sources = preflight
+            .sources()
+            .map_err(|error| not_sent(*error))?
+            .clone();
+        let _ = preflight
+            .into_checked(&evidence)
             .map_err(|error| not_sent(*error))?;
         let output = DeleteClusterOutput::default();
         let operation = delete_operation();
@@ -98,11 +109,15 @@ impl Client {
             .session
             .runtime(ctx, &mut jitter)
             .map_err(|error| not_sent(*error))?;
+        let delete_options = Options {
+            sources: Sources::Declared(&preflight_sources),
+            ..Options::DEFAULT
+        };
         if let Err(failure) = operation::execute_with_evidence::<Acknowledgement>(
             runtime,
             base,
             &operation,
-            &crate::wire::product::options::Options::DEFAULT,
+            &delete_options,
             &[&input.cluster_id],
             &[],
             self.session.bearer_source(),
@@ -121,31 +136,39 @@ impl Client {
         if input.no_wait {
             return Ok(output);
         }
+        let mut carried = preflight_sources;
         wait_cluster(
             ctx,
             self.session.clock(),
             &mut evidence,
             async |wait, evidence| {
-                let checkpoint = evidence.guard_checkpoint();
-                match self.cluster_state(wait, &input.cluster_id, evidence).await {
-                    Err(error)
-                        if evidence.use_absence(
-                            &error,
+                let mut sources = carried.clone();
+                match self
+                    .cluster_state(wait, &input.cluster_id, &sources, evidence)
+                    .await
+                {
+                    Err(error) => {
+                        let Some(absence) = error.absence_sources(
                             crate::wire::product::absence::AbsenceRoute::global(
                                 "vks.GetCluster",
                                 "GET",
                                 "v1/clusters/{}",
                             ),
                             &[&input.cluster_id],
-                        )? =>
-                    {
-                        crate::wire::product::guard::Guarded::from_checkpoint(
-                            true, evidence, checkpoint,
-                        )?
-                        .into_checked(evidence)
+                        ) else {
+                            return Err(error);
+                        };
+                        sources.extend(&absence);
+                        decide_with_sources(evidence, &sources, |_| true)
                     }
-                    Err(error) => Err(error),
-                    Ok(status) => status.recheck(evidence).map(|_| false),
+                    Ok(status) => {
+                        let current = status.sources()?.clone();
+                        sources.extend(&current);
+                        let _ = status.into_checked(evidence)?;
+                        decide_with_sources(evidence, &sources, |_| ())?;
+                        carried = current;
+                        Ok(false)
+                    }
                 }
             },
         )
