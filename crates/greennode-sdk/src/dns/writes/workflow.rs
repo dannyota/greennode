@@ -46,6 +46,12 @@ enum PollStep<T> {
     Pending(SourceSet),
 }
 
+pub(super) enum RecordWait {
+    Once,
+    Active,
+    AfterActive,
+}
+
 pub(super) struct Workflow<'a> {
     client: &'a Client,
     ctx: &'a RequestContext,
@@ -306,19 +312,27 @@ impl<'a> Workflow<'a> {
                     requests.extend(continuation);
                     let zone = flow.zone(ctx, id, &requests).await?;
                     let (zone, proof) = zone.into_checked_parts(&flow.evidence)?;
-                    let mut decision = sources.clone();
-                    decision.extend(proof.sources()?);
-                    decision.extend(goal);
-                    let (is_error, is_settled) = decide_with_sources(&flow.evidence, &decision, |_| {
-                        (zone.status == ERROR, settled(&zone))
-                    })?;
+                    let mut status_decision = sources.clone();
+                    status_decision.extend(proof.sources()?);
+                    let (is_error, is_active) =
+                        decide_with_sources(&flow.evidence, &status_decision, |_| {
+                            (zone.status == ERROR, zone.status == ACTIVE)
+                        })?;
                     last = zone;
+                    if is_error {
+                        return Err(Box::new(flow.diagnostic(ErrorClass::Failed, &format!(
+                            "vngcloud: write failed: {}: {} is ERROR; every associated VPC needs Private DNS ENABLED, not ENABLING", flow.id, resource(flow),
+                        ))));
+                    }
+                    if !is_active {
+                        return Ok(PollStep::Pending(proof.sources()?.clone()));
+                    }
+                    let mut decision = status_decision;
+                    decision.extend(goal);
+                    let is_settled =
+                        decide_with_sources(&flow.evidence, &decision, |_| settled(&last))?;
                     if is_settled {
                         Ok(PollStep::Done(()))
-                    } else if is_error {
-                        Err(Box::new(flow.diagnostic(ErrorClass::Failed, &format!(
-                            "vngcloud: write failed: {}: {} is ERROR; every associated VPC needs Private DNS ENABLED, not ENABLING", flow.id, resource(flow),
-                        ))))
                     } else {
                         let mut continuation = proof.sources()?.clone();
                         continuation.extend(goal);
@@ -333,14 +347,17 @@ impl<'a> Workflow<'a> {
         &mut self,
         path: (&str, &str),
         fallback: Record,
-        no_wait: bool,
+        wait: RecordWait,
         sources: &SourceSet,
-        mut settled: impl FnMut(&Record, &HostedZone) -> bool,
+        settled: impl Fn(&Record, &HostedZone) -> bool,
         output: impl Fn(Record) -> O,
     ) -> Result<O, Failure<O>> {
         let (zone_id, id) = path;
+        let no_wait = matches!(wait, RecordWait::Once);
+        let require_prior_poll = matches!(wait, RecordWait::AfterActive);
         let resource = |flow: &Self| flow.record_label(id, (!no_wait).then_some(zone_id));
         let mut last = fallback;
+        let mut prior_active: Option<SourceSet> = None;
         let result = if no_wait {
             self.record(self.ctx, zone_id, id, sources)
                 .await
@@ -362,32 +379,46 @@ impl<'a> Workflow<'a> {
                     let record = flow.record(ctx, zone_id, id, &requests).await?;
                     let zone_value = zone.recheck(&flow.evidence)?;
                     let (record, proof) = record.into_checked_parts(&flow.evidence)?;
-                    let mut continuation = zone.sources()?.clone();
-                    continuation.extend(proof.sources()?);
-                    let mut decision = sources.clone();
-                    decision.extend(&continuation);
-                    let (is_error, is_settled) =
-                        decide_with_sources(&flow.evidence, &decision, |_| {
-                            let is_error = zone_value.status == ERROR || record.status == ERROR;
-                            let is_settled = !is_error
-                                && zone_value.status == ACTIVE
-                                && settled(&record, zone_value);
-                            (is_error, is_settled)
+                    let mut poll_sources = zone.sources()?.clone();
+                    poll_sources.extend(proof.sources()?);
+                    let mut status_decision = sources.clone();
+                    status_decision.extend(&poll_sources);
+                    let (is_error, is_active) =
+                        decide_with_sources(&flow.evidence, &status_decision, |_| {
+                            (
+                                zone_value.status == ERROR || record.status == ERROR,
+                                zone_value.status == ACTIVE,
+                            )
                         })?;
                     last = record;
                     if is_error {
-                        Err(Box::new(flow.diagnostic(
+                        return Err(Box::new(flow.diagnostic(
                             ErrorClass::Failed,
                             &format!(
                                 "vngcloud: write failed: {}: {} is ERROR",
                                 flow.id,
                                 resource(flow)
                             ),
-                        )))
-                    } else if is_settled {
+                        )));
+                    }
+                    if !is_active {
+                        return Ok(PollStep::Pending(poll_sources));
+                    }
+                    if require_prior_poll && prior_active.is_none() {
+                        prior_active = Some(poll_sources.clone());
+                        return Ok(PollStep::Pending(poll_sources));
+                    }
+                    let mut decision = status_decision;
+                    if let Some(prior) = &prior_active {
+                        decision.extend(prior);
+                    }
+                    let is_settled = decide_with_sources(&flow.evidence, &decision, |_| {
+                        settled(&last, zone_value)
+                    })?;
+                    if is_settled {
                         Ok(PollStep::Done(()))
                     } else {
-                        Ok(PollStep::Pending(continuation))
+                        Ok(PollStep::Pending(poll_sources))
                     }
                 },
             )

@@ -319,15 +319,55 @@ async fn record_settlement_rechecks_both_continuation_responses() {
         } else {
             field(RECORD, "subDomain", LATE)
         };
+        for sent in [4, 5] {
+            let server = Server::start(vec![
+                response("200 OK", ZONE),
+                response("204 No Content", ""),
+                response("200 OK", &zone),
+                response("200 OK", &record),
+                response("200 OK", ZONE),
+                response("200 OK", RECORD),
+            ]);
+            let result = rotating(&server, sent)
+                .update_record(
+                    &RequestContext::new().0,
+                    UpdateRecordInput {
+                        ttl: Some(300),
+                        ..UpdateRecordInput::new("zone-1", "record-1")
+                    },
+                )
+                .await;
+            assert_eq!(server.requests(), sent);
+            check_refusal(&result, WriteDispatch::MayHaveBeenSent);
+        }
+    }
+}
+
+#[tokio::test]
+async fn record_update_retains_qualifying_poll_proofs_across_updating_polls() {
+    let updating_zone = field(ZONE, "status", "UPDATING");
+    for dirty_zone in [true, false] {
+        let first_zone = if dirty_zone {
+            field(ZONE, "description", LATE)
+        } else {
+            ZONE.into()
+        };
+        let first_record = if dirty_zone {
+            RECORD.into()
+        } else {
+            field(RECORD, "subDomain", LATE)
+        };
         let server = Server::start(vec![
             response("200 OK", ZONE),
             response("204 No Content", ""),
-            response("200 OK", &zone),
-            response("200 OK", &record),
+            response("200 OK", &first_zone),
+            response("200 OK", &first_record),
+            response("200 OK", &updating_zone),
+            response("200 OK", RECORD),
             response("200 OK", ZONE),
             response("200 OK", RECORD),
         ]);
-        let result = rotating(&server, 4)
+        let result = rotating(&server, 6)
             .update_record(
                 &RequestContext::new().0,
                 UpdateRecordInput {
@@ -336,7 +376,7 @@ async fn record_settlement_rechecks_both_continuation_responses() {
                 },
             )
             .await;
-        assert_eq!(server.requests(), 4);
+        assert_eq!(server.requests(), 8);
         check_refusal(&result, WriteDispatch::MayHaveBeenSent);
     }
 }
@@ -423,4 +463,29 @@ async fn zone_replacement_settlement_rechecks_the_snapshot_for_inherited_fields(
         assert_eq!(server.requests(), 3);
         check_refusal(&result, WriteDispatch::MayHaveBeenSent);
     }
+}
+
+#[tokio::test]
+async fn zone_replacement_error_status_is_classified_before_checking_inherited_snapshot() {
+    let current = field(&field(ZONE, "description", "before"), "domainName", LATE);
+    let failed = field(&field(ZONE, "status", "ERROR"), "description", "before");
+    let server = Server::start(vec![
+        response("200 OK", &current),
+        response("204 No Content", ""),
+        response("200 OK", &failed),
+    ]);
+    let failure = rotating(&server, 2)
+        .update_hosted_zone(
+            &RequestContext::new().0,
+            UpdateHostedZoneInput {
+                description: Some("new".into()),
+                ..UpdateHostedZoneInput::new("zone-1")
+            },
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(server.requests(), 3);
+    assert_eq!(failure.write_dispatch(), WriteDispatch::MayHaveBeenSent);
+    assert_eq!(failure.error().class(), ErrorClass::Failed);
+    assert_eq!(failure.partial().unwrap().hosted_zone.status, "ERROR");
 }

@@ -19,8 +19,8 @@ use crate::wire::product::guard::SourceSet;
 use crate::{ApiError, Error, Failure, RequestContext, WriteDispatch};
 use wire::{Acknowledgement, Detail, RecordValueBody};
 use workflow::{
-    ACTIVE, RECORD, RECORDS, Workflow, ZONE, ZONES, discard_partial, encode, failure_reason,
-    invalid, not_sent,
+    ACTIVE, RECORD, RECORDS, RecordWait, Workflow, ZONE, ZONES, discard_partial, encode,
+    failure_reason, invalid, not_sent,
 };
 
 const CREATE_ZONE: &str = "dns.CreateHostedZone";
@@ -290,7 +290,7 @@ impl Client {
                 flow.settle_record(
                     (zone_id, id),
                     record,
-                    false,
+                    RecordWait::Active,
                     sources,
                     |record, _| record.status == ACTIVE,
                     |record| CreateRecordOutput { record },
@@ -348,16 +348,17 @@ impl Client {
                 enable_sticky_session: input.sticky_session.map(Field::Value),
                 ..Record::default()
             };
-            let mut polled = false;
+            let wait = if input.no_wait {
+                RecordWait::Once
+            } else {
+                RecordWait::AfterActive
+            };
             flow.settle_record(
                 path,
                 fallback,
-                input.no_wait,
+                wait,
                 &SourceSet::default(),
-                |record, zone| {
-                    let first = !std::mem::replace(&mut polled, true);
-                    !first && record.status == ACTIVE && matches_update(record, zone, &input)
-                },
+                |record, zone| record.status == ACTIVE && matches_update(record, zone, &input),
                 |record| UpdateRecordOutput { record },
             )
             .await
