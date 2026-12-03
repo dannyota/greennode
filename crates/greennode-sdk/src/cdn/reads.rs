@@ -1,4 +1,8 @@
-use crate::wire::product::evidence::Evidence;
+use crate::wire::product::{
+    evidence::Evidence,
+    guard::{Guarded, SourceSet},
+    output::{FieldScan, PublicOutput},
+};
 use bytes::Bytes;
 use hmac::{Hmac, KeyInit, Mac};
 use serde::Deserialize;
@@ -156,10 +160,21 @@ const STATE: Shape<'static> = Shape::Object(&[
     },
 ]);
 
+#[derive(serde::Serialize)]
 pub(super) struct WebDetail {
     pub(super) raw: Box<RawValue>,
     pub(super) status: i64,
     pub(super) model: WebAccelerator,
+}
+
+crate::error::debug_record!(WebDetail { raw, status, model });
+
+impl PublicOutput for WebDetail {
+    fn public_reflects(&self, scan: &FieldScan<'_>, identifier: bool) -> bool {
+        scan.field(&self.raw, identifier, "data", "data")
+            || scan.field(&self.status, identifier, "status", "status")
+            || scan.field(&self.model, identifier, "model", "model")
+    }
 }
 
 fn screened<T: serde::Serialize>(
@@ -229,9 +244,23 @@ impl Client {
     ) -> Result<WebDetail, Failure<()>> {
         let call = Call { id, ..GET_WEB };
         let data = self
-            .call_with_evidence(ctx, &call, &[cdn_id], Bytes::new(), evidence)
+            .call_with_evidence(
+                ctx,
+                &call,
+                &[cdn_id],
+                Bytes::new(),
+                &SourceSet::default(),
+                evidence,
+            )
             .await?;
-        decode_web_detail(&call, cdn_id, data, evidence.field_names(), evidence)
+        let mut user_uuids = Vec::new();
+        let detail =
+            decode_web_detail(&call, cdn_id, data, evidence.field_names(), &mut user_uuids)
+                .map_err(|error| read_failure(*error))?;
+        for uuid in user_uuids {
+            evidence.add_received_redaction(&uuid);
+        }
+        Ok(detail)
     }
 
     pub(super) async fn read_guard_detail(
@@ -239,19 +268,26 @@ impl Client {
         ctx: &RequestContext,
         id: &'static str,
         cdn_id: &str,
+        sources: &SourceSet,
         evidence: &mut Evidence,
-    ) -> Result<crate::wire::product::guard::Guarded<WebDetail>, Failure<()>> {
+    ) -> Result<Guarded<WebDetail>, Failure<()>> {
         let guard = super::wire::GuardCall(Call { id, ..GET_WEB });
-        let data = self.call_guard(ctx, &guard, &[cdn_id], evidence).await?;
-        let detail = decode_web_detail(
-            &guard.0,
-            cdn_id,
-            data,
-            crate::wire::strict_json::FieldNames::Canonical,
-            evidence,
-        )?;
-        crate::wire::product::guard::Guarded::latest(detail, evidence)
-            .map_err(|error| read_failure(*error))
+        let mut user_uuids = Vec::new();
+        let detail = self
+            .call_guard_source(ctx, &guard, &[cdn_id], sources, evidence, |call, data| {
+                decode_web_detail(
+                    call,
+                    cdn_id,
+                    data,
+                    crate::wire::strict_json::FieldNames::Canonical,
+                    &mut user_uuids,
+                )
+            })
+            .await?;
+        for uuid in user_uuids {
+            evidence.add_received_redaction(&uuid);
+        }
+        Ok(detail)
     }
 
     /// Lists certificate metadata without PEM text.
@@ -380,14 +416,14 @@ fn decode_web_detail(
     cdn_id: &str,
     data: Option<Box<serde_json::value::RawValue>>,
     names: crate::wire::strict_json::FieldNames,
-    evidence: &mut Evidence,
-) -> Result<WebDetail, Failure<()>> {
-    let malformed = || read_failure(call.unexpected(200));
+    user_uuids: &mut Vec<Secret>,
+) -> Result<WebDetail, Box<Error>> {
+    let malformed = || Box::new(call.unexpected(200));
     let raw = data.ok_or_else(malformed)?;
-    let (state, mut model, user_uuids): (State, WebAccelerator, Vec<Secret>) =
+    let (state, mut model, uuids): (State, WebAccelerator, Vec<Secret>) =
         lossy::with_normalized(raw.get().as_bytes(), |text| {
             if names.has_case_variant(text.as_bytes(), &STATE) {
-                return Err(read_failure(
+                return Err(Box::new(
                     crate::wire::product::operation::unsafe_guard_response(call.id),
                 ));
             }
@@ -401,19 +437,17 @@ fn decode_web_detail(
             let model = serde_json::from_str(text).map_err(|_| malformed())?;
             let fields: BTreeMap<String, &RawValue> =
                 serde_json::from_str(text).map_err(|_| malformed())?;
-            let mut user_uuids = Vec::new();
+            let mut uuids = Vec::new();
             for (key, raw) in fields {
                 if crate::wire::strict_json::field_matches(&key, "userUuid") {
                     let uuid: Option<String> =
                         serde_json::from_str(raw.get()).map_err(|_| malformed())?;
-                    user_uuids.extend(uuid.filter(|value| !value.is_empty()).map(Secret::new));
+                    uuids.extend(uuid.filter(|value| !value.is_empty()).map(Secret::new));
                 }
             }
-            Ok((state, model, user_uuids))
+            Ok((state, model, uuids))
         })?;
-    for uuid in user_uuids {
-        evidence.add_received_redaction(&uuid);
-    }
+    user_uuids.extend(uuids);
     model.status = super::Field::Value(state.status);
     Ok(WebDetail {
         raw,

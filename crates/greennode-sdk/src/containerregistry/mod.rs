@@ -369,12 +369,13 @@ impl Client {
         body: bytes::Bytes,
         evidence: &mut Evidence,
     ) -> Result<T, Failure<O>> {
+        let no_sources = SourceSet::default();
         self.request_with_options(
             ctx,
             operation,
             path,
             query,
-            (body, Options::DEFAULT),
+            (body, source_options(&no_sources)),
             evidence,
         )
         .await

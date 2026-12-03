@@ -9,12 +9,12 @@ use serde_json::{
 };
 
 use super::{
-    Call, Client, WebAccelerator, WriteKind, invalid, possibly_applied,
+    Call, Client, WebAccelerator, WriteKind, before_send, invalid, possibly_applied,
     settle::{Poll, Target, finish},
 };
 use crate::cdn::wire::convert;
 use crate::quote::go_marshal::GoMarshal;
-use crate::wire::product::{lossy, options::PathIds};
+use crate::wire::product::{guard::decide_with_sources, lossy, options::PathIds};
 use crate::{Failure, RequestContext};
 
 const UPDATE: Call = Call::write("cdn.UpdateWebAccelerator", "v1/cdn/update", &Method::PUT);
@@ -200,7 +200,7 @@ impl Client {
             let mut evidence = self
                 .write_evidence(ctx, Some(&input.values()), Some(&input.cdn_id))
                 .map_err(convert)?;
-            let (initial, _) = self
+            let (initial, preflight_sources, _) = self
                 .preflight(
                     ctx,
                     &UPDATE,
@@ -223,7 +223,10 @@ impl Client {
             let body = Bytes::from(body);
             let projected = lossy::from_slice(&body).map_err(malformed)?;
             let output = |web_accelerator| UpdateWebAcceleratorOutput { web_accelerator };
-            if original == projected {
+            let unchanged =
+                decide_with_sources(&evidence, &preflight_sources, |_| original == projected)
+                    .map_err(|error| convert(before_send(*error)))?;
+            if unchanged {
                 return finish(initial, None, &evidence, output);
             }
             let transport = evidence.transport_only();
@@ -235,7 +238,7 @@ impl Client {
                 ));
             }
             if let Err(failure) = self
-                .call_with_evidence(ctx, &UPDATE, &[], body, &mut evidence)
+                .call_with_evidence(ctx, &UPDATE, &[], body, &preflight_sources, &mut evidence)
                 .await
             {
                 let failure = self
@@ -243,11 +246,12 @@ impl Client {
                     .await;
                 return Err(convert(possibly_applied(failure, "update")));
             }
+            drop(preflight_sources);
             let mut poll = Poll::new(self, ctx, &UPDATE, &input.cdn_id, &mut evidence);
             let (last, error) = if input.no_wait {
                 poll.read_once(initial).await
             } else {
-                poll.settle(Target::ACTIVE, initial, false).await
+                poll.settle(Target::ACTIVE, initial, None).await
             };
             finish(last, error, &evidence, output)
         })

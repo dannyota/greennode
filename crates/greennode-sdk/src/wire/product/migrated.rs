@@ -1,7 +1,18 @@
 use super::options::Sources;
 
 const SERVICES: &[&str] = &[
-    "billing", "backup", "database", "dns", "network", "portal", "pricing", "tagging", "vks",
+    "billing",
+    "backup",
+    "database",
+    "dns",
+    "network",
+    "portal",
+    "pricing",
+    "tagging",
+    "vks",
+    "cdn",
+    "globalloadbalancer",
+    "containerregistry",
 ];
 
 fn covers(id: &str) -> bool {
@@ -47,5 +58,15 @@ mod tests {
         assert!(!covers("vkss.GetCluster"));
         assert!(!covers("tagging"));
         assert!(!covers("vks"));
+        assert!(covers("cdn.GetWebAccelerator"));
+        assert!(!covers("not-cdn.GetWebAccelerator"));
+        assert!(!covers("cdn"));
+        assert!(covers("globalloadbalancer.GetLoadBalancer"));
+        assert!(!covers("not-globalloadbalancer.GetLoadBalancer"));
+        assert!(!covers("globalloadbalancer"));
+        assert!(covers("containerregistry.ListRepositories"));
+        assert!(!covers("not-containerregistry.ListRepositories"));
+        assert!(!covers("containerregistry"));
+        assert!(!covers("portal.GetUserInfo"));
     }
 }

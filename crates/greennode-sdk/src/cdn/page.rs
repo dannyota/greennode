@@ -8,7 +8,7 @@ use super::models::redact_text;
 use super::wire::{convert, operation, raw, read_failure};
 use super::{Client, ErrorDetail};
 use crate::error::SafeText;
-use crate::wire::product::evidence::Evidence;
+use crate::wire::product::{evidence::Evidence, guard::SourceSet};
 use crate::{ApiError, Error, ErrorClass, Failure, RequestContext};
 
 const OP: &str = "cdn.ListIPRanges";
@@ -53,8 +53,8 @@ impl Client {
                 self,
                 ctx,
                 &operation,
-                &[],
-                Bytes::new(),
+                (&[], Bytes::new()),
+                &SourceSet::default(),
                 &mut evidence,
                 true,
             )
