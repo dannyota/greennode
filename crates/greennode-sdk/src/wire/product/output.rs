@@ -10,12 +10,13 @@ pub(crate) trait PublicOutput: std::fmt::Debug {
     fn public_reflects(&self, scan: &FieldScan<'_>, identifier: bool) -> bool;
 }
 
+#[derive(Clone)]
 enum Operand {
     Text(Zeroizing<String>),
     Identifier(Zeroizing<String>),
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(super) struct Operands {
     fields: Vec<Operand>,
     bytes: usize,

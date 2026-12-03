@@ -6,6 +6,10 @@ pub(crate) mod identifier;
 pub(crate) mod lossy;
 #[cfg(any(test, feature = "test-support"))]
 mod migrated;
+#[cfg(any(test, feature = "test-support"))]
+pub(crate) fn assert_not_legacy(id: &str, sources: &options::Sources<'_>) {
+    migrated::assert_not_legacy(id, sources);
+}
 pub(crate) mod operation;
 pub(crate) mod options;
 pub(crate) mod output;

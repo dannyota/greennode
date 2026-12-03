@@ -495,7 +495,7 @@ impl Client {
     async fn read_path<T: Data, O>(
         &self,
         ctx: &RequestContext,
-        operation: &Operation,
+        operation: &ReadOperation,
         path: &[&str],
         query: &[(&str, &str)],
         evidence: &mut Evidence,
@@ -508,7 +508,7 @@ impl Client {
             query,
             ReceiptClass::Ordinary,
             evidence,
-            &empty,
+            Sources::Declared(&empty),
         )
         .await
         .map(|envelope| envelope.data)
@@ -541,7 +541,7 @@ impl Client {
     async fn read_source<T: Data + PublicOutput, O>(
         &self,
         ctx: &RequestContext,
-        operation: &Operation,
+        operation: &ReadOperation,
         path: &[&str],
         query: &[(&str, &str)],
         receipt_class: ReceiptClass,
@@ -555,7 +555,7 @@ impl Client {
             query,
             receipt_class,
             evidence,
-            sources,
+            Sources::Declared(sources),
         )
         .await?
         .guarded
@@ -569,13 +569,15 @@ impl Client {
     async fn read_envelope<T: Output, O>(
         &self,
         ctx: &RequestContext,
-        operation: &Operation,
+        operation: &ReadOperation,
         path: &[&str],
         query: &[(&str, &str)],
         receipt_class: ReceiptClass,
         evidence: &mut Evidence,
-        sources: &SourceSet,
+        sources: Sources<'_>,
     ) -> Result<T, Failure<O>> {
+        #[cfg(any(test, feature = "test-support"))]
+        crate::wire::product::assert_not_legacy(operation.full_id, &sources);
         let base = self
             .session
             .endpoints()
@@ -595,7 +597,7 @@ impl Client {
             &Options {
                 path_ids: PathIds::WithUnderscore,
                 receipt_class,
-                sources: Sources::Declared(sources),
+                sources,
                 ..Options::DEFAULT
             },
             path,
@@ -651,25 +653,43 @@ fn invalid_input() -> Error {
 fn failure<T>(error: Error) -> Failure<T> {
     Failure::new(error, None, WriteDispatch::NotAWrite)
 }
-fn read_operation(id: &'static str, template: &'static str) -> Operation {
-    Operation {
-        id: id.strip_prefix("database.").unwrap_or(id),
-        template,
-        method: Method::GET,
-        class: Classification::Read,
-        retry: Retry::Repeatable,
-        success: &[StatusCode::OK],
-        cap: 8 << 20,
-        allow_recovery: true,
-        allow_empty: false,
-        no_output: false,
-        keep_status: false,
-        raw_body: false,
-        overflow_overrides_status: false,
-        sensitive: true,
-        reflection: crate::wire::product::operation::Reflection::Refuse,
-        no_redirect: true,
-        report_redirect: true,
-        retry_config: retry::Config::default(),
+struct ReadOperation {
+    #[cfg(any(test, feature = "test-support"))]
+    full_id: &'static str,
+    operation: Operation,
+}
+
+impl std::ops::Deref for ReadOperation {
+    type Target = Operation;
+
+    fn deref(&self) -> &Operation {
+        &self.operation
+    }
+}
+
+fn read_operation(id: &'static str, template: &'static str) -> ReadOperation {
+    ReadOperation {
+        #[cfg(any(test, feature = "test-support"))]
+        full_id: id,
+        operation: Operation {
+            id: id.strip_prefix("database.").unwrap_or(id),
+            template,
+            method: Method::GET,
+            class: Classification::Read,
+            retry: Retry::Repeatable,
+            success: &[StatusCode::OK],
+            cap: 8 << 20,
+            allow_recovery: true,
+            allow_empty: false,
+            no_output: false,
+            keep_status: false,
+            raw_body: false,
+            overflow_overrides_status: false,
+            sensitive: true,
+            reflection: crate::wire::product::operation::Reflection::Refuse,
+            no_redirect: true,
+            report_redirect: true,
+            retry_config: retry::Config::default(),
+        },
     }
 }

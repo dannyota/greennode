@@ -407,3 +407,110 @@ async fn delete_polling_rechecks_preflight_reply_and_continuation() {
         }
     }
 }
+
+#[tokio::test]
+async fn delete_carries_discovered_project_proof_and_keeps_configured_unchanged() {
+    const LATER: &str = "late-delete-discovered-project-bearer";
+    let projects = |extra: &str| {
+        response(
+            "200 OK",
+            format!(r#"{{"projects":[{{"projectId":"project-1","region":"hcm-3","ignored":"{extra}"}}]}}"#)
+                .as_bytes(),
+        )
+    };
+    let build_client = |server: &Server, configured: bool, rotate_after: usize| {
+        let mut options = ConfigOptions::default()
+            .with_region("hcm-3".into())
+            .with_clock(PollClock::new())
+            .with_credentials_provider(Arc::new(Rotating(0.into(), rotate_after, LATER)));
+        if configured {
+            options = options.with_project_id("project-1".into());
+        }
+        let options = with_write_loopback(Product::Database, options, server);
+        let options = with_write_loopback(Product::Vserver, options, server);
+        Client::new(&Config::new(options).unwrap())
+    };
+    let unconfigured_replies = |extra: &str| {
+        let mut replies = delete_reads(br#"{"code":200,"data":[]}"#);
+        replies.insert(1, projects(extra));
+        replies.extend([
+            response("204 No Content", b""),
+            response("404 Not Found", b"{}"),
+        ]);
+        replies
+    };
+
+    for rotate_after in 2..=6 {
+        let server = Server::start(unconfigured_replies(LATER));
+        let client = build_client(&server, false, rotate_after);
+        let (ctx, _) = RequestContext::new();
+        let failure = client
+            .delete_database_instance(&ctx, DeleteDatabaseInstanceInput::new("db-1"))
+            .await
+            .unwrap_err();
+        assert_eq!(server.requests(), rotate_after);
+        assert_eq!(failure.write_dispatch(), WriteDispatch::NotSent);
+        assert!(failure.partial().is_none());
+        assert!(
+            server
+                .heads()
+                .iter()
+                .all(|head| !head.starts_with(b"POST "))
+        );
+    }
+
+    let server = Server::start(unconfigured_replies("clean-discovery"));
+    let client = build_client(&server, false, 99);
+    let (ctx, _) = RequestContext::new();
+    let output = client
+        .delete_database_instance(&ctx, DeleteDatabaseInstanceInput::new("db-1"))
+        .await
+        .unwrap();
+    assert!(output.deleted);
+    assert_eq!(server.requests(), 8);
+    assert!(server.heads()[1].starts_with(b"GET /v1/projects "));
+
+    let mut configured_replies = delete_reads(br#"{"code":200,"data":[]}"#);
+    configured_replies.extend([
+        response("204 No Content", b""),
+        response("404 Not Found", b"{}"),
+    ]);
+    let server = Server::start(configured_replies);
+    let client = build_client(&server, true, 99);
+    let output = client
+        .delete_database_instance(&ctx, DeleteDatabaseInstanceInput::new("db-1"))
+        .await
+        .unwrap();
+    assert!(output.deleted);
+    assert_eq!(server.requests(), 7);
+    assert!(
+        server
+            .heads()
+            .iter()
+            .all(|head| !head.starts_with(b"GET /v1/projects "))
+    );
+
+    let mut cached_replies = unconfigured_replies(LATER);
+    cached_replies.extend(delete_reads(br#"{"code":200,"data":[]}"#));
+    cached_replies.extend([
+        response("204 No Content", b""),
+        response("404 Not Found", b"{}"),
+    ]);
+    let server = Server::start(cached_replies);
+    let client = build_client(&server, false, 13);
+    assert!(
+        client
+            .delete_database_instance(&ctx, DeleteDatabaseInstanceInput::new("db-1"))
+            .await
+            .unwrap()
+            .deleted
+    );
+    assert_eq!(server.requests(), 8);
+    let failure = client
+        .delete_database_instance(&ctx, DeleteDatabaseInstanceInput::new("db-1"))
+        .await
+        .unwrap_err();
+    assert_eq!(server.requests(), 13);
+    assert_eq!(failure.write_dispatch(), WriteDispatch::NotSent);
+    assert!(failure.partial().is_none());
+}

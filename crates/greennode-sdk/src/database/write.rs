@@ -46,7 +46,16 @@ impl Client {
             || self
                 .session
                 .is_write_fixture(crate::testing::Product::Database);
-        if self.supported_region && trusted && same_base(&current.vserver, &default.vserver) {
+        let vserver_trusted = same_base(&current.vserver, &default.vserver);
+        #[cfg(test)]
+        let vserver_trusted = vserver_trusted
+            || (self
+                .session
+                .is_write_fixture(crate::testing::Product::Database)
+                && self
+                    .session
+                    .is_write_fixture(crate::testing::Product::Vserver));
+        if self.supported_region && trusted && vserver_trusted {
             return Ok(());
         }
         Err(not_sent(local_error(

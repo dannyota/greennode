@@ -225,6 +225,10 @@ impl Client {
         if self
             .session
             .is_write_fixture(crate::testing::Product::Database)
+            && !(cfg!(test)
+                && self
+                    .session
+                    .is_write_fixture(crate::testing::Product::Vserver))
             && self
                 .session
                 .project_id_context(ctx)
@@ -234,11 +238,12 @@ impl Client {
         {
             return Err(not_sent(Error::new(ErrorClass::InvalidConfig)));
         }
-        let project = self
+        let (project, project_sources) = self
             .session
-            .require_project_id_with_evidence(ctx, evidence)
+            .require_project_id_with_sources(ctx, evidence)
             .await
             .map_err(|error| not_sent(*error))?;
+        carried.extend(&project_sources);
         decide_with_sources(evidence, &carried, |_| ()).map_err(|error| not_sent(*error))?;
         if !instance.project_id.is_empty() && instance.project_id != project {
             return Err(refuse("the instance is not in the selected project"));

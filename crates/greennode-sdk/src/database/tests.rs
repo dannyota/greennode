@@ -351,3 +351,23 @@ async fn unrelated_dirty_receipt_does_not_block_database_reads() {
     .await;
     assert_eq!(server.requests(), 7);
 }
+
+#[tokio::test]
+#[should_panic(expected = "legacy dispatch for a migrated operation")]
+async fn database_read_with_legacy_sources_trips_migrated_guard() {
+    let server = Server::start(vec![response("200 OK", br#"{"code":200,"data":[]}"#)]);
+    let client = client(&server);
+    let (ctx, _) = RequestContext::new();
+    let mut evidence = Evidence::new();
+    let _ = client
+        .read_envelope::<Envelope<Vec<EngineVersion>>, ()>(
+            &ctx,
+            &read_operation(ENGINE_VERSIONS.0, ENGINE_VERSIONS.1),
+            &[],
+            &[],
+            ReceiptClass::Ordinary,
+            &mut evidence,
+            Sources::Legacy,
+        )
+        .await;
+}

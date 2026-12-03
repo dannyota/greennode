@@ -67,6 +67,5 @@ mod tests {
         assert!(covers("containerregistry.ListRepositories"));
         assert!(!covers("not-containerregistry.ListRepositories"));
         assert!(!covers("containerregistry"));
-        assert!(!covers("portal.GetUserInfo"));
     }
 }

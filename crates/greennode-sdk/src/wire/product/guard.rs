@@ -647,31 +647,22 @@ impl Guarded<(f64, f64)> {
         cap: f64,
     ) -> Result<Self, Box<Error>> {
         let invalid = || Box::new(unsafe_guard_response("pricing.GetQuote"));
-        let price = DecisionPrice { quoted, cap };
         let mut receipts = source.sources().map_err(|_| invalid())?.receipts();
         let proof = match (receipts.next(), receipts.next()) {
-            (Some(proof), None) if Proof::attach_price(proof, price) => proof,
+            (Some(proof), None) => proof,
             _ => return Err(invalid()),
         };
         let creds = evidence.credentials();
-        let budget = source.decision_budget(creds);
-        let approval = source.approve(creds, &budget)?;
-        if proof.policies().any(|policy| {
-            let scoped = match policy {
-                ReceiptPolicy::All => creds.clone(),
-                ReceiptPolicy::Guard | ReceiptPolicy::BillingHistory => creds.guard_credentials(),
-                ReceiptPolicy::Transport | ReceiptPolicy::PrivateIssuance(_) => {
-                    creds.transport_only()
-                }
-            };
-            let matcher = BodyMatcher::for_receipt(&scoped, &budget);
-            matcher.selection().is_none() || price.reflects(&matcher)
-        }) {
-            return Err(proof.refusal());
-        }
-        approval
-            .release(Self::declared((quoted, cap), proof.clone()))
-            .ok_or_else(|| proof.refusal())
+        source.approve(creds, &source.decision_budget(creds))?;
+        let pool = evidence.receipt_pool().ok_or_else(invalid)?;
+        let priced = proof
+            .with_price(&pool, DecisionPrice { quoted, cap })
+            .ok_or_else(invalid)?;
+        let guarded = Self::declared((quoted, cap), priced);
+        guarded
+            .approve(creds, &guarded.decision_budget(creds))?
+            .release(guarded)
+            .ok_or_else(invalid)
     }
 }
 
@@ -1450,7 +1441,7 @@ fn third() {}
     }
 
     #[tokio::test]
-    async fn price_from_attaches_decision_price_and_rejects_multi_or_duplicate() {
+    async fn price_from_mints_fresh_receipt_without_mutating_source() {
         use super::{CleanReceipt, Evidence, Guarded, ReceiptClass, ReceiptPolicy};
         use crate::wire::product::{
             absence::{ClassifiedMode, RequestIdentity},
@@ -1474,7 +1465,7 @@ fn third() {}
                     body,
                     Screen::Clean.clean().unwrap(),
                     request,
-                    ReceiptPolicy::Guard,
+                    ReceiptPolicy::All,
                 )
                 .guard_source((), ReceiptClass::Ordinary, evidence)
                 .unwrap()
@@ -1484,14 +1475,27 @@ fn third() {}
             let combined = first.clone().with_proofs_of(&second);
             assert!(Guarded::price_from(&combined, &evidence, 100.0, 200.0).is_err());
 
-            first.recheck(&evidence).unwrap();
-            let price = Guarded::price_from(&first, &evidence, 100.0, 250.0).unwrap();
+            let mut full = Evidence::new();
+            full.add_bearer(&crate::Secret::new("toy-guard-early"));
+            full.add_operation_password(&crate::Secret::new("456789"));
+            first.recheck(&full).unwrap();
+
+            assert!(Guarded::price_from(&first, &full, 100.0, 456_789.0).is_err());
+
+            let reflected = Guarded::price_from(&first, &evidence, 100.0, 456_789.0).unwrap();
+            assert!(reflected.recheck(&full).is_err());
+
+            let first_price = Guarded::price_from(&first, &evidence, 100.0, 250.0).unwrap();
+            let second_price = Guarded::price_from(&first, &evidence, 100.0, 350.0).unwrap();
             assert!(evidence.guards_after(0).is_empty());
-            assert!(Guarded::price_from(&first, &evidence, 100.0, 250.0).is_err());
-            assert_eq!(price.recheck(&evidence).unwrap(), &(100.0, 250.0));
+            assert!(Guarded::price_from(&first_price, &evidence, 100.0, 350.0).is_err());
+            assert_eq!(first_price.recheck(&evidence).unwrap(), &(100.0, 250.0));
+            assert_eq!(second_price.recheck(&evidence).unwrap(), &(100.0, 350.0));
 
             evidence.add_bearer(&crate::Secret::new("250.00"));
-            assert!(price.recheck(&evidence).is_err());
+            assert!(first_price.recheck(&evidence).is_err());
+            assert!(first.recheck(&evidence).is_ok());
+            assert_eq!(second_price.recheck(&evidence).unwrap(), &(100.0, 350.0));
         })
         .await;
     }
