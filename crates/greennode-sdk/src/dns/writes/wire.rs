@@ -3,7 +3,10 @@ use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use super::super::{HostedZone, RecordValue, models::Resource, wire::decode};
 use crate::Error;
 use crate::wire::product::{
-    operation::{Operation, Output},
+    evidence::Evidence,
+    guard::Guarded,
+    operation::{Operation, Output, unsafe_guard_response},
+    output::{FieldScan, PublicOutput},
     sender::Response,
 };
 use crate::wire::strict_json::{Shape, ShapeField};
@@ -14,24 +17,75 @@ pub(super) struct Detail<T> {
     pub(super) data: T,
 }
 
-impl<T: DeserializeOwned + Default + Resource> Output for Detail<Option<T>> {
+impl<T: DeserializeOwned + Resource + Serialize> Output for Detail<Option<T>> {
     const SCHEMA: Shape<'static> = Shape::Object(&[ShapeField {
         name: "data",
         shape: T::SHAPE,
     }]);
 
     fn decode_response(operation: &Operation, response: &Response) -> Result<Self, Box<Error>> {
-        decode(operation, response, true)
+        let decoded: Self = decode(operation, response, true)?;
+        #[cfg(any(test, feature = "test-support"))]
+        response.record_projection(&decoded.data);
+        Ok(decoded)
     }
 }
 
 #[derive(Default, Deserialize)]
+pub(super) struct SourceDetail<T> {
+    #[serde(skip)]
+    proof: Option<Guarded<Option<T>>>,
+}
+
+impl<T: Default + Serialize + PublicOutput> Output for SourceDetail<T>
+where
+    Detail<Option<T>>: Output,
+{
+    const SCHEMA: Shape<'static> = Detail::<Option<T>>::SCHEMA;
+
+    fn decode_response(op: &Operation, response: &Response) -> Result<Self, Box<Error>> {
+        response.classify(op.id, op.success, (true, op.sensitive, op.retry), false)?;
+        let evidence = Evidence::from_credentials(&response.credentials);
+        let proof = response.decode_source(&evidence, |_| {
+            decode::<Detail<Option<T>>>(op, response, true).map(|detail| detail.data)
+        })?;
+        Ok(Self { proof: Some(proof) })
+    }
+}
+
+impl<T> SourceDetail<T> {
+    pub(super) fn into_source(self, op: &'static str) -> Result<Guarded<Option<T>>, Box<Error>> {
+        self.proof
+            .ok_or_else(|| Box::new(unsafe_guard_response(op)))
+    }
+}
+
+#[derive(Default, Deserialize, Serialize)]
 pub(super) struct ZoneSnapshot {
     #[serde(flatten)]
     zone: HostedZone,
     description: Option<String>,
     #[serde(rename = "assocVpcIds")]
     vpc_ids: Option<Vec<Option<String>>>,
+}
+
+crate::error::debug_record!(ZoneSnapshot {
+    zone,
+    description,
+    vpc_ids
+});
+
+impl PublicOutput for ZoneSnapshot {
+    fn public_reflects(&self, scan: &FieldScan<'_>, identifier: bool) -> bool {
+        scan.field(&self.zone, identifier, "zone", "zone")
+            || scan.field(&self.description, identifier, "description", "description")
+            || scan.field(
+                &self.vpc_ids,
+                identifier,
+                "assocVpcIds",
+                "associated_vpc_ids",
+            )
+    }
 }
 
 impl ZoneSnapshot {

@@ -15,6 +15,7 @@ use serde::Serialize;
 
 use super::{Client, Field, HostedZone, Record, RecordValue, api_error, validate_ids};
 use crate::error::SafeText;
+use crate::wire::product::guard::SourceSet;
 use crate::{ApiError, Error, Failure, RequestContext, WriteDispatch};
 use wire::{Acknowledgement, Detail, RecordValueBody};
 use workflow::{
@@ -58,6 +59,7 @@ impl Client {
                     ZONES,
                     &[],
                     body,
+                    &SourceSet::default(),
                 )
                 .await
                 .map_err(create_failure(CREATE_ZONE))?;
@@ -80,7 +82,7 @@ impl Client {
             else {
                 return Err(missing_id(CREATE_ZONE, status));
             };
-            flow.with_acknowledgement(&acknowledged, async move |flow, id| {
+            flow.with_acknowledgement(&acknowledged, async move |flow, id, sources| {
                 if input.no_wait {
                     return Ok(CreateHostedZoneOutput {
                         hosted_zone: flow.clean(zone),
@@ -90,6 +92,7 @@ impl Client {
                     id,
                     zone,
                     false,
+                    (sources, &SourceSet::default()),
                     |zone| zone.status == ACTIVE,
                     |hosted_zone| CreateHostedZoneOutput { hosted_zone },
                 )
@@ -113,11 +116,12 @@ impl Client {
                 input.description.is_some() || input.vpc_ids.is_some(),
             )?;
             let mut flow = Workflow::start(self, ctx, UPDATE_ZONE).await?;
-            let current = flow.ready(id).await?;
-            let current = current
-                .recheck(&flow.evidence)
-                .map_err(|error| not_sent(*error))?
-                .clone();
+            let (current, snapshot) = flow
+                .ready(id)
+                .await?
+                .into_checked_parts(&flow.evidence)
+                .map_err(|error| not_sent(*error))?;
+            let sources = snapshot.sources().map_err(|error| not_sent(*error))?;
             if (input.description.is_none()
                 && flow
                     .evidence
@@ -135,6 +139,7 @@ impl Client {
                     "dns.UpdateHostedZone: incomplete hosted zone replacement snapshot",
                 )));
             }
+            let uses_snapshot = input.description.is_none() || input.vpc_ids.is_none();
             let description = input.description.unwrap_or(current.description);
             let assoc_vpc_ids = input.vpc_ids.unwrap_or(current.associated_vpc_ids);
             let body = encode(&UpdateZoneBody {
@@ -148,7 +153,7 @@ impl Client {
                 ..HostedZone::default()
             };
             if let Err(err) = flow
-                .send::<Acknowledgement>(Method::PUT, ZONE, &[id], body)
+                .send::<Acknowledgement>(Method::PUT, ZONE, &[id], body, sources)
                 .await
             {
                 let (error, _, dispatch) = err.into_parts();
@@ -167,10 +172,18 @@ impl Client {
             }
             let description = fallback.description.clone();
             let vpc_ids = fallback.associated_vpc_ids.clone();
+            let empty = SourceSet::default();
+            let goal = if uses_snapshot && !input.no_wait {
+                sources.clone()
+            } else {
+                SourceSet::default()
+            };
+            drop(snapshot);
             flow.settle_zone(
                 id,
                 fallback,
                 input.no_wait,
+                (&empty, &goal),
                 |zone| {
                     zone.status == ACTIVE
                         && zone.description == description
@@ -192,10 +205,11 @@ impl Client {
             let id = input.hosted_zone_id.as_str();
             validate_ids(DELETE_ZONE, &[("HostedZoneID", id)]).map_err(|error| not_sent(*error))?;
             let mut flow = Workflow::start(self, ctx, DELETE_ZONE).await?;
-            flow.ready(id).await?;
-            flow.send::<Acknowledgement>(Method::DELETE, ZONE, &[id], Bytes::new())
+            let sources = flow.ready_sources(id).await?;
+            flow.send::<Acknowledgement>(Method::DELETE, ZONE, &[id], Bytes::new(), &sources)
                 .await
                 .map_err(discard_partial)?;
+            drop(sources);
             let output = DeleteHostedZoneOutput {};
             if input.no_wait {
                 Ok(output)
@@ -236,16 +250,18 @@ impl Client {
                 enable_sticky_session: input.sticky_session,
             })?;
             let mut flow = Workflow::start(self, ctx, CREATE_RECORD).await?;
-            flow.ready(zone_id).await?;
+            let sources = flow.ready_sources(zone_id).await?;
             let (status, receipt) = flow
                 .send::<crate::wire::product::guard::Acknowledgement<Detail<Option<Record>>>>(
                     Method::POST,
                     RECORDS,
                     &[zone_id],
                     body,
+                    &sources,
                 )
                 .await
                 .map_err(create_failure(CREATE_RECORD))?;
+            drop(sources);
             let (Detail { data: Some(record) }, acknowledged) = receipt
                 .into_id(|response| {
                     response
@@ -265,7 +281,7 @@ impl Client {
             else {
                 return Err(missing_id(CREATE_RECORD, status));
             };
-            flow.with_acknowledgement(&acknowledged, async move |flow, id| {
+            flow.with_acknowledgement(&acknowledged, async move |flow, id, sources| {
                 if input.no_wait {
                     return Ok(CreateRecordOutput {
                         record: flow.clean(record),
@@ -275,6 +291,7 @@ impl Client {
                     (zone_id, id),
                     record,
                     false,
+                    sources,
                     |record, _| record.status == ACTIVE,
                     |record| CreateRecordOutput { record },
                 )
@@ -315,10 +332,11 @@ impl Client {
                 enable_sticky_session: input.sticky_session,
             })?;
             let mut flow = Workflow::start(self, ctx, UPDATE_RECORD).await?;
-            flow.ready(path.0).await?;
-            flow.send::<Acknowledgement>(Method::PUT, RECORD, &[path.0, path.1], body)
+            let sources = flow.ready_sources(path.0).await?;
+            flow.send::<Acknowledgement>(Method::PUT, RECORD, &[path.0, path.1], body, &sources)
                 .await
                 .map_err(discard_partial)?;
+            drop(sources);
             let fallback = Record {
                 id: path.1.into(),
                 hosted_zone_id: path.0.into(),
@@ -335,6 +353,7 @@ impl Client {
                 path,
                 fallback,
                 input.no_wait,
+                &SourceSet::default(),
                 |record, zone| {
                     let first = !std::mem::replace(&mut polled, true);
                     !first && record.status == ACTIVE && matches_update(record, zone, &input)
@@ -359,10 +378,17 @@ impl Client {
             )
             .map_err(|error| not_sent(*error))?;
             let mut flow = Workflow::start(self, ctx, DELETE_RECORD).await?;
-            flow.ready(path.0).await?;
-            flow.send::<Acknowledgement>(Method::DELETE, RECORD, &[path.0, path.1], Bytes::new())
-                .await
-                .map_err(discard_partial)?;
+            let sources = flow.ready_sources(path.0).await?;
+            flow.send::<Acknowledgement>(
+                Method::DELETE,
+                RECORD,
+                &[path.0, path.1],
+                Bytes::new(),
+                &sources,
+            )
+            .await
+            .map_err(discard_partial)?;
+            drop(sources);
             let output = DeleteRecordOutput {};
             if input.no_wait {
                 Ok(output)
