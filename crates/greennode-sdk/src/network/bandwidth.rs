@@ -87,19 +87,20 @@ impl Client {
                     .map_err(|error| failure(*error))?
                     .uuid
             };
-            let raw = self
+            let items = self
                 .read_query(
                     ctx,
                     &base,
                     PACKAGES,
                     Selection::path(&[&project]).with_sources(&sources),
                     &mut evidence,
+                    |raw, evidence| {
+                        decode_packages(&go_json(raw), evidence)
+                            .map_err(|()| PACKAGES.invalid(evidence))
+                    },
                 )
                 .await
                 .map_err(failure)?;
-            let text = go_json(&raw);
-            let items = decode_packages(&text, &evidence)
-                .map_err(|()| failure(PACKAGES.invalid(&evidence)))?;
             Ok(List { items })
         })
     }

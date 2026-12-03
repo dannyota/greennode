@@ -92,12 +92,10 @@ impl RawRead<'_> {
         decode: impl FnOnce(&str) -> Result<T, ()>,
     ) -> Result<T, Error> {
         let reply = self.response(read, ids, query, options).await?;
-        reply
-            .decode_accepted_projection(|body| {
-                let raw = text(body, read, self.evidence).map_err(Box::new)?;
-                decode(&raw).map_err(|()| Box::new(self.invalid(read)))
-            })
-            .map_err(|error| self.screen(*error))
+        crate::network::wire_fields::decode_accepted(&reply, self.evidence, |body, evidence| {
+            let raw = text(body, read, evidence)?;
+            decode(&raw).map_err(|()| evidence.screen_error(read.invalid()))
+        })
     }
 
     pub(in crate::network::vpc) async fn response(

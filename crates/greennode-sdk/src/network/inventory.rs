@@ -233,18 +233,19 @@ impl Client {
         }
     }
 
-    pub(super) async fn inventory(
+    pub(super) async fn inventory<T: serde::Serialize>(
         &self,
         ctx: &RequestContext,
         base: &Base,
         read: InventoryRead,
         selection: Selection<'_>,
         evidence: &mut Evidence,
-    ) -> Result<Vec<u8>, Error> {
-        self.inventory_response(ctx, base, read, selection, evidence)
-            .await?
-            .decode_projection(|body| Ok(body.to_vec()))
-            .map_err(|error| screen(*error, evidence))
+        decode: impl FnOnce(&[u8], &Evidence) -> Result<T, Error>,
+    ) -> Result<T, Error> {
+        let reply = self
+            .inventory_response(ctx, base, read, selection, evidence)
+            .await?;
+        super::wire_fields::decode_accepted(&reply, evidence, decode)
     }
 
     pub(super) async fn inventory_response(

@@ -246,20 +246,20 @@ impl Client {
         evidence: &mut Evidence,
         decode: impl FnOnce(&[u8], &Evidence) -> Result<T, Error>,
     ) -> Result<T, Error> {
-        self.route_inventory_response(
-            ctx,
-            base,
-            read,
-            Selection {
-                path,
-                query,
-                options: source_options(&SourceSet::default()),
-            },
-            evidence,
-        )
-        .await?
-        .decode_accepted_projection(|body| decode(body, evidence).map_err(Box::new))
-        .map_err(|error| evidence.screen_error(*error))
+        let reply = self
+            .route_inventory_response(
+                ctx,
+                base,
+                read,
+                Selection {
+                    path,
+                    query,
+                    options: source_options(&SourceSet::default()),
+                },
+                evidence,
+            )
+            .await?;
+        super::wire_fields::decode_accepted(&reply, evidence, decode)
     }
 
     pub(super) async fn route_inventory_response(

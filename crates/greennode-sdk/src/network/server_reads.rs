@@ -215,16 +215,16 @@ impl Client {
         evidence: &mut Evidence,
         decode: impl FnOnce(&[u8], &Evidence) -> Result<T, Error>,
     ) -> Result<T, Error> {
-        self.server_response(
-            ctx,
-            read,
-            id,
-            source_options(&SourceSet::default()),
-            evidence,
-        )
-        .await?
-        .decode_accepted_projection(|body| decode(body, evidence).map_err(Box::new))
-        .map_err(|error| screen(*error, evidence))
+        let reply = self
+            .server_response(
+                ctx,
+                read,
+                id,
+                source_options(&SourceSet::default()),
+                evidence,
+            )
+            .await?;
+        super::wire_fields::decode_accepted(&reply, evidence, decode)
     }
 
     async fn server_response(

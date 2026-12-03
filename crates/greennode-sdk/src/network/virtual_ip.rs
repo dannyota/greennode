@@ -137,12 +137,12 @@ impl Client {
         id: &str,
         evidence: &mut Evidence,
     ) -> Result<VirtualIpAddress, Error> {
-        self.virtual_ip_response(ctx, id, source_options(&SourceSet::default()), evidence)
-            .await?
-            .decode_accepted_projection(|body| {
-                parse_virtual_ip(body, id, false, evidence).map_err(Box::new)
-            })
-            .map_err(|error| evidence.screen_error(*error))
+        let reply = self
+            .virtual_ip_response(ctx, id, source_options(&SourceSet::default()), evidence)
+            .await?;
+        super::wire_fields::decode_accepted(&reply, evidence, |body, evidence| {
+            parse_virtual_ip(body, id, false, evidence)
+        })
     }
 
     pub(super) async fn guard_virtual_ip(
@@ -343,12 +343,12 @@ impl Client {
         sources: &SourceSet,
         evidence: &mut Evidence,
     ) -> Result<(Vec<AddressPair>, usize), Error> {
-        self.address_pairs_response(ctx, project, parent, sources, evidence)
-            .await?
-            .decode_accepted_projection(|body| {
-                parse_address_pairs(parent, body, false, evidence).map_err(Box::new)
-            })
-            .map_err(|error| evidence.screen_error(*error))
+        let reply = self
+            .address_pairs_response(ctx, project, parent, sources, evidence)
+            .await?;
+        super::wire_fields::decode_accepted(&reply, evidence, |body, evidence| {
+            parse_address_pairs(parent, body, false, evidence)
+        })
     }
 
     async fn address_pairs_response(
