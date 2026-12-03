@@ -394,6 +394,23 @@ async fn delete_log_alarm_rechecks_preflight_fallback_and_absence_walk_sources()
     assert_eq!(server.requests(), 3);
 
     let server = Server::start(vec![
+        response("200 OK", &with_extra(ALARM, LATE)),
+        response("400 Bad Request", "{}"),
+        response("200 OK", EMPTY_ALARM_PAGE),
+    ]);
+    let failure = flow_check_scope(
+        "delete_log_alarm_preflight_in_fallback_absence",
+        &[],
+        None,
+        rotating(&server, 2, LATE).delete_log_alarm(&ctx, DeleteLogAlarmInput::new("alarm-1")),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(failure.write_dispatch(), WriteDispatch::MayHaveBeenSent);
+    assert!(!failure.error().has_identity(ErrorClass::NotFound));
+    assert_eq!(server.requests(), 2);
+
+    let server = Server::start(vec![
         response("200 OK", ALARM),
         response("400 Bad Request", "{}"),
         alarm_page(1, 2, "other-1", "Other one", LATE),
@@ -495,6 +512,23 @@ async fn delete_log_project_rechecks_preflight_absence_purge_and_settlement_sour
     ]);
     let failure = flow_check_scope(
         "delete_log_project_purge_absence_in_settlement",
+        &[],
+        None,
+        rotating(&server, 3, LATE).delete_log_project(&ctx, purge.clone()),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(failure.write_dispatch(), WriteDispatch::MayHaveBeenSent);
+    assert_eq!(server.requests(), 3);
+
+    let server = Server::start(vec![
+        response("200 OK", PROJECT),
+        response("404 Not Found", &json!({"trace": LATE}).to_string()),
+        response("204 No Content", ""),
+        response("200 OK", &trashed),
+    ]);
+    let failure = flow_check_scope(
+        "delete_log_project_delete_absence_in_settlement",
         &[],
         None,
         rotating(&server, 3, LATE).delete_log_project(&ctx, purge.clone()),

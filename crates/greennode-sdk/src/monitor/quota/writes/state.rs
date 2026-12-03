@@ -206,6 +206,7 @@ pub(super) struct Attempt {
     pub(super) observed_status: u16,
     pub(super) sources: SourceSet,
     pub(super) goal_sources: CachedSources,
+    pub(super) order_sources: CachedSources,
     pub(super) poll_sources: CachedSources,
     pub(super) evidence: Evidence,
 }
@@ -220,6 +221,7 @@ impl Attempt {
             observed_status: 0,
             sources: SourceSet::default(),
             goal_sources: CachedSources::default(),
+            order_sources: CachedSources::default(),
             poll_sources: CachedSources::default(),
             evidence,
         }
@@ -266,6 +268,7 @@ impl Attempt {
             observed_status: self.observed_status,
             sources: SourceSet::default(),
             goal_sources: self.goal_sources.clone(),
+            order_sources: self.order_sources.clone(),
             poll_sources: self.poll_sources.clone(),
             evidence: Evidence::from_credentials(&self.evidence.credentials().detached()),
         }

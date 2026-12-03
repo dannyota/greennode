@@ -551,7 +551,7 @@ impl Client {
                 reply: Some(reply), ..
             }) => {
                 state.adopt(&attempt);
-                let (order, payment) = decode_order(
+                let decoded = decode_order(
                     &reply,
                     &request,
                     &attempt.evidence,
@@ -559,8 +559,9 @@ impl Client {
                     true,
                 )
                 .map_err(|error| unsettled(spec.op, Some(error)))?;
-                attempt.order_id = order;
-                attempt.payment_pending = payment;
+                attempt.order_id = decoded.order_id;
+                attempt.payment_pending = decoded.payment_pending;
+                attempt.order_sources = decoded.sources;
                 self.quota_ledger.put(&attempt)?;
                 state.adopt(&attempt);
             }

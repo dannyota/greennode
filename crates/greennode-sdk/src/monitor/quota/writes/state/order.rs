@@ -3,7 +3,11 @@ use serde_json::value::RawValue;
 
 use crate::Error;
 use crate::monitor::mutation::{Mutation, Reply};
-use crate::wire::product::{evidence::Evidence, options::PathIds};
+use crate::wire::product::{
+    evidence::Evidence,
+    guard::{CachedSources, ReceiptClass},
+    options::PathIds,
+};
 use crate::wire::strict_json::{Shape, ShapeField};
 
 use super::super::super::wire::Object;
@@ -15,13 +19,19 @@ pub(in crate::monitor::quota::writes) enum OrderReference {
     Acknowledged(crate::wire::product::guard::DetachedAcknowledgement),
 }
 
+pub(in crate::monitor::quota::writes) struct DecodedOrder {
+    pub(in crate::monitor::quota::writes) order_id: OrderReference,
+    pub(in crate::monitor::quota::writes) payment_pending: bool,
+    pub(in crate::monitor::quota::writes) sources: CachedSources,
+}
+
 pub(in crate::monitor::quota::writes) fn decode_order(
     reply: &Reply,
     mutation: &Mutation,
     evidence: &Evidence,
     redirect: &str,
     allow_empty: bool,
-) -> Result<(OrderReference, bool), Error> {
+) -> Result<DecodedOrder, Error> {
     const SHAPE: Shape<'static> = Shape::Object(&[
         ShapeField {
             name: "orderId",
@@ -42,7 +52,11 @@ pub(in crate::monitor::quota::writes) fn decode_order(
     let coded: Box<RawValue> = reply.decode(mutation, &Shape::Any, evidence)?;
     let raw = coded.get();
     if allow_empty && raw == "null" {
-        return Ok((OrderReference::Missing, false));
+        return Ok(DecodedOrder {
+            order_id: OrderReference::Missing,
+            payment_pending: false,
+            sources: CachedSources::default(),
+        });
     }
     crate::wire::strict_json::validate_canonical_shape(raw.as_bytes(), &SHAPE, raw.len())
         .map_err(|_| mutation.invalid(reply.status, evidence))?;
@@ -58,20 +72,35 @@ pub(in crate::monitor::quota::writes) fn decode_order(
     if !id.is_empty() && (evidence.id_reflects(&id) || !PathIds::WithUnderscore.allows(&id)) {
         return Err(mutation.invalid(reply.status, evidence));
     }
-    let order_id = if id.is_empty() {
-        OrderReference::Missing
+    let (order_id, sources) = if id.is_empty() {
+        let sources = reply
+            .clean_receipt()
+            .ok_or_else(|| mutation.invalid(reply.status, evidence))?
+            .guard_source((), ReceiptClass::Ordinary, evidence)
+            .map_err(|error| *error)?
+            .sources()
+            .map_err(|error| *error)?
+            .clone()
+            .into_cached()
+            .map_err(|error| *error)?;
+        (OrderReference::Missing, sources)
     } else {
         let receipt = reply
             .acknowledged_id(&id)?
-            .and_then(|receipt| receipt.detach())
             .ok_or_else(|| mutation.invalid(reply.status, evidence))?;
-        OrderReference::Acknowledged(receipt)
+        let sources = receipt.sources().into_cached().map_err(|error| *error)?;
+        let receipt = receipt
+            .detach()
+            .ok_or_else(|| mutation.invalid(reply.status, evidence))?;
+        (OrderReference::Acknowledged(receipt), sources)
     };
-    Ok((
+    Ok(DecodedOrder {
         order_id,
-        ack.payment
+        payment_pending: ack
+            .payment
             .is_some_and(|payment| !payment.is_empty() && payment != redirect),
-    ))
+        sources,
+    })
 }
 pub(in crate::monitor::quota::writes) fn order_display(value: &str, evidence: &Evidence) -> String {
     if evidence.id_reflects(value) {

@@ -3,7 +3,7 @@ use super::mutation::{GuardedBody, Mutation, before_write, maybe_sent, not_sent,
 use super::settlement::{NAME_PAGE_CAP, Names, Wait, name_failure, uncertain};
 use super::wire::{check_path_id, input_error, requires_failure};
 use super::{Client, CreateLogProjectInput, LogProject, ResponseField};
-use crate::wire::product::guard::{SourceSet, decide_with_sources};
+use crate::wire::product::guard::{ReceiptClass, SourceSet, decide_with_sources};
 use crate::wire::product::{
     absence::AbsenceRoute, evidence::Evidence, options::PathIds, redirect::Retry,
 };
@@ -147,14 +147,33 @@ impl Client {
                 .await
                 .map_err(order_advice)?;
             drop(terms);
-            #[derive(Deserialize)]
+            #[derive(Default, Deserialize)]
             struct Acknowledgement {
                 #[serde(rename = "orderId")]
                 order_id: Option<Box<RawValue>>,
             }
-            let ack: Acknowledgement = reply
-                .decode(&ORDER, &ORDER_BODY, &evidence)
+            let raw: Box<RawValue> = reply
+                .decode(&ORDER, &Shape::Any, &evidence)
                 .map_err(|error| order_advice(maybe_sent(error)))?;
+            let (ack, decoded_ack) = if raw.get() == "null" {
+                (Acknowledgement::default(), false)
+            } else {
+                crate::wire::strict_json::validate_canonical_shape(
+                    raw.get().as_bytes(),
+                    &ORDER_BODY,
+                    raw.get().len(),
+                )
+                .map_err(|_| order_advice(maybe_sent(ORDER.invalid(reply.status, &evidence))))?;
+                let ack: Acknowledgement = serde_json::from_str(raw.get()).map_err(|_| {
+                    order_advice(maybe_sent(ORDER.error(
+                        None,
+                        "",
+                        "response failed to decode; body withheld",
+                        &evidence,
+                    )))
+                })?;
+                (ack, true)
+            };
             let order_id = ack
                 .order_id
                 .as_deref()
@@ -165,13 +184,28 @@ impl Client {
             {
                 return Err(maybe_sent(ORDER.invalid(reply.status, &evidence)));
             }
-            let receipt = if order_id.is_empty() {
-                None
-            } else {
-                let receipt = reply.acknowledged_id(&order_id).map_err(maybe_sent)?
+            let (receipt, stable) = if !order_id.is_empty() {
+                let receipt = reply
+                    .acknowledged_id(&order_id)
+                    .map_err(maybe_sent)?
                     .ok_or_else(|| maybe_sent(ORDER.invalid(reply.status, &evidence)))?;
-                receipt.recheck(&evidence).map_err(|error| maybe_sent(*error))?;
-                Some(receipt)
+                receipt
+                    .recheck(&evidence)
+                    .map_err(|error| maybe_sent(*error))?;
+                let sources = receipt.sources();
+                (Some(receipt), sources)
+            } else if decoded_ack {
+                let sources = reply
+                    .clean_receipt()
+                    .ok_or_else(|| maybe_sent(ORDER.invalid(reply.status, &evidence)))?
+                    .guard_source((), ReceiptClass::Ordinary, &evidence)
+                    .map_err(|error| maybe_sent(*error))?
+                    .sources()
+                    .map_err(|error| maybe_sent(*error))?
+                    .clone();
+                (None, sources)
+            } else {
+                (None, SourceSet::default())
             };
             let mut output = CreateLogProjectOutput {
                 log_project: LogProject::default(),
@@ -181,7 +215,7 @@ impl Client {
                 return Ok(output);
             }
             let result = self
-                .wait_project_active(ctx, &input.name, &mut output.log_project, &mut evidence, receipt.as_ref().map_or_else(SourceSet::default, |ack| ack.sources()))
+                .wait_project_active(ctx, &input.name, &mut output.log_project, &mut evidence, stable)
                 .await;
             if let Some(receipt) = &receipt {
                 receipt.recheck(&evidence).map_err(|error| maybe_sent(*error))?;
@@ -249,6 +283,7 @@ impl Client {
                 )
                 .await;
             let mut purge_sources = delete_sources;
+            let mut settle_sources = SourceSet::default();
             let mut missing = false;
             if let Err(failure) = delete {
                 if !input.purge {
@@ -260,9 +295,11 @@ impl Client {
                 decide_with_sources(&evidence, &absence, |_| ())
                     .map_err(|error| Failure::new(*error, None, failure.write_dispatch()))?;
                 purge_sources.extend(&absence);
+                if before.is_some() {
+                    settle_sources.extend(&absence);
+                }
                 missing = true;
             }
-            let mut settle_sources = SourceSet::default();
             if input.purge
                 && let Err(failure) = self
                     .mutate_guarded::<DeleteLogProjectOutput>(
@@ -371,7 +408,7 @@ impl Client {
             if let Some(project) = found {
                 *output = project;
                 if output.status == "ACTIVE" {
-                    return Ok(());
+                    return decide_with_sources(evidence, &sources, |_| ()).map_err(|error| *error);
                 }
             }
         });

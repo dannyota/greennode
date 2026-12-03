@@ -130,9 +130,10 @@ impl Client {
                         false,
                     );
                     match ack {
-                        Ok((order, payment)) => {
-                            attempt.order_id = order;
-                            attempt.payment_pending = payment;
+                        Ok(decoded) => {
+                            attempt.order_id = decoded.order_id;
+                            attempt.payment_pending = decoded.payment_pending;
+                            attempt.order_sources = decoded.sources;
                         }
                         Err(error) => {
                             return notification_result(
