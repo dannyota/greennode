@@ -1,21 +1,32 @@
 use super::Client;
 use crate::config::session::AuthKind;
-use crate::wire::product::guard::{Guarded, guarded_poll};
+use crate::wire::product::guard::{Guarded, SourceSet, guarded_poll};
 use crate::wire::product::{
     evidence::Evidence,
-    operation::{self, Output},
-    options::Options,
+    operation::{self, Operation, Output},
+    options::{Options, Sources},
+    output::{FieldScan, PublicOutput},
+    sender::Response,
 };
 use crate::wire::strict_json::{Shape, ShapeField};
 use crate::{Clock, Error, ErrorClass, Failure, RequestContext, WriteDispatch};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use std::time::Duration;
 
-#[derive(Default, Deserialize)]
+#[derive(Default, Deserialize, Serialize)]
 #[serde(default)]
 struct ClusterState {
     id: String,
     status: String,
+}
+
+crate::error::debug_record!(ClusterState { id, status });
+
+impl PublicOutput for ClusterState {
+    fn public_reflects(&self, scan: &FieldScan<'_>, identifier: bool) -> bool {
+        scan.field(&self.id, identifier, "id", "id")
+            || scan.field(&self.status, identifier, "status", "status")
+    }
 }
 
 impl Output for ClusterState {
@@ -31,6 +42,30 @@ impl Output for ClusterState {
     ]);
 }
 
+#[derive(Default, Deserialize)]
+struct ClusterStateReply {
+    #[serde(skip)]
+    guarded: Option<Guarded<ClusterState>>,
+}
+
+impl Output for ClusterStateReply {
+    const SCHEMA: Shape<'static> = ClusterState::SCHEMA;
+
+    fn decode_response(op: &Operation, response: &Response) -> Result<Self, Box<Error>> {
+        response.classify(op.id, op.success, (true, op.sensitive, op.retry), false)?;
+        if response.clean_receipt().is_none() {
+            return Err(Box::new(operation::unsafe_guard_response(op.id)));
+        }
+        let evidence = Evidence::from_credentials(&response.credentials);
+        let guarded = response.decode_source(&evidence, |_| {
+            operation::decode_response::<ClusterState>(op, response)
+        })?;
+        Ok(Self {
+            guarded: Some(guarded),
+        })
+    }
+}
+
 #[expect(
     clippy::result_large_err,
     reason = "The public API returns Failure by value"
@@ -40,6 +75,7 @@ impl Client {
         &self,
         ctx: &RequestContext,
         id: &str,
+        sources: &SourceSet,
         evidence: &mut Evidence,
     ) -> Result<Guarded<String>, Box<Error>> {
         let base = self
@@ -51,18 +87,26 @@ impl Client {
         op.no_redirect = true;
         op.report_redirect = true;
         let op = operation::GuardOperation::new(op);
-        let (_, state) = op
-            .execute::<ClusterState>(
-                runtime,
-                base,
-                &Options::DEFAULT,
-                &[id],
-                &[],
-                self.session.bearer_source(),
-                evidence,
-            )
-            .await
-            .map_err(|failure| Box::new(super::safe_error(op.id, failure.error())))?;
+        let options = Options {
+            sources: Sources::Declared(sources),
+            ..Options::DEFAULT
+        };
+        let (_, state) = operation::execute_with_evidence::<ClusterStateReply>(
+            runtime,
+            base,
+            &op,
+            &options,
+            &[id],
+            &[],
+            self.session.bearer_source(),
+            bytes::Bytes::new(),
+            evidence,
+        )
+        .await
+        .map_err(|failure| Box::new(super::safe_error(op.id, failure.error())))?;
+        let state = state
+            .guarded
+            .ok_or_else(|| Box::new(operation::unsafe_guard_response(op.id)))?;
         state.try_map(evidence, |state| {
             if state.id != id || !valid_status(&state.status) {
                 return Err(Box::new(super::malformed(op.id)));
