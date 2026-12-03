@@ -7,8 +7,7 @@ use serde::Serialize;
 use serde_json::json;
 
 use crate::model::wire::{WireField, go_json};
-use crate::quote::request::{self, Product, Request};
-use crate::wire::product::guard::{Guarded, guarded_poll};
+use crate::wire::product::guard::{Guarded, SourceSet, decide_with_sources, guarded_poll};
 use crate::wire::product::{evidence::Evidence, options::PathIds};
 use crate::{Error, ErrorClass, Failure, RecoveryAdvice, RequestContext, WriteDispatch};
 
@@ -126,13 +125,14 @@ impl Client {
             )
             .map_err(|error| not_sent(*error))?;
             check_max_price(CREATE, input.max_price).map_err(|error| not_sent(*error))?;
-            let price = self
+            let (price, price_sources) = self
                 .guard_price(
                     ctx,
                     &mut evidence,
                     CREATE,
                     input.max_price,
                     PriceAction::Create(&input),
+                    &SourceSet::default(),
                 )
                 .await
                 .map_err(not_sent)?;
@@ -149,6 +149,7 @@ impl Client {
                     &CREATE_WRITE,
                     &[],
                     crate::model::sorted_value::sorted(&body),
+                    &price_sources,
                     &mut evidence,
                 )
                 .await;
@@ -273,12 +274,26 @@ impl Client {
                 .map_err(|error| not_sent(*error))?;
             check_max_price(RESIZE, input.max_price).map_err(|error| not_sent(*error))?;
             let _lock = self.lock_load_balancer(ctx, id).await.map_err(not_sent)?;
-            let mut current = self
-                .read_state(ctx, id, &mut evidence, PackageRequirement::Required)
+            let current_guarded = self
+                .read_state(
+                    ctx,
+                    id,
+                    &SourceSet::default(),
+                    &mut evidence,
+                    PackageRequirement::Required,
+                )
                 .await
-                .and_then(|row| row.into_checked(&evidence))
+                .map_err(|error| not_sent(*error))?;
+            let current_sources = current_guarded
+                .sources()
+                .map_err(|error| not_sent(*error))?
+                .clone();
+            let mut current = current_guarded
+                .into_checked(&evidence)
                 .map_err(|error| not_sent(*error))?;
             if current.package_id == *package {
+                decide_with_sources(&evidence, &current_sources, |_| ())
+                    .map_err(|error| not_sent(*error))?;
                 let load_balancer = GET
                     .retain(current, &evidence)
                     .map_err(|error| not_sent(*error))?;
@@ -293,26 +308,33 @@ impl Client {
                     changed: false,
                 });
             }
-            self.wait_ready(ctx, id, &mut evidence)
+            let ready_sources = self
+                .wait_ready(ctx, id, &current_sources, &mut evidence)
                 .await
                 .map_err(not_sent)?;
-            let price = self
+            let mut preflight = current_sources;
+            preflight.extend(&ready_sources);
+            let (price, price_sources) = self
                 .guard_price(
                     ctx,
                     &mut evidence,
                     RESIZE,
                     input.max_price,
                     PriceAction::Resize(&input),
+                    &preflight,
                 )
                 .await
                 .map_err(not_sent)?;
             screen_input(&evidence, [id.as_str(), package]).map_err(|error| not_sent(*error))?;
+            let mut write_sources = preflight;
+            write_sources.extend(&price_sources);
             let result = self
                 .send_once(
                     ctx,
                     &RESIZE_WRITE,
                     &[id],
                     crate::model::sorted_value::sorted(&json!({ "packageId": package })),
+                    &write_sources,
                     &mut evidence,
                 )
                 .await;
@@ -405,76 +427,47 @@ impl Client {
         })
     }
 
-    async fn read_state(
-        &self,
-        ctx: &RequestContext,
-        id: &str,
-        evidence: &mut Evidence,
-        package_requirement: PackageRequirement,
-    ) -> Result<Guarded<LoadBalancer>, Box<Error>> {
-        let text = self
-            .read_guard_text(
-                ctx,
-                super::wire::GuardRead(&GET),
-                &[("LoadBalancerID", id)],
-                &[],
-                evidence,
-            )
-            .await?;
-        let envelope = Envelope::parse(&text, &GET, evidence)?;
-        let body = envelope.canonical_raw(&GET, evidence, "data")?;
-        let ZonedLoadBalancer(row) =
-            super::guard::parse(&GET, body, &super::guard::LOAD_BALANCER, evidence)?;
-        let require_package = match package_requirement {
-            PackageRequirement::Required => true,
-            PackageRequirement::UnlessFailed => row.progress_status != "ERROR",
-            PackageRequirement::Optional => false,
-        };
-        if row.uuid != id
-            || row.progress_status.is_empty()
-            || (require_package && row.package_id.is_empty())
-        {
-            return Err(GET.decode_error(evidence, DecodeError::InvalidShape));
-        }
-        if evidence.text_reflects(&row.uuid)
-            || evidence.text_reflects(&row.progress_status)
-            || (require_package && evidence.text_reflects(&row.package_id))
-        {
-            return Err(GET.decode_error(evidence, DecodeError::ReflectedCredential));
-        }
-        Guarded::latest(row, evidence)
-    }
-
     async fn wait_ready(
         &self,
         ctx: &RequestContext,
         id: &str,
+        gate: &SourceSet,
         evidence: &mut Evidence,
-    ) -> Result<(), Error> {
+    ) -> Result<SourceSet, Error> {
         let clock = self.session.clock();
         let bound = clock.monotonic_now() + Duration::from_secs(600);
         let wait = ctx.child_with_deadline(bound);
+        let mut continuation = SourceSet::default();
         guarded_poll!(evidence, {
             if let Some(end) = ctx.check(clock) {
                 return Err(Error::from(end));
             }
             if clock.monotonic_now() >= bound {
-                return Err(outcome(ErrorClass::Api, &format!("loadbalancer: resource busy: {RESIZE}: load balancer is not ready within 10m0s; nothing sent"), evidence).with_outer_detail(ResourceBusy));
+                return Err(outcome(
+                    ErrorClass::Api,
+                    &format!("loadbalancer: resource busy: {RESIZE}: load balancer is not ready within 10m0s; nothing sent"),
+                    evidence,
+                )
+                .with_outer_detail(ResourceBusy));
             }
+            let mut sources = gate.clone();
+            sources.extend(&continuation);
             match self
-                .read_state(&wait, id, evidence, PackageRequirement::Required)
+                .read_state(&wait, id, &sources, evidence, PackageRequirement::Required)
                 .await
-                .and_then(|row| row.into_checked(evidence))
-            {
-                Ok(row)
+                .and_then(|row| {
+                    let row_sources = row.sources()?.clone();
+                    Ok((row.into_checked(evidence)?, row_sources))
+                }) {
+                Ok((row, row_sources))
                     if !matches!(
                         row.progress_status.as_str(),
                         "CREATING" | "CREATING-BILLING" | "UPDATING" | "DELETING"
                     ) =>
                 {
-                    return Ok(());
+                    return Ok(row_sources);
                 }
-                Ok(_) => (),
+                Ok((_, row_sources)) => continuation = row_sources,
                 Err(error) => match error.class() {
                     ErrorClass::DeadlineExceeded if clock.monotonic_now() >= bound => continue,
                     _ => return Err(*error),
@@ -493,47 +486,41 @@ impl Client {
         op: &'static str,
         limit: f64,
         action: PriceAction<'_>,
-    ) -> Result<f64, Error> {
+        sources: &SourceSet,
+    ) -> Result<(f64, SourceSet), Error> {
         let (kind, details) = match action {
             PriceAction::Create(input) => ("create", super::quotes::create_quote_info(input)),
             PriceAction::Resize(input) => ("resize", super::quotes::resize_quote_info(input)),
         };
-        let body = crate::quote::input::regional("load-balancer", kind, Some(&details));
-        let raw = request::exchange(
-            &self.session,
-            ctx,
-            evidence,
-            Request {
-                operation: op,
-                template: "v1/price",
-                product: Product::Portal,
-                path: &[],
-                query: &[],
-                body: Some(&body),
-            },
-            None,
-        )
-        .await
-        .map_err(|error| evidence.screen_error(*error))?;
+        let quote = self
+            .pricing
+            .quote_source(
+                ctx,
+                crate::pricing::GetQuoteInput {
+                    resource_type: "load-balancer".into(),
+                    action: kind.into(),
+                    resource_info: Some(details),
+                },
+                evidence,
+                sources,
+            )
+            .await
+            .map_err(|failed| evidence.screen_error(failed.into_parts().0))?;
+        let raw_price = quote
+            .recheck(evidence)
+            .map_err(|error| *error)?
+            .optimum_price;
         let read = Read {
             id: op,
             route: "v1/price",
         };
-        let result = Envelope::parse(raw.get(), &read, evidence).map_err(|error| *error)?;
-        let raw = result
-            .canonical_raw(&read, evidence, "optimumPrice")
-            .map_err(|error| *error)?;
-        if raw == "null" {
-            return Err(api(op, None, "", "quote response had no price", evidence));
+        if !raw_price.is_finite() || price_reflects(raw_price, evidence) {
+            return Err(*read.decode_error(evidence, DecodeError::InvalidShape));
         }
-        let price = raw
-            .parse::<f64>()
-            .ok()
-            .filter(|price| price.is_finite() && !price_reflects(*price, evidence))
-            .ok_or_else(|| *read.decode_error(evidence, DecodeError::InvalidShape))?;
-        let (price, limit) = Guarded::price(evidence, price, limit)
-            .and_then(|price| price.into_checked(evidence))
-            .map_err(|error| *error)?;
+        let priced =
+            Guarded::price_from(&quote, evidence, raw_price, limit).map_err(|error| *error)?;
+        let price_sources = priced.sources().map_err(|error| *error)?.clone();
+        let (price, limit) = priced.into_checked(evidence).map_err(|error| *error)?;
         if price == 0.0 || (kind == "create" && price < 0.0) {
             return Err(outcome(
                 ErrorClass::Unpriced,
@@ -552,7 +539,7 @@ impl Client {
                 evidence,
             ));
         }
-        Ok(price)
+        Ok((price, price_sources))
     }
 }
 

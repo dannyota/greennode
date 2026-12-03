@@ -1,6 +1,54 @@
 use super::*;
+use crate::wire::product::guard::{AcknowledgedId, guarded_poll};
 
 impl Client {
+    pub(super) async fn read_state(
+        &self,
+        ctx: &RequestContext,
+        id: &str,
+        sources: &SourceSet,
+        evidence: &mut Evidence,
+        package_requirement: PackageRequirement,
+    ) -> Result<Guarded<LoadBalancer>, Box<Error>> {
+        self.read_guard(
+            ctx,
+            super::super::wire::GuardRead(&GET),
+            &[("LoadBalancerID", id)],
+            &[],
+            sources,
+            evidence,
+            |text, evidence| {
+                let envelope = Envelope::parse(text, &GET, evidence)?;
+                let body = envelope.canonical_raw(&GET, evidence, "data")?;
+                let ZonedLoadBalancer(row) = super::super::guard::parse(
+                    &GET,
+                    body,
+                    &super::super::guard::LOAD_BALANCER,
+                    evidence,
+                )?;
+                let require_package = match package_requirement {
+                    PackageRequirement::Required => true,
+                    PackageRequirement::UnlessFailed => row.progress_status != "ERROR",
+                    PackageRequirement::Optional => false,
+                };
+                if row.uuid != id
+                    || row.progress_status.is_empty()
+                    || (require_package && row.package_id.is_empty())
+                {
+                    return Err(GET.decode_error(evidence, DecodeError::InvalidShape));
+                }
+                if evidence.text_reflects(&row.uuid)
+                    || evidence.text_reflects(&row.progress_status)
+                    || (require_package && evidence.text_reflects(&row.package_id))
+                {
+                    return Err(GET.decode_error(evidence, DecodeError::ReflectedCredential));
+                }
+                Ok(row)
+            },
+        )
+        .await
+    }
+
     pub(super) async fn settle(
         &self,
         ctx: &RequestContext,
@@ -8,7 +56,7 @@ impl Client {
         target: Target<'_>,
         id: &str,
         mut last: LoadBalancer,
-        acknowledgement: Option<&crate::wire::product::guard::AcknowledgedId>,
+        acknowledgement: Option<&AcknowledgedId>,
     ) -> (LoadBalancer, Option<Error>) {
         let clock = self.session.clock();
         let (minutes, wanted, warning) = target.settlement();
@@ -20,6 +68,8 @@ impl Client {
             Target::Resize(_) => PackageRequirement::UnlessFailed,
         };
         let why = format!("vngcloud: write outcome not confirmed: {op}: load balancer {id}");
+        let ack_sources = acknowledgement.map_or_else(SourceSet::default, AcknowledgedId::sources);
+        let mut continuation = SourceSet::default();
         let error = guarded_poll!(evidence, {
             if let Some(end) = wait.check(clock) {
                 let msg = format!("{why} did not reach {wanted} within {minutes}m0s; {warning}");
@@ -36,17 +86,29 @@ impl Client {
                 )
                 .with_cause(*error);
             }
+            let mut sources = ack_sources.clone();
+            sources.extend(&continuation);
             let read = self
-                .read_state(&wait, id, evidence, package_requirement)
+                .read_state(&wait, id, &sources, evidence, package_requirement)
                 .await;
-            match recheck(evidence)
-                .and(read)
-                .and_then(|row| row.into_checked(evidence))
-            {
-                Ok(row) => {
+            match recheck(evidence).and(read).and_then(|row| {
+                let row_sources = row.sources()?.clone();
+                Ok((row.into_checked(evidence)?, row_sources))
+            }) {
+                Ok((row, row_sources)) => {
                     last = row;
                     if wait.check(clock).is_none() {
+                        let mut decision = ack_sources.clone();
+                        decision.extend(&row_sources);
                         if last.progress_status == "ERROR" {
+                            if let Err(refusal) = decide_with_sources(evidence, &decision, |_| ()) {
+                                break outcome(
+                                    ErrorClass::NotSettled,
+                                    &format!("{why}; {warning}"),
+                                    evidence,
+                                )
+                                .with_cause(*refusal);
+                            }
                             break outcome(
                                 ErrorClass::Failed,
                                 &format!(
@@ -56,22 +118,40 @@ impl Client {
                             );
                         }
                         if last.progress_status == "CREATED" && target.matches(&last) {
+                            if let Err(refusal) = decide_with_sources(evidence, &decision, |_| ()) {
+                                break outcome(
+                                    ErrorClass::NotSettled,
+                                    &format!("{why}; {warning}"),
+                                    evidence,
+                                )
+                                .with_cause(*refusal);
+                            }
                             return (last, None);
                         }
                     }
+                    continuation = row_sources;
                 }
                 Err(error) => {
-                    let absent = if matches!(target, Target::Create) {
-                        evidence.use_absence(&error, GET.absence(), &[id])
+                    let absence = if matches!(target, Target::Create) {
+                        error.absence_sources(GET.absence(), &[id])
                     } else {
-                        Ok(false)
+                        None
                     };
-                    let error = match absent {
-                        Ok(true) => None,
-                        Ok(false) => Some(error),
-                        Err(refusal) => Some(refusal),
-                    };
-                    if let Some(error) = error {
+                    if let Some(absence) = absence {
+                        let mut decision = ack_sources.clone();
+                        decision.extend(&absence);
+                        match decide_with_sources(evidence, &decision, |_| ()) {
+                            Ok(()) => continuation = absence,
+                            Err(refusal) => {
+                                break outcome(
+                                    ErrorClass::NotSettled,
+                                    &format!("{why}; {warning}"),
+                                    evidence,
+                                )
+                                .with_cause(*refusal);
+                            }
+                        }
+                    } else {
                         break outcome(
                             ErrorClass::NotSettled,
                             &format!("{why}; {warning}"),

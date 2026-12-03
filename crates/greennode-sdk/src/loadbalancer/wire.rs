@@ -8,10 +8,13 @@ use crate::error::SafeText;
 use crate::model::wire::{Field, WireField, go_json};
 use crate::wire::product::{
     evidence::Evidence,
+    guard::{Guarded, ReceiptClass, SourceSet},
     operation::{self, GuardOperation, Operation, RouteAuth},
-    options::{Options, PathIds},
+    options::{Options, PathIds, Sources},
+    output::PublicOutput,
     redirect::{Classification, Retry},
     response, retry,
+    sender::Response,
 };
 use crate::wire::strict_json::{self, field_matches};
 use crate::{ApiError, Error, ErrorClass, PagedList, RequestContext};
@@ -36,6 +39,11 @@ crate::error::debug_record!(DecodeError; MalformedJson, InvalidShape, ReflectedC
 pub(super) struct PoolInUseRefusal(pub(super) SafeText);
 
 impl crate::error::DetailValue for PoolInUseRefusal {}
+
+#[derive(Clone)]
+pub(super) struct PoolInUseSource(pub(super) SourceSet);
+
+impl crate::error::ReceiptDetail for PoolInUseSource {}
 
 #[expect(
     clippy::disallowed_methods,
@@ -283,33 +291,58 @@ impl Client {
         query: &[(&str, &str)],
     ) -> Result<Document, Box<Error>> {
         let mut evidence = Evidence::new();
-        let text = self
-            .read_text(ctx, read, ids, query, &mut evidence, false)
+        let received = self
+            .send_read(
+                ctx,
+                read,
+                ids,
+                query,
+                &SourceSet::default(),
+                &mut evidence,
+                false,
+            )
             .await?;
+        let text = received.decode_projection(|body| decode_json_text(read, body, &evidence))?;
         Ok(Document { text, evidence })
     }
 
-    pub(super) async fn read_guard_text(
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "Private guard read threads operation, route ids, query, sources, evidence, and decoder"
+    )]
+    pub(super) async fn read_guard<T: PublicOutput + serde::Serialize>(
         &self,
         ctx: &RequestContext,
         guard: GuardRead<'_>,
         ids: &[(&str, &str)],
         query: &[(&str, &str)],
+        sources: &SourceSet,
         evidence: &mut Evidence,
-    ) -> Result<String, Box<Error>> {
-        self.read_text(ctx, guard.0, ids, query, evidence, true)
-            .await
+        decode: impl FnOnce(&str, &Evidence) -> Result<T, Box<Error>>,
+    ) -> Result<Guarded<T>, Box<Error>> {
+        let received = self
+            .send_read(ctx, guard.0, ids, query, sources, evidence, true)
+            .await?;
+        received.decode_source(evidence, |body| {
+            let text = decode_json_text(guard.0, body, evidence)?;
+            decode(&text, evidence)
+        })
     }
 
-    async fn read_text(
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "Private read helper threads operation, route ids, query, sources, evidence, and guard mode"
+    )]
+    async fn send_read(
         &self,
         ctx: &RequestContext,
         read: &Read,
         ids: &[(&str, &str)],
         query: &[(&str, &str)],
+        sources: &SourceSet,
         evidence: &mut Evidence,
         require_complete: bool,
-    ) -> Result<String, Box<Error>> {
+    ) -> Result<Response, Box<Error>> {
         let session = &self.session;
         let mut jitter = || session.retry_jitter();
         let runtime = session.runtime(ctx, &mut jitter)?;
@@ -367,7 +400,11 @@ impl Client {
             runtime,
             base,
             operation,
-            &Options::DEFAULT,
+            &Options {
+                sources: Sources::Declared(sources),
+                terminal_redirect: require_complete,
+                ..Options::DEFAULT
+            },
             &path,
             query,
             RouteAuth::Bearer(session.bearer_source()),
@@ -379,9 +416,14 @@ impl Client {
         let received = result.map_err(|failure| screen(failure.into_parts().0))?;
         let status = received.status;
         let in_use = if require_complete && !operation.success.contains(&status) {
-            received
-                .clean_receipt()
-                .and_then(|receipt| pool_in_use_refusal(&receipt, evidence))
+            received.clean_receipt().and_then(|receipt| {
+                let refusal = pool_in_use_refusal(&receipt, evidence)?;
+                let source = receipt
+                    .guard_source((), ReceiptClass::Ordinary, evidence)
+                    .ok()
+                    .and_then(|proof| proof.sources().ok().cloned())?;
+                Some((refusal, PoolInUseSource(source)))
+            })
         } else {
             None
         };
@@ -394,27 +436,30 @@ impl Client {
             )
             .map_err(|error| {
                 let mut error = *screen(received.with_absence(*error));
-                if let Some(in_use) = in_use {
-                    error = error.with_outer_detail(in_use);
+                if let Some((in_use, source)) = in_use {
+                    error = error.with_outer_detail(in_use).with_receipt_detail(source);
                 }
                 if require_complete && read.id == super::deletes::GET_CERT {
-                    error = super::deletes::with_certificate_reconciliation(&received, error);
+                    error =
+                        super::deletes::with_certificate_reconciliation(&received, error, evidence);
                 }
                 Box::new(error)
             })?;
-        received.decode_projection(|body| {
-            let text = if body.is_empty() {
-                "null".into()
-            } else {
-                go_json(body).into_owned()
-            };
-            serde_json::from_str::<&RawValue>(&text)
-                .map_err(|_| read.decode_error(evidence, DecodeError::MalformedJson))?;
-            strict_json::validate(text.as_bytes(), &[], text.len())
-                .map_err(|_| read.decode_error(evidence, DecodeError::InvalidShape))?;
-            Ok(text)
-        })
+        Ok(received)
     }
+}
+
+fn decode_json_text(read: &Read, body: &[u8], evidence: &Evidence) -> Result<String, Box<Error>> {
+    let text = if body.is_empty() {
+        "null".into()
+    } else {
+        go_json(body).into_owned()
+    };
+    serde_json::from_str::<&RawValue>(&text)
+        .map_err(|_| read.decode_error(evidence, DecodeError::MalformedJson))?;
+    strict_json::validate(text.as_bytes(), &[], text.len())
+        .map_err(|_| read.decode_error(evidence, DecodeError::InvalidShape))?;
+    Ok(text)
 }
 
 pub(super) fn screen_input<'a>(

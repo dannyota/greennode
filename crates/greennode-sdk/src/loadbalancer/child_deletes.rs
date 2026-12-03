@@ -1,10 +1,11 @@
 use super::deletes::resource_in_use;
-use crate::wire::product::guard::decide;
-use crate::wire::product::guard::{Guarded, guarded_poll};
+use crate::wire::product::guard::{
+    Guarded, ReceiptClass, SourceSet, decide_with_sources, guarded_poll,
+};
 #[path = "child_deletes/response.rs"]
 mod reply;
 mod timing;
-use reply::{busy, canonical_field, message_has_phrase};
+use reply::{busy, message_has_phrase};
 
 use timing::{check_confirm_time, check_ready_time};
 
@@ -19,7 +20,7 @@ use crate::model::wire::WireField;
 use crate::wire::product::{
     evidence::Evidence,
     operation::{self, Operation, RouteAuth},
-    options::{Options, PathIds},
+    options::{Options, PathIds, Sources},
     redirect::{Classification, Retry},
     retry,
 };
@@ -28,7 +29,8 @@ use crate::{ContextEnd, Error, ErrorClass, Failure, RequestContext, WriteDispatc
 
 use super::deletes::{context_error, local, safe_text};
 use super::wire::{
-    DecodeError, Envelope, PoolInUseRefusal, Read, pool_in_use_refusal, screen_input, validate_ids,
+    DecodeError, Envelope, PoolInUseRefusal, PoolInUseSource, Read, pool_in_use_refusal,
+    screen_input, validate_ids,
 };
 use super::{Client, Listener, Policy, Pool, WriteError, ZonedLoadBalancer, guard};
 
@@ -42,35 +44,6 @@ const LISTENERS: Read = Read {
 };
 const INTERVAL: Duration = Duration::from_secs(5);
 const BOUND: Duration = Duration::from_secs(10 * 60);
-
-macro_rules! shape {
-    ($($key:literal),* ; $($nested:literal => $shape:expr),* $(,)?) => {
-        Shape::Object(&[
-            $(ShapeField { name: $key, shape: Shape::Any },)*
-            $(ShapeField { name: $nested, shape: $shape },)*
-        ])
-    };
-}
-
-const MONITOR: Shape<'_> = shape!("timeout", "createdAt", "updatedAt", "domainName",
-    "httpVersion", "healthCheckProtocol", "interval", "healthyThreshold", "unhealthyThreshold",
-    "healthCheckMethod", "healthCheckPath", "successCode", "progressStatus", "displayStatus";);
-const MEMBER: Shape<'_> = shape!("uuid", "address", "protocolPort", "weight", "monitorPort",
-    "subnetId", "name", "poolId", "typeCreate", "backup", "displayStatus", "createdAt",
-    "updateAt", "createdBy", "progressStatus";);
-const POOL: Shape<'_> = shape!("uuid", "name", "protocol", "description", "loadBalanceMethod",
-    "displayStatus", "progressStatus", "stickiness", "tlsEncryption";
-    "members" => Shape::Array(&MEMBER), "healthMonitor" => MONITOR);
-const HEADER: Shape<'_> = shape!("headerName", "headerValue";);
-const LISTENER: Shape<'_> = shape!("uuid", "name", "description", "protocol", "protocolPort",
-    "connectionLimit", "defaultPoolId", "defaultPoolName", "timeoutClient", "timeoutMember",
-    "timeoutConnection", "allowedCidrs", "certificateAuthorities", "displayStatus", "createdAt",
-    "updatedAt", "defaultCertificateAuthority", "clientCertificateAuthentication", "progressStatus";
-    "insertHeaders" => Shape::Array(&HEADER));
-const RULE: Shape<'_> = shape!("uuid", "compareType", "ruleValue", "ruleType", "provisioningStatus", "operatingStatus";);
-const POLICY: Shape<'_> = shape!("uuid", "name", "description", "redirectPoolId", "redirectPoolName",
-    "action", "redirectUrl", "redirectHttpCode", "keepQueryString", "position", "displayStatus",
-    "createdAt", "updatedAt", "progressStatus"; "l7Rules" => Shape::Array(&RULE));
 
 use super::write::BusyRefusal;
 
@@ -273,21 +246,35 @@ impl Client {
             .lock_load_balancer(ctx, child.load_balancer)
             .await
             .map_err(not_sent)?;
-        if child.kind == "pool" {
+        let pool_sources = if child.kind == "pool" {
             self.check_pool_in_use(ctx, &child, &mut evidence)
                 .await
-                .map_err(|error| not_sent(*error))?;
-        }
-        self.wait_child_ready(ctx, &child, &mut evidence)
+                .map_err(|error| not_sent(*error))?
+        } else {
+            SourceSet::default()
+        };
+        let ready_sources = self
+            .wait_child_ready(ctx, &child, &pool_sources, &mut evidence)
             .await
             .map_err(|error| not_sent(*error))?;
+        let mut write_sources = pool_sources.clone();
+        write_sources.extend(&ready_sources);
 
-        let first = self.send_child_delete(ctx, &child, &mut evidence).await;
+        let first = self
+            .send_child_delete(ctx, &child, &write_sources, &mut evidence)
+            .await;
         match first {
             Err(failure)
                 if let Some(busy) = failure.error().receipt_detail::<BusyRefusal>().cloned() =>
             {
-                self.wait_child_ready(ctx, &child, &mut evidence)
+                let busy_sources = busy
+                    .sources()
+                    .map_err(|error| Failure::new(*error, None, failure.write_dispatch()))?
+                    .clone();
+                let mut retry_gate = pool_sources;
+                retry_gate.extend(&busy_sources);
+                let retry_ready = self
+                    .wait_child_ready(ctx, &child, &retry_gate, &mut evidence)
                     .await
                     .map_err(|error| {
                         Failure::new(
@@ -296,9 +283,9 @@ impl Client {
                             failure.write_dispatch(),
                         )
                     })?;
-                busy.retain(&mut evidence)
-                    .map_err(|error| Failure::new(*error, None, failure.write_dispatch()))?;
-                self.send_child_delete(ctx, &child, &mut evidence)
+                let mut retry_sources = retry_gate;
+                retry_sources.extend(&retry_ready);
+                self.send_child_delete(ctx, &child, &retry_sources, &mut evidence)
                     .await
                     .map_err(|failure| {
                         Failure::new(failure.into_parts().0, None, WriteDispatch::MayHaveBeenSent)
@@ -323,89 +310,59 @@ impl Client {
         Ok(O::default())
     }
 
-    async fn check_pool_in_use(
-        &self,
-        ctx: &RequestContext,
-        child: &Child<'_>,
-        evidence: &mut Evidence,
-    ) -> Result<(), Box<Error>> {
-        let text = self
-            .read_guard_text(
-                ctx,
-                super::wire::GuardRead(&LISTENERS),
-                &[("LoadBalancerID", child.load_balancer)],
-                &[],
-                evidence,
-            )
-            .await?;
-        let wrapper = Envelope::parse(&text, &LISTENERS, evidence)?;
-        let raw = wrapper.canonical_raw(&LISTENERS, evidence, "data")?;
-        if raw == "null" {
-            return Err(Box::new(LISTENERS.api(
-                "",
-                "list response had no data",
-                evidence,
-            )));
-        }
-        let rows: Vec<&RawValue> = serde_json::from_str(raw)
-            .map_err(|_| LISTENERS.decode_error(evidence, DecodeError::InvalidShape))?;
-        let mut seen = BTreeSet::new();
-        let mut in_use = false;
-        for row in rows {
-            let fields = Envelope::parse(row.get(), &LISTENERS, evidence)?;
-            let id: String = canonical_field(&fields, &LISTENERS, evidence, "uuid")?;
-            let default: String = canonical_field(&fields, &LISTENERS, evidence, "defaultPoolId")?;
-            if (!evidence.text_reflects(&id) && !PathIds::WithUnderscore.allows(&id))
-                || (!default.is_empty() && !PathIds::WithUnderscore.allows(&default))
-                || !seen.insert(id)
-            {
-                return Err(LISTENERS.decode_error(evidence, DecodeError::InvalidShape));
-            }
-            screen_input(evidence, [default.as_str()])?;
-            in_use |= default == child.id;
-        }
-        if in_use {
-            let message = format!(
-                "loadbalancer: resource in use: {}: pool is used as a listener's default pool",
-                child.operation
-            );
-            return Err(Box::new(decide(evidence, |decision| {
-                resource_in_use(decision, local(ErrorClass::Api, &message, evidence))
-            })?));
-        }
-        Ok(())
-    }
-
     async fn wait_child_ready(
         &self,
         ctx: &RequestContext,
         child: &Child<'_>,
+        gate: &SourceSet,
         evidence: &mut Evidence,
-    ) -> Result<(), Box<Error>> {
+    ) -> Result<SourceSet, Box<Error>> {
         let clock = self.session.clock();
         let wait = ctx.child_with_deadline(clock.monotonic_now() + BOUND);
         let lb_ids = [("LoadBalancerID", child.load_balancer)];
+        let mut continuation = SourceSet::default();
         guarded_poll!(evidence, {
             check_ready_time(ctx, &wait, clock, child, evidence)?;
+            let mut lb_req = gate.clone();
+            lb_req.extend(&continuation);
             let lb = self
                 .read_progress(
                     &wait,
                     &LOAD_BALANCER,
                     &lb_ids,
                     child.load_balancer,
+                    &lb_req,
                     evidence,
                 )
                 .await;
             check_ready_time(ctx, &wait, clock, child, evidence)?;
             let lb = lb?;
+            let lb_sources = lb.sources()?.clone();
             if !busy(lb.recheck(evidence)?, true) {
+                let mut child_req = gate.clone();
+                child_req.extend(&lb_sources);
                 let status = self
-                    .read_progress(&wait, &child.read, child.ids, child.id, evidence)
+                    .read_progress(
+                        &wait,
+                        &child.read,
+                        child.ids,
+                        child.id,
+                        &child_req,
+                        evidence,
+                    )
                     .await;
                 check_ready_time(ctx, &wait, clock, child, evidence)?;
-                if !busy(status?.recheck(evidence)?, false) && !busy(lb.recheck(evidence)?, true) {
-                    return Ok(());
+                let status = status?;
+                let child_sources = status.sources()?.clone();
+                if !busy(status.recheck(evidence)?, false) && !busy(lb.recheck(evidence)?, true) {
+                    let mut ready = lb_sources;
+                    ready.extend(&child_sources);
+                    return Ok(ready);
                 }
+                continuation = lb_sources;
+                continuation.extend(&child_sources);
+            } else {
+                continuation = lb_sources;
             }
             wait.child_with_deadline(clock.monotonic_now() + INTERVAL)
                 .wait(clock)
@@ -422,36 +379,47 @@ impl Client {
         let clock = self.session.clock();
         let wait = ctx.child_with_deadline(clock.monotonic_now() + BOUND);
         let lb_ids = [("LoadBalancerID", child.load_balancer)];
+        let mut continuation = SourceSet::default();
         guarded_poll!(evidence, {
             check_confirm_time(ctx, &wait, clock, child, evidence)?;
-            let checkpoint = evidence.guard_checkpoint();
             let status = self
-                .read_progress(&wait, &child.read, child.ids, child.id, evidence)
+                .read_progress(
+                    &wait,
+                    &child.read,
+                    child.ids,
+                    child.id,
+                    &continuation,
+                    evidence,
+                )
                 .await;
             check_confirm_time(ctx, &wait, clock, child, evidence)?;
             match status {
                 Err(error)
-                    if evidence
-                        .use_absence(&error, child.read.absence(), &path_values(child.ids))
-                        .map_err(|error| child.unconfirmed(evidence, *error))? =>
+                    if let Some(absence) =
+                        error.absence_sources(child.read.absence(), &path_values(child.ids)) =>
                 {
-                    let absence = Guarded::from_checkpoint((), evidence, checkpoint)
-                        .map_err(|error| child.unconfirmed(evidence, *error))?;
                     let lb = self
                         .read_progress(
                             &wait,
                             &LOAD_BALANCER,
                             &lb_ids,
                             child.load_balancer,
+                            &absence,
                             evidence,
                         )
                         .await;
                     check_confirm_time(ctx, &wait, clock, child, evidence)?;
-                    absence
-                        .recheck(evidence)
+                    let lb = lb.map_err(|error| child.unconfirmed(evidence, *error))?;
+                    let lb_sources = lb
+                        .sources()
+                        .map_err(|error| child.unconfirmed(evidence, *error))?
+                        .clone();
+                    let mut decision = absence;
+                    decision.extend(&lb_sources);
+                    decide_with_sources(evidence, &decision, |_| ())
                         .map_err(|error| child.unconfirmed(evidence, *error))?;
                     let lb = lb
-                        .and_then(|lb| lb.into_checked(evidence))
+                        .into_checked(evidence)
                         .map_err(|error| child.unconfirmed(evidence, *error))?;
                     if lb == "ERROR" {
                         return Err(child.failed("load balancer", child.load_balancer, evidence));
@@ -459,16 +427,22 @@ impl Client {
                     if !busy(&lb, true) {
                         return Ok(());
                     }
+                    continuation = decision;
                 }
                 Err(error) => return Err(child.unconfirmed(evidence, *error)),
                 Ok(status) => {
+                    let status_sources = status
+                        .sources()
+                        .map_err(|error| child.unconfirmed(evidence, *error))?
+                        .clone();
                     if status
-                        .recheck(evidence)
+                        .into_checked(evidence)
                         .map_err(|error| child.unconfirmed(evidence, *error))?
                         == "ERROR"
                     {
                         return Err(child.failed(child.kind, child.id, evidence));
                     }
+                    continuation = status_sources;
                 }
             }
             wait.child_with_deadline(clock.monotonic_now() + INTERVAL)
@@ -477,42 +451,11 @@ impl Client {
         });
     }
 
-    async fn read_progress(
-        &self,
-        ctx: &RequestContext,
-        read: &Read,
-        ids: &[(&str, &str)],
-        id: &str,
-        evidence: &mut Evidence,
-    ) -> Result<Guarded<String>, Box<Error>> {
-        let text = self
-            .read_guard_text(ctx, super::wire::GuardRead(read), ids, &[], evidence)
-            .await?;
-        let wrapper = Envelope::parse(&text, read, evidence)?;
-        let data = wrapper.canonical_raw(read, evidence, "data")?;
-        macro_rules! typed_progress {
-            ($model:ty, $shape:expr $(, $inner:tt)?) => {{
-                let row: $model = guard::parse(read, data, &$shape, evidence)?;
-                (row$(.$inner)?.uuid, row$(.$inner)?.progress_status)
-            }};
-        }
-        let (uuid, progress) = match read.id {
-            "loadbalancer.GetPool" => typed_progress!(Pool, POOL),
-            "loadbalancer.GetListener" => typed_progress!(Listener, LISTENER),
-            "loadbalancer.GetPolicy" => typed_progress!(Policy, POLICY),
-            _ => typed_progress!(ZonedLoadBalancer, guard::LOAD_BALANCER, 0),
-        };
-        if uuid != id || progress.is_empty() {
-            return Err(read.decode_error(evidence, DecodeError::InvalidShape));
-        }
-        screen_input(evidence, [uuid.as_str(), progress.as_str()])?;
-        Guarded::latest(progress, evidence)
-    }
-
     async fn send_child_delete(
         &self,
         ctx: &RequestContext,
         child: &Child<'_>,
+        sources: &SourceSet,
         evidence: &mut Evidence,
     ) -> Result<crate::wire::product::sender::Response, Failure<()>> {
         let session = &self.session;
@@ -557,7 +500,10 @@ impl Client {
             runtime,
             base,
             &operation,
-            &Options::DEFAULT,
+            &Options {
+                sources: Sources::Declared(sources),
+                ..Options::DEFAULT
+            },
             &path,
             &[],
             RouteAuth::Bearer(session.bearer_source()),
@@ -581,7 +527,7 @@ impl Client {
             reply
                 .clean_receipt()
                 .map(|receipt| {
-                    BusyRefusal::from_receipt(receipt, evidence.credentials(), |message| {
+                    BusyRefusal::from_receipt(receipt, evidence, |message| {
                         message_has_phrase(
                             message,
                             &[
@@ -600,9 +546,14 @@ impl Client {
             None
         };
         let in_use = if child.kind == "pool" && !operation.success.contains(&status) {
-            reply
-                .clean_receipt()
-                .and_then(|receipt| pool_in_use_refusal(&receipt, evidence))
+            reply.clean_receipt().and_then(|receipt| {
+                let refusal = pool_in_use_refusal(&receipt, evidence)?;
+                let source = receipt
+                    .guard_source((), ReceiptClass::Ordinary, evidence)
+                    .ok()
+                    .and_then(|proof| proof.sources().ok().cloned())?;
+                Some((refusal, PoolInUseSource(source)))
+            })
         } else {
             None
         };
@@ -615,8 +566,11 @@ impl Client {
             )
             .map_err(|error| {
                 let mut error = screen(reply.with_absence(*error));
-                if let Some(in_use) = in_use {
-                    error = child.in_use_refusal(error.with_outer_detail(in_use), evidence);
+                if let Some((in_use, source)) = in_use {
+                    error = child.in_use_refusal(
+                        error.with_outer_detail(in_use).with_receipt_detail(source),
+                        evidence,
+                    );
                 }
                 if let Some(busy) = busy {
                     error = error.with_receipt_detail(busy);
@@ -635,6 +589,10 @@ impl Child<'_> {
         else {
             return error;
         };
+        let Some(PoolInUseSource(sources)) = error.receipt_detail::<PoolInUseSource>().cloned()
+        else {
+            return error;
+        };
         let id = safe_text(self.id, evidence);
         let reason = error
             .api_error()
@@ -643,7 +601,7 @@ impl Child<'_> {
             "loadbalancer: resource in use: {}: pool {id}{reason}",
             self.operation
         );
-        decide(evidence, |decision| {
+        decide_with_sources(evidence, &sources, |decision| {
             resource_in_use(
                 decision,
                 local(ErrorClass::Api, &message, evidence).with_cause(error),

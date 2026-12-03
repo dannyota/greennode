@@ -13,6 +13,7 @@ const SERVICES: &[&str] = &[
     "cdn",
     "globalloadbalancer",
     "containerregistry",
+    "loadbalancer",
 ];
 
 fn covers(id: &str) -> bool {
@@ -67,5 +68,8 @@ mod tests {
         assert!(covers("containerregistry.ListRepositories"));
         assert!(!covers("not-containerregistry.ListRepositories"));
         assert!(!covers("containerregistry"));
+        assert!(covers("loadbalancer.GetLoadBalancer"));
+        assert!(!covers("not-loadbalancer.GetLoadBalancer"));
+        assert!(!covers("loadbalancer"));
     }
 }

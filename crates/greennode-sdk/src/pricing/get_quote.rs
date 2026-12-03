@@ -131,10 +131,6 @@ impl Client {
         self.quote(ctx, input, evidence, false, None, sources).await
     }
 
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "Declared quote proof path for paid write callers")
-    )]
     pub(crate) async fn quote_source(
         &self,
         ctx: &RequestContext,
