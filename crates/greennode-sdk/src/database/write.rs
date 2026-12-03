@@ -2,7 +2,9 @@ use super::{Client, Instance};
 use crate::config::session::AuthKind;
 use crate::endpoint::Base;
 use crate::error::SafeText;
-use crate::wire::product::guard::guarded_poll;
+use crate::wire::product::guard::{
+    ConfirmationTarget, SourceSet, decide_with_sources, guarded_poll,
+};
 use crate::wire::product::{
     evidence::Evidence,
     operation::{self, Operation, Output},
@@ -91,7 +93,8 @@ impl Client {
     pub(super) async fn poll_instance<T>(
         &self,
         context: &RequestContext,
-        target: crate::wire::product::guard::ConfirmationTarget<'_>,
+        target: ConfirmationTarget<'_>,
+        initial_sources: SourceSet,
         evidence: &mut Evidence,
         interrupted: Settlement,
         mut check: impl FnMut(Option<Instance>) -> Poll<Result<T, Settlement>>,
@@ -99,6 +102,11 @@ impl Client {
         let clock = self.session.clock();
         let deadline = clock.monotonic_now() + POLL_BOUND;
         let ctx = context.child_with_deadline(deadline);
+        let target_sources = match target {
+            ConfirmationTarget::Explicit(_) => SourceSet::default(),
+            ConfirmationTarget::Acknowledged(id) => id.sources(),
+        };
+        let mut carried = initial_sources;
         guarded_poll!(evidence, {
             if ctx.check(clock).is_some() {
                 break;
@@ -110,36 +118,44 @@ impl Client {
                 Settlement::Failed => Settlement::Failed,
             };
             let id = target.checked(evidence).map_err(refusal)?;
-            let result = self.get_instance::<()>(&ctx, id, evidence).await;
+            let mut sources = target_sources.clone();
+            sources.extend(&carried);
+            let result = self
+                .get_instance_source::<()>(&ctx, id, &sources, evidence)
+                .await;
             target.checked(evidence).map_err(refusal)?;
-            let instance = match result {
-                Ok(instance) => Some(instance),
-                Err(failure)
-                    if evidence
-                        .use_absence(
-                            failure.error(),
-                            crate::wire::product::absence::AbsenceRoute::global(
-                                "GetDatabaseInstance",
-                                "GET",
-                                "vdb-relational/v1/database-instances/id/{}",
-                            ),
-                            &[id],
-                        )
-                        .map_err(refusal)? =>
-                {
-                    None
+            let (instance, next_carried) = match result {
+                Ok(guarded) => {
+                    let current = guarded.sources().map_err(refusal)?.clone();
+                    sources.extend(&current);
+                    let instance = guarded.into_checked(evidence).map_err(refusal)?;
+                    (Some(instance), current)
                 }
                 Err(failure) => {
-                    let error = Box::new(failure.into_parts().0);
-                    return Err(refusal(error));
+                    let Some(absence) = failure.error().absence_sources(
+                        crate::wire::product::absence::AbsenceRoute::global(
+                            "GetDatabaseInstance",
+                            "GET",
+                            "vdb-relational/v1/database-instances/id/{}",
+                        ),
+                        &[id],
+                    ) else {
+                        let error = Box::new(failure.into_parts().0);
+                        return Err(refusal(error));
+                    };
+                    sources.extend(&absence);
+                    (None, absence)
                 }
             };
             if ctx.check(clock).is_some() {
                 break;
             }
-            if let Poll::Ready(result) = check(instance) {
+            let outcome =
+                decide_with_sources(evidence, &sources, |_| check(instance)).map_err(refusal)?;
+            if let Poll::Ready(result) = outcome {
                 return result;
             }
+            carried = next_carried;
             let wake = clock.monotonic_now() + POLL_INTERVAL;
             ctx.child_with_deadline(wake).wait(clock).await;
         });

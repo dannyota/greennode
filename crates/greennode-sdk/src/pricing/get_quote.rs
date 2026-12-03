@@ -3,10 +3,14 @@ use crate::quote::{
     input,
     request::{self, Product, Request, decode},
 };
-use crate::wire::product::{evidence::Evidence, guard::SourceSet, options::AttemptCheck};
+use crate::wire::product::{
+    evidence::Evidence,
+    guard::{Guarded, SourceSet},
+    options::AttemptCheck,
+};
 use crate::{ApiError, Error, ErrorClass, Failure, RequestContext, WriteDispatch};
 use serde::Serialize;
-use serde_json::Value;
+use serde_json::{Value, value::RawValue};
 use std::collections::BTreeMap;
 
 const OP: &str = "pricing.GetQuote";
@@ -113,7 +117,8 @@ impl Client {
         input: GetQuoteInput,
         evidence: &mut Evidence,
     ) -> Result<GetQuoteOutput, Failure<GetQuoteOutput>> {
-        self.quote(ctx, input, evidence, false, None, None).await
+        self.quote(ctx, input, evidence, false, None, &SourceSet::default())
+            .await
     }
 
     pub(crate) async fn quote_with_sources(
@@ -123,8 +128,102 @@ impl Client {
         evidence: &mut Evidence,
         sources: &SourceSet,
     ) -> Result<GetQuoteOutput, Failure<GetQuoteOutput>> {
-        self.quote(ctx, input, evidence, false, None, Some(sources))
-            .await
+        self.quote(ctx, input, evidence, false, None, sources).await
+    }
+
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "Declared quote proof path for paid write callers")
+    )]
+    pub(crate) async fn quote_source(
+        &self,
+        ctx: &RequestContext,
+        input: GetQuoteInput,
+        evidence: &mut Evidence,
+        sources: &SourceSet,
+    ) -> Result<Guarded<GetQuoteOutput>, Failure<GetQuoteOutput>> {
+        let failure = |error| Failure::new(error, None, WriteDispatch::NotAWrite);
+        if input.resource_type.is_empty() {
+            return Err(failure(Error::new(ErrorClass::InvalidInput).with_cause(
+                request::api(
+                    "",
+                    None,
+                    "",
+                    "greennode: invalid input: pricing.GetQuote: ResourceType is required",
+                    false,
+                ),
+            )));
+        }
+        let action = if input.action.is_empty() {
+            ACTION_CREATE
+        } else {
+            &input.action
+        };
+        let body = input::regional(&input.resource_type, action, input.resource_info.as_ref());
+        let request = Request {
+            operation: OP,
+            template: "v1/price",
+            product: Product::Portal,
+            path: &[],
+            query: &[],
+            body: Some(&body),
+        };
+        let raw = request::exchange_direct_response_with_sources(
+            &self.session,
+            ctx,
+            evidence,
+            request,
+            sources,
+        )
+        .await
+        .map_err(|error| Box::new(evidence.screen_error(*error)));
+        let numeric = evidence.credentials().has_numeric_product_credential();
+        let result = match raw {
+            Err(error) => {
+                let api = error.api_error();
+                let observed = api.and_then(ApiError::observed_status);
+                if numeric || observed.is_some_and(|status| (200..400).contains(&status)) {
+                    Err(failure(
+                        decode::invalid_quote(OP, observed)
+                            .retain_status_visibility(api)
+                            .with_cause(*error),
+                    ))
+                } else {
+                    Err(failure(*error))
+                }
+            }
+            Ok(reply) => reply
+                .decode_source(evidence, |body| {
+                    let invalid = || Box::new(decode::invalid_quote(OP, Some(200)));
+                    if numeric || body.len() > (1 << 20) || !reply.reflection.is_clean() {
+                        return Err(invalid());
+                    }
+                    let text = crate::model::wire::go_json(body);
+                    let raw =
+                        serde_json::from_str::<Box<RawValue>>(&text).map_err(|_| invalid())?;
+                    if crate::wire::strict_json::validate(text.as_bytes(), &[], text.len()).is_err()
+                    {
+                        return Err(invalid());
+                    }
+                    let value = crate::quote::catalog::value(OP, &raw).map_err(|_| invalid())?;
+                    let output = project(&value, action, false).map_err(|_| invalid())?;
+                    if !serde_json::to_value(&output)
+                        .is_ok_and(|value| !evidence.output_reflects(&value))
+                    {
+                        return Err(invalid());
+                    }
+                    Ok(output)
+                })
+                .map_err(|error| failure(*error)),
+        };
+        result.map_err(|failed| {
+            let (error, partial, dispatch) = failed.into_parts();
+            Failure::new(
+                error.screen_api(&|text| evidence.text_reflects(text)),
+                partial,
+                dispatch,
+            )
+        })
     }
 
     pub(crate) async fn compute_quote_with_evidence(
@@ -135,8 +234,15 @@ impl Client {
         require_totals: bool,
         attempt_check: Option<AttemptCheck<'_>>,
     ) -> Result<GetQuoteOutput, Failure<GetQuoteOutput>> {
-        self.quote(ctx, input, evidence, require_totals, attempt_check, None)
-            .await
+        self.quote(
+            ctx,
+            input,
+            evidence,
+            require_totals,
+            attempt_check,
+            &SourceSet::default(),
+        )
+        .await
     }
 
     async fn quote(
@@ -146,7 +252,7 @@ impl Client {
         evidence: &mut Evidence,
         require_totals: bool,
         attempt_check: Option<AttemptCheck<'_>>,
-        sources: Option<&SourceSet>,
+        sources: &SourceSet,
     ) -> Result<GetQuoteOutput, Failure<GetQuoteOutput>> {
         let failure = |error| Failure::new(error, None, WriteDispatch::NotAWrite);
         if input.resource_type.is_empty() {
@@ -174,22 +280,15 @@ impl Client {
             query: &[],
             body: Some(&body),
         };
-        let raw = match sources {
-            Some(sources) => {
-                request::exchange_with_sources(&self.session, ctx, evidence, request, sources).await
-            }
-            None => {
-                request::exchange_with_attempt(
-                    &self.session,
-                    ctx,
-                    evidence,
-                    request,
-                    None,
-                    attempt_check,
-                )
-                .await
-            }
-        }
+        let raw = request::exchange_with_sources_and_attempt(
+            &self.session,
+            ctx,
+            evidence,
+            request,
+            sources,
+            attempt_check,
+        )
+        .await
         .map_err(|error| Box::new(evidence.screen_error(*error)));
         let numeric = evidence.credentials().has_numeric_product_credential();
         let result = match raw {

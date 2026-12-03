@@ -16,7 +16,7 @@ use crate::config::Session;
 use crate::error::SafeText;
 use crate::wire::product::{
     evidence::Evidence,
-    guard::{Guarded, SourceSet},
+    guard::{Guarded, ReceiptClass, SourceSet},
     operation::{self, Operation, Output},
     options::{Options, PathIds, Sources},
     output::PublicOutput,
@@ -233,6 +233,28 @@ impl Client {
                 .await?,
         })
     }
+
+    async fn zones_source(
+        &self,
+        ctx: &RequestContext,
+        sources: &SourceSet,
+        evidence: &mut Evidence,
+    ) -> Result<Guarded<ListDatabaseZonesOutput>, Failure<ListDatabaseZonesOutput>> {
+        let guarded = self
+            .read_source::<Vec<Zone>, _>(
+                ctx,
+                &read_operation(ZONES.0, ZONES.1),
+                &[],
+                &[],
+                ReceiptClass::Ordinary,
+                evidence,
+                sources,
+            )
+            .await?;
+        guarded
+            .try_map(evidence, |items| Ok(List { items }))
+            .map_err(|error| failure(*error))
+    }
     /// Reads the flavor catalog for an engine and zone.
     pub async fn list_database_flavors(
         &self,
@@ -347,16 +369,7 @@ impl Client {
         input: ListDatabaseInstancesInput,
         evidence: &mut Evidence,
     ) -> Result<ListDatabaseInstancesOutput, Failure<ListDatabaseInstancesOutput>> {
-        if input.page_number < 0 || input.page_size < 0 {
-            return Err(failure(invalid_input()));
-        }
-        let page = input.page_number.max(1).to_string();
-        let size = if input.page_size == 0 {
-            100
-        } else {
-            input.page_size
-        }
-        .to_string();
+        let (page, size) = instance_page_query(&input).ok_or_else(|| failure(invalid_input()))?;
         let data: InstanceData = self
             .read_path(
                 ctx,
@@ -374,6 +387,39 @@ impl Client {
             items: data.data,
             page: data.page_object,
         })
+    }
+
+    async fn instances_source(
+        &self,
+        ctx: &RequestContext,
+        input: ListDatabaseInstancesInput,
+        sources: &SourceSet,
+        evidence: &mut Evidence,
+    ) -> Result<Guarded<ListDatabaseInstancesOutput>, Failure<ListDatabaseInstancesOutput>> {
+        let (page, size) = instance_page_query(&input).ok_or_else(|| failure(invalid_input()))?;
+        let guarded = self
+            .read_source::<InstanceData, _>(
+                ctx,
+                &read_operation(
+                    "database.ListDatabaseInstances",
+                    "vdb-relational/v1/database-instances",
+                ),
+                &[],
+                &[("pageNumber", &page), ("pageSize", &size)],
+                ReceiptClass::Page,
+                evidence,
+                sources,
+            )
+            .await?;
+        guarded
+            .try_map(evidence, |data| {
+                Ok(ListDatabaseInstancesOutput {
+                    project_id: data.project_id,
+                    items: data.data,
+                    page: data.page_object,
+                })
+            })
+            .map_err(|error| failure(*error))
     }
     /// Reads an instance by exact ID and checks the returned ID.
     pub async fn get_database_instance(
@@ -411,6 +457,41 @@ impl Client {
         Ok(instance)
     }
 
+    async fn get_instance_source<O>(
+        &self,
+        ctx: &RequestContext,
+        id: &str,
+        sources: &SourceSet,
+        evidence: &mut Evidence,
+    ) -> Result<Guarded<Instance>, Failure<O>> {
+        if !valid_id(id) {
+            return Err(failure(invalid_input()));
+        }
+        let operation = read_operation(
+            "database.GetDatabaseInstance",
+            "vdb-relational/v1/database-instances/id/{}",
+        );
+        let guarded = self
+            .read_source::<Instance, O>(
+                ctx,
+                &operation,
+                &[id],
+                &[],
+                ReceiptClass::Ordinary,
+                evidence,
+                sources,
+            )
+            .await?;
+        guarded
+            .try_map(evidence, |instance| {
+                if instance.id != id {
+                    return Err(Box::new(wire::invalid_response(&operation)));
+                }
+                Ok(instance)
+            })
+            .map_err(|error| failure(*error))
+    }
+
     async fn read_path<T: Data, O>(
         &self,
         ctx: &RequestContext,
@@ -419,9 +500,18 @@ impl Client {
         query: &[(&str, &str)],
         evidence: &mut Evidence,
     ) -> Result<T, Failure<O>> {
-        self.read_envelope::<Envelope<T>, O>(ctx, operation, path, query, evidence, Sources::Legacy)
-            .await
-            .map(|envelope| envelope.data)
+        let empty = SourceSet::default();
+        self.read_envelope::<Envelope<T>, O>(
+            ctx,
+            operation,
+            path,
+            query,
+            ReceiptClass::Ordinary,
+            evidence,
+            &empty,
+        )
+        .await
+        .map(|envelope| envelope.data)
     }
 
     async fn read_catalogue_source<T: Data + PublicOutput>(
@@ -432,28 +522,59 @@ impl Client {
         evidence: &mut Evidence,
         sources: &SourceSet,
     ) -> Result<Guarded<T>, Failure<()>> {
-        let operation = read_operation(id, route);
-        self.read_envelope::<SourcedEnvelope<T>, ()>(
+        self.read_source::<T, ()>(
             ctx,
-            &operation,
+            &read_operation(id, route),
             &[],
             query,
+            ReceiptClass::Ordinary,
             evidence,
-            Sources::Declared(sources),
+            sources,
+        )
+        .await
+    }
+
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "Shared guarded read helper for database sources"
+    )]
+    async fn read_source<T: Data + PublicOutput, O>(
+        &self,
+        ctx: &RequestContext,
+        operation: &Operation,
+        path: &[&str],
+        query: &[(&str, &str)],
+        receipt_class: ReceiptClass,
+        evidence: &mut Evidence,
+        sources: &SourceSet,
+    ) -> Result<Guarded<T>, Failure<O>> {
+        self.read_envelope::<SourcedEnvelope<T>, O>(
+            ctx,
+            operation,
+            path,
+            query,
+            receipt_class,
+            evidence,
+            sources,
         )
         .await?
         .guarded
         .ok_or_else(|| failure(operation::unsafe_guard_response(operation.id)))
     }
 
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "Shared envelope transport helper for database reads"
+    )]
     async fn read_envelope<T: Output, O>(
         &self,
         ctx: &RequestContext,
         operation: &Operation,
         path: &[&str],
         query: &[(&str, &str)],
+        receipt_class: ReceiptClass,
         evidence: &mut Evidence,
-        sources: Sources<'_>,
+        sources: &SourceSet,
     ) -> Result<T, Failure<O>> {
         let base = self
             .session
@@ -473,7 +594,8 @@ impl Client {
             operation,
             &Options {
                 path_ids: PathIds::WithUnderscore,
-                sources,
+                receipt_class,
+                sources: Sources::Declared(sources),
                 ..Options::DEFAULT
             },
             path,
@@ -491,6 +613,19 @@ impl Client {
             Failure::new(error, None, dispatch)
         })
     }
+}
+fn instance_page_query(input: &ListDatabaseInstancesInput) -> Option<(String, String)> {
+    if input.page_number < 0 || input.page_size < 0 {
+        return None;
+    }
+    let page = input.page_number.max(1).to_string();
+    let size = if input.page_size == 0 {
+        100
+    } else {
+        input.page_size
+    }
+    .to_string();
+    Some((page, size))
 }
 fn flavor_query<'a>(
     engine: &'a str,

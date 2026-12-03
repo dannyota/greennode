@@ -253,3 +253,101 @@ async fn database_detail_oversized_redirect_is_withheld_without_status() {
         )
     );
 }
+
+#[tokio::test]
+async fn unrelated_dirty_receipt_does_not_block_database_reads() {
+    let server = Server::start(vec![
+        response(
+            "200 OK",
+            br#"{"code":200,"data":[{"type":"mysql","version":"8"}]}"#,
+        ),
+        response(
+            "200 OK",
+            br#"{"code":200,"data":[{"uuid":"zone-1","status":"ACTIVE"}]}"#,
+        ),
+        response("200 OK", br#"{"code":200,"data":[{"id":1}]}"#),
+        response(
+            "200 OK",
+            br#"{"code":200,"data":{"projectId":"project-1","data":[{"type":"SSD","minVolumeSize":10,"maxVolumeSize":100}]}}"#,
+        ),
+        response(
+            "200 OK",
+            br#"{"code":200,"data":[{"uuid":"network-1","subnets":[{"uuid":"subnet-1","networkUuid":"network-1"}]}]}"#,
+        ),
+        response(
+            "200 OK",
+            br#"{"code":200,"data":{"projectId":"project-1","data":[{"id":"instance-1","name":"db","status":"ACTIVE"}],"pageObject":{"number":1}}}"#,
+        ),
+        response(
+            "200 OK",
+            br#"{"code":200,"data":{"id":"db_one","name":"db","status":"ACTIVE"}}"#,
+        ),
+    ]);
+    let client = client(&server);
+    let (ctx, _) = RequestContext::new();
+    let dirty = || {
+        let mut evidence = Evidence::new();
+        assert!(evidence.keep_guard_for_test("unrelated.Read", br#"{"note":"synthetic-bearer"}"#));
+        Guarded::latest((), &evidence)
+            .unwrap()
+            .retain_carried(&mut evidence)
+            .unwrap();
+        evidence
+    };
+    crate::wire::product::exit::scope(async {
+        assert!(client.engine_versions(&ctx, &mut dirty()).await.is_ok());
+        assert!(client.zones(&ctx, &mut dirty()).await.is_ok());
+        assert!(
+            client
+                .flavors(
+                    &ctx,
+                    ListDatabaseFlavorsInput {
+                        engine: "mysql".into(),
+                        engine_version: "8".into(),
+                        zone_id: "zone-1".into(),
+                    },
+                    &mut dirty(),
+                )
+                .await
+                .is_ok()
+        );
+        assert!(
+            client
+                .storage_types(
+                    &ctx,
+                    ListDatabaseStorageTypesInput {
+                        zone_id: "zone-1".into(),
+                    },
+                    &mut dirty(),
+                )
+                .await
+                .is_ok()
+        );
+        assert!(
+            client
+                .networks(
+                    &ctx,
+                    ListDatabaseNetworksInput {
+                        zone_id: "zone-1".into(),
+                    },
+                    &mut dirty(),
+                )
+                .await
+                .is_ok()
+        );
+        assert!(
+            client
+                .instances(&ctx, ListDatabaseInstancesInput::default(), &mut dirty())
+                .await
+                .is_ok()
+        );
+        assert!(
+            client
+                .get_instance::<()>(&ctx, "db_one", &mut dirty())
+                .await
+                .is_ok()
+        );
+    })
+    .await;
+    assert_eq!(server.requests(), 7);
+}
