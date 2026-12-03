@@ -1,6 +1,19 @@
 use super::options::Sources;
 
-const SERVICES: &[&str] = &["billing", "backup", "dns", "network", "tagging", "vks"];
+const SERVICES: &[&str] = &[
+    "billing",
+    "backup",
+    "database",
+    "dns",
+    "network",
+    "portal",
+    "pricing",
+    "tagging",
+    "vks",
+    "cdn",
+    "globalloadbalancer",
+    "containerregistry",
+];
 
 fn covers(id: &str) -> bool {
     id.split_once('.')
@@ -22,10 +35,17 @@ mod tests {
     fn covers_only_the_migrated_service_prefix() {
         assert!(covers("billing.GetBudget"));
         assert!(covers("backup.GetPolicy"));
-        assert!(!covers("portal.GetUserInfo"));
+        assert!(covers("database.DeleteDatabaseInstance"));
+        assert!(covers("portal.GetUserInfo"));
+        assert!(covers("pricing.GetQuote"));
         assert!(!covers("billingresources.GetAccount"));
         assert!(!covers("backups.GetPolicy"));
+        assert!(!covers("databases.DeleteDatabaseInstance"));
+        assert!(!covers("portals.GetUserInfo"));
+        assert!(!covers("pricings.GetQuote"));
+        assert!(!covers("database"));
         assert!(!covers("portal"));
+        assert!(!covers("pricing"));
         assert!(covers("dns.CreateHostedZone"));
         assert!(!covers("not-dns.CreateHostedZone"));
         assert!(!covers("dns"));
@@ -38,5 +58,14 @@ mod tests {
         assert!(!covers("vkss.GetCluster"));
         assert!(!covers("tagging"));
         assert!(!covers("vks"));
+        assert!(covers("cdn.GetWebAccelerator"));
+        assert!(!covers("not-cdn.GetWebAccelerator"));
+        assert!(!covers("cdn"));
+        assert!(covers("globalloadbalancer.GetLoadBalancer"));
+        assert!(!covers("not-globalloadbalancer.GetLoadBalancer"));
+        assert!(!covers("globalloadbalancer"));
+        assert!(covers("containerregistry.ListRepositories"));
+        assert!(!covers("not-containerregistry.ListRepositories"));
+        assert!(!covers("containerregistry"));
     }
 }

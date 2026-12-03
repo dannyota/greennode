@@ -4,6 +4,8 @@ mod analytics;
 mod models;
 mod page;
 mod reads;
+#[cfg(test)]
+mod tests;
 mod wire;
 mod writes;
 

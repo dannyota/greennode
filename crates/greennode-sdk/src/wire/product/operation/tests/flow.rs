@@ -47,7 +47,7 @@ impl Fixture {
 
     async fn producer(&self, evidence: &mut Evidence) -> sender::Response {
         let producer = Operation {
-            id: "database.ListDatabaseEngineVersions",
+            id: "test.ListDatabaseEngineVersions",
             cap: 4 << 20,
             ..declaration()
         };
@@ -170,7 +170,7 @@ async fn flow_check_names_producing_response() {
                     let attempted = peer.consumer(operand, sources, &mut evidence).await;
                     let names_source = attempted.as_ref().err().is_some_and(|failure| {
                         failure.error().api_error().is_some_and(|api| {
-                            api.operation() == "database.ListDatabaseEngineVersions"
+                            api.operation() == "test.ListDatabaseEngineVersions"
                                 && api.code() == "ResponseSourceCheck"
                         })
                     });
@@ -213,7 +213,7 @@ async fn flow_check_rejects_skipped_raw_decode_record() {
         .expect_err("the unrecorded raw response must fail the scope");
     let panic = failure.into_panic();
     let diagnostic = panic.downcast_ref::<String>().unwrap();
-    assert!(diagnostic.contains("database.ListDatabaseEngineVersions has no response disposition"));
+    assert!(diagnostic.contains("test.ListDatabaseEngineVersions has no response disposition"));
 }
 
 #[derive(Default, serde::Deserialize)]

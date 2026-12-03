@@ -10,7 +10,12 @@ use super::{
     Client, ErrorDetail, WebAccelerator, models::redact_text, reads::WebDetail, status_name,
     wire::Call,
 };
-use crate::wire::product::{evidence::Evidence, options::PathIds, redirect::Retry};
+use crate::wire::product::{
+    evidence::Evidence,
+    guard::{SourceSet, decide_with_sources},
+    options::PathIds,
+    redirect::Retry,
+};
 use crate::{ApiError, Error, ErrorClass, Failure, RequestContext, WriteDispatch};
 
 pub use update::{
@@ -32,7 +37,7 @@ const DISABLE: Call = Call::write(
     "v1/cdn/status/change/{}",
     &Method::PUT,
 );
-const PURGE: Call = Call {
+pub(super) const PURGE: Call = Call {
     retry: Retry::NonIdempotent,
     ..Call::write("cdn.PurgePaths", "v1/cdn/flush-cache", &Method::POST)
 };
@@ -150,17 +155,25 @@ impl Client {
             let mut evidence = self
                 .write_evidence(ctx, None, Some(&input.cdn_id))
                 .map_err(super::wire::convert)?;
-            self.preflight(
-                ctx,
-                &DELETE,
-                &input.cdn_id,
-                WriteKind::Delete,
-                &mut evidence,
-            )
-            .await
-            .map_err(super::wire::convert)?;
+            let (_, preflight_sources, _) = self
+                .preflight(
+                    ctx,
+                    &DELETE,
+                    &input.cdn_id,
+                    WriteKind::Delete,
+                    &mut evidence,
+                )
+                .await
+                .map_err(super::wire::convert)?;
             if let Err(failure) = self
-                .call_with_evidence(ctx, &DELETE, &[&input.cdn_id], Bytes::new(), &mut evidence)
+                .call_with_evidence(
+                    ctx,
+                    &DELETE,
+                    &[&input.cdn_id],
+                    Bytes::new(),
+                    &preflight_sources,
+                    &mut evidence,
+                )
                 .await
             {
                 let failure = self
@@ -240,9 +253,16 @@ impl Client {
                 .write_evidence(ctx, Some(&supplied), None)
                 .map_err(super::wire::convert)?;
             let body = json!({"cdnDomain":input.cdn_domain,"type":"URI","patterns":input.paths});
-            self.call_with_evidence(ctx, &PURGE, &[], encode(&body)?, &mut evidence)
-                .await
-                .map_err(super::wire::convert)?;
+            self.call_with_evidence(
+                ctx,
+                &PURGE,
+                &[],
+                encode(&body)?,
+                &SourceSet::default(),
+                &mut evidence,
+            )
+            .await
+            .map_err(super::wire::convert)?;
             Ok(PurgePathsOutput {})
         })
     }
@@ -282,45 +302,46 @@ impl Client {
         cdn_id: &str,
         kind: WriteKind,
         evidence: &mut Evidence,
-    ) -> Result<(WebDetail, bool), Failure<()>> {
+    ) -> Result<(WebDetail, SourceSet, bool), Failure<()>> {
         let detail = self
-            .read_guard_detail(ctx, call.id, cdn_id, evidence)
+            .read_guard_detail(ctx, call.id, cdn_id, &SourceSet::default(), evidence)
             .await
             .map_err(|failure| before_send(failure.into_parts().0))?;
-        let detail = detail
-            .into_checked(evidence)
+        let (detail, proof) = detail
+            .into_checked_parts(evidence)
             .map_err(|error| before_send(*error))?;
-        let send = match detail.status {
-            0 if kind == WriteKind::Update => {
-                return Err(invalid(
-                    "cdn.UpdateWebAccelerator: the CDN is DISABLED; enable it first",
-                ));
-            }
-            0 => kind != WriteKind::Disable,
-            1 => kind != WriteKind::Enable,
-            3..=5 => {
-                return Err(before_send(outcome(
-                    ErrorDetail::ResourceBusy,
-                    format!(
-                        "cdn: CDN is changing status: {}: the CDN is {}; nothing was sent, run the call again after it settles",
-                        call.id,
-                        safe_status(detail.status, evidence)
-                    ),
-                )));
-            }
+        let sources = proof
+            .sources()
+            .map_err(|error| before_send(*error))?
+            .clone();
+        let send = decide_with_sources(evidence, &sources, |_| match detail.status {
+            0 if kind == WriteKind::Update => Err(invalid(
+                "cdn.UpdateWebAccelerator: the CDN is DISABLED; enable it first",
+            )),
+            0 => Ok(kind != WriteKind::Disable),
+            1 => Ok(kind != WriteKind::Enable),
+            3..=5 => Err(before_send(outcome(
+                ErrorDetail::ResourceBusy,
+                format!(
+                    "cdn: CDN is changing status: {}: the CDN is {}; nothing was sent, run the call again after it settles",
+                    call.id,
+                    safe_status(detail.status, evidence)
+                ),
+            ))),
             status => {
                 let mut status = status.to_string();
                 redact_text(&mut status, evidence);
-                return Err(before_send(outcome(
+                Err(before_send(outcome(
                     ErrorDetail::UnexpectedStatus,
                     format!(
                         "cdn: unexpected CDN status: {}: the CDN has status {status}; nothing was sent",
                         call.id
                     ),
-                )));
+                )))
             }
-        };
-        Ok((detail, send))
+        })
+        .map_err(|error| before_send(*error))??;
+        Ok((detail, sources, send))
     }
 
     async fn explain_401(
@@ -336,10 +357,18 @@ impl Client {
             .api_error()
             .and_then(ApiError::observed_status)
             == Some(401)
-            && let Err(read) = self.read_guard_detail(ctx, call.id, cdn_id, evidence).await
-            && super::wire::confirms_missing_detail(read.error(), call.id)
+            && let Some(trigger) = super::wire::write_unauthorized_sources(failure.error()).cloned()
+            && let Err(read) = self
+                .read_guard_detail(ctx, call.id, cdn_id, &trigger, evidence)
+                .await
+            && let Some(absence) =
+                super::wire::missing_detail_sources(read.error(), call.id, cdn_id)
         {
-            return Failure::new(read.into_parts().0, None, failure.write_dispatch());
+            let mut decision = trigger;
+            decision.extend(&absence);
+            if decide_with_sources(evidence, &decision, |_| ()).is_ok() {
+                return Failure::new(read.into_parts().0, None, failure.write_dispatch());
+            }
         }
         failure
     }

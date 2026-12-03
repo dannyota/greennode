@@ -156,8 +156,7 @@ impl<'a> Catalog<'a> {
     }
 
     pub(crate) async fn exchange(&mut self, req: Request<'_>) -> Result<Box<RawValue>, Box<Error>> {
-        let operation = req.operation;
-        self.exchange_validated(req, operation, None).await
+        self.exchange_with_sources(req, &SourceSet::default()).await
     }
 
     pub(crate) async fn exchange_with_sources(

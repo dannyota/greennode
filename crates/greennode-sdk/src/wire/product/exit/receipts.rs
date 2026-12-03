@@ -194,6 +194,31 @@ impl RetainedReceipt {
             .is_ok_and(|sealed| !*sealed && self.0.receipt.proof.attach_price(price))
     }
 
+    pub(in crate::wire::product) fn with_price(
+        &self,
+        pool: &ReceiptPool,
+        price: DecisionPrice,
+    ) -> Option<Self> {
+        let sealed = self.0.receipt.sealed.lock().ok()?;
+        if !*sealed {
+            return None;
+        }
+        let bytes = self.0.receipt.proof.checked_retained_bytes()?;
+        let charge =
+            pool.reserve_locked(&mut *pool.0.lock().ok()?, Some(self.0.receipt.class), bytes)?;
+        let proof = self.0.receipt.proof.with_price(price)?;
+        drop(sealed);
+        let receipt = Receipt::new(proof, self.0.receipt.class);
+        *receipt.sealed.lock().ok()? = true;
+        let mut live_pool = pool.0.lock().ok()?;
+        Some(ReceiptPool::install(
+            &mut live_pool,
+            receipt,
+            charge,
+            self.1,
+        ))
+    }
+
     pub(in crate::wire::product) fn keep_decoded_operands(
         &self,
         id: &str,
