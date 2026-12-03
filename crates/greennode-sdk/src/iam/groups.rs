@@ -5,14 +5,15 @@ use serde::Serialize;
 use serde_json::{Value, json, value::RawValue};
 
 use super::wire::{self, Screen, Wire};
-use super::writes::{guard_failed, guard_refusal, settle, write_operation};
+use super::writes::{guard_failed, guard_refusal, not_sent, settle, take_source, write_operation};
 use super::{Api, Client, Group, OBJECT_CAP, invalid_input, read_operation};
 use crate::error::RecoveryAdvice;
 use crate::error::SafeText;
 use crate::wire::product::{
     evidence::Evidence,
+    guard::{Guarded, SourceSet, decide_with_sources},
     operation::Operation,
-    options::{Options, PathIds},
+    options::{Options, PathIds, Sources},
     redirect::Retry,
 };
 use crate::wire::strict_json::{Shape, ShapeField};
@@ -133,12 +134,12 @@ impl Client {
             };
             let body = json!({"name": input.name, "description": input.description, "mode": "iam"});
             let response = self
-                .write::<CreatedId, _>(
+                .write_with_sources::<CreatedId, _>(
                     ctx,
                     Api::Policies,
                     &operation,
                     &[],
-                    Some(body),
+                    (Some(body), Sources::Declared(&SourceSet::default())),
                     &mut evidence,
                 )
                 .await
@@ -178,11 +179,9 @@ impl Client {
                     evidence,
                 )
             };
-            evidence
-                .keep_acknowledgement(receipt)
-                .map_err(|error| refused(error, &evidence))?;
             let confirmed = if Options::DEFAULT.path_ids.allows(id) {
-                self.fetch_group(ctx, id, false, &mut evidence).await
+                self.confirm_group(ctx, id, &receipt.sources(), &mut evidence)
+                    .await
             } else {
                 let shown_id = id.get(..64).unwrap_or(id);
                 Err(invalid_input(format!(
@@ -226,13 +225,16 @@ impl Client {
             )?;
             let mut fallback = Group::default();
             fallback.id = id.to_owned();
+            let mut write_sources = SourceSet::default();
             let name = match input.name {
                 Some(name) => name,
                 None => {
-                    fallback = self
-                        .fetch_group(ctx, id, true, &mut evidence)
+                    let (group, source) = self
+                        .fetch_group_preflight(ctx, id, &mut evidence)
                         .await
                         .map_err(guard_failed)?;
+                    write_sources.extend(&source);
+                    fallback = group;
                     fallback.name.clone()
                 }
             };
@@ -248,15 +250,16 @@ impl Client {
                 Retry::Repeatable,
                 &[StatusCode::NO_CONTENT],
             );
-            self.write::<Value, _>(
+            self.write_with_sources::<Value, _>(
                 ctx,
                 Api::Policies,
                 &op,
                 &[id],
-                Some(Value::Object(body)),
+                (Some(Value::Object(body)), Sources::Declared(&write_sources)),
                 &mut evidence,
             )
             .await?;
+            drop(write_sources);
             let group = self
                 .fetch_group(ctx, id, false, &mut evidence)
                 .await
@@ -286,20 +289,23 @@ impl Client {
             let id = input.group_id.as_str();
             let ids = &[("GroupID", id)];
             let mut evidence = self.write_evidence(ctx, DELETE, ids, &[])?;
-            self.require_classified_caller(ctx, DELETE, &mut evidence)
+            let (_, mut sources) = self
+                .classified_caller_source(ctx, DELETE, &mut evidence)
                 .await?;
-            let group: GroupAttachments = self
-                .fetch(
+            let group: Guarded<GroupAttachments> = self
+                .fetch_source(
                     ctx,
                     Api::Policies,
                     &read_operation(DELETE, GROUP, OBJECT_CAP, false),
-                    ids,
-                    &[],
+                    (ids, &[]),
+                    &sources,
                     &mut evidence,
                 )
                 .await
                 .map_err(guard_failed)?;
-            group.require_empty(id, &evidence)?;
+            let (group, group_source) = take_source(group, &evidence)?;
+            sources.extend(&group_source);
+            group.require_empty(id, &sources, &evidence)?;
             let op = write_operation(
                 DELETE,
                 Method::DELETE,
@@ -307,8 +313,15 @@ impl Client {
                 Retry::Repeatable,
                 &[StatusCode::NO_CONTENT],
             );
-            self.write::<Value, _>(ctx, Api::Policies, &op, &[id], None, &mut evidence)
-                .await?;
+            self.write_with_sources::<Value, _>(
+                ctx,
+                Api::Policies,
+                &op,
+                &[id],
+                (None, Sources::Declared(&sources)),
+                &mut evidence,
+            )
+            .await?;
             Ok(DeleteGroupOutput {})
         })
     }
@@ -320,16 +333,39 @@ impl Client {
         require_name: bool,
         evidence: &mut Evidence,
     ) -> Result<Group, Failure<O>> {
+        self.fetch_group_with_sources(ctx, id, require_name, &SourceSet::default(), evidence)
+            .await
+    }
+
+    async fn confirm_group<O>(
+        &self,
+        ctx: &RequestContext,
+        id: &str,
+        sources: &SourceSet,
+        evidence: &mut Evidence,
+    ) -> Result<Group, Failure<O>> {
+        self.fetch_group_with_sources(ctx, id, false, sources, evidence)
+            .await
+    }
+
+    async fn fetch_group_with_sources<O>(
+        &self,
+        ctx: &RequestContext,
+        id: &str,
+        require_name: bool,
+        sources: &SourceSet,
+        evidence: &mut Evidence,
+    ) -> Result<Group, Failure<O>> {
         let GroupRead {
             mut group,
             has_name,
         } = self
-            .fetch(
+            .fetch_with_sources(
                 ctx,
                 Api::Policies,
                 &read_operation("iam.GetGroup", GROUP, OBJECT_CAP, false),
-                &[("GroupID", id)],
-                &[],
+                (&[("GroupID", id)], &[]),
+                sources,
                 evidence,
             )
             .await?;
@@ -340,6 +376,38 @@ impl Client {
         }
         group.screen(evidence);
         Ok(group)
+    }
+
+    async fn fetch_group_preflight<O>(
+        &self,
+        ctx: &RequestContext,
+        id: &str,
+        evidence: &mut Evidence,
+    ) -> Result<(Group, SourceSet), Failure<O>> {
+        let read: Guarded<GroupRead> = self
+            .fetch_source(
+                ctx,
+                Api::Policies,
+                &read_operation("iam.GetGroup", GROUP, OBJECT_CAP, false),
+                (&[("GroupID", id)], &[]),
+                &SourceSet::default(),
+                evidence,
+            )
+            .await?;
+        let (
+            GroupRead {
+                mut group,
+                has_name,
+            },
+            source,
+        ) = take_source(read, evidence)?;
+        let message = "iam.GetGroup: group identity or required name is unproven";
+        super::require_identity(&group.id, id, message)?;
+        if !has_name || evidence.text_reflects(&group.name) {
+            return Err(guard_refusal(message, None));
+        }
+        group.screen(evidence);
+        Ok((group, source))
     }
 }
 
@@ -396,7 +464,7 @@ impl Wire for CreatedId {
     }
 }
 
-#[derive(Default)]
+#[derive(Default, Serialize)]
 struct GroupRead {
     group: Group,
     has_name: bool,
@@ -484,14 +552,22 @@ impl Wire for GroupAttachments {
 
 #[expect(clippy::result_large_err, reason = "The SDK returns Failure by value")]
 impl GroupAttachments {
-    fn require_empty<O>(self, id: &str, evidence: &Evidence) -> Result<(), Failure<O>> {
+    fn require_empty<O>(
+        self,
+        id: &str,
+        sources: &SourceSet,
+        evidence: &Evidence,
+    ) -> Result<(), Failure<O>> {
         let (policies, users) = self.checked(DELETE, id, evidence)?;
         if !policies.is_empty() || !users.is_empty() {
-            return Err(super::writes::proved_refusal(
-                evidence,
-                super::writes::ProofRefusal::InUse,
-                "iam: refused: resource in use: iam.DeleteGroup: the group has a member or a policy",
-            ));
+            return Err(decide_with_sources(evidence, sources, |decision| {
+                super::writes::decided_refusal(
+                    decision,
+                    super::writes::ProofRefusal::InUse,
+                    "iam: refused: resource in use: iam.DeleteGroup: the group has a member or a policy",
+                )
+            })
+            .unwrap_or_else(|error| not_sent(*error)));
         }
         Ok(())
     }

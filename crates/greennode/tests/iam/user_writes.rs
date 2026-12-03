@@ -418,3 +418,36 @@ async fn mfa_confirmation_wrong_user_or_origin_is_not_settled() {
         assert_eq!(server.requests(), 7);
     }
 }
+
+#[tokio::test]
+async fn delete_user_target_decode_and_screen_refusals_keep_request_failed_output() {
+    let reflected = format!(r#"{{"id":"user-1","from":"iam","username":"{BEARER}"}}"#);
+    for (label, body) in [
+        ("malformed", "{"),
+        ("case_variant", r#"{"id":"user-1","From":"iam"}"#),
+        ("reflected", reflected.as_str()),
+    ] {
+        let server = Server::start(vec![reply(200, CALLER), reply(200, body)]);
+        let (exit, stdout, stderr) = invoke(
+            &["iam", "delete-user", "--user-id", "user-1", "--yes"],
+            &server,
+            BEARER,
+        )
+        .await;
+        assert_eq!(exit, ExitCode::from(1), "{label}");
+        assert!(stdout.is_empty(), "{label}");
+        assert_eq!(server.requests(), 2, "{label}");
+        let error: serde_json::Value = serde_json::from_slice(&stderr).unwrap();
+        assert_eq!(error["error"]["code"], "RequestFailed", "{label}: {error}");
+        assert!(
+            error["error"].get("operation").is_none(),
+            "{label}: {error}"
+        );
+        assert!(
+            error["error"]["message"]
+                .as_str()
+                .is_some_and(|message| message.contains("target IAM origin is unproven")),
+            "{label}: {error}"
+        );
+    }
+}

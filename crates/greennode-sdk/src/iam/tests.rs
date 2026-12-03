@@ -4,6 +4,7 @@ mod policy_writes;
 mod service_accounts;
 mod sources;
 mod users;
+mod write_sources;
 
 use super::*;
 use crate::wire::test_server::{Response, Server};

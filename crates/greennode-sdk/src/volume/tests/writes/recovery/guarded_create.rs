@@ -73,7 +73,7 @@ async fn incomplete_inventory_rechecks_an_earlier_page_after_token_rotation() {
         .create_volume(&RequestContext::new().0, create())
         .await
         .unwrap_err();
-    assert_eq!(server.requests(), 2);
+    assert_eq!(server.requests(), 1);
     assert_eq!(failure.write_dispatch(), WriteDispatch::NotSent);
     assert!(failure.error().has_identity(ErrorClass::InvalidInput));
     assert!(
@@ -192,7 +192,7 @@ async fn duplicate_and_complete_inventory_decisions_recheck_earlier_pages() {
             .create_volume(&RequestContext::new().0, create())
             .await
             .unwrap_err();
-        assert_eq!(server.requests(), 2);
+        assert_eq!(server.requests(), 1);
         assert_eq!(failure.write_dispatch(), WriteDispatch::NotSent);
         assert!(
             failure
