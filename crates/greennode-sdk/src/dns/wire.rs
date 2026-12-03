@@ -67,7 +67,7 @@ pub(super) struct PageResponse<T: DeserializeOwned + Resource> {
     pub(super) incomplete: bool,
 }
 
-impl<T: DeserializeOwned + Resource> Output for PageResponse<T> {
+impl<T: DeserializeOwned + Resource + Serialize> Output for PageResponse<T> {
     const SCHEMA: Shape<'static> = Shape::Object(&[
         array("listData", &T::SHAPE),
         scalar("page"),
@@ -92,6 +92,8 @@ impl<T: DeserializeOwned + Resource> Output for PageResponse<T> {
         for item in &mut page.items {
             item.redact(&response.credentials);
         }
+        #[cfg(any(test, feature = "test-support"))]
+        response.record_projection(&decoded.page);
         Ok(decoded)
     }
 }
@@ -103,7 +105,7 @@ pub(super) struct Detail<T: DeserializeOwned + Resource> {
     pub(super) data: T,
 }
 
-impl<T: DeserializeOwned + Resource> Output for Detail<T> {
+impl<T: DeserializeOwned + Resource + Serialize> Output for Detail<T> {
     const SCHEMA: Shape<'static> = Shape::Object(&[ShapeField {
         name: "data",
         shape: T::SHAPE,
@@ -112,6 +114,8 @@ impl<T: DeserializeOwned + Resource> Output for Detail<T> {
     fn decode_response(operation: &Operation, response: &Response) -> Result<Self, Box<Error>> {
         let mut decoded: Self = decode(operation, response, false)?;
         decoded.data.redact(&response.credentials);
+        #[cfg(any(test, feature = "test-support"))]
+        response.record_projection(&decoded.data);
         Ok(decoded)
     }
 }

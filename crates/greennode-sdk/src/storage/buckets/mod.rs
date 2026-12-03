@@ -12,16 +12,21 @@ use serde_json::value::RawValue;
 
 use super::{
     Client,
-    reads::{decode_list, read_failure},
+    reads::{ResolvedRegion, decode_list, read_failure},
     wire::{
-        BUCKET_READ, BucketAbsent, BucketObservation, BucketRead, Envelope, Read, error,
-        invalid_input, invalid_input_with_evidence, is_empty_response, still_deleting,
+        BUCKET_READ, BucketAbsent, BucketObservation, BucketRead, EmptyRead, Envelope, Read, error,
+        invalid_input, invalid_input_with_evidence, still_deleting,
     },
     write_wire::{Target, field_id},
 };
 use crate::model::wire::{Field, WireField};
 use crate::wire::{
-    product::{absence::AbsenceRoute, evidence::Evidence, guard::Guarded, options::allows_bucket},
+    product::{
+        absence::AbsenceRoute,
+        evidence::Evidence,
+        guard::{Guarded, SourceSet, decide_with_sources},
+        options::allows_bucket,
+    },
     strict_json::{FieldNames, response_shape},
 };
 use crate::{Error, Failure, RequestContext};
@@ -32,22 +37,21 @@ const GET: Read = Read::get(BUCKET_READ, GET_ROUTE);
 const BUCKET_ROUTE: &str = "internal/v1/ceph/projects/{}/buckets/{}";
 const BUCKET_ABSENCE: AbsenceRoute = AbsenceRoute::global(BUCKET_READ, "GET", GET_ROUTE);
 
-fn use_bucket_absence(
-    error: &Error,
-    target: &BucketTarget<'_>,
-    evidence: &mut Evidence,
-) -> Result<bool, Box<Error>> {
-    if evidence.use_absence(error, BUCKET_ABSENCE, &target.path())? {
-        return Ok(true);
-    }
-    match error.receipt_detail::<BucketAbsent>() {
-        Some(absent) => evidence.use_answer(&absent.0, BUCKET_ABSENCE, &target.path()),
-        None => Ok(false),
-    }
+fn bucket_absence(error: &Error, target: &BucketTarget<'_>) -> Option<SourceSet> {
+    error
+        .absence_sources(BUCKET_ABSENCE, &target.path())
+        .or_else(|| {
+            error
+                .receipt_detail::<BucketAbsent>()?
+                .sources(target.region, target.project, target.bucket)
+                .cloned()
+        })
 }
 
+#[derive(Clone, Copy)]
 struct BucketTarget<'a> {
     region: &'a str,
+    sources: &'a SourceSet,
     project: &'a str,
     bucket: &'a str,
 }
@@ -60,6 +64,7 @@ impl<'a> BucketTarget<'a> {
     fn wire<'b>(&'b self, path: &'b [&'a str]) -> Target<'b> {
         Target {
             region: self.region,
+            sources: self.sources,
             path,
             query: &[],
         }
@@ -96,6 +101,7 @@ impl Client {
             .await?;
         let target = Target {
             region: &region.region_id,
+            sources: &region.sources,
             path: &[&input.project_id],
             query: &[("limit", "1000")],
         };
@@ -168,11 +174,12 @@ impl Client {
             )
             .await?;
         let target = BucketTarget {
-            region: &region,
+            region: &region.region_id,
+            sources: &region.sources,
             project: &input.project_id,
             bucket: &input.bucket,
         };
-        self.read_bucket(ctx, &target, false, &mut evidence)
+        self.read_bucket(ctx, &target, &mut evidence)
             .await
             .map(|bucket| GetBucketOutput { bucket })
     }
@@ -181,7 +188,6 @@ impl Client {
         &self,
         ctx: &RequestContext,
         target: &BucketTarget<'_>,
-        guarded: bool,
         evidence: &mut Evidence,
     ) -> Result<Bucket, Box<Error>> {
         GET.bucket(
@@ -189,36 +195,25 @@ impl Client {
             ctx,
             target.wire(&target.path()),
             evidence,
-            if guarded {
-                BucketRead::Guard
-            } else {
-                BucketRead::Output
-            },
-            |reply, evidence| {
-                reply.require_success(GET.id, evidence)?;
-                let raw = reply
-                    .data()
-                    .ok_or_else(|| error(GET.id, "", "response had no bucket", evidence))?;
-                let names = if guarded {
-                    FieldNames::Canonical
-                } else {
-                    FieldNames::Compatible
-                };
-                let mut bucket = decode_field::<Bucket>(raw, names).ok_or_else(|| {
-                    invalid_response(GET.id, "invalid bucket response; body withheld", evidence)
-                })?;
-                if !bucket.redact(evidence) {
-                    return Err(invalid_response(
-                        GET.id,
-                        "invalid bucket response; body withheld",
-                        evidence,
-                    ));
-                }
-                if guarded {
-                    evidence.keep_decoded_operands(GET.id, &bucket)?;
-                }
-                Ok(bucket)
-            },
+            BucketRead::Output,
+            |reply, evidence| decode_bucket(reply, FieldNames::Compatible, evidence),
+        )
+        .await
+    }
+
+    async fn read_bucket_source(
+        &self,
+        ctx: &RequestContext,
+        target: &BucketTarget<'_>,
+        evidence: &mut Evidence,
+    ) -> Result<Guarded<Bucket>, Box<Error>> {
+        GET.bucket_source(
+            self,
+            ctx,
+            target.wire(&target.path()),
+            evidence,
+            BucketRead::Output,
+            |reply, evidence| decode_bucket(reply, FieldNames::Canonical, evidence),
         )
         .await
     }
@@ -237,7 +232,7 @@ impl Client {
         project: &str,
         bucket: &str,
         evidence: &mut Evidence,
-    ) -> Result<String, Box<Error>> {
+    ) -> Result<ResolvedRegion, Box<Error>> {
         field_id(op, "ProjectID", project, evidence)?;
         if bucket.is_empty() || evidence.id_reflects(bucket) {
             return Err(invalid_input_with_evidence(
@@ -250,9 +245,7 @@ impl Client {
                 "{op} requires Bucket to match ^[A-Za-z0-9][A-Za-z0-9._-]{{0,254}}$"
             )));
         }
-        self.resolve_region(ctx, op, region, evidence)
-            .await
-            .map(|region| region.region_id)
+        self.resolve_region(ctx, op, region, evidence).await
     }
 
     async fn probe_missing_bucket(
@@ -262,11 +255,10 @@ impl Client {
         op: &'static str,
         evidence: &mut Evidence,
     ) -> Option<Error> {
-        let absence = self.read_bucket(ctx, target, true, evidence).await.err()?;
-        if !use_bucket_absence(&absence, target, evidence).ok()? {
-            return None;
-        }
-        Some((*absence).with_api_operation(op))
+        let absence = self.read_bucket_source(ctx, target, evidence).await.err()?;
+        let mut sources = target.sources.clone();
+        sources.extend(&bucket_absence(&absence, target)?);
+        decide_with_sources(evidence, &sources, |_| (*absence).with_api_operation(op)).ok()
     }
 
     async fn read_bucket_setting<T>(
@@ -275,40 +267,75 @@ impl Client {
         request: Read,
         target: &BucketTarget<'_>,
         evidence: &mut Evidence,
-        guarded: bool,
-        project: impl FnOnce(Envelope, &mut Evidence) -> Result<T, Box<Error>>,
+        project: impl FnOnce(Envelope, &Evidence) -> Result<T, Box<Error>>,
     ) -> Result<T, Box<Error>> {
-        let checkpoint = evidence.guard_checkpoint();
         let result = request
             .bucket(
                 self,
                 ctx,
                 target.wire(&target.path()),
                 evidence,
-                if guarded {
-                    BucketRead::GuardSetting
-                } else {
-                    BucketRead::Setting
-                },
+                BucketRead::Setting,
                 |reply, evidence| {
                     reply.require_success(request.id, evidence)?;
                     project(reply, evidence)
                 },
             )
             .await;
-        let Err(error) = result else {
-            return result;
-        };
-        if is_empty_response(&error)
-            && evidence.guard_checkpoint() > checkpoint
-            && let Some(absence) = self
-                .probe_missing_bucket(ctx, target, request.id, evidence)
-                .await
-        {
-            return Err(Box::new(absence));
+        match result {
+            Ok(output) => Ok(output),
+            Err(error) => Err(self
+                .setting_read_error(ctx, request, target, evidence, error)
+                .await),
         }
-        Err(error)
     }
+
+    async fn setting_read_error(
+        &self,
+        ctx: &RequestContext,
+        request: Read,
+        target: &BucketTarget<'_>,
+        evidence: &mut Evidence,
+        error: Box<Error>,
+    ) -> Box<Error> {
+        if let Some(empty) = error.receipt_detail::<EmptyRead>() {
+            let mut sources = target.sources.clone();
+            sources.extend(&empty.0);
+            let probe = BucketTarget {
+                sources: &sources,
+                ..*target
+            };
+            if let Some(absence) = self
+                .probe_missing_bucket(ctx, &probe, request.id, evidence)
+                .await
+            {
+                return Box::new(absence);
+            }
+        }
+        error
+    }
+}
+
+fn decode_bucket(
+    reply: Envelope,
+    names: FieldNames,
+    evidence: &Evidence,
+) -> Result<Bucket, Box<Error>> {
+    reply.require_success(GET.id, evidence)?;
+    let raw = reply
+        .data()
+        .ok_or_else(|| error(GET.id, "", "response had no bucket", evidence))?;
+    let mut bucket = decode_field::<Bucket>(raw, names).ok_or_else(|| {
+        invalid_response(GET.id, "invalid bucket response; body withheld", evidence)
+    })?;
+    if !bucket.redact(evidence) {
+        return Err(invalid_response(
+            GET.id,
+            "invalid bucket response; body withheld",
+            evidence,
+        ));
+    }
+    Ok(bucket)
 }
 
 fn decode_field<T: WireField>(raw: &RawValue, names: FieldNames) -> Option<T> {

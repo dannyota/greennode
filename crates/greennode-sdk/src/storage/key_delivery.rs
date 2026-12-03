@@ -4,7 +4,10 @@ use super::CreateS3KeyOutput;
 use super::key_writes::{ATTACH_KEY, DELETE_KEY};
 use super::reads::key_reflects;
 use super::write_wire::{KeyAlreadyGone, api, sent};
-use crate::wire::product::evidence::{Evidence, HeldRoles, Redactor};
+use crate::wire::product::{
+    evidence::{Evidence, HeldRoles, Redactor},
+    guard::{SourceSet, decide_with_sources},
+};
 use crate::{Error, ErrorClass, Failure, RecoveryAdvice, RequestContext, WriteDispatch};
 
 /// A key was created but could not be attached for private delivery.
@@ -23,7 +26,7 @@ impl CreateS3KeyOutput {
         account: &str,
     ) -> Result<(), Failure<()>> {
         crate::wire::product::exit::finish!("storage.AttachForDelivery", async {
-            let mut evidence = self
+            let (mut evidence, sources) = self
                 .delivery_evidence()
                 .ok_or_else(|| sent(Error::new(ErrorClass::NotSettled)))?;
             let result = self
@@ -33,12 +36,13 @@ impl CreateS3KeyOutput {
                     ATTACH_KEY,
                     (&self.region_id, &self.key.project_id, &self.key.user_key_id),
                     Some(account),
+                    Some(&sources),
                     &mut evidence,
                 )
                 .await;
             let failure = match result {
                 Ok(())
-                    if self.acknowledged.recheck(&evidence).is_ok()
+                    if decide_with_sources(&evidence, &sources, |_| ()).is_ok()
                         && !key_reflects(&self.key, &evidence)
                         && !evidence
                             .transport_only()
@@ -93,17 +97,22 @@ impl CreateS3KeyOutput {
         })
     }
 
-    fn delivery_evidence(&self) -> Option<Evidence> {
+    fn delivery_evidence(&self) -> Option<(Evidence, SourceSet)> {
         let mut evidence = self.client.write_evidence();
         evidence.import_retained(self.evidence.credentials())?;
-        evidence.keep_acknowledgement(&self.acknowledged).ok()?;
-        Some(evidence)
+        let acknowledged = self.acknowledged.attach(&evidence).ok()?;
+        if acknowledged.recheck(&evidence).ok()? != self.key.user_key_id {
+            return None;
+        }
+        let mut sources = self.region_sources.sources(&evidence).ok()?;
+        sources.extend(&acknowledged.sources());
+        Some((evidence, sources))
     }
 
     /// Removes this undelivered key under a short deadline independent of the command.
     pub async fn discard_after_delivery_failure(&mut self) -> bool {
         crate::wire::product::exit::scope(async {
-            let Some(mut evidence) = self.delivery_evidence() else {
+            let Some((mut evidence, mut sources)) = self.delivery_evidence() else {
                 return false;
             };
             let (ctx, _) = RequestContext::new();
@@ -116,32 +125,26 @@ impl CreateS3KeyOutput {
                     DELETE_KEY,
                     (&self.region_id, &self.key.project_id, &self.key.user_key_id),
                     None,
+                    Some(&sources),
                     &mut evidence,
                 )
                 .await;
             let discarded = match result {
                 Ok(()) => true,
                 Err(failure) => {
+                    let error = failure.error();
+                    let absence = error
+                        .receipt_detail::<KeyAlreadyGone>()
+                        .filter(|gone| gone.key == self.key.user_key_id)
+                        .map(|gone| gone.sources.clone())
+                        .or_else(|| {
+                            error.absence_sources(DELETE_KEY.absence(), &[&self.key.user_key_id])
+                        });
                     failure.write_dispatch() == WriteDispatch::MayHaveBeenSent
-                        && (failure
-                            .error()
-                            .receipt_detail::<KeyAlreadyGone>()
-                            .is_some_and(|gone| {
-                                evidence
-                                    .use_answer(
-                                        &gone.0,
-                                        DELETE_KEY.absence(),
-                                        &[&self.key.user_key_id],
-                                    )
-                                    .unwrap_or(false)
-                            })
-                            || evidence
-                                .use_absence(
-                                    failure.error(),
-                                    DELETE_KEY.absence(),
-                                    &[&self.key.user_key_id],
-                                )
-                                .unwrap_or(false))
+                        && absence.is_some_and(|absence| {
+                            sources.extend(&absence);
+                            decide_with_sources(&evidence, &sources, |_| ()).is_ok()
+                        })
                 }
             };
             self.evidence = evidence.held(HeldRoles::All);

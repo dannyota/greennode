@@ -149,15 +149,6 @@ impl<'a> Catalog<'a> {
             .map_or(Ok(()), |end| Err(Box::new(end.into())))
     }
 
-    pub(crate) fn retain_operands(
-        &mut self,
-        operation: &'static str,
-        value: &impl crate::wire::product::output::PublicOutput,
-    ) -> Result<(), Box<Error>> {
-        self.evidence.keep_decoded_operands(operation, value)?;
-        self.evidence.recheck_read_proofs()
-    }
-
     pub(crate) async fn project(&mut self) -> Result<String, Box<Error>> {
         self.session
             .require_project_id_with_limits(&self.ctx, &mut self.evidence, &mut self.budget)
@@ -176,15 +167,6 @@ impl<'a> Catalog<'a> {
     ) -> Result<Box<RawValue>, Box<Error>> {
         let operation = req.operation;
         self.exchange_validated(req, operation, Some(CatalogueGuard::Projected(sources)))
-            .await
-    }
-
-    pub(crate) async fn guard_exchange(
-        &mut self,
-        req: Request<'_>,
-    ) -> Result<Box<RawValue>, Box<Error>> {
-        let operation = req.operation;
-        self.exchange_validated(req, operation, Some(CatalogueGuard::Legacy))
             .await
     }
 
@@ -214,21 +196,16 @@ impl<'a> Catalog<'a> {
         sources: &SourceSet,
         decode: impl FnOnce(&RawValue) -> Result<(T, usize), Box<Error>>,
     ) -> Result<Guarded<T>, Box<Error>> {
-        self.guard_catalogue(
-            req,
-            validation_op,
-            CatalogueGuard::Declared(sources),
-            decode,
-        )
-        .await
+        self.guard_source_with_evidence(req, validation_op, sources, |raw, _| decode(raw))
+            .await
     }
 
-    async fn guard_catalogue<T: PublicOutput + Serialize>(
+    pub(crate) async fn guard_source_with_evidence<T: PublicOutput + Serialize>(
         &mut self,
         req: Request<'_>,
         validation_op: &'static str,
-        guard: CatalogueGuard<'_>,
-        decode: impl FnOnce(&RawValue) -> Result<(T, usize), Box<Error>>,
+        sources: &SourceSet,
+        decode: impl FnOnce(&RawValue, &Evidence) -> Result<(T, usize), Box<Error>>,
     ) -> Result<Guarded<T>, Box<Error>> {
         self.reserve_exchange(&req)?;
         let operation = req.operation;
@@ -238,7 +215,11 @@ impl<'a> Catalog<'a> {
             &mut self.evidence,
             req,
             self.budget.pacing(),
-            (validation_op, Some(guard), |_| Ok(())),
+            (
+                validation_op,
+                Some(CatalogueGuard::Declared(sources)),
+                |_| Ok(()),
+            ),
         )
         .await?;
         let ExchangeDocument::Source(reply) = reply else {
@@ -261,27 +242,17 @@ impl<'a> Catalog<'a> {
                 crate::wire::strict_json::validate(text.as_bytes(), &[], text.len())
                     .map_err(|_| invalid())?;
                 let value: &RawValue = serde_json::from_str(&text).map_err(|_| invalid())?;
-                let bytes = if matches!(guard, CatalogueGuard::Declared(_)) {
-                    budget.account(0, raw.len())?;
-                    0
-                } else {
-                    raw.len()
-                };
-                let (value, rows) = decode(value)?;
+                budget.account(0, raw.len())?;
+                let (value, rows) = decode(value, &self.evidence)?;
                 if let Some(end) = ctx.check(clock) {
                     return Err(Box::new(end.into()));
                 }
-                budget.account(rows, bytes)?;
+                budget.account(rows, 0)?;
                 #[cfg(any(test, feature = "test-support"))]
-                if matches!(guard, CatalogueGuard::Declared(_)) {
-                    reply.record_projection(&value);
-                }
+                reply.record_projection(&value);
                 Ok(value)
             },
         )?;
-        if matches!(guard, CatalogueGuard::Retained) {
-            self.evidence.recheck_read_proofs()?;
-        }
         Ok(proof)
     }
 
@@ -317,51 +288,8 @@ impl<'a> Catalog<'a> {
                 return Err(error);
             }
         };
-        if matches!(guard, Some(CatalogueGuard::Legacy)) {
-            self.budget.account(0, raw_len)?;
-        } else {
-            self.unaccepted_bytes = raw_len;
-        }
+        self.unaccepted_bytes = raw_len;
         Ok(raw)
-    }
-
-    pub(crate) async fn regional(
-        &mut self,
-        operation: &'static str,
-        validation_op: &'static str,
-        template: &'static str,
-        path: &[&str],
-        query: &[(&str, &str)],
-    ) -> Result<Value, Box<Error>> {
-        let raw = self
-            .exchange_validated(
-                Request {
-                    operation,
-                    template,
-                    product: Product::Regional,
-                    path,
-                    query,
-                    body: None,
-                },
-                validation_op,
-                Some(CatalogueGuard::Legacy),
-            )
-            .await?;
-        value(validation_op, &raw)
-    }
-
-    pub(crate) async fn zones(
-        &mut self,
-        project: &str,
-        validation_op: &'static str,
-    ) -> Result<Vec<Zone>, Box<Error>> {
-        let raw = self
-            .regional(ZONES, validation_op, ZONES_ROUTE, &[project], &[])
-            .await?;
-        let zones = decode_zones(validation_op, &raw)?;
-        self.rows(zones.len())?;
-        self.retain_operands(ZONES, &zones)?;
-        Ok(zones)
     }
 
     pub(crate) async fn zones_source(
