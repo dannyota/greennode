@@ -4,6 +4,8 @@ pub(crate) mod exit;
 pub(crate) mod guard;
 pub(crate) mod identifier;
 pub(crate) mod lossy;
+#[cfg(any(test, feature = "test-support"))]
+mod migrated;
 pub(crate) mod operation;
 pub(crate) mod options;
 pub(crate) mod output;

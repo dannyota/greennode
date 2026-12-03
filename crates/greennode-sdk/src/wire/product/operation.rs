@@ -461,6 +461,8 @@ async fn send_route<T>(
                     .and_then(|check| (check.0)(credentials))
             })
     };
+    #[cfg(any(test, feature = "test-support"))]
+    super::migrated::assert_not_legacy(operation.id, &options.sources);
     let (attempt_check, sources) = match options.sources {
         Sources::Legacy => (Some(AttemptCheck(&legacy_attempt_check)), None),
         Sources::Declared(sources) => (options.attempt_check, Some(sources)),
