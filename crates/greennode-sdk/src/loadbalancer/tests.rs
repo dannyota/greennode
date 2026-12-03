@@ -6,6 +6,7 @@ mod member_writes;
 mod policy_writes;
 mod pool_writes;
 mod receipt_fixtures;
+mod sources;
 
 use super::*;
 use crate::wire::test_server::{Response, Server};

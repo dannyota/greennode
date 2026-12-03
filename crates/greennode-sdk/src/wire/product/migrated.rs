@@ -16,6 +16,7 @@ const SERVICES: &[&str] = &[
     "monitor",
     "iam",
     "volume",
+    "loadbalancer",
 ];
 
 fn covers(id: &str) -> bool {
@@ -79,5 +80,8 @@ mod tests {
         assert!(covers("volume.GetVolume"));
         assert!(!covers("volumes.GetVolume"));
         assert!(!covers("volume"));
+        assert!(covers("loadbalancer.GetLoadBalancer"));
+        assert!(!covers("not-loadbalancer.GetLoadBalancer"));
+        assert!(!covers("loadbalancer"));
     }
 }

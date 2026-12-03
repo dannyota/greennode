@@ -4,7 +4,10 @@ use std::net::IpAddr;
 use serde::Serialize;
 use serde_json::value::RawValue;
 
-use crate::wire::product::evidence::Evidence;
+use crate::wire::product::{
+    evidence::Evidence,
+    output::{FieldScan, PublicOutput},
+};
 use crate::wire::strict_json::{Shape, field_matches};
 use crate::{Error, ErrorClass};
 
@@ -165,17 +168,36 @@ fn validate_keys(
     Ok(())
 }
 
+#[derive(Serialize)]
+pub(super) struct PoolSnapshot {
+    #[serde(flatten)]
+    pub(super) pool: Pool,
+    #[serde(skip)]
+    pub(super) embedded: bool,
+}
+
+crate::error::debug_record!(PoolSnapshot unit);
+
+impl PublicOutput for PoolSnapshot {
+    fn public_reflects(&self, scan: &FieldScan<'_>, identifier: bool) -> bool {
+        self.pool.public_reflects(scan, identifier)
+    }
+}
+
 pub(super) fn pool_and_embedded(
-    row: &str,
     read: &Read,
+    row: &str,
     evidence: &Evidence,
-) -> Result<(Pool, bool), Box<Error>> {
+) -> Result<PoolSnapshot, Box<Error>> {
     let fields = Envelope::parse(row, read, evidence)?;
     let embedded: Option<Vec<PoolMember>> = canonical_field(&fields, read, evidence, "members")?;
     if let Some(members) = &embedded {
         validate_keys(read, members, evidence)?;
     }
-    Ok((read.parse(row, evidence)?, embedded.is_some()))
+    Ok(PoolSnapshot {
+        pool: read.parse(row, evidence)?,
+        embedded: embedded.is_some(),
+    })
 }
 
 pub(super) fn check_agree(

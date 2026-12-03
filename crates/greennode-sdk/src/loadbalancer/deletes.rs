@@ -1,5 +1,10 @@
-use crate::wire::product::guard::{Decision, decide};
-use crate::wire::product::guard::{Guarded, guarded_poll};
+mod certificate;
+
+pub(super) use certificate::with_certificate_reconciliation;
+
+use crate::wire::product::guard::{
+    Decision, Guarded, ReceiptClass, SourceSet, decide_with_sources, guarded_poll,
+};
 use std::{
     collections::{BTreeMap, BTreeSet},
     future::{Future, poll_fn},
@@ -14,9 +19,10 @@ use serde::Serialize;
 use tokio::sync::{Mutex as AsyncMutex, OwnedMutexGuard};
 
 use crate::wire::product::{
+    absence::AbsenceRoute,
     evidence::Evidence,
     operation::{self, Operation, RouteAuth},
-    options::{Options, PathIds},
+    options::{Options, PathIds, Sources},
     redirect::{Classification, Retry},
     response, retry,
 };
@@ -104,9 +110,10 @@ impl Client {
             let _lock = self.lock_load_balancer(ctx, id).await.map_err(not_sent)?;
             let mut evidence = Evidence::for_write();
             let current = self
-                .load_balancer_progress(ctx, id, &mut evidence)
+                .load_balancer_progress(ctx, id, &SourceSet::default(), &mut evidence)
                 .await
                 .map_err(|error| not_sent(*error))?;
+            let current_sources = current.sources().map_err(|error| not_sent(*error))?.clone();
             let dispatch = if current
                 .recheck(&evidence)
                 .map_err(|error| not_sent(*error))?
@@ -120,6 +127,7 @@ impl Client {
                     LB_ROUTE,
                     id,
                     &[StatusCode::OK, StatusCode::ACCEPTED],
+                    &current_sources,
                     &mut evidence,
                 )
                 .await
@@ -127,14 +135,28 @@ impl Client {
                 WriteDispatch::MayHaveBeenSent
             };
             if input.no_wait {
+                if dispatch == WriteDispatch::NotSent {
+                    decide_with_sources(&evidence, &current_sources, |_| ())
+                        .map_err(|error| not_sent(*error))?;
+                }
                 return Ok(DeleteLoadBalancerOutput {});
             }
 
             let clock = self.session.clock();
             let settlement_deadline = clock.monotonic_now() + DELETE_BOUND;
             let wait = ctx.child_with_deadline(settlement_deadline);
+            let preflight_gate = if dispatch == WriteDispatch::NotSent {
+                current_sources.clone()
+            } else {
+                SourceSet::default()
+            };
+            let mut continuation = SourceSet::default();
             let (class, reason, cause) = guarded_poll!(evidence, {
-                let poll = self.load_balancer_progress(&wait, id, &mut evidence).await;
+                let mut poll_sources = preflight_gate.clone();
+                poll_sources.extend(&continuation);
+                let poll = self
+                    .load_balancer_progress(&wait, id, &poll_sources, &mut evidence)
+                    .await;
                 if let Some(end) = wait.check(clock) {
                     let reason = match end {
                         ContextEnd::Cancelled => "confirmation cancelled by caller",
@@ -153,25 +175,30 @@ impl Client {
                         Some(context_error(end)),
                     );
                 }
-                match poll.and_then(|status| status.into_checked(&evidence)) {
+                match poll.and_then(|status| {
+                    let sources = status.sources()?.clone();
+                    Ok((status.into_checked(&evidence)?, sources))
+                }) {
                     Err(error) => {
-                        match evidence.use_absence(
-                            &error,
-                            crate::wire::product::absence::AbsenceRoute::in_project(
+                        if let Some(absence) = error.absence_sources(
+                            AbsenceRoute::in_project(
                                 "loadbalancer.GetLoadBalancer",
                                 "GET",
                                 LB_ROUTE,
                             ),
                             &[id],
                         ) {
-                            Ok(true) => return Ok(DeleteLoadBalancerOutput {}),
-                            Ok(false) => {}
-                            Err(refusal) => {
-                                break (
-                                    ErrorClass::NotSettled,
-                                    "confirmation read failed".into(),
-                                    Some(*refusal),
-                                );
+                            let mut decision = preflight_gate.clone();
+                            decision.extend(&absence);
+                            match decide_with_sources(&evidence, &decision, |_| ()) {
+                                Ok(()) => return Ok(DeleteLoadBalancerOutput {}),
+                                Err(refusal) => {
+                                    break (
+                                        ErrorClass::NotSettled,
+                                        "confirmation read failed".into(),
+                                        Some(*refusal),
+                                    );
+                                }
                             }
                         }
                         let reason = error
@@ -184,11 +211,24 @@ impl Client {
                             );
                         break (ErrorClass::NotSettled, reason, Some(*error));
                     }
-                    Ok(progress) => {
+                    Ok((progress, row_sources)) => {
                         if progress == "ERROR" {
+                            let mut decision = current_sources.clone();
+                            decision.extend(&row_sources);
                             match current.recheck(&evidence) {
                                 Ok(status) if status != "ERROR" => {
-                                    break (ErrorClass::Failed, "is ERROR".into(), None);
+                                    match decide_with_sources(&evidence, &decision, |_| ()) {
+                                        Ok(()) => {
+                                            break (ErrorClass::Failed, "is ERROR".into(), None);
+                                        }
+                                        Err(refusal) => {
+                                            break (
+                                                ErrorClass::NotSettled,
+                                                "confirmation read failed".into(),
+                                                Some(*refusal),
+                                            );
+                                        }
+                                    }
                                 }
                                 Err(error) => {
                                     break (
@@ -197,8 +237,10 @@ impl Client {
                                         Some(*error),
                                     );
                                 }
-                                Ok(_) => {}
+                                Ok(_) => continuation = decision,
                             }
+                        } else {
+                            continuation = row_sources;
                         }
                         wait.child_with_deadline(clock.monotonic_now() + POLL_INTERVAL)
                             .wait(clock)
@@ -243,21 +285,24 @@ impl Client {
             validate_ids(DELETE_CERT, &[("CertificateID", id)], PathIds::Strict)
                 .map_err(|error| not_sent(*error))?;
             let mut evidence = Evidence::for_write();
-            if let Err(error) = self.check_certificate(ctx, id, &mut evidence).await {
-                let error = if error.detail::<WriteError>().is_some() {
-                    *error
-                } else {
-                    self.certificate_not_found(
-                        ctx,
-                        id,
-                        *error,
-                        WriteDispatch::NotSent,
-                        &mut evidence,
-                    )
-                    .await
-                };
-                return Err(not_sent(error));
-            }
+            let cert_sources = match self.check_certificate(ctx, id, &mut evidence).await {
+                Ok(sources) => sources,
+                Err(error) => {
+                    let error = if error.detail::<WriteError>().is_some() {
+                        *error
+                    } else {
+                        self.certificate_not_found(
+                            ctx,
+                            id,
+                            *error,
+                            WriteDispatch::NotSent,
+                            &mut evidence,
+                        )
+                        .await
+                    };
+                    return Err(not_sent(error));
+                }
+            };
             let result = self
                 .send_delete::<()>(
                     ctx,
@@ -265,6 +310,7 @@ impl Client {
                     CERT_ROUTE,
                     id,
                     &[StatusCode::NO_CONTENT],
+                    &cert_sources,
                     &mut evidence,
                 )
                 .await;
@@ -327,188 +373,44 @@ impl Client {
         &self,
         ctx: &RequestContext,
         id: &str,
+        sources: &SourceSet,
         evidence: &mut Evidence,
     ) -> Result<Guarded<String>, Box<Error>> {
         let read = Read {
             id: "loadbalancer.GetLoadBalancer",
             route: LB_ROUTE,
         };
-        let text = self
-            .read_guard_text(
+        let row = self
+            .read_guard(
                 ctx,
                 super::wire::GuardRead(&read),
                 &[("LoadBalancerID", id)],
                 &[],
+                sources,
                 evidence,
+                |text, evidence| {
+                    let data = Envelope::parse(text, &read, evidence)?;
+                    let body = data.canonical_raw(&read, evidence, "data")?;
+                    let ZonedLoadBalancer(row) =
+                        super::guard::parse(&read, body, &super::guard::LOAD_BALANCER, evidence)?;
+                    if row.uuid != id || row.progress_status.is_empty() {
+                        return Err(read.decode_error(evidence, DecodeError::InvalidShape));
+                    }
+                    screen_input(evidence, [&*row.uuid, &row.progress_status])?;
+                    Ok(super::guard::ProgressState {
+                        uuid: row.uuid,
+                        progress_status: row.progress_status,
+                    })
+                },
             )
             .await?;
-        let data = Envelope::parse(&text, &read, evidence)?;
-        let body = data.canonical_raw(&read, evidence, "data")?;
-        let ZonedLoadBalancer(row) =
-            super::guard::parse(&read, body, &super::guard::LOAD_BALANCER, evidence)?;
-        if row.uuid != id || row.progress_status.is_empty() {
-            return Err(read.decode_error(evidence, DecodeError::InvalidShape));
-        }
-        screen_input(evidence, [&*row.uuid, &row.progress_status])?;
-        Guarded::latest(row.progress_status, evidence)
+        row.try_map(evidence, |row| Ok(row.progress_status))
     }
 
-    async fn check_certificate(
-        &self,
-        ctx: &RequestContext,
-        id: &str,
-        evidence: &mut Evidence,
-    ) -> Result<(), Box<Error>> {
-        let read = Read {
-            id: GET_CERT,
-            route: CERT_ROUTE,
-        };
-        let text = self
-            .read_guard_text(
-                ctx,
-                super::wire::GuardRead(&read),
-                &[("CertificateID", id)],
-                &[],
-                evidence,
-            )
-            .await?;
-        let cert: Certificate =
-            super::guard::parse(&read, &text, &super::guard::CERTIFICATE, evidence)?;
-        let fields = Envelope::parse(&text, &read, evidence)?;
-        if cert.uuid != id || fields.canonical_raw(&read, evidence, "inUse")? == "null" {
-            return Err(read.decode_error(evidence, DecodeError::InvalidShape));
-        }
-        screen_input(evidence, [&*cert.uuid])?;
-        if cert.in_use {
-            let message =
-                format!("loadbalancer: certificate in use: {DELETE_CERT}: certificate is in use");
-            return Err(Box::new(decide(evidence, |decision| {
-                resource_in_use(decision, local(ErrorClass::Api, &message, evidence))
-            })?));
-        }
-        Ok(())
-    }
-
-    async fn certificate_not_found(
-        &self,
-        ctx: &RequestContext,
-        id: &str,
-        error: Error,
-        dispatch: WriteDispatch,
-        evidence: &mut Evidence,
-    ) -> Error {
-        use crate::wire::product::operation::{RefusedGuard, TerminalGuardRedirect};
-        let unresolved_404 = crate::wire::product::absence::is_not_found_diagnostic(&error);
-        let reconciliation = error.receipt_detail::<CertificateReconciliation>();
-        if crate::confirms_absence(&error, DELETE_CERT, "DELETE", CERT_ROUTE)
-            || crate::confirms_absence(&error, GET_CERT, "GET", CERT_ROUTE)
-            || TerminalGuardRedirect::is_in(&error)
-            || error.has_class(ErrorClass::InvalidInput)
-            || !(unresolved_404 || reconciliation.is_some())
-        {
-            return evidence.screen_error(error);
-        }
-        if let Some(reconciliation) = reconciliation
-            && reconciliation.0.retain_carried(evidence).is_err()
-        {
-            return evidence.screen_error(error);
-        }
-        let inventory = self.certificate_absent(ctx, id, evidence).await;
-        let terminal = inventory
-            .as_ref()
-            .is_err_and(|error| TerminalGuardRedirect::is_in(error));
-        if !matches!(inventory, Ok(true)) {
-            if unresolved_404 {
-                let class = if dispatch == WriteDispatch::MayHaveBeenSent {
-                    ErrorClass::NotSettled
-                } else {
-                    ErrorClass::Api
-                };
-                let uncertain = local(
-                    class,
-                    "certificate absence could not be confirmed",
-                    evidence,
-                );
-                let uncertain = crate::wire::product::absence::keep_not_found_diagnostic(
-                    uncertain, &error, evidence,
-                );
-                return TerminalGuardRedirect::mark(uncertain, terminal);
-            }
-            let error = match inventory {
-                Err(refusal)
-                    if refusal.detail::<RefusedGuard>().is_some()
-                        && !refusal.has_identity(ErrorClass::InvalidInput) =>
-                {
-                    *refusal
-                }
-                _ => error,
-            };
-            return evidence.screen_error(TerminalGuardRedirect::mark(error, terminal));
-        }
-        let message = format!("vngcloud: resource not found: {DELETE_CERT}: certificate");
-        Error::new(ErrorClass::NotFound)
-            .with_detail(RecoveryAdvice::new(safe_text(&message, evidence)))
-    }
-
-    async fn certificate_absent(
-        &self,
-        ctx: &RequestContext,
-        id: &str,
-        evidence: &mut Evidence,
-    ) -> Result<bool, Box<Error>> {
-        let read = Read {
-            id: "loadbalancer.ListCertificates",
-            route: "v2/{}/cas",
-        };
-        let query = page_query("", 0, DEFAULT_PAGE_SIZE);
-        let query = query.each_ref().map(|(key, value)| (*key, value.as_str()));
-        let text = self
-            .read_guard_text(ctx, super::wire::GuardRead(&read), &[], &query, evidence)
-            .await?;
-        let text = Guarded::latest_direct(text, evidence, read.id)?.into_checked(evidence)?;
-        let envelope = Envelope::parse(&text, &read, evidence)?;
-        let body = envelope.canonical_raw(&read, evidence, "listData")?;
-        let Some(rows): Option<Vec<Certificate>> = super::guard::parse(
-            &read,
-            body,
-            &crate::wire::strict_json::Shape::Array(&super::guard::CERTIFICATE),
-            evidence,
-        )?
-        else {
-            return Ok(false);
-        };
-        let page: i64 = read.parse(envelope.canonical_raw(&read, evidence, "page")?, evidence)?;
-        let size: i64 = read.parse(
-            envelope.canonical_raw(&read, evidence, "pageSize")?,
-            evidence,
-        )?;
-        let total_pages = read.parse::<Option<i64>>(
-            envelope.canonical_raw(&read, evidence, "totalPage")?,
-            evidence,
-        )?;
-        let total_items = read.parse::<Option<i64>>(
-            envelope.canonical_raw(&read, evidence, "totalItem")?,
-            evidence,
-        )?;
-        let (Some(total_pages), Some(total_items)) = (total_pages, total_items) else {
-            return Ok(false);
-        };
-        let count = i64::try_from(rows.len()).unwrap_or(i64::MAX);
-        let mut seen = BTreeSet::new();
-        Ok(page == 1
-            && size >= DEFAULT_PAGE_SIZE
-            && matches!(total_pages, 0 | 1)
-            && count <= size
-            && total_items == count
-            && (total_pages == 1 || count == 0)
-            && rows.iter().all(|row| {
-                row.uuid != id
-                    && PathIds::WithUnderscore.allows(&row.uuid)
-                    && !evidence.text_reflects(&row.uuid)
-                    && seen.insert(&row.uuid)
-            }))
-    }
-
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "Private delete helper threads target route, status policy, sources, and evidence"
+    )]
     async fn send_delete<O>(
         &self,
         ctx: &RequestContext,
@@ -516,6 +418,7 @@ impl Client {
         route: &'static str,
         resource: &str,
         success: &'static [StatusCode],
+        sources: &SourceSet,
         evidence: &mut Evidence,
     ) -> Result<crate::wire::product::sender::Response, Failure<O>> {
         let session = &self.session;
@@ -562,7 +465,10 @@ impl Client {
             runtime,
             base,
             &op,
-            &Options::DEFAULT,
+            &Options {
+                sources: Sources::Declared(sources),
+                ..Options::DEFAULT
+            },
             &path,
             &[],
             RouteAuth::Bearer(session.bearer_source()),
@@ -579,46 +485,40 @@ impl Client {
         if success.contains(&status) {
             return Ok(reply);
         }
-        let in_use = id == DELETE_CERT
-            && reply.clean_receipt().is_some_and(|receipt| {
+        let in_use = if id == DELETE_CERT {
+            reply.clean_receipt().and_then(|receipt| {
                 response::error_message_matches(
                     receipt.body(),
                     evidence.credentials(),
                     certificate_in_use,
                 )
-            });
+                .then(|| {
+                    receipt
+                        .guard_source((), ReceiptClass::Ordinary, evidence)
+                        .ok()
+                        .and_then(|proof| proof.sources().ok().cloned())
+                })
+                .flatten()
+            })
+        } else {
+            None
+        };
         reply
             .classify(id, success, (true, false, op.retry), false)
             .map_err(|error| {
                 let mut error = screen(reply.with_absence(*error));
-                if in_use {
-                    error = decide(evidence, |decision| resource_in_use(decision, error))
-                        .unwrap_or_else(|error| *error);
+                if let Some(in_use_sources) = in_use {
+                    error = decide_with_sources(evidence, &in_use_sources, |decision| {
+                        resource_in_use(decision, error)
+                    })
+                    .unwrap_or_else(|error| *error);
                 }
                 if id == DELETE_CERT {
-                    error = with_certificate_reconciliation(&reply, error);
+                    error = with_certificate_reconciliation(&reply, error, evidence);
                 }
                 Failure::new(error, None, WriteDispatch::MayHaveBeenSent)
             })?;
         Ok(reply)
-    }
-}
-
-struct CertificateReconciliation(Guarded<()>);
-
-impl crate::error::ReceiptDetail for CertificateReconciliation {}
-
-pub(super) fn with_certificate_reconciliation(
-    reply: &crate::wire::product::sender::Response,
-    error: Error,
-) -> Error {
-    if matches!(reply.status.as_u16(), 400 | 500..=599)
-        && let Some(receipt) = reply.clean_receipt()
-        && let Ok(proof) = receipt.guard(())
-    {
-        error.with_receipt_detail(CertificateReconciliation(proof))
-    } else {
-        error
     }
 }
 

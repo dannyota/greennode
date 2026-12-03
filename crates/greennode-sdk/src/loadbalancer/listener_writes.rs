@@ -4,7 +4,7 @@ use http::Method;
 use serde::{Serialize, Serializer, ser::SerializeStruct};
 
 use crate::wire::{
-    product::options::PathIds,
+    product::{guard::SourceSet, options::PathIds},
     strict_json::{Shape, ShapeField},
 };
 use crate::{Error, Failure, RequestContext, WriteDispatch};
@@ -319,7 +319,10 @@ impl Client {
                 .lock_load_balancer(ctx, &input.load_balancer_id)
                 .await
                 .map_err(|error| not_sent(Box::new(error)))?;
-            let ready = write.ready(ctx, None).await.map_err(not_sent)?;
+            let ready = write
+                .ready_parent(ctx, &SourceSet::default())
+                .await
+                .map_err(not_sent)?;
             screen_input(&write.evidence, [input.protocol.as_str()]).map_err(not_sent)?;
             if ready.lb_type == "Layer 7" && !matches!(input.protocol.as_str(), "HTTP" | "HTTPS") {
                 return Err(not_sent(invalid_input(&format!(
@@ -331,7 +334,7 @@ impl Client {
                 ..listener_target("", &ids)
             };
             let response = write
-                .send(ctx, Method::POST, &target, bytes, None)
+                .send(ctx, Method::POST, &target, bytes, None, &ready.sources)
                 .await
                 .map_err(|failure| write.create_failure(failure, "list-listeners"))?;
             let uuid = write.acknowledged_id(&response, "list-listeners", input.no_wait)?;
@@ -406,10 +409,13 @@ impl Client {
                 .await
                 .map_err(|error| not_sent(Box::new(error)))?;
             let target = listener_target(&input.listener_id, &ids);
-            let ready = write.ready(ctx, Some(&target)).await.map_err(not_sent)?;
-            let listener: Listener = GET_LISTENER
-                .parse(ready.child.as_deref().unwrap_or("null"), &write.evidence)
+            let ready = write
+                .ready_child::<Listener>(ctx, &target, &SourceSet::default(), |row| {
+                    &row.progress_status
+                })
+                .await
                 .map_err(not_sent)?;
+            let listener = ready.child;
             let body = merged(&input, &listener);
             if body.allowed_cidrs.is_empty() {
                 return Err(not_sent(invalid_input(&format!(
@@ -421,7 +427,14 @@ impl Client {
             body.check_certificates(UPDATE, &listener.protocol)
                 .map_err(not_sent)?;
             write
-                .send(ctx, Method::PUT, &target, bytes, Some(&target))
+                .send(
+                    ctx,
+                    Method::PUT,
+                    &target,
+                    bytes,
+                    Some(&target),
+                    &ready.sources,
+                )
                 .await
                 .map(drop)?;
             let fallback = if input.no_wait {
@@ -624,6 +637,7 @@ async fn settle(
             (&row.uuid, &row.progress_status)
         })
         .await
+        .map(drop)
 }
 
 #[cfg(test)]
@@ -694,22 +708,25 @@ mod settlement_tests {
             let client = Client::new(&config);
             let ctx = RequestContext::new().0;
             let ids = [("LoadBalancerID", "lb-1"), ("ListenerID", "listener-1")];
-            let mut write =
-                ChildWriter::new(&client, &ctx, "loadbalancer.CreateListener", "lb-1", &ids)
-                    .unwrap();
-            let target = listener_target("listener-1", &ids);
-            let mut last = Listener::default();
-            let future = settle(&ctx, &mut write, &target, true, &mut last);
-            tokio::pin!(future);
-            assert!(
-                std::future::poll_fn(|cx| std::task::Poll::Ready(
-                    future.as_mut().poll(cx).is_pending()
-                ))
-                .await
-            );
-            clock.advance(super::super::child_writes::INTERVAL);
-            assert_eq!(future.await.is_ok(), accepted);
-            assert_eq!(server.requests(), 2);
+            crate::wire::product::exit::scope(async {
+                let mut write =
+                    ChildWriter::new(&client, &ctx, "loadbalancer.CreateListener", "lb-1", &ids)
+                        .unwrap();
+                let target = listener_target("listener-1", &ids);
+                let mut last = Listener::default();
+                let future = settle(&ctx, &mut write, &target, true, &mut last);
+                tokio::pin!(future);
+                assert!(
+                    std::future::poll_fn(|cx| std::task::Poll::Ready(
+                        future.as_mut().poll(cx).is_pending()
+                    ))
+                    .await
+                );
+                clock.advance(super::super::child_writes::INTERVAL);
+                assert_eq!(future.await.is_ok(), accepted);
+            })
+            .await;
+            assert_eq!(server.requests(), if accepted { 2 } else { 1 });
         }
     }
 }
