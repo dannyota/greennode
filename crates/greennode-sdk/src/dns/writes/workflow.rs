@@ -408,16 +408,20 @@ impl<'a> Workflow<'a> {
                         prior_active = Some(poll_sources.clone());
                         return Ok(PollStep::Pending(poll_sources));
                     }
-                    let mut decision = status_decision;
-                    if let Some(prior) = &prior_active {
-                        decision.extend(prior);
-                    }
-                    let is_settled = decide_with_sources(&flow.evidence, &decision, |_| {
+                    let is_settled = decide_with_sources(&flow.evidence, &status_decision, |_| {
                         settled(&last, zone_value)
                     })?;
                     if is_settled {
+                        if let Some(prior) = &prior_active {
+                            let mut decision = status_decision;
+                            decision.extend(prior);
+                            decide_with_sources(&flow.evidence, &decision, |_| ())?;
+                        }
                         Ok(PollStep::Done(()))
                     } else {
+                        if require_prior_poll {
+                            prior_active = Some(poll_sources.clone());
+                        }
                         Ok(PollStep::Pending(poll_sources))
                     }
                 },

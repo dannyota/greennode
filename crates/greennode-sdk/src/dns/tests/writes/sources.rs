@@ -382,6 +382,45 @@ async fn record_update_retains_qualifying_poll_proofs_across_updating_polls() {
 }
 
 #[tokio::test]
+async fn record_update_retires_superseded_qualifying_poll_proofs() {
+    let old_ttl = RECORD.replace("300", "299");
+    for dirty_zone in [true, false] {
+        let first_zone = if dirty_zone {
+            field(ZONE, "description", LATE)
+        } else {
+            ZONE.into()
+        };
+        let first_record = if dirty_zone {
+            old_ttl.clone()
+        } else {
+            field(&old_ttl, "subDomain", LATE)
+        };
+        let server = Server::start(vec![
+            response("200 OK", ZONE),
+            response("204 No Content", ""),
+            response("200 OK", &first_zone),
+            response("200 OK", &first_record),
+            response("200 OK", ZONE),
+            response("200 OK", &old_ttl),
+            response("200 OK", ZONE),
+            response("200 OK", RECORD),
+        ]);
+        let output = rotating(&server, 6)
+            .update_record(
+                &RequestContext::new().0,
+                UpdateRecordInput {
+                    ttl: Some(300),
+                    ..UpdateRecordInput::new("zone-1", "record-1")
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(server.requests(), 8);
+        assert_eq!(output.record.ttl, Field::Value(300));
+    }
+}
+
+#[tokio::test]
 async fn delete_confirmation_rechecks_the_response_that_allowed_another_probe() {
     let ctx = RequestContext::new().0;
     let zone = Server::start(vec![
