@@ -323,6 +323,48 @@ async fn credential_exhaustion_names_list_servers() {
 }
 
 #[tokio::test]
+async fn delete_preflight_rechecks_volume_inventory_before_delete() {
+    for (note, expected_requests) in [("ordinary", 5), ("later-receipt-bearer", 2)] {
+        let inventory =
+            format!(r#"[{{"uuid":"volume-boot"}},{{"uuid":"volume-kept","note":"{note}"}}]"#);
+        let server = TestServer::start(vec![
+            response(r#"{"data":{"uuid":"server-1","bootVolumeId":"volume-boot"}}"#),
+            response(&inventory),
+            http("202 Accepted", ""),
+            http("404 Not Found", "{}"),
+            response(r#"{"data":{"uuid":"volume-kept","status":"AVAILABLE"}}"#),
+        ]);
+        let client = receipt_client(&server, 2);
+        let (ctx, _) = RequestContext::new();
+        let result = client
+            .delete_server(
+                &ctx,
+                DeleteServerInput {
+                    server_id: "server-1".into(),
+                    ..Default::default()
+                },
+            )
+            .await;
+        assert_eq!(server.requests(), expected_requests);
+        let heads = server.heads();
+        assert!(heads[0].starts_with(b"GET /v2/project-1/servers/server-1 "));
+        assert!(heads[1].starts_with(b"GET /v2/project-1/volumes/servers/server-1 "));
+        if expected_requests == 5 {
+            assert!(heads[2].starts_with(b"DELETE /v2/project-1/servers/server-1 "));
+            assert!(heads[3].starts_with(b"GET /v2/project-1/servers/server-1 "));
+            assert!(heads[4].starts_with(b"GET /v2/project-1/volumes/volume-kept "));
+            assert_eq!(result.unwrap().kept_volume_ids, ["volume-kept"]);
+        } else {
+            let failure = result.unwrap_err();
+            assert_eq!(failure.write_dispatch(), crate::WriteDispatch::NotSent);
+            assert!(failure.error().has_identity(ErrorClass::InvalidInput));
+            assert!(failure.partial().is_none());
+            assert!(!format!("{failure:?}").contains("later-receipt-bearer"));
+        }
+    }
+}
+
+#[tokio::test]
 async fn delete_settlement_rechecks_volume_inventory() {
     for (note, expected_requests) in [("ordinary", 5), ("later-receipt-bearer", 4)] {
         let inventory =

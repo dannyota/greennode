@@ -321,11 +321,14 @@ impl Client {
             VOLUME,
             &[&project, id],
             evidence,
-            &Options {
-                sources: Sources::Declared(sources),
-                attempt_check: carried.as_ref().map(|_| AttemptCheck(&check)),
-                ..Options::DEFAULT
-            },
+            (
+                &Options {
+                    sources: Sources::Declared(sources),
+                    attempt_check: carried.as_ref().map(|_| AttemptCheck(&check)),
+                    ..Options::DEFAULT
+                },
+                false,
+            ),
             |raw, names| {
                 let (volume, _) = decode_volume_detail(raw, names, id)
                     .map_err(|issue| VOLUME.decode_error(issue))?;
@@ -422,16 +425,20 @@ impl Client {
                     .err()
             })
         };
+        let retain_for_legacy = evidence.guards_reads();
         self.read_inventory_source(
             ctx,
             BY_SERVER,
             &[&project, id],
             evidence,
-            &Options {
-                sources: Sources::Declared(&empty),
-                attempt_check: carried.as_ref().map(|_| AttemptCheck(&check)),
-                ..Options::DEFAULT
-            },
+            (
+                &Options {
+                    sources: Sources::Declared(&empty),
+                    attempt_check: carried.as_ref().map(|_| AttemptCheck(&check)),
+                    ..Options::DEFAULT
+                },
+                retain_for_legacy,
+            ),
             |raw, names| {
                 decode_volumes_by_server(raw, names).map_err(|issue| BY_SERVER.decode_error(issue))
             },
@@ -445,7 +452,7 @@ impl Client {
         read: Read,
         path: &[&str],
         evidence: &mut Evidence,
-        options: &Options<'_>,
+        (options, retain_for_legacy): (&Options<'_>, bool),
         from_wire: impl FnOnce(&RawValue, FieldNames) -> Result<T, Box<Error>>,
     ) -> Result<Guarded<T>, Box<Error>> {
         let mut jitter = || self.session.retry_jitter();
@@ -488,6 +495,13 @@ impl Client {
             .map_err(|issue| read.decode_error(issue))?
         })?;
         guarded.recheck(evidence)?;
+        if retain_for_legacy {
+            reply
+                .clean_receipt()
+                .ok_or_else(|| Box::new(operation::unsafe_guard_response(read.id)))?
+                .guard(())?
+                .retain(evidence)?;
+        }
         reply.accept_read();
         Ok(guarded)
     }
