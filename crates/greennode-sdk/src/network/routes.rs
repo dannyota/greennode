@@ -69,42 +69,51 @@ impl Client {
                 .await
                 .map_err(failure)?;
             let base = self.vserver_inventory_base().map_err(failure)?;
-            let raw = self
-                .read_route_inventory(ctx, base, ROUTE_TABLE, &[&project, id], &[], &mut evidence)
+            let route_table = self
+                .read_route_inventory(
+                    ctx,
+                    base,
+                    ROUTE_TABLE,
+                    (&[&project, id], &[]),
+                    &mut evidence,
+                    |raw, evidence| {
+                        let text = go_json(raw);
+                        let envelope = ROUTE_TABLE.fields(&text, evidence)?;
+                        evidence
+                            .go_peer_body_screen(raw)
+                            .clean()
+                            .ok_or_else(|| ROUTE_TABLE.invalid(evidence))?;
+                        let incomplete = || ROUTE_TABLE.incomplete(evidence);
+                        let mut table: RouteTable =
+                            field(&envelope, "data").map_err(|()| incomplete())?;
+                        let fields = envelope
+                            .output_raw("data")
+                            .map_err(|()| incomplete())?
+                            .and_then(|raw| {
+                                serde_json::from_str::<Option<super::wire::Fields<'_>>>(raw.get())
+                                    .map_err(|_| ())
+                                    .transpose()
+                            })
+                            .ok_or_else(incomplete)?
+                            .map_err(|()| incomplete())?;
+                        if fields
+                            .output_raw("routes")
+                            .map_err(|()| incomplete())?
+                            .is_none_or(|value| value.get() == "null")
+                            || table.uuid != *id
+                            || table.status.is_empty()
+                        {
+                            return Err(incomplete());
+                        }
+                        if ids_reflect(&table, evidence) || !table.redact(evidence) {
+                            return Err(ROUTE_TABLE.invalid(evidence));
+                        }
+                        Ok(table)
+                    },
+                )
                 .await
                 .map_err(failure)?;
-            let text = go_json(&raw);
-            let envelope = ROUTE_TABLE.fields(&text, &evidence).map_err(failure)?;
-            evidence
-                .go_peer_body_screen(&raw)
-                .clean()
-                .ok_or_else(|| failure(ROUTE_TABLE.invalid(&evidence)))?;
-            let invalid = |()| failure(ROUTE_TABLE.invalid(&evidence));
-            let incomplete = || failure(ROUTE_TABLE.incomplete(&evidence));
-            let mut table: RouteTable = field(&envelope, "data").map_err(|()| incomplete())?;
-            let fields = envelope
-                .output_raw("data")
-                .map_err(|()| incomplete())?
-                .and_then(|raw| {
-                    serde_json::from_str::<Option<super::wire::Fields<'_>>>(raw.get())
-                        .map_err(|_| ())
-                        .transpose()
-                })
-                .ok_or_else(incomplete)?
-                .map_err(|()| incomplete())?;
-            if fields
-                .output_raw("routes")
-                .map_err(|()| incomplete())?
-                .is_none_or(|value| value.get() == "null")
-                || table.uuid != *id
-                || table.status.is_empty()
-            {
-                return Err(incomplete());
-            }
-            if ids_reflect(&table, &evidence) || !table.redact(&evidence) {
-                return Err(invalid(()));
-            }
-            Ok(GetRouteTableOutput { route_table: table })
+            Ok(GetRouteTableOutput { route_table })
         })
     }
 

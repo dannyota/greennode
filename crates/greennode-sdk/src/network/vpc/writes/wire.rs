@@ -353,36 +353,39 @@ impl<'a> Write<'a> {
         parse: fn(&str) -> Result<T, ()>,
     ) -> Result<T, Failure<O>> {
         let status = response.status;
-        let receipt = response.clean_receipt().ok_or_else(|| {
-            sent(
-                Error::new(ErrorClass::NotSettled).with_cause(self.invalid(request.id)),
-                None,
-            )
-        })?;
         let invalid = || sent(self.invalid(request.id), None);
-        let mut out = receipt.decode(|body| {
-            let text = go_json(body);
-            let text = if text.is_empty() { "null" } else { &text };
-            serde_json::from_str::<&RawValue>(text).map_err(|_| {
-                self.advise(
-                    sent(
-                        self.screen(api(request.id, None, "", "response failed to decode")),
-                        None,
-                    ),
-                    advice,
+        let (mut out, receipt) = crate::network::wire_fields::decode_clean_accepted(
+            &response,
+            || {
+                sent(
+                    Error::new(ErrorClass::NotSettled).with_cause(self.invalid(request.id)),
+                    None,
                 )
-            })?;
-            crate::wire::strict_json::validate(text.as_bytes(), &[], text.len())
-                .map_err(|_| invalid())?;
-            let row = if data && text != "null" {
-                let fields: Fields<'_> = serde_json::from_str(text).map_err(|_| invalid())?;
-                let raw = fields.raw("data").map_err(|()| invalid())?;
-                raw.map_or("null", RawValue::get)
-            } else {
-                text
-            };
-            parse(row).map_err(|()| invalid())
-        })?;
+            },
+            |body| {
+                let text = go_json(body);
+                let text = if text.is_empty() { "null" } else { &text };
+                serde_json::from_str::<&RawValue>(text).map_err(|_| {
+                    self.advise(
+                        sent(
+                            self.screen(api(request.id, None, "", "response failed to decode")),
+                            None,
+                        ),
+                        advice,
+                    )
+                })?;
+                crate::wire::strict_json::validate(text.as_bytes(), &[], text.len())
+                    .map_err(|_| invalid())?;
+                let row = if data && text != "null" {
+                    let fields: Fields<'_> = serde_json::from_str(text).map_err(|_| invalid())?;
+                    let raw = fields.raw("data").map_err(|()| invalid())?;
+                    raw.map_or("null", RawValue::get)
+                } else {
+                    text
+                };
+                parse(row).map_err(|()| invalid())
+            },
+        )?;
         let id = identity(&out);
         if id.is_empty() {
             let message = format!("create response had no id; {advice}");

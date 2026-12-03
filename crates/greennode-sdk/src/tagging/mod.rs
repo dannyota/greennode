@@ -1,6 +1,8 @@
 //! Read resource tags from the vServer gateway.
 
 #[cfg(test)]
+mod source_tests;
+#[cfg(test)]
 mod tests;
 mod writes;
 
@@ -241,66 +243,84 @@ impl Client {
         input: ListResourceTagsInput,
     ) -> Result<ListResourceTagsOutput, Failure<ListResourceTagsOutput>> {
         crate::wire::product::exit::finish!("tagging.ListResourceTags", async {
-            let failure = |error| Failure::new(error, None, WriteDispatch::NotAWrite);
-            if input.resource_id.is_empty()
-                || !input
-                    .resource_id
-                    .bytes()
-                    .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
-            {
-                return Err(failure(Error::new(ErrorClass::InvalidInput)));
-            }
-            let project = self
-                .session
-                .require_project_id(ctx)
+            let mut evidence = crate::wire::product::evidence::Evidence::new();
+            self.list_resource_tags_with_evidence(ctx, input, &mut evidence)
                 .await
-                .map_err(|error| failure(*error))?;
-            let base = self
-                .session
-                .endpoints()
-                .vserver
-                .as_ref()
-                .ok_or_else(|| failure(Error::new(ErrorClass::InvalidConfig)))?;
-            let mut jitter = || self.session.retry_jitter();
-            let runtime = self
-                .session
-                .runtime(ctx, &mut jitter)
-                .map_err(|error| failure(*error))?;
-            let op = Operation {
-                id: "tagging.ListResourceTags",
-                template: "v2/{}/tag/resource/{}",
-                method: Method::GET,
-                class: Classification::Read,
-                retry: Retry::Repeatable,
-                success: &[StatusCode::OK],
-                cap: 4 << 20,
-                allow_recovery: true,
-                allow_empty: false,
-                no_output: false,
-                keep_status: false,
-                raw_body: false,
-                overflow_overrides_status: false,
-                sensitive: false,
-                reflection: crate::wire::product::operation::Reflection::Redact,
-                no_redirect: false,
-                report_redirect: false,
-                retry_config: retry::Config::default(),
-            };
-            let (_, snapshot) = operation::execute::<Snapshot>(
-                runtime,
-                base,
-                &op,
-                &[&project, &input.resource_id],
-                &[],
-                self.session.bearer_source(),
-                bytes::Bytes::new(),
-            )
-            .await
-            .map_err(|error| {
-                let (error, _, dispatch) = error.into_parts();
-                Failure::new(error, None, dispatch)
-            })?;
-            Ok(List { items: snapshot.0 })
         })
+    }
+
+    async fn list_resource_tags_with_evidence(
+        &self,
+        ctx: &RequestContext,
+        input: ListResourceTagsInput,
+        evidence: &mut crate::wire::product::evidence::Evidence,
+    ) -> Result<ListResourceTagsOutput, Failure<ListResourceTagsOutput>> {
+        let failure = |error| Failure::new(error, None, WriteDispatch::NotAWrite);
+        if input.resource_id.is_empty()
+            || !input
+                .resource_id
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
+        {
+            return Err(failure(Error::new(ErrorClass::InvalidInput)));
+        }
+        let project = self
+            .session
+            .require_project_id(ctx)
+            .await
+            .map_err(|error| failure(*error))?;
+        let base = self
+            .session
+            .endpoints()
+            .vserver
+            .as_ref()
+            .ok_or_else(|| failure(Error::new(ErrorClass::InvalidConfig)))?;
+        let mut jitter = || self.session.retry_jitter();
+        let runtime = self
+            .session
+            .runtime(ctx, &mut jitter)
+            .map_err(|error| failure(*error))?;
+        let op = Operation {
+            id: "tagging.ListResourceTags",
+            template: "v2/{}/tag/resource/{}",
+            method: Method::GET,
+            class: Classification::Read,
+            retry: Retry::Repeatable,
+            success: &[StatusCode::OK],
+            cap: 4 << 20,
+            allow_recovery: true,
+            allow_empty: false,
+            no_output: false,
+            keep_status: false,
+            raw_body: false,
+            overflow_overrides_status: false,
+            sensitive: false,
+            reflection: crate::wire::product::operation::Reflection::Redact,
+            no_redirect: false,
+            report_redirect: false,
+            retry_config: retry::Config::default(),
+        };
+        let empty = crate::wire::product::guard::SourceSet::default();
+        let options = crate::wire::product::options::Options {
+            sources: crate::wire::product::options::Sources::Declared(&empty),
+            ..crate::wire::product::options::Options::DEFAULT
+        };
+        let (_, snapshot) = operation::execute_with_evidence::<Snapshot>(
+            runtime,
+            base,
+            &op,
+            &options,
+            &[&project, &input.resource_id],
+            &[],
+            self.session.bearer_source(),
+            bytes::Bytes::new(),
+            evidence,
+        )
+        .await
+        .map_err(|error| {
+            let (error, _, dispatch) = error.into_parts();
+            Failure::new(error, None, dispatch)
+        })?;
+        Ok(List { items: snapshot.0 })
     }
 }

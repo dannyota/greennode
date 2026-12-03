@@ -567,3 +567,50 @@ async fn nat_quote_rejects_colliding_nested_zone_ids() {
     );
     assert_eq!(server.heads().len(), 4);
 }
+
+#[tokio::test]
+async fn server_inventory_ignores_dropped_fields_in_flow_check() {
+    use crate::testing::flow_check_scope;
+
+    let server = Server::start(vec![
+        response(
+            "200 OK",
+            r#"{"data":[{"uuid":"srv-1"}],"projectId":"proj-1"}"#,
+        ),
+        response("200 OK", r#"[{"uuid":"srv-2","projectId":"proj-1"}]"#),
+        response("200 OK", r#"{"data":[]}"#),
+    ]);
+    let config = Config::new(with_product_loopback(
+        Product::Vserver,
+        options().with_project_id("proj-1".into()),
+        &server,
+    ))
+    .unwrap();
+    let client = Client::new(&config);
+    let (ctx, _) = RequestContext::new();
+    let (by_group, by_subnet, second_group) = flow_check_scope(
+        "server_inventory_dropped_project_id",
+        &[],
+        None,
+        RequestContext::with_response_screening(async {
+            let by_group = client
+                .list_servers_by_security_group(&ctx, ListServersBySecurityGroupInput::new("sg-1"))
+                .await
+                .unwrap();
+            let by_subnet = client
+                .list_servers_by_subnet(&ctx, ListServersBySubnetInput::new("subnet-1"))
+                .await
+                .unwrap();
+            let second_group = client
+                .list_servers_by_security_group(&ctx, ListServersBySecurityGroupInput::new("sg-2"))
+                .await
+                .unwrap();
+            (by_group, by_subnet, second_group)
+        }),
+    )
+    .await;
+    assert_eq!(server.requests(), 3);
+    assert_eq!(by_group.items.len(), 1);
+    assert_eq!(by_subnet.items.len(), 1);
+    assert!(second_group.items.is_empty());
+}

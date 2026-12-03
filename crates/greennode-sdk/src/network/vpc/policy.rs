@@ -1,6 +1,6 @@
 use std::collections::{BTreeMap, HashSet};
 
-use super::super::{mutations::strict_field, wire::Fields};
+use super::super::{inventory::source_options, mutations::strict_field, wire::Fields};
 use crate::config::Session;
 use crate::error::SafeText;
 use crate::model::wire::decode_lenient;
@@ -8,6 +8,8 @@ use crate::wire::product::options::{AttemptCheck, Options, PathIds};
 use crate::wire::product::{
     evidence::Evidence,
     guard::{SourceSet, decide_with_sources},
+    output::PublicOutput,
+    sender::Response,
 };
 use crate::wire::strict_json;
 use crate::{ApiError, Error, ErrorClass, Failure, List, RequestContext};
@@ -15,7 +17,7 @@ use serde_json::value::RawValue;
 
 use super::super::{Client, failure};
 use super::models::*;
-use super::wire::{RawRead, Read, Reads, Style, Walk, fallback_sources, field, objects};
+use super::wire::{RawRead, Read, Reads, Style, Walk, fallback_sources, field, objects, read_text};
 
 pub(super) const LIST_ACLS: Read = Read::new(
     "network.ListNetworkACLs",
@@ -372,49 +374,158 @@ pub(crate) async fn read_security_group_exposure(
     attempt_check: Option<AttemptCheck<'_>>,
     max_rules: usize,
 ) -> Result<SecurityGroupExposure, Box<Error>> {
-    let mut read = RawRead {
-        session,
-        ctx,
-        evidence,
-    };
-    let options = Options {
+    let retain_for_legacy = evidence.guards_reads();
+    read_exposure(
+        &mut RawRead {
+            session,
+            ctx,
+            evidence,
+        },
+        id,
         attempt_check,
-        ..Options::DEFAULT
-    };
+        max_rules,
+        &SourceSet::default(),
+        retain_for_legacy,
+    )
+    .await
+    .map(|(documents, _)| documents)
+}
+
+#[cfg_attr(not(test), allow(dead_code))]
+pub(crate) async fn read_security_group_exposure_with_sources(
+    session: &Session,
+    ctx: &RequestContext,
+    id: &str,
+    evidence: &mut Evidence,
+    attempt_check: Option<AttemptCheck<'_>>,
+    max_rules: usize,
+    sources: &SourceSet,
+) -> Result<(SecurityGroupExposure, SourceSet), Box<Error>> {
+    read_exposure(
+        &mut RawRead {
+            session,
+            ctx,
+            evidence,
+        },
+        id,
+        attempt_check,
+        max_rules,
+        sources,
+        false,
+    )
+    .await
+}
+
+async fn read_exposure(
+    read: &mut RawRead<'_>,
+    id: &str,
+    attempt_check: Option<AttemptCheck<'_>>,
+    max_rules: usize,
+    sources: &SourceSet,
+    retain_for_legacy: bool,
+) -> Result<(SecurityGroupExposure, SourceSet), Box<Error>> {
+    let scope = read.evidence.guard_reads();
+    let group_read = GET_GROUP.with_operation(EXPOSURE);
     let group = read
-        .request(GET_GROUP.with_operation(EXPOSURE), &[id], &[], &options)
+        .response(
+            group_read,
+            &[id],
+            &[],
+            &Options {
+                attempt_check,
+                ..source_options(sources)
+            },
+        )
         .await
         .map_err(Box::new)?;
-    let group_doc =
-        checked_data(&group, read.evidence).map_err(|()| exposure_invalid(read.evidence))?;
-    let fields = objects(group_doc.get()).map_err(|()| exposure_invalid(read.evidence))?;
+    let (group, proof) = decode_exposure_source(
+        &group,
+        group_read,
+        read.evidence,
+        retain_for_legacy,
+        |raw, evidence| exposure_group(raw, id, evidence),
+    )?;
+    let mut sources = sources.clone();
+    sources.extend(&proof);
+    let rules_read = LIST_RULES.with_operation(EXPOSURE);
+    let rules = read
+        .response(
+            rules_read,
+            &[id],
+            &[],
+            &Options {
+                attempt_check,
+                ..source_options(&sources)
+            },
+        )
+        .await
+        .map_err(Box::new)?;
+    drop(scope);
+    let (rules, proof) = decode_exposure_source(
+        &rules,
+        rules_read,
+        read.evidence,
+        retain_for_legacy,
+        |raw, evidence| exposure_rules(raw, max_rules, evidence),
+    )?;
+    sources.extend(&proof);
+    Ok((SecurityGroupExposure { group, rules }, sources))
+}
+
+fn decode_exposure_source<T: PublicOutput + serde::Serialize>(
+    response: &Response,
+    read: Read,
+    evidence: &mut Evidence,
+    retain_for_legacy: bool,
+    decode: impl FnOnce(&str, &Evidence) -> Result<T, Box<Error>>,
+) -> Result<(T, SourceSet), Box<Error>> {
+    let guarded = response.decode_source(evidence, |body| {
+        let text = read_text(body, read, evidence).map_err(Box::new)?;
+        decode(&text, evidence)
+    })?;
+    let sources = guarded.sources()?.clone();
+    let value = guarded.into_checked(evidence)?;
+    if retain_for_legacy {
+        response
+            .clean_receipt()
+            .ok_or_else(|| exposure_invalid(evidence))?
+            .guard(())?
+            .retain(evidence)?;
+    }
+    Ok((value, sources))
+}
+
+fn exposure_group(raw: &str, id: &str, evidence: &Evidence) -> Result<Box<RawValue>, Box<Error>> {
+    let invalid = |()| exposure_invalid(evidence);
+    let group = checked_data(raw, evidence).map_err(invalid)?;
+    let fields = objects(group.get()).map_err(invalid)?;
     let group_id = exact_raw(&fields, "id")
         .and_then(|raw| serde_json::from_str::<String>(raw.get()).map_err(|_| ()))
-        .map_err(|()| exposure_invalid(read.evidence))?;
-    if group_id != id || !PathIds::Strict.allows(&group_id) || read.evidence.id_reflects(&group_id)
-    {
-        return Err(exposure_invalid(read.evidence));
+        .map_err(invalid)?;
+    if group_id != id || !PathIds::Strict.allows(&group_id) || evidence.id_reflects(&group_id) {
+        return Err(invalid(()));
     }
-    let rules = read
-        .request(LIST_RULES.with_operation(EXPOSURE), &[id], &[], &options)
-        .await
-        .map_err(Box::new)?;
-    let fields = objects(&rules).map_err(|()| exposure_invalid(read.evidence))?;
-    let rules_doc = exact_raw(&fields, "data").map_err(|()| exposure_invalid(read.evidence))?;
+    Ok(group.to_owned())
+}
+
+fn exposure_rules(
+    raw: &str,
+    max_rules: usize,
+    evidence: &Evidence,
+) -> Result<Vec<Box<RawValue>>, Box<Error>> {
     use serde::de::DeserializeSeed;
-    let mut decoder = serde_json::Deserializer::from_str(rules_doc.get());
-    let decoded_rules = BoundedRules(max_rules)
+
+    let invalid = |()| exposure_invalid(evidence);
+    let fields = objects(raw).map_err(invalid)?;
+    let rules = exact_raw(&fields, "data").map_err(invalid)?;
+    let mut decoder = serde_json::Deserializer::from_str(rules.get());
+    let decoded = BoundedRules(max_rules)
         .deserialize(&mut decoder)
-        .map_err(|_| exposure_invalid(read.evidence))?;
-    if exposure_reflects(&rules, read.evidence)
-        || decoded_rules.iter().any(|row| !row.get().starts_with('{'))
-    {
-        return Err(exposure_invalid(read.evidence));
+        .map_err(|_| invalid(()))?;
+    if exposure_reflects(raw, evidence) || decoded.iter().any(|row| !row.get().starts_with('{')) {
+        return Err(invalid(()));
     }
-    Ok(SecurityGroupExposure {
-        group: group_doc.to_owned(),
-        rules: decoded_rules,
-    })
+    Ok(decoded)
 }
 
 struct BoundedRules(usize);

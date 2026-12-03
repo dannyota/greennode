@@ -507,3 +507,109 @@ async fn acl_delete_rechecks_classified_5xx_before_inventory() {
         }
     }
 }
+
+#[tokio::test]
+async fn exposure_rules_recheck_the_group_identity_source() {
+    for (extra, requests) in [(ORDINARY, 2), (LATE, 1)] {
+        let group = json!({"data":{"id":"sg-1","ignored":extra}}).to_string();
+        let server = Server::start(vec![
+            reply("200 OK", &group),
+            reply("200 OK", r#"{"data":[{"id":"rule-1"}]}"#),
+        ]);
+        let client = rotating(&server, 1);
+        let (ctx, _) = RequestContext::new();
+        let result = flow(
+            "floating_ip_exposure_group_identity",
+            RequestContext::with_response_screening(async {
+                crate::network::read_security_group_exposure(
+                    &client.session,
+                    &ctx,
+                    "sg-1",
+                    &mut crate::wire::product::evidence::Evidence::for_write(),
+                    None,
+                    1,
+                )
+                .await
+            }),
+        )
+        .await;
+        assert_eq!(server.requests(), requests);
+        if extra == LATE {
+            let Err(error) = result else {
+                panic!("exposure accepted a reflected group receipt");
+            };
+            assert!(error.has_identity(ErrorClass::InvalidInput));
+            assert!(!format!("{error:?}").contains(LATE));
+        } else {
+            let Ok(output) = result else {
+                panic!("clean exposure should succeed");
+            };
+            assert_eq!(output.rules.len(), 1);
+        }
+    }
+}
+
+#[tokio::test]
+async fn exposure_carries_incoming_sources_into_both_reads() {
+    use crate::network::read_security_group_exposure_with_sources;
+    use crate::wire::product::{evidence::Evidence, guard::SourceSet};
+
+    for (group_extra, rule_extra, rotate_after, requests) in [
+        (ORDINARY, ORDINARY, 3, 4),
+        (LATE, ORDINARY, 2, 2),
+        (ORDINARY, LATE, 2, 2),
+        (LATE, ORDINARY, 3, 3),
+        (ORDINARY, LATE, 3, 3),
+    ] {
+        let group = json!({"data":{"id":"sg-1","ignored":group_extra}}).to_string();
+        let rules = json!({"data":[{"id":"rule-1","ignored":rule_extra}]}).to_string();
+        let server = Server::start(vec![
+            reply("200 OK", &group),
+            reply("200 OK", &rules),
+            reply("200 OK", r#"{"data":{"id":"sg-2"}}"#),
+            reply("200 OK", r#"{"data":[{"id":"rule-2"}]}"#),
+        ]);
+        let client = rotating(&server, rotate_after);
+        let (ctx, _) = RequestContext::new();
+        let result = flow(
+            "floating_ip_exposure_prior_sources",
+            RequestContext::with_response_screening(async {
+                let mut evidence = Evidence::for_write();
+                let Ok((_, sources)) = read_security_group_exposure_with_sources(
+                    &client.session,
+                    &ctx,
+                    "sg-1",
+                    &mut evidence,
+                    None,
+                    1,
+                    &SourceSet::default(),
+                )
+                .await
+                else {
+                    panic!("the first exposure should succeed");
+                };
+                read_security_group_exposure_with_sources(
+                    &client.session,
+                    &ctx,
+                    "sg-2",
+                    &mut evidence,
+                    None,
+                    1,
+                    &sources,
+                )
+                .await
+            }),
+        )
+        .await;
+        assert_eq!(server.requests(), requests);
+        if requests == 4 {
+            assert!(result.is_ok());
+        } else {
+            let Err(error) = result else {
+                panic!("exposure accepted a reflected prior receipt");
+            };
+            assert!(error.has_identity(ErrorClass::InvalidInput));
+            assert!(!format!("{error:?}").contains(LATE));
+        }
+    }
+}

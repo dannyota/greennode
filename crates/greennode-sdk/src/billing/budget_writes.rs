@@ -3,7 +3,10 @@ use super::envelope::{BudgetData, Envelope};
 use super::model::Budget;
 use crate::error::SafeText;
 use crate::wire::product::{
+    evidence::Evidence,
+    guard::SourceSet,
     operation::{self, Operation},
+    options::{Options, Sources},
     redirect::{Classification, Retry},
     retry,
 };
@@ -250,6 +253,18 @@ impl Client {
         path: &[&str],
         body: Option<Value>,
     ) -> Result<T, Failure<O>> {
+        self.write_with_evidence(ctx, operation, path, body, &mut Evidence::new())
+            .await
+    }
+
+    pub(super) async fn write_with_evidence<T: BudgetData, O>(
+        &self,
+        ctx: &RequestContext,
+        operation: &Operation,
+        path: &[&str],
+        body: Option<Value>,
+        evidence: &mut Evidence,
+    ) -> Result<T, Failure<O>> {
         let session = &self.session;
         let base = session
             .endpoints()
@@ -266,14 +281,21 @@ impl Client {
         let runtime = session
             .runtime(ctx, &mut jitter)
             .map_err(|error| not_sent(*error))?;
-        operation::execute::<Envelope<T>>(
+        let empty = SourceSet::default();
+        let options = Options {
+            sources: Sources::Declared(&empty),
+            ..Options::DEFAULT
+        };
+        operation::execute_with_evidence::<Envelope<T>>(
             runtime,
             base,
             operation,
+            &options,
             path,
             &[],
             session.bearer_source(),
             body,
+            evidence,
         )
         .await
         .map(|(_, envelope)| envelope.data)

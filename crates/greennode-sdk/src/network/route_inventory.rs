@@ -18,7 +18,7 @@ use crate::wire::strict_json;
 use crate::{ApiError, Error, ErrorClass, PagedList, RequestContext, model};
 
 use super::Client;
-use super::inventory::{Selection, bind_response};
+use super::inventory::{Selection, bind_response, source_options};
 use super::wire::Fields;
 
 #[cfg(test)]
@@ -237,29 +237,29 @@ impl Client {
         Ok(project)
     }
 
-    pub(super) async fn read_route_inventory(
+    pub(super) async fn read_route_inventory<T: serde::Serialize>(
         &self,
         ctx: &RequestContext,
         base: &Base,
         read: InventoryRead,
-        path: &[&str],
-        query: &[(&str, &str)],
+        (path, query): (&[&str], &[(&str, &str)]),
         evidence: &mut Evidence,
-    ) -> Result<Vec<u8>, Error> {
-        self.route_inventory_response(
-            ctx,
-            base,
-            read,
-            Selection {
-                path,
-                query,
-                options: Options::DEFAULT,
-            },
-            evidence,
-        )
-        .await?
-        .decode_projection(|body| Ok(body.to_vec()))
-        .map_err(|error| evidence.screen_error(*error))
+        decode: impl FnOnce(&[u8], &Evidence) -> Result<T, Error>,
+    ) -> Result<T, Error> {
+        let reply = self
+            .route_inventory_response(
+                ctx,
+                base,
+                read,
+                Selection {
+                    path,
+                    query,
+                    options: source_options(&SourceSet::default()),
+                },
+                evidence,
+            )
+            .await?;
+        super::wire_fields::decode_accepted(&reply, evidence, decode)
     }
 
     pub(super) async fn route_inventory_response(
@@ -392,7 +392,7 @@ impl Client {
             })
     }
 
-    pub(super) async fn inventory_page<T: WireField>(
+    pub(super) async fn inventory_page<T: WireField + serde::Serialize>(
         &self,
         ctx: &RequestContext,
         read: InventoryRead,
@@ -403,10 +403,21 @@ impl Client {
         let (name, page, size) = page_query(input);
         let query = [("name", name), ("page", &page), ("size", &size)];
         let base = self.vserver_inventory_base()?;
-        let raw = self
-            .read_route_inventory(ctx, base, read, &[project], &query, evidence)
+        let mut bytes = 0;
+        let page = self
+            .read_route_inventory(
+                ctx,
+                base,
+                read,
+                (&[project], &query),
+                evidence,
+                |raw, evidence| {
+                    bytes = raw.len();
+                    parse_inventory_page(read, raw, evidence)
+                },
+            )
             .await?;
-        Ok((parse_inventory_page(read, &raw, evidence)?, raw.len()))
+        Ok((page, bytes))
     }
 
     pub(super) async fn inventory_guarded_page<T: WireField + serde::Serialize + PublicOutput>(

@@ -1,34 +1,59 @@
 use super::*;
-use crate::wire::product::{evidence::Evidence, options::Options};
+use crate::wire::product::{
+    evidence::Evidence,
+    guard::{Guarded, SourceSet, decide_with_sources},
+    options::{Options, Sources},
+};
 use serde_json::{Value, json};
 
 #[derive(Default, Deserialize)]
-struct RawSnapshot(Vec<Tag>);
+struct RawSnapshot {
+    #[serde(skip)]
+    guarded: Option<Guarded<Vec<Tag>>>,
+}
 
 impl Output for RawSnapshot {
     const SCHEMA: Shape<'static> = TAG_SHAPE;
 
     fn decode_response(op: &Operation, response: &Response) -> Result<Self, Box<Error>> {
         response.classify(op.id, op.success, (true, op.sensitive, op.retry), false)?;
-        let receipt = response.clean_receipt().ok_or_else(|| {
-            Box::new(crate::wire::product::operation::unsafe_guard_response(
-                op.id,
-            ))
+        if response.clean_receipt().is_none() {
+            return Err(Box::new(
+                crate::wire::product::operation::unsafe_guard_response(op.id),
+            ));
+        }
+        let evidence = Evidence::from_credentials(&response.credentials);
+        let guarded = response.decode_source(&evidence, |body| {
+            crate::wire::product::lossy::validate(body, op.cap, |bytes, limit| {
+                strict_json::validate_shape(bytes, &Self::SCHEMA, limit)
+            })
+            .map_err(|_| Box::new(Error::new(ErrorClass::Api)))?;
+            decode_snapshot(body).map_err(|_| Box::new(Error::new(ErrorClass::Api)))
         })?;
-        crate::wire::product::lossy::validate(receipt.body(), op.cap, |bytes, limit| {
-            strict_json::validate_shape(bytes, &Self::SCHEMA, limit)
+        Ok(Self {
+            guarded: Some(guarded),
         })
-        .map_err(|_| Box::new(Error::new(ErrorClass::Api)))?;
-        decode_snapshot(receipt.body())
-            .map(Self)
-            .map_err(|_| Box::new(Error::new(ErrorClass::Api)))
     }
 }
 
 #[derive(Default, Deserialize)]
-struct Acknowledgement;
+struct Acknowledgement {
+    #[serde(skip)]
+    sources: Option<SourceSet>,
+}
+
 impl Output for Acknowledgement {
     const SCHEMA: Shape<'static> = Shape::Any;
+
+    fn decode_response(op: &Operation, response: &Response) -> Result<Self, Box<Error>> {
+        response.classify(op.id, op.success, (true, op.sensitive, op.retry), false)?;
+        response.check_discarded_acknowledgement(op.id)?;
+        let evidence = Evidence::from_credentials(&response.credentials);
+        let ack = response.decode_source(&evidence, |_| Ok(()))?;
+        Ok(Self {
+            sources: Some(ack.sources()?.clone()),
+        })
+    }
 }
 
 fn redact_output(evidence: &Evidence, value: &mut Value) {
@@ -86,7 +111,7 @@ fn operation(id: &'static str, write: bool) -> Operation {
         cap: 4 << 20,
         allow_recovery: !write,
         allow_empty: write,
-        no_output: write,
+        no_output: false,
         keep_status: write,
         raw_body: false,
         overflow_overrides_status: false,
@@ -151,6 +176,24 @@ impl Client {
         key: &str,
         value: Option<&str>,
     ) -> Result<Value, Failure<Value>> {
+        let mut evidence = Evidence::for_write();
+        self.replace_tag_with_evidence(ctx, id, resource_type, key, value, &mut evidence)
+            .await
+    }
+
+    #[expect(
+        clippy::result_large_err,
+        reason = "The public API returns Failure by value"
+    )]
+    pub(super) async fn replace_tag_with_evidence(
+        &self,
+        ctx: &RequestContext,
+        id: &str,
+        resource_type: &str,
+        key: &str,
+        value: Option<&str>,
+        evidence: &mut Evidence,
+    ) -> Result<Value, Failure<Value>> {
         let fail = |error| Failure::new(error, None, WriteDispatch::NotSent);
         if id.is_empty()
             || !id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
@@ -167,10 +210,9 @@ impl Client {
         if key.starts_with("vng.") {
             return Err(fail(system_tag_error(op_id)));
         }
-        let mut evidence = Evidence::for_write();
         let project = self
             .session
-            .require_project_id_with_evidence(ctx, &mut evidence)
+            .require_project_id_with_evidence(ctx, evidence)
             .await
             .map_err(|e| fail(*e))?;
         let base = self
@@ -186,25 +228,34 @@ impl Client {
             .session
             .runtime(ctx, &mut jitter)
             .map_err(|e| fail(*e))?;
-        let (_, snapshot) = read
-            .execute::<RawSnapshot>(
-                runtime,
-                base,
-                &Options::DEFAULT,
-                &[&project, id],
-                &[],
-                self.session.bearer_source(),
-                &mut evidence,
-            )
-            .await
-            .map_err(|f| {
-                let (e, _, _) = f.into_parts();
-                fail(e)
-            })?;
+        let empty = SourceSet::default();
+        let initial_options = Options {
+            sources: Sources::Declared(&empty),
+            ..Options::DEFAULT
+        };
+        let (_, snapshot) = operation::execute_with_evidence::<RawSnapshot>(
+            runtime,
+            base,
+            &read,
+            &initial_options,
+            &[&project, id],
+            &[],
+            self.session.bearer_source(),
+            bytes::Bytes::new(),
+            evidence,
+        )
+        .await
+        .map_err(|f| {
+            let (e, _, _) = f.into_parts();
+            fail(e)
+        })?;
+        let snapshot = snapshot
+            .guarded
+            .ok_or_else(|| fail(operation::unsafe_guard_response(op_id)))?;
+        let snapshot_sources = snapshot.sources().map_err(|error| fail(*error))?.clone();
         let current = snapshot
-            .into_checked(&evidence)
-            .map_err(|error| fail(*error))?
-            .0;
+            .into_checked(evidence)
+            .map_err(|error| fail(*error))?;
         if current.iter().any(|tag| tag.system_tag && tag.key == key) {
             return Err(fail(system_tag_error(op_id)));
         }
@@ -233,7 +284,7 @@ impl Client {
         let output = |tags: &[Tag]| json!({"Tags": tags, "Previous": previous, "Changed": changed});
         if !changed {
             let mut result = output(&current);
-            redact_output(&evidence, &mut result);
+            redact_output(evidence, &mut result);
             return Ok(result);
         }
         let requests: Vec<Value> = next
@@ -247,43 +298,66 @@ impl Client {
             .session
             .runtime(ctx, &mut jitter)
             .map_err(|e| fail(*e))?;
+        let write_options = Options {
+            sources: Sources::Declared(&snapshot_sources),
+            ..Options::DEFAULT
+        };
         let result = operation::execute_with_evidence::<Acknowledgement>(
             runtime,
             base,
             &write,
-            &Options::DEFAULT,
+            &write_options,
             &[&project, id],
             &[],
             self.session.bearer_source(),
             bytes::Bytes::from(body),
-            &mut evidence,
+            evidence,
         )
         .await;
-        if let Err(failure) = result {
-            let dispatch = failure.write_dispatch();
-            let status = failure
-                .error()
-                .api_error()
-                .and_then(|api| StatusCode::from_u16(api.observed_status()?).ok());
-            let rejected = status.is_some_and(|status| {
-                status.is_client_error() && status.as_u16() != 408 && status.as_u16() != 499
-            });
-            if dispatch == WriteDispatch::NotSent || rejected {
-                let (error, _, _) = failure.into_parts();
-                return Err(Failure::new(error, None, dispatch));
+        let ack_sources = match result {
+            Ok((_, ack)) => match ack.sources {
+                Some(sources) => sources,
+                None => {
+                    let failure = Failure::<Value>::new(
+                        Error::new(ErrorClass::NotSettled)
+                            .with_detail(ErrorDetail::NotSettled)
+                            .with_cause(operation::unsafe_guard_response(op_id)),
+                        None,
+                        WriteDispatch::MayHaveBeenSent,
+                    );
+                    return Err(evidence.with_partial(
+                        failure,
+                        safe_partial(evidence, output(&current)),
+                        WriteDispatch::MayHaveBeenSent,
+                    ));
+                }
+            },
+            Err(failure) => {
+                let dispatch = failure.write_dispatch();
+                let status = failure
+                    .error()
+                    .api_error()
+                    .and_then(|api| StatusCode::from_u16(api.observed_status()?).ok());
+                let rejected = status.is_some_and(|status| {
+                    status.is_client_error() && status.as_u16() != 408 && status.as_u16() != 499
+                });
+                if dispatch == WriteDispatch::NotSent || rejected {
+                    let (error, _, _) = failure.into_parts();
+                    return Err(Failure::new(error, None, dispatch));
+                }
+                let failure = Failure::<Value>::wrap(
+                    Error::new(ErrorClass::NotSettled).with_detail(ErrorDetail::NotSettled),
+                    None,
+                    WriteDispatch::MayHaveBeenSent,
+                    failure,
+                );
+                return Err(evidence.with_partial(
+                    failure,
+                    safe_partial(evidence, output(&current)),
+                    WriteDispatch::MayHaveBeenSent,
+                ));
             }
-            let failure = Failure::<Value>::wrap(
-                Error::new(ErrorClass::NotSettled).with_detail(ErrorDetail::NotSettled),
-                None,
-                WriteDispatch::MayHaveBeenSent,
-                failure,
-            );
-            return Err(evidence.with_partial(
-                failure,
-                safe_partial(&evidence, output(&current)),
-                WriteDispatch::MayHaveBeenSent,
-            ));
-        }
+        };
         let runtime = self.session.runtime(ctx, &mut jitter).map_err(|e| {
             evidence.with_partial(
                 Failure::<Value>::wrap(
@@ -292,21 +366,28 @@ impl Client {
                     WriteDispatch::MayHaveBeenSent,
                     fail(*e),
                 ),
-                safe_partial(&evidence, output(&current)),
+                safe_partial(evidence, output(&current)),
                 WriteDispatch::MayHaveBeenSent,
             )
         })?;
-        let confirmed = read
-            .execute::<RawSnapshot>(
-                runtime,
-                base,
-                &Options::DEFAULT,
-                &[&project, id],
-                &[],
-                self.session.bearer_source(),
-                &mut evidence,
-            )
-            .await;
+        let mut confirm_sources = snapshot_sources;
+        confirm_sources.extend(&ack_sources);
+        let confirm_options = Options {
+            sources: Sources::Declared(&confirm_sources),
+            ..Options::DEFAULT
+        };
+        let confirmed = operation::execute_with_evidence::<RawSnapshot>(
+            runtime,
+            base,
+            &read,
+            &confirm_options,
+            &[&project, id],
+            &[],
+            self.session.bearer_source(),
+            bytes::Bytes::new(),
+            evidence,
+        )
+        .await;
         let (_, snapshot) = confirmed.map_err(|failure| {
             let failure = Failure::<Value>::wrap(
                 Error::new(ErrorClass::NotSettled).with_detail(ErrorDetail::NotSettled),
@@ -316,42 +397,55 @@ impl Client {
             );
             evidence.with_partial(
                 failure,
-                safe_partial(&evidence, output(&current)),
+                safe_partial(evidence, output(&current)),
                 WriteDispatch::MayHaveBeenSent,
             )
         })?;
-        let snapshot = snapshot.into_checked(&evidence).map_err(|error| {
+        let unconfirmed_guard = |error: Error| {
             evidence.with_partial(
                 Failure::<Value>::new(
-                    (*error).with_cause(Error::new(ErrorClass::NotSettled)),
+                    error.with_cause(Error::new(ErrorClass::NotSettled)),
                     None,
                     WriteDispatch::MayHaveBeenSent,
                 ),
-                safe_partial(&evidence, output(&current)),
+                safe_partial(evidence, output(&current)),
                 WriteDispatch::MayHaveBeenSent,
             )
-        })?;
-        let observed: Vec<_> = snapshot
-            .0
-            .iter()
-            .filter(|t| !t.system_tag)
-            .map(|t| (&t.key, &t.value))
-            .collect();
-        if observed.len() != next.len()
-            || next.iter().any(|t| !observed.contains(&(&t.key, &t.value)))
-        {
+        };
+        let snapshot = snapshot
+            .guarded
+            .ok_or_else(|| unconfirmed_guard(operation::unsafe_guard_response(op_id)))?;
+        let confirm_receipt = snapshot
+            .sources()
+            .map_err(|error| unconfirmed_guard(*error))?
+            .clone();
+        confirm_sources.extend(&confirm_receipt);
+        let snapshot = snapshot
+            .into_checked(evidence)
+            .map_err(|error| unconfirmed_guard(*error))?;
+        let matched = decide_with_sources(evidence, &confirm_sources, |_| {
+            let observed: Vec<_> = snapshot
+                .iter()
+                .filter(|t| !t.system_tag)
+                .map(|t| (&t.key, &t.value))
+                .collect();
+            observed.len() == next.len()
+                && !next.iter().any(|t| !observed.contains(&(&t.key, &t.value)))
+        })
+        .map_err(|error| unconfirmed_guard(*error))?;
+        if !matched {
             return Err(evidence.with_partial(
                 Failure::<Value>::new(
                     Error::new(ErrorClass::NotSettled).with_detail(ErrorDetail::NotSettled),
                     None,
                     WriteDispatch::MayHaveBeenSent,
                 ),
-                safe_partial(&evidence, output(&snapshot.0)),
+                safe_partial(evidence, output(&snapshot)),
                 WriteDispatch::MayHaveBeenSent,
             ));
         }
-        let mut result = output(&snapshot.0);
-        redact_output(&evidence, &mut result);
+        let mut result = output(&snapshot);
+        redact_output(evidence, &mut result);
         Ok(result)
     }
 }

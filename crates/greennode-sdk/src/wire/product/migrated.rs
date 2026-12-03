@@ -1,6 +1,6 @@
 use super::options::Sources;
 
-const SERVICES: &[&str] = &["dns", "globalloadbalancer", "containerregistry"];
+const SERVICES: &[&str] = &["dns", "globalloadbalancer", "containerregistry", "billing", "backup", "network", "tagging", "vks"];
 
 pub(super) fn covers(id: &str) -> bool {
     id.split_once('.')
@@ -29,5 +29,20 @@ mod tests {
         assert!(covers("containerregistry.ListRepositories"));
         assert!(!covers("not-containerregistry.ListRepositories"));
         assert!(!covers("containerregistry"));
+        assert!(covers("billing.GetBudget"));
+        assert!(covers("backup.GetPolicy"));
+        assert!(!covers("portal.GetUserInfo"));
+        assert!(!covers("billingresources.GetAccount"));
+        assert!(!covers("backups.GetPolicy"));
+        assert!(!covers("portal"));
+        assert!(covers("network.GetVPC"));
+        assert!(!covers("networking.GetVPC"));
+        assert!(!covers("network"));
+        assert!(covers("tagging.ListResourceTags"));
+        assert!(covers("vks.GetCluster"));
+        assert!(!covers("taggings.ListResourceTags"));
+        assert!(!covers("vkss.GetCluster"));
+        assert!(!covers("tagging"));
+        assert!(!covers("vks"));
     }
 }

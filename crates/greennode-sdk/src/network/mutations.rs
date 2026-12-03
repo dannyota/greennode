@@ -13,7 +13,6 @@ use crate::wire::product::{
     guard::{AcknowledgedId, Guarded},
     operation::{self, Operation, Reflection, RouteAuth},
     options::{AttemptCheck, Options, PathIds},
-    output::PublicOutput,
     redirect::{Classification, Retry},
     retry,
     sender::Response,
@@ -84,34 +83,36 @@ impl Mutation {
     }
 
     #[expect(clippy::result_large_err, reason = "SDK errors are returned by value")]
-    pub(super) fn decode<T: WireField>(
+    pub(super) fn decode<T: WireField + serde::Serialize>(
         &self,
         response: &Response,
         evidence: &Evidence,
     ) -> Result<T, Error> {
-        let receipt = response
-            .clean_receipt()
-            .ok_or_else(|| Error::new(ErrorClass::NotSettled).with_cause(self.invalid(evidence)))?;
-        receipt.decode(|body| {
-            let text = go_json(body);
-            if !text.is_empty() && serde_json::from_str::<&RawValue>(&text).is_err() {
-                return Err(api(
-                    self.id,
-                    None,
-                    "",
-                    "response failed to decode; body withheld",
-                    evidence,
-                ));
-            }
-            let invalid = |()| self.invalid(evidence);
-            let fields = Fields::decode(if text.is_empty() || text == "null" {
-                "{}"
-            } else {
-                &text
-            })
-            .map_err(invalid)?;
-            strict_field(&fields, "data").map_err(invalid)
-        })
+        super::wire_fields::decode_clean_accepted(
+            response,
+            || Error::new(ErrorClass::NotSettled).with_cause(self.invalid(evidence)),
+            |body| {
+                let text = go_json(body);
+                if !text.is_empty() && serde_json::from_str::<&RawValue>(&text).is_err() {
+                    return Err(api(
+                        self.id,
+                        None,
+                        "",
+                        "response failed to decode; body withheld",
+                        evidence,
+                    ));
+                }
+                let invalid = |()| self.invalid(evidence);
+                let fields = Fields::decode(if text.is_empty() || text == "null" {
+                    "{}"
+                } else {
+                    &text
+                })
+                .map_err(invalid)?;
+                strict_field(&fields, "data").map_err(invalid)
+            },
+        )
+        .map(|(value, _)| value)
     }
 }
 
@@ -134,28 +135,8 @@ impl Client {
         body: Option<&Value>,
         evidence: &mut Evidence,
     ) -> Result<Response, Failure<O>> {
-        check_input(write.id, evidence, &[], ids, body).map_err(not_sent)?;
-        let project = self
-            .session
-            .require_project_id_with_evidence(ctx, evidence)
+        self.mutate_using_sources(ctx, write, (ids, body), &Default::default(), evidence)
             .await
-            .map_err(|error| not_sent(screen(*error, evidence)))?;
-        let path: Vec<_> = std::iter::once(project.as_str())
-            .chain(ids.iter().copied())
-            .collect();
-        let base = self.vserver_inventory_base().map_err(not_sent)?;
-        self.mutate(
-            ctx,
-            write,
-            Destination {
-                base,
-                path: &path,
-                options: Options::DEFAULT,
-            },
-            body,
-            evidence,
-        )
-        .await
     }
 
     pub(super) async fn mutate<O>(
@@ -611,22 +592,4 @@ pub(super) fn bind_acknowledgement(
     let id = receipt.bind_id(id).map_err(|error| *error)?;
     evidence.keep_acknowledgement(&id).map_err(|error| *error)?;
     Ok(id)
-}
-
-#[expect(clippy::result_large_err, reason = "SDK errors are returned by value")]
-pub(super) fn guard_operands<T: PublicOutput>(
-    op: &'static str,
-    value: T,
-    evidence: &mut Evidence,
-) -> Result<T, Error> {
-    if evidence.guards_reads() {
-        evidence.recheck_read_proofs().map_err(|error| *error)?;
-        evidence
-            .keep_decoded_operands(op, &value)
-            .map_err(|error| *error)?;
-        return Guarded::latest_direct(value, evidence, op)
-            .and_then(|proof| proof.into_checked(evidence))
-            .map_err(|error| *error);
-    }
-    Ok(value)
 }

@@ -234,13 +234,16 @@ impl Client {
         input: GetNatInstanceInput,
     ) -> Result<GetNatInstanceOutput, Failure<GetNatInstanceOutput>> {
         crate::wire::product::exit::finish!("network.GetNATInstance", async {
-            let (raw, evidence) = self
-                .nat_read(ctx, DETAIL, &input.nat_id, input.zone_id)
+            let nat = self
+                .nat_read(
+                    ctx,
+                    DETAIL,
+                    &input.nat_id,
+                    input.zone_id,
+                    |text, evidence| decode_detail(text, &input.nat_id, evidence),
+                )
                 .await
                 .map_err(failure)?;
-            let text = go_json(&raw);
-            let nat = decode_detail(&text, &input.nat_id, &evidence)
-                .map_err(|()| failure(DETAIL.invalid(&evidence)))?;
             Ok(GetNatInstanceOutput { nat })
         })
     }
@@ -252,24 +255,22 @@ impl Client {
         input: ListNatInboundRulesInput,
     ) -> Result<ListNatInboundRulesOutput, Failure<ListNatInboundRulesOutput>> {
         crate::wire::product::exit::finish!("network.ListNATInboundRules", async {
-            let (raw, evidence) = self
-                .nat_read(ctx, RULES, &input.nat_id, input.zone_id)
+            let items = self
+                .nat_read(ctx, RULES, &input.nat_id, input.zone_id, decode_rules)
                 .await
                 .map_err(failure)?;
-            let text = go_json(&raw);
-            let items =
-                decode_rules(&text, &evidence).map_err(|()| failure(RULES.invalid(&evidence)))?;
             Ok(List { items })
         })
     }
 
-    async fn nat_read(
+    async fn nat_read<T: Serialize>(
         &self,
         ctx: &RequestContext,
         read: Read,
         id: &str,
         mut zone: String,
-    ) -> Result<(Vec<u8>, Evidence), Error> {
+        decode: impl FnOnce(&str, &Evidence) -> Result<T, ()>,
+    ) -> Result<T, Error> {
         let mut evidence = self.nat_evidence();
         read.nat_path("NATID", id, &evidence)?;
         if !zone.is_empty() {
@@ -322,16 +323,15 @@ impl Client {
         {
             return Err(read.invalid(&evidence));
         }
-        let raw = self
-            .read_query(
-                ctx,
-                &base,
-                read,
-                Selection::path(&[&zone, &project, id]).with_sources(&sources),
-                &mut evidence,
-            )
-            .await?;
-        Ok((raw, evidence))
+        self.read_query(
+            ctx,
+            &base,
+            read,
+            Selection::path(&[&zone, &project, id]).with_sources(&sources),
+            &mut evidence,
+            |raw, evidence| decode(&go_json(raw), evidence).map_err(|()| read.invalid(evidence)),
+        )
+        .await
     }
 
     pub(super) fn nat_base(&self, evidence: &Evidence) -> Result<Base, Error> {

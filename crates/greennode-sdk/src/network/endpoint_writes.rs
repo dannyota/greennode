@@ -184,22 +184,24 @@ impl Client {
                     ));
                 }
             };
-            let accepted = result.decode_projection(|body| {
-                let text = go_json(body);
-                let row = response_data(CREATE.id, &text, scope.evidence).map_err(Box::new)?;
-                let invalid = || Box::new(invalid(CREATE.id, scope.evidence));
-                let id: String = row.required("uuid").map_err(|()| invalid())?;
-                let name: String = row.required("name").map_err(|()| invalid())?;
-                if !qualified(&id, "enp-")
-                    || scope.evidence.id_reflects(&id)
-                    || name != input.name
-                    || before.iter().any(|row| row.id == id)
-                {
-                    return Err(invalid());
-                }
-                Ok(id)
-            });
-            let acknowledged = match accepted.map_err(|error| *error).and_then(|id| {
+            let accepted =
+                super::wire_fields::decode_accepted(&result, scope.evidence, |body, evidence| {
+                    let text = go_json(body);
+                    let row = response_data(CREATE.id, &text, evidence)?;
+                    let invalid = || invalid(CREATE.id, evidence);
+                    let id: String = row.required("uuid").map_err(|()| invalid())?;
+                    let name: String = row.required("name").map_err(|()| invalid())?;
+                    if !qualified(&id, "enp-")
+                        || evidence.id_reflects(&id)
+                        || name != input.name
+                        || before.iter().any(|row| row.id == id)
+                    {
+                        return Err(invalid());
+                    }
+                    Ok(super::wire_fields::SelectedId { uuid: id })
+                });
+            let acknowledged = match accepted.and_then(|accepted| {
+                let id = accepted.uuid;
                 let acknowledged =
                     super::mutations::bind_acknowledgement(&CREATE, &result, &id, scope.evidence)?;
                 let receipt = result

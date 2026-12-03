@@ -7,7 +7,7 @@ use crate::Error;
 use crate::model::wire::Field;
 use crate::wire::product::{
     evidence::Evidence,
-    guard::{Guarded, ReceiptClass, SourceSet},
+    guard::{CleanReceipt, Guarded, ReceiptClass, SourceSet},
     output::{FieldScan, PublicOutput},
     sender::Response,
 };
@@ -154,6 +154,36 @@ pub(super) fn check_sources(evidence: &Evidence, sources: &SourceSet) -> Result<
 }
 
 #[expect(clippy::result_large_err, reason = "SDK errors are returned by value")]
+pub(in crate::network) fn decode_accepted<T: Serialize>(
+    reply: &Response,
+    evidence: &Evidence,
+    decode: impl FnOnce(&[u8], &Evidence) -> Result<T, Error>,
+) -> Result<T, Error> {
+    reply
+        .decode_accepted_projection(|body| decode(body, evidence).map_err(Box::new))
+        .map_err(|error| evidence.screen_error(*error))
+}
+
+pub(in crate::network) fn decode_clean_accepted<'a, T: Serialize, E>(
+    response: &'a Response,
+    missing_receipt: impl FnOnce() -> E,
+    decode: impl FnOnce(&[u8]) -> Result<T, E>,
+) -> Result<(T, CleanReceipt<'a>), E> {
+    let Some(receipt) = response.clean_receipt() else {
+        #[cfg(any(test, feature = "test-support"))]
+        response.discard_flow();
+        return Err(missing_receipt());
+    };
+    let value = receipt.decode(|body| {
+        let value = decode(body)?;
+        #[cfg(any(test, feature = "test-support"))]
+        response.record_projection(&value);
+        Ok(value)
+    })?;
+    Ok((value, receipt))
+}
+
+#[expect(clippy::result_large_err, reason = "SDK errors are returned by value")]
 pub(super) fn bind_price_source<T: Serialize + PublicOutput>(
     reply: &Response,
     evidence: &mut Evidence,
@@ -162,9 +192,7 @@ pub(super) fn bind_price_source<T: Serialize + PublicOutput>(
     authorize: impl FnOnce(&T, &mut Evidence) -> Result<(), Error>,
 ) -> Result<Guarded<T>, Error> {
     require_clean_receipt(reply, || invalid(evidence))?;
-    let value = reply
-        .decode_accepted_projection(|body| decode(body, evidence).map_err(Box::new))
-        .map_err(|error| *error)?;
+    let value = decode_accepted(reply, evidence, decode)?;
     let receipt = reply.clean_receipt().ok_or_else(|| invalid(evidence))?;
     if evidence.guards_reads() {
         let checkpoint = evidence.guard_checkpoint();

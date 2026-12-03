@@ -6,11 +6,11 @@ use crate::model::wire::{WireField, decode_lenient, go_json, model};
 use crate::wire::product::{
     evidence::Evidence,
     guard::{ReceiptClass, SourceSet},
-    options::{Options, PathIds, Sources},
+    options::{Options, PathIds},
 };
 use crate::{Error, Failure, List, PagedList, RequestContext, model};
 
-use super::inventory::{Selection, bind_response};
+use super::inventory::{Selection, bind_response, source_options};
 use super::route_inventory::{
     CAP, InventoryRead, field, ids_reflect, paged_input, required_id_input,
 };
@@ -137,11 +137,12 @@ impl Client {
         id: &str,
         evidence: &mut Evidence,
     ) -> Result<VirtualIpAddress, Error> {
-        self.virtual_ip_response(ctx, id, Options::DEFAULT, evidence)
-            .await?
-            .decode_projection(|body| Ok(body.to_vec()))
-            .map_err(|error| evidence.screen_error(*error))
-            .and_then(|body| parse_virtual_ip(&body, id, false, evidence))
+        let reply = self
+            .virtual_ip_response(ctx, id, source_options(&SourceSet::default()), evidence)
+            .await?;
+        super::wire_fields::decode_accepted(&reply, evidence, |body, evidence| {
+            parse_virtual_ip(body, id, false, evidence)
+        })
     }
 
     pub(super) async fn guard_virtual_ip(
@@ -194,7 +195,7 @@ impl Client {
         let project = self.inventory_project(ctx, &[id], evidence).await?;
         let parent = Parent::VirtualIp(id);
         let response = self
-            .address_pairs_response(ctx, &project, parent, Sources::Declared(sources), evidence)
+            .address_pairs_response(ctx, &project, parent, sources, evidence)
             .await?;
         bind_response(
             &response,
@@ -298,7 +299,7 @@ impl Client {
                         ctx,
                         &project,
                         Parent::VirtualIp(id),
-                        Sources::Declared(&sources),
+                        &sources,
                         &mut evidence,
                     )
                     .await
@@ -326,7 +327,7 @@ impl Client {
         read.check_id(field, id, charset, &evidence)?;
         let project = self.inventory_project(ctx, &[id], &mut evidence).await?;
         let (mut items, _) = self
-            .read_address_pairs(ctx, &project, parent, Sources::Legacy, &mut evidence)
+            .read_address_pairs(ctx, &project, parent, &SourceSet::default(), &mut evidence)
             .await?;
         if ids_reflect(&items, &evidence) || !items.redact(&evidence) {
             return Err(read.invalid(&evidence));
@@ -339,15 +340,15 @@ impl Client {
         ctx: &RequestContext,
         project: &str,
         parent: Parent<'_>,
-        sources: Sources<'_>,
+        sources: &SourceSet,
         evidence: &mut Evidence,
     ) -> Result<(Vec<AddressPair>, usize), Error> {
-        let raw = self
+        let reply = self
             .address_pairs_response(ctx, project, parent, sources, evidence)
-            .await?
-            .decode_projection(|body| Ok(body.to_vec()))
-            .map_err(|error| evidence.screen_error(*error))?;
-        parse_address_pairs(parent, &raw, false, evidence)
+            .await?;
+        super::wire_fields::decode_accepted(&reply, evidence, |body, evidence| {
+            parse_address_pairs(parent, body, false, evidence)
+        })
     }
 
     async fn address_pairs_response(
@@ -355,7 +356,7 @@ impl Client {
         ctx: &RequestContext,
         project: &str,
         parent: Parent<'_>,
-        sources: Sources<'_>,
+        sources: &SourceSet,
         evidence: &mut Evidence,
     ) -> Result<crate::wire::product::sender::Response, Error> {
         let (read, _, id, _) = parent.route();
@@ -363,13 +364,7 @@ impl Client {
             ctx,
             self.vserver_inventory_base()?,
             read,
-            Selection {
-                options: Options {
-                    sources,
-                    ..Options::DEFAULT
-                },
-                ..Selection::path(&[project, id])
-            },
+            Selection::path(&[project, id]).with_sources(sources),
             evidence,
         )
         .await
