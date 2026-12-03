@@ -1,8 +1,11 @@
 use super::{Check, Client, Mutation, Privacy};
 use crate::monitor::inventory::get_input;
-use crate::monitor::mutation::{WriteError, before_write, maybe_sent, not_sent};
+use crate::monitor::mutation::{SendGuard, WriteError, before_write, maybe_sent, not_sent};
 use crate::monitor::wire::check_path_id;
-use crate::wire::product::evidence::Evidence;
+use crate::wire::product::{
+    evidence::Evidence,
+    guard::{SourceSet, decide_with_sources},
+};
 use crate::{Error, ErrorClass, Failure, RequestContext, WriteDispatch};
 use http::{Method, StatusCode};
 use serde::Serialize;
@@ -107,12 +110,20 @@ impl Client {
         let mut evidence = self.write_evidence(ctx, &[id]).map_err(not_sent)?;
         let _guard = self.check_lock(ctx, id).await.map_err(not_sent)?;
         let mut privacy = Privacy::default();
-        let current = self
-            .toggle_snapshot(ctx, mutation, id, &mut evidence, &mut privacy)
+        let (current, preflight) = self
+            .toggle_snapshot(
+                ctx,
+                mutation,
+                id,
+                &mut evidence,
+                &mut privacy,
+                &SourceSet::default(),
+            )
             .await
             .map_err(not_sent)?;
         if current.status == target {
-            return Ok((current, false));
+            return decide_with_sources(&evidence, &preflight, |_| (current, false))
+                .map_err(|error| not_sent(*error));
         }
         if ![ENABLED, DISABLED].contains(&current.status.as_str()) {
             let value = &current.status[..current.status.floor_char_boundary(64)];
@@ -128,10 +139,21 @@ impl Client {
             let error = Error::new(ErrorClass::Api)
                 .with_outer_detail(WriteError::UnexpectedStatus)
                 .with_outer_detail(message);
-            return Err(not_sent(error));
+            return decide_with_sources(&evidence, &preflight, |_| Err(not_sent(error)))
+                .map_err(|error| not_sent(*error))?;
         }
         let result = self
-            .mutate::<T>(ctx, mutation, &[id], None, &mut evidence)
+            .mutate_guarded::<T>(
+                ctx,
+                mutation,
+                &[id],
+                None,
+                &mut evidence,
+                SendGuard {
+                    sources: Some(&preflight),
+                    ..SendGuard::default()
+                },
+            )
             .await;
         let put_error = match result {
             Ok(_) => None,
@@ -150,6 +172,7 @@ impl Client {
         let clock = self.session.clock();
         let mut last_status = String::new();
         let mut last_error = None;
+        let mut poll_sources = preflight;
         crate::wire::product::guard::guarded_poll!(evidence, for seconds in [0, 1, 2, 4], {
             if seconds > 0 {
                 let wait =
@@ -161,7 +184,7 @@ impl Client {
                 break;
             }
             let found = self
-                .toggle_snapshot(ctx, mutation, id, &mut evidence, &mut privacy)
+                .toggle_snapshot(ctx, mutation, id, &mut evidence, &mut privacy, &poll_sources)
                 .await;
             if crate::wire::product::exit::incomplete_evidence() {
                 return Err(maybe_sent(Error::new(ErrorClass::InvalidInput)));
@@ -171,10 +194,14 @@ impl Client {
                 break;
             }
             match found {
-                Ok(found) if found.status == target => return Ok((found, true)),
-                Ok(found) => {
+                Ok((found, proof)) if found.status == target => {
+                    return decide_with_sources(&evidence, &proof, |_| (found, true))
+                        .map_err(|error| maybe_sent(*error));
+                }
+                Ok((found, proof)) => {
                     last_status = found.status;
                     last_error = None;
+                    poll_sources = proof;
                 }
                 Err(error) => {
                     let retry = crate::wire::product::operation::retryable_confirmation_read(&error);
@@ -223,9 +250,10 @@ impl Client {
         id: &str,
         evidence: &mut Evidence,
         privacy: &mut Privacy,
-    ) -> Result<Check, Error> {
-        let check = self
-            .read_check_guard(ctx, mutation.id, id, evidence, privacy)
+        sources: &SourceSet,
+    ) -> Result<(Check, SourceSet), Error> {
+        let (check, proof) = self
+            .read_check_guard(ctx, mutation.id, id, evidence, privacy, sources)
             .await?;
         privacy.validate(mutation, 200, &check, evidence)?;
         if check.id != id {
@@ -236,6 +264,6 @@ impl Client {
                 evidence,
             ));
         }
-        Ok(check)
+        Ok((check, proof))
     }
 }

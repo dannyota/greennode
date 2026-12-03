@@ -308,7 +308,7 @@ async fn failed_alarm_settlement_withholds_a_retained_raw_query() {
     let failure = client.update_log_alarm(&ctx, input).await.unwrap_err();
     assert!(failure.error().has_class(ErrorClass::NotSettled));
     assert!(failure.partial().is_none());
-    assert_eq!(server.requests(), 4);
+    assert_eq!(server.requests(), 3);
 }
 
 #[tokio::test]
@@ -403,5 +403,5 @@ async fn later_bearer_invalidates_an_earlier_name_search_page_before_duplicate_r
         Some("InvalidResponse")
     );
     assert_eq!(failure.write_dispatch(), WriteDispatch::NotSent);
-    assert_eq!(server.requests(), 2);
+    assert_eq!(server.requests(), 1);
 }

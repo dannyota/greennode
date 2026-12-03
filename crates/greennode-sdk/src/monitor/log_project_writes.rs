@@ -211,47 +211,88 @@ impl Client {
             check_path_id(DELETE.id, "LogProjectID", &input.log_project_id).map_err(before_write)?;
             let id = &input.log_project_id;
             let mut evidence = self.write_evidence(ctx, &[id]).map_err(not_sent)?;
+            let mut delete_sources = SourceSet::default();
             let before = if input.no_wait {
                 None
             } else {
                 match self
-                    .read_guarded_log_project(ctx, &DELETE, id, &mut evidence)
+                    .read_guarded_log_project(ctx, &DELETE, id, &mut evidence, &SourceSet::default())
                     .await
                 {
-                    Ok(project) => Some(project),
-                    Err(error) if input.purge && evidence.use_absence(&error, PROJECT_ABSENCE, &[id])
-                        .map_err(|error| not_sent(*error))? => None,
+                    Ok((project, proof)) => {
+                        delete_sources.extend(&proof);
+                        Some((project, proof))
+                    }
+                    Err(error) if input.purge => {
+                        let Some(absence) = error.absence_sources(PROJECT_ABSENCE, &[id]) else {
+                            return Err(not_sent(error));
+                        };
+                        decide_with_sources(&evidence, &absence, |_| ())
+                            .map_err(|error| not_sent(*error))?;
+                        delete_sources.extend(&absence);
+                        None
+                    }
                     Err(error) => return Err(not_sent(error)),
                 }
             };
             let delete = self
-                .mutate::<DeleteLogProjectOutput>(ctx, &DELETE, &[id], None, &mut evidence)
+                .mutate_guarded::<DeleteLogProjectOutput>(
+                    ctx,
+                    &DELETE,
+                    &[id],
+                    None,
+                    &mut evidence,
+                    SendGuard {
+                        sources: Some(&delete_sources),
+                        ..SendGuard::default()
+                    },
+                )
                 .await;
+            let mut purge_sources = delete_sources;
             let mut missing = false;
             if let Err(failure) = delete {
-                if !input.purge
-                    || !evidence
-                        .use_absence(failure.error(), DELETE_ABSENCE, &[id])
-                        .map_err(|error| Failure::new(*error, None, failure.write_dispatch()))?
-                {
+                if !input.purge {
                     return Err(failure);
                 }
+                let Some(absence) = failure.error().absence_sources(DELETE_ABSENCE, &[id]) else {
+                    return Err(failure);
+                };
+                decide_with_sources(&evidence, &absence, |_| ())
+                    .map_err(|error| Failure::new(*error, None, failure.write_dispatch()))?;
+                purge_sources.extend(&absence);
                 missing = true;
             }
+            let mut settle_sources = SourceSet::default();
             if input.purge
                 && let Err(failure) = self
-                    .mutate::<DeleteLogProjectOutput>(ctx, &PURGE, &[id], None, &mut evidence)
+                    .mutate_guarded::<DeleteLogProjectOutput>(
+                        ctx,
+                        &PURGE,
+                        &[id],
+                        None,
+                        &mut evidence,
+                        SendGuard {
+                            sources: Some(&purge_sources),
+                            ..SendGuard::default()
+                        },
+                    )
                     .await
-                && (missing
-                    || !evidence
-                        .use_absence(failure.error(), PURGE_ABSENCE, &[id])
-                        .map_err(|error| maybe_sent(*error))?)
             {
-                return Err(maybe_sent(failure.into_parts().0));
+                if missing {
+                    return Err(maybe_sent(failure.into_parts().0));
+                }
+                let Some(absence) = failure.error().absence_sources(PURGE_ABSENCE, &[id]) else {
+                    return Err(maybe_sent(failure.into_parts().0));
+                };
+                decide_with_sources(&evidence, &absence, |_| ())
+                    .map_err(|error| maybe_sent(*error))?;
+                settle_sources.extend(&absence);
             }
-            if let Some(before) = before {
+            drop(purge_sources);
+            if let Some((before, before_sources)) = before {
+                settle_sources.extend(&before_sources);
                 let result = self
-                    .wait_project_trashed(ctx, id, &before, &mut evidence)
+                    .wait_project_trashed(ctx, id, &before, &settle_sources, &mut evidence)
                     .await;
                 if let Err(error) = result {
                     return Err(Failure::new(
@@ -340,31 +381,40 @@ impl Client {
         parent: &RequestContext,
         id: &str,
         before: &LogProject,
+        stable: &SourceSet,
         evidence: &mut Evidence,
     ) -> Result<(), Error> {
+        let mut sources = stable.clone();
         let mut wait = Wait::new(parent, self.session.clock(), POLL, Duration::from_secs(60));
         crate::wire::product::guard::guarded_poll!(evidence, {
             let ctx = wait.next().await?;
             let found = self
-                .read_guarded_log_project(ctx, &DELETE, id, evidence)
+                .read_guarded_log_project(ctx, &DELETE, id, evidence, &sources)
                 .await;
             wait.check()?;
             match found {
-                Ok(found)
+                Ok((found, proof))
                     if found.status != before.status
                         || found.billing_status != before.billing_status =>
                 {
-                    return Ok(());
+                    let mut decision = stable.clone();
+                    decision.extend(&proof);
+                    return decide_with_sources(evidence, &decision, |_| ())
+                        .map_err(|error| *error);
                 }
-                Ok(_) => (),
-                Err(error)
-                    if evidence
-                        .use_absence(&error, PROJECT_ABSENCE, &[id])
-                        .map_err(|error| *error)? =>
-                {
-                    return Ok(());
+                Ok((_, proof)) => {
+                    sources.clone_from(stable);
+                    sources.extend(&proof);
                 }
-                Err(error) => return Err(error),
+                Err(error) => {
+                    let Some(absence) = error.absence_sources(PROJECT_ABSENCE, &[id]) else {
+                        return Err(error);
+                    };
+                    let mut decision = stable.clone();
+                    decision.extend(&absence);
+                    return decide_with_sources(evidence, &decision, |_| ())
+                        .map_err(|error| *error);
+                }
             }
         });
     }
