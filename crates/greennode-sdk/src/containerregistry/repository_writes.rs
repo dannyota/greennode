@@ -219,9 +219,6 @@ impl Client {
             if !valid_id(id) {
                 return Err(bad_id("create response had no usable id"));
             }
-            evidence
-                .keep_acknowledgement(&acknowledged)
-                .map_err(|_| bad_id("create response had no usable id"))?;
             if input.no_wait {
                 return Ok(CreateRepositoryOutput::new(repo, &evidence));
             }

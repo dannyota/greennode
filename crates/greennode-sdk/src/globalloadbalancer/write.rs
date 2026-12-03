@@ -11,8 +11,9 @@ use crate::endpoint::Base;
 use crate::error::SafeText;
 use crate::wire::product::{
     evidence::Evidence,
+    guard::SourceSet,
     operation::{self, GuardOperation, Operation, RouteAuth},
-    options::Options,
+    options::{Options, Sources},
     redirect::{Classification, Retry},
     response,
     sender::{BearerSource, BearerToken, Response, SentCredentials},
@@ -80,19 +81,20 @@ impl Write<'_> {
         op: &Operation,
         path: &[&str],
         body: Option<&Value>,
+        sources: &SourceSet,
     ) -> Result<Response, Failure<()>> {
-        self.request_on(
-            ctx,
-            op,
-            self.client
-                .session
-                .endpoints()
-                .global_load_balancer
-                .as_ref(),
-            path,
-            body,
-        )
-        .await
+        let base = self
+            .client
+            .session
+            .endpoints()
+            .global_load_balancer
+            .as_ref();
+        let options = Options {
+            sources: Sources::Declared(sources),
+            ..Options::DEFAULT
+        };
+        self.request_on_with_options(ctx, op, (base, path, body), &options)
+            .await
     }
 
     pub(super) async fn guard_on(
@@ -101,19 +103,14 @@ impl Write<'_> {
         op: &GuardOperation,
         base: Option<&Base>,
         path: &[&str],
+        sources: &SourceSet,
     ) -> Result<Response, Failure<()>> {
-        self.request_on(ctx, op, base, path, None).await
-    }
-
-    async fn request_on(
-        &mut self,
-        ctx: &RequestContext,
-        op: &Operation,
-        base: Option<&Base>,
-        path: &[&str],
-        body: Option<&Value>,
-    ) -> Result<Response, Failure<()>> {
-        self.request_on_with_options(ctx, op, (base, path, body), &Options::DEFAULT)
+        let options = Options {
+            sources: Sources::Declared(sources),
+            terminal_redirect: true,
+            ..Options::DEFAULT
+        };
+        self.request_on_with_options(ctx, op, (base, path, None), &options)
             .await
     }
 

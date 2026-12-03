@@ -1,4 +1,12 @@
-use crate::wire::product::guard::{Guarded, guarded_poll};
+use crate::wire::product::{
+    absence::AbsenceRoute,
+    evidence::Evidence,
+    guard::{ConfirmationTarget, Guarded, SourceSet, decide_with_sources, guarded_poll},
+    identifier,
+    operation::Operation,
+    options::Options,
+    output::{FieldScan, PublicOutput},
+};
 use std::time::Duration;
 
 use http::{Method, StatusCode};
@@ -10,9 +18,6 @@ use super::write::{
     Settlement, Write, guard_operation, not_sent, rejected_response, write_operation,
 };
 use super::{Client, LoadBalancer, invalid_input, path_ids};
-use crate::wire::product::{
-    evidence::Evidence, identifier, operation::Operation, options::Options,
-};
 use crate::wire::strict_json::{self, Shape, ShapeField};
 use crate::{Error, Failure, RequestContext, WriteDispatch};
 
@@ -166,8 +171,9 @@ impl Client {
             if !input.description.is_empty() {
                 body["description"] = Value::String(input.description);
             }
+            let no_sources = SourceSet::default();
             let reply = write
-                .request(ctx, &operation, &[], Some(&body))
+                .request(ctx, &operation, &[], Some(&body), &no_sources)
                 .await
                 .map_err(|failure| write.rejection(failure, None, "create request unconfirmed"))?;
             let acknowledged = if operation.success.contains(&reply.status) {
@@ -206,25 +212,24 @@ impl Client {
                     None,
                 ));
             }
-            write
-                .evidence
-                .keep_acknowledgement(&acknowledged)
-                .map_err(|_| invalid(&write))?;
+            let ack_sources = acknowledged.sources();
             let wait = write.wait_context(ctx, CREATE_TIMEOUT);
             let mut observed = LoadBalancer {
                 id: id.to_owned(),
                 ..Default::default()
             };
+            let mut continuation = SourceSet::default();
             let reason = guarded_poll!(write.evidence, {
                 if write.interrupted(&wait) {
                     break Settlement::Unknown("create confirmation interrupted");
                 }
+                let mut sources = ack_sources.clone();
+                sources.extend(&continuation);
                 let Ok(guarded) = write
                     .load_balancer_detail(
                         &wait,
-                        crate::wire::product::guard::ConfirmationTarget::Acknowledged(
-                            &acknowledged,
-                        ),
+                        ConfirmationTarget::Acknowledged(&acknowledged),
+                        &sources,
                     )
                     .await
                 else {
@@ -233,9 +238,14 @@ impl Client {
                 if write.interrupted(&wait) || acknowledged.recheck(&write.evidence).is_err() {
                     break Settlement::Unknown("create confirmation interrupted");
                 }
+                let Ok(current) = guarded.sources().cloned() else {
+                    break Settlement::Unknown("create confirmation interrupted");
+                };
                 let Ok(detail) = guarded.into_checked(&write.evidence) else {
                     break Settlement::Unknown("create confirmation interrupted");
                 };
+                let mut decision_sources = ack_sources.clone();
+                decision_sources.extend(&current);
                 if detail.id.0 != id
                     || detail.name.0 != input.name
                     || detail.package.0 != input.package_id
@@ -246,14 +256,23 @@ impl Client {
                 match crate::go_text::go_upper(&detail.status.0).as_str() {
                     "ACTIVE" => {
                         let output = create_output(detail.into(), &write.evidence);
-                        if write.safe_output(&output) {
-                            return Ok(output);
+                        match decide_with_sources(&write.evidence, &decision_sources, |_| {
+                            write.safe_output(&output).then_some(output)
+                        }) {
+                            Ok(Some(output)) => return Ok(output),
+                            Ok(None) => break Settlement::Unknown("output withheld"),
+                            Err(_) => break Settlement::Unknown("create confirmation interrupted"),
                         }
-                        break Settlement::Unknown("output withheld");
                     }
-                    "ERROR" => break Settlement::Failed,
+                    "ERROR" => {
+                        if decide_with_sources(&write.evidence, &decision_sources, |_| ()).is_ok() {
+                            break Settlement::Failed;
+                        }
+                        break Settlement::Unknown("create confirmation interrupted");
+                    }
                     "CREATING" | "PENDING" | "PROVISIONING" | "UPDATING" => {
-                        observed = detail.into()
+                        observed = detail.into();
+                        continuation = current;
                     }
                     _ => break Settlement::Unknown("create status unrecognized"),
                 }
@@ -279,13 +298,14 @@ impl Client {
             let path = path_ids(&operation, &[("LoadBalancerID", id)])
                 .map_err(|message| not_sent(invalid_input(message)))?;
             let mut write = self.start_write(DELETE)?;
+            let no_sources = SourceSet::default();
             let detail = write
-                .load_balancer_detail(
-                    ctx,
-                    crate::wire::product::guard::ConfirmationTarget::Explicit(id),
-                )
+                .load_balancer_detail(ctx, ConfirmationTarget::Explicit(id), &no_sources)
                 .await
-                .and_then(|detail| detail.into_checked(&write.evidence))
+                .map_err(|error| not_sent(*error))?;
+            let preflight_sources = detail.sources().map_err(|error| not_sent(*error))?.clone();
+            let detail = detail
+                .into_checked(&write.evidence)
                 .map_err(|error| not_sent(*error))?;
             if detail.id.0 != *id
                 || detail.kind.0 != LAYER_FOUR
@@ -297,7 +317,10 @@ impl Client {
                 )));
             }
             let output = |write: &Write<'_>, deleted| delete_output(id, deleted, &write.evidence);
-            let reply = match write.request(ctx, &operation, &path, None).await {
+            let reply = match write
+                .request(ctx, &operation, &path, None, &preflight_sources)
+                .await
+            {
                 Ok(reply) => reply,
                 Err(failure) => {
                     return Err(write.rejection(
@@ -307,6 +330,7 @@ impl Client {
                     ));
                 }
             };
+            drop(preflight_sources);
             if reply.status.is_client_error() {
                 return Err(Failure::new(
                     rejected_response(&operation, &reply, None, None),
@@ -321,50 +345,66 @@ impl Client {
                 ));
             }
             let wait = write.wait_context(ctx, DELETE_TIMEOUT);
+            let mut continuation = SourceSet::default();
             let reason = guarded_poll!(write.evidence, {
                 if write.interrupted(&wait) {
                     break Settlement::Unknown("delete confirmation interrupted");
                 }
                 let current = write
-                    .load_balancer_detail(
-                        &wait,
-                        crate::wire::product::guard::ConfirmationTarget::Explicit(id),
-                    )
+                    .load_balancer_detail(&wait, ConfirmationTarget::Explicit(id), &continuation)
                     .await;
                 if write.interrupted(&wait) {
                     break Settlement::Unknown("delete confirmation interrupted");
                 }
-                match current.and_then(|detail| detail.into_checked(&write.evidence)) {
-                    Ok(detail) if detail.id.0 != *id => {
-                        break Settlement::Unknown("delete detail ID mismatch");
-                    }
-                    Ok(_) => write.pause(&wait).await,
-                    Err(error) => match write.evidence.use_absence(
-                        &error,
-                        crate::wire::product::absence::AbsenceRoute::global(
-                            "globalloadbalancer.WriteDetail",
-                            "GET",
-                            RESOURCE,
-                        ),
-                        &[id],
-                    ) {
-                        Ok(true) => {
-                            let output = output(&write, true);
-                            if write.safe_output(&output) {
-                                return Ok(output);
+                match current {
+                    Ok(guarded) => {
+                        let current_sources = match guarded.sources().cloned() {
+                            Ok(sources) => sources,
+                            Err(error) => {
+                                break Settlement::Unreadable(
+                                    "delete confirmation interrupted",
+                                    error,
+                                );
                             }
-                            break Settlement::Unknown("output withheld");
+                        };
+                        match guarded.into_checked(&write.evidence) {
+                            Ok(detail) if detail.id.0 != *id => {
+                                break Settlement::Unknown("delete detail ID mismatch");
+                            }
+                            Ok(_) => {
+                                continuation = current_sources;
+                                write.pause(&wait).await;
+                            }
+                            Err(error) => {
+                                break Settlement::Unreadable(
+                                    "delete confirmation interrupted",
+                                    error,
+                                );
+                            }
                         }
-                        Ok(false) => {
+                    }
+                    Err(error) => {
+                        let target =
+                            AbsenceRoute::global("globalloadbalancer.WriteDetail", "GET", RESOURCE);
+                        let Some(absence) = error.absence_sources(target, &[id]) else {
                             break Settlement::Unreadable("delete confirmation interrupted", error);
+                        };
+                        let mut decision_sources = continuation.clone();
+                        decision_sources.extend(&absence);
+                        let out = output(&write, true);
+                        match decide_with_sources(&write.evidence, &decision_sources, |_| {
+                            write.safe_output(&out).then_some(out)
+                        }) {
+                            Ok(Some(out)) => return Ok(out),
+                            Ok(None) => break Settlement::Unknown("output withheld"),
+                            Err(refusal) => {
+                                break Settlement::Unreadable(
+                                    "delete confirmation interrupted",
+                                    refusal,
+                                );
+                            }
                         }
-                        Err(refusal) => {
-                            break Settlement::Unreadable(
-                                "delete confirmation interrupted",
-                                refusal,
-                            );
-                        }
-                    },
+                    }
                 }
             });
             Err(write.finish(reason, Some(output(&write, false))))
@@ -372,7 +412,7 @@ impl Client {
     }
 }
 
-#[derive(Default, Deserialize)]
+#[derive(Default, Deserialize, Serialize)]
 #[serde(default)]
 struct Detail {
     id: Field<String>,
@@ -381,6 +421,18 @@ struct Detail {
     status: Field<String>,
     #[serde(rename = "type")]
     kind: Field<String>,
+}
+
+crate::error::debug_record!(Detail unit);
+
+impl PublicOutput for Detail {
+    fn public_reflects(&self, scan: &FieldScan<'_>, identifier: bool) -> bool {
+        scan.field(&self.id.0, identifier, "id", "id")
+            || scan.field(&self.name.0, identifier, "name", "name")
+            || scan.field(&self.package.0, identifier, "package", "package")
+            || scan.field(&self.status.0, identifier, "status", "status")
+            || scan.field(&self.kind.0, identifier, "type", "kind")
+    }
 }
 
 #[derive(Default, Deserialize)]
@@ -421,7 +473,8 @@ impl Write<'_> {
     async fn load_balancer_detail(
         &mut self,
         ctx: &RequestContext,
-        target: crate::wire::product::guard::ConfirmationTarget<'_>,
+        target: ConfirmationTarget<'_>,
+        sources: &SourceSet,
     ) -> Result<Guarded<Detail>, Box<Error>> {
         let id = target.checked(&self.evidence)?;
         let operation = guard_operation("globalloadbalancer.WriteDetail", RESOURCE);
@@ -435,28 +488,20 @@ impl Write<'_> {
                     .global_load_balancer
                     .as_ref(),
                 &[id],
+                sources,
             )
             .await
             .map_err(|failure| Box::new(failure.into_parts().0))?;
         target.checked(&self.evidence)?;
         match reply.status {
-            StatusCode::OK => {
-                let receipt = reply.clean_receipt().ok_or_else(|| {
-                    Box::new(crate::wire::product::operation::unsafe_guard_response(
-                        operation.id,
-                    ))
-                })?;
-                let detail = receipt.decode(|body| {
-                    decode_with(
-                        &operation,
-                        body,
-                        &DETAIL_SHAPE,
-                        strict_json::validate_canonical_shape,
-                    )
-                })?;
-                reply.accept_read();
-                Guarded::latest(detail, &self.evidence)
-            }
+            StatusCode::OK => reply.decode_source(&self.evidence, |body| {
+                decode_with(
+                    &operation,
+                    body,
+                    &DETAIL_SHAPE,
+                    strict_json::validate_canonical_shape,
+                )
+            }),
             _ => {
                 let error = rejected_response(&operation, &reply, None, Some("response withheld"));
                 Err(Box::new(reply.with_absence(error)))
