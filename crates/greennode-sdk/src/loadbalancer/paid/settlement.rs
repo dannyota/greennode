@@ -1,6 +1,46 @@
 use super::*;
 use crate::wire::product::guard::{AcknowledgedId, guarded_poll};
 
+pub(super) fn decode_quote_price(
+    body: &[u8],
+    status: u16,
+    clean_reflection: bool,
+    read: &Read,
+    evidence: &Evidence,
+) -> Result<f64, Box<Error>> {
+    let text = go_json(body);
+    let _raw = serde_json::from_str::<&serde_json::value::RawValue>(&text).map_err(|_| {
+        Box::new(api(
+            read.id,
+            None,
+            "",
+            "response failed to decode; body withheld",
+            evidence,
+        ))
+    })?;
+    if body.len() > (1 << 20)
+        || crate::wire::strict_json::validate(text.as_bytes(), &[], text.len()).is_err()
+        || !clean_reflection
+    {
+        return Err(crate::quote::request::invalid(read.id, status));
+    }
+    let result = Envelope::parse(&text, read, evidence)?;
+    let raw = result.canonical_raw(read, evidence, "optimumPrice")?;
+    if raw == "null" {
+        return Err(Box::new(api(
+            read.id,
+            None,
+            "",
+            "quote response had no price",
+            evidence,
+        )));
+    }
+    raw.parse::<f64>()
+        .ok()
+        .filter(|price| price.is_finite() && !price_reflects(*price, evidence))
+        .ok_or_else(|| read.decode_error(evidence, DecodeError::InvalidShape))
+}
+
 impl Client {
     pub(super) async fn read_state(
         &self,

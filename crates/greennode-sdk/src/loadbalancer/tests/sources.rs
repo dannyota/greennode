@@ -442,6 +442,19 @@ async fn delete_load_balancer_settlement_rechecks_deleting_preflight_and_continu
     assert!(failure.error().has_identity(ErrorClass::NotSettled));
 
     let server = Server::start(vec![
+        lb("DELETING", "package-1", true),
+        lb("DELETING", "package-1", false),
+        response("404 Not Found", "{}"),
+    ]);
+    let failure = rotating(&server, 2)
+        .delete_load_balancer(&RequestContext::new().0, delete_input(false))
+        .await
+        .unwrap_err();
+    assert_eq!(server.requests(), 2);
+    assert_eq!(failure.write_dispatch(), WriteDispatch::NotSent);
+    assert!(failure.error().has_identity(ErrorClass::NotSettled));
+
+    let server = Server::start(vec![
         lb("CREATED", "package-1", false),
         response("202 Accepted", ""),
         lb("DELETING", "package-1", true),

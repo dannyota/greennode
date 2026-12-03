@@ -446,12 +446,13 @@ impl<'a> ChildWriter<'a> {
                     .sources()
                     .map_err(|error| Failure::new(*error, None, failure.write_dispatch()))?
                     .clone();
+                let mut retry_gate = sources.clone();
+                retry_gate.extend(&busy_sources);
                 let retry_ready = self
-                    .ready_for_retry(ctx, busy_child, &busy_sources)
+                    .ready_for_retry(ctx, busy_child, &retry_gate)
                     .await
                     .map_err(|error| Failure::new(*error, None, failure.write_dispatch()))?;
-                let mut retry_sources = sources.clone();
-                retry_sources.extend(&busy_sources);
+                let mut retry_sources = retry_gate;
                 retry_sources.extend(&retry_ready);
                 self.send_once(ctx, &method, target, body, retry, &retry_sources)
                     .await

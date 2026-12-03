@@ -145,14 +145,17 @@ impl Client {
             let clock = self.session.clock();
             let settlement_deadline = clock.monotonic_now() + DELETE_BOUND;
             let wait = ctx.child_with_deadline(settlement_deadline);
-            let mut continuation = if dispatch == WriteDispatch::NotSent {
+            let preflight_gate = if dispatch == WriteDispatch::NotSent {
                 current_sources.clone()
             } else {
                 SourceSet::default()
             };
+            let mut continuation = SourceSet::default();
             let (class, reason, cause) = guarded_poll!(evidence, {
+                let mut poll_sources = preflight_gate.clone();
+                poll_sources.extend(&continuation);
                 let poll = self
-                    .load_balancer_progress(&wait, id, &continuation, &mut evidence)
+                    .load_balancer_progress(&wait, id, &poll_sources, &mut evidence)
                     .await;
                 if let Some(end) = wait.check(clock) {
                     let reason = match end {
@@ -185,7 +188,9 @@ impl Client {
                             ),
                             &[id],
                         ) {
-                            match decide_with_sources(&evidence, &absence, |_| ()) {
+                            let mut decision = preflight_gate.clone();
+                            decision.extend(&absence);
+                            match decide_with_sources(&evidence, &decision, |_| ()) {
                                 Ok(()) => return Ok(DeleteLoadBalancerOutput {}),
                                 Err(refusal) => {
                                     break (
@@ -206,10 +211,10 @@ impl Client {
                             );
                         break (ErrorClass::NotSettled, reason, Some(*error));
                     }
-                    Ok((progress, poll_sources)) => {
+                    Ok((progress, row_sources)) => {
                         if progress == "ERROR" {
                             let mut decision = current_sources.clone();
-                            decision.extend(&poll_sources);
+                            decision.extend(&row_sources);
                             match current.recheck(&evidence) {
                                 Ok(status) if status != "ERROR" => {
                                     match decide_with_sources(&evidence, &decision, |_| ()) {
@@ -235,7 +240,7 @@ impl Client {
                                 Ok(_) => continuation = decision,
                             }
                         } else {
-                            continuation = poll_sources;
+                            continuation = row_sources;
                         }
                         wait.child_with_deadline(clock.monotonic_now() + POLL_INTERVAL)
                             .wait(clock)

@@ -492,31 +492,39 @@ impl Client {
             PriceAction::Create(input) => ("create", super::quotes::create_quote_info(input)),
             PriceAction::Resize(input) => ("resize", super::quotes::resize_quote_info(input)),
         };
-        let quote = self
-            .pricing
-            .quote_source(
-                ctx,
-                crate::pricing::GetQuoteInput {
-                    resource_type: "load-balancer".into(),
-                    action: kind.into(),
-                    resource_info: Some(details),
-                },
-                evidence,
-                sources,
-            )
-            .await
-            .map_err(|failed| evidence.screen_error(failed.into_parts().0))?;
-        let raw_price = quote
-            .recheck(evidence)
-            .map_err(|error| *error)?
-            .optimum_price;
+        let body = crate::quote::input::regional("load-balancer", kind, Some(&details));
+        let reply = crate::quote::request::exchange_direct_response_with_sources(
+            &self.session,
+            ctx,
+            evidence,
+            crate::quote::request::Request {
+                operation: op,
+                template: "v1/price",
+                product: crate::quote::request::Product::Portal,
+                path: &[],
+                query: &[],
+                body: Some(&body),
+            },
+            sources,
+        )
+        .await
+        .map_err(|error| evidence.screen_error(*error))?;
         let read = Read {
             id: op,
             route: "v1/price",
         };
-        if !raw_price.is_finite() || price_reflects(raw_price, evidence) {
-            return Err(*read.decode_error(evidence, DecodeError::InvalidShape));
-        }
+        let quote = reply
+            .decode_source(evidence, |body| {
+                settlement::decode_quote_price(
+                    body,
+                    reply.status.as_u16(),
+                    reply.reflection.is_clean(),
+                    &read,
+                    evidence,
+                )
+            })
+            .map_err(|error| evidence.screen_error(*error))?;
+        let raw_price = *quote.recheck(evidence).map_err(|error| *error)?;
         let priced =
             Guarded::price_from(&quote, evidence, raw_price, limit).map_err(|error| *error)?;
         let price_sources = priced.sources().map_err(|error| *error)?.clone();
