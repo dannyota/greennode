@@ -3,7 +3,12 @@ use serde::Serialize;
 use serde_json::json;
 
 use crate::model::wire::WireField;
-use crate::wire::product::{evidence::Evidence, options::PathIds, redirect::Retry};
+use crate::wire::product::{
+    evidence::Evidence,
+    guard::{SourceSet, decide_with_sources},
+    options::PathIds,
+    redirect::Retry,
+};
 use crate::{Error, Failure, RequestContext, WriteDispatch};
 
 use super::inventory::group_read_error;
@@ -140,8 +145,16 @@ impl Client {
             let body = json!({"name": input.name, "policyId": input.policy_id, "description": input.description});
             self.guard_write(ctx, &body, &mut evidence)
                 .map_err(|error| not_sent(*error))?;
+            let empty = SourceSet::default();
             let raw = self
-                .send_mutation(ctx, &CREATE, &[], Some(&body), false, &mut evidence)
+                .send_mutation(
+                    ctx,
+                    &CREATE,
+                    (&[], Some(&body)),
+                    false,
+                    &empty,
+                    &mut evidence,
+                )
                 .await
                 .map_err(|error| ambiguous_create(error, &evidence))?;
             let receipt = raw.clean_receipt().ok_or_else(|| {
@@ -230,10 +243,15 @@ impl Client {
                 &mut evidence,
             )
             .map_err(|error| not_sent(*error))?;
-            let mut group = self
-                .group_detail_checked::<()>(ctx, id, &mut evidence, true)
+            let empty = SourceSet::default();
+            let current = self
+                .group_detail_source::<()>(ctx, id, &mut evidence, &empty)
                 .await
                 .map_err(|error| not_sent(error.into_parts().0))?;
+            let preflight_sources = current.sources().map_err(|error| not_sent(*error))?.clone();
+            let mut group = current
+                .into_checked(&evidence)
+                .map_err(|error| not_sent(*error))?;
             if group.uuid != *id
                 || group_ids_reflect(&group, &evidence)
                 || serde_json::to_value(&group)
@@ -252,11 +270,24 @@ impl Client {
                 ..ServerGroup::default()
             };
             let body = json!({"name": fallback.name, "description": fallback.description, "serverGroupId": id});
-            self.send_mutation(ctx, &UPDATE, &[id], Some(&body), false, &mut evidence)
-                .await
-                .map(drop)?;
-            let result = self.group_detail::<()>(ctx, id, &mut evidence).await;
-            let error = match result {
+            self.send_mutation(
+                ctx,
+                &UPDATE,
+                (&[id], Some(&body)),
+                false,
+                &preflight_sources,
+                &mut evidence,
+            )
+            .await
+            .map(drop)?;
+            let result = self
+                .group_detail_source::<()>(ctx, id, &mut evidence, &preflight_sources)
+                .await;
+            let error = match result.and_then(|group| {
+                group
+                    .into_checked(&evidence)
+                    .map_err(|error| Failure::new(*error, None, WriteDispatch::MayHaveBeenSent))
+            }) {
                 Ok(mut group)
                     if group.uuid == *id
                         && !group_ids_reflect(&group, &evidence)
@@ -272,12 +303,17 @@ impl Client {
                 Ok(_) => group_read_error("compute.GetServerGroup", &evidence),
                 Err(error) => error.into_parts().0,
             };
-            let partial = (evidence.can_retain_partial()
-                && !group_ids_reflect(&fallback, &evidence)
-                && fallback.redact(&evidence))
-            .then_some(UpdateServerGroupOutput {
-                server_group: fallback,
-            });
+            let partial = decide_with_sources(&evidence, &preflight_sources, |decision| {
+                let evidence = decision.evidence();
+                (evidence.can_retain_partial()
+                    && !group_ids_reflect(&fallback, evidence)
+                    && fallback.redact(evidence))
+                .then_some(UpdateServerGroupOutput {
+                    server_group: fallback,
+                })
+            })
+            .ok()
+            .flatten();
             Err(Failure::new(
                 settlement_error(
                     UPDATE.id,
@@ -303,15 +339,20 @@ impl Client {
             let mut evidence = Evidence::for_write();
             self.guard_write(ctx, &json!(id), &mut evidence)
                 .map_err(|error| not_sent(*error))?;
-            let groups = self
-                .group_page_checked::<()>(
+            let empty = SourceSet::default();
+            let current = self
+                .group_page_source::<()>(
                     ctx,
                     &ListServerGroupsInput::default(),
                     &mut evidence,
-                    true,
+                    &empty,
                 )
                 .await
                 .map_err(|error| not_sent(error.into_parts().0))?;
+            let preflight_sources = current.sources().map_err(|error| not_sent(*error))?.clone();
+            let groups = current
+                .into_checked(&evidence)
+                .map_err(|error| not_sent(*error))?;
             if evidence.output_reflects(&json!([
                 groups.page,
                 groups.page_size,
@@ -345,22 +386,28 @@ impl Client {
                     return Err(not_sent(in_use(&message, &evidence)));
                 }
             }
-            self.send_mutation::<()>(ctx, &DELETE, &[id], None, false, &mut evidence)
-                .await
-                .map(drop)
-                .map_err(|failure| {
-                    let (error, _, dispatch) = failure.into_parts();
-                    let error = if let Some(api) = error.api_error()
-                        && crate::go_text::go_lower(api.message())
-                            .contains("server group is in use")
-                    {
-                        let message = format!("compute: server group in use: {}", api.message());
-                        error.with_cause(in_use(&message, &evidence))
-                    } else {
-                        error
-                    };
-                    Failure::new(error, None, dispatch)
-                })?;
+            self.send_mutation::<()>(
+                ctx,
+                &DELETE,
+                (&[id], None),
+                false,
+                &preflight_sources,
+                &mut evidence,
+            )
+            .await
+            .map(drop)
+            .map_err(|failure| {
+                let (error, _, dispatch) = failure.into_parts();
+                let error = if let Some(api) = error.api_error()
+                    && crate::go_text::go_lower(api.message()).contains("server group is in use")
+                {
+                    let message = format!("compute: server group in use: {}", api.message());
+                    error.with_cause(in_use(&message, &evidence))
+                } else {
+                    error
+                };
+                Failure::new(error, None, dispatch)
+            })?;
             Ok(DeleteServerGroupOutput {})
         })
     }

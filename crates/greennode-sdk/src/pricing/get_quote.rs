@@ -6,7 +6,6 @@ use crate::quote::{
 use crate::wire::product::{
     evidence::Evidence,
     guard::{Guarded, SourceSet},
-    options::AttemptCheck,
 };
 use crate::{ApiError, Error, ErrorClass, Failure, RequestContext, WriteDispatch};
 use serde::Serialize;
@@ -117,7 +116,7 @@ impl Client {
         input: GetQuoteInput,
         evidence: &mut Evidence,
     ) -> Result<GetQuoteOutput, Failure<GetQuoteOutput>> {
-        self.quote(ctx, input, evidence, false, None, &SourceSet::default())
+        self.quote(ctx, input, evidence, false, &SourceSet::default())
             .await
     }
 
@@ -128,7 +127,7 @@ impl Client {
         evidence: &mut Evidence,
         sources: &SourceSet,
     ) -> Result<GetQuoteOutput, Failure<GetQuoteOutput>> {
-        self.quote(ctx, input, evidence, false, None, sources).await
+        self.quote(ctx, input, evidence, false, sources).await
     }
 
     pub(crate) async fn quote_source(
@@ -136,6 +135,18 @@ impl Client {
         ctx: &RequestContext,
         input: GetQuoteInput,
         evidence: &mut Evidence,
+        sources: &SourceSet,
+    ) -> Result<Guarded<GetQuoteOutput>, Failure<GetQuoteOutput>> {
+        self.compute_quote_source(ctx, input, evidence, false, sources)
+            .await
+    }
+
+    pub(crate) async fn compute_quote_source(
+        &self,
+        ctx: &RequestContext,
+        input: GetQuoteInput,
+        evidence: &mut Evidence,
+        require_totals: bool,
         sources: &SourceSet,
     ) -> Result<Guarded<GetQuoteOutput>, Failure<GetQuoteOutput>> {
         let failure = |error| Failure::new(error, None, WriteDispatch::NotAWrite);
@@ -202,7 +213,7 @@ impl Client {
                         return Err(invalid());
                     }
                     let value = crate::quote::catalog::value(OP, &raw).map_err(|_| invalid())?;
-                    let output = project(&value, action, false).map_err(|_| invalid())?;
+                    let output = project(&value, action, require_totals).map_err(|_| invalid())?;
                     if !serde_json::to_value(&output)
                         .is_ok_and(|value| !evidence.output_reflects(&value))
                     {
@@ -222,32 +233,12 @@ impl Client {
         })
     }
 
-    pub(crate) async fn compute_quote_with_evidence(
-        &self,
-        ctx: &RequestContext,
-        input: GetQuoteInput,
-        evidence: &mut Evidence,
-        require_totals: bool,
-        attempt_check: Option<AttemptCheck<'_>>,
-    ) -> Result<GetQuoteOutput, Failure<GetQuoteOutput>> {
-        self.quote(
-            ctx,
-            input,
-            evidence,
-            require_totals,
-            attempt_check,
-            &SourceSet::default(),
-        )
-        .await
-    }
-
     async fn quote(
         &self,
         ctx: &RequestContext,
         input: GetQuoteInput,
         evidence: &mut Evidence,
         require_totals: bool,
-        attempt_check: Option<AttemptCheck<'_>>,
         sources: &SourceSet,
     ) -> Result<GetQuoteOutput, Failure<GetQuoteOutput>> {
         let failure = |error| Failure::new(error, None, WriteDispatch::NotAWrite);
@@ -282,7 +273,7 @@ impl Client {
             evidence,
             request,
             sources,
-            attempt_check,
+            None,
         )
         .await
         .map_err(|error| Box::new(evidence.screen_error(*error)));

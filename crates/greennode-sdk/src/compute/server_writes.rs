@@ -1,4 +1,4 @@
-use crate::wire::product::guard::{Decision, decide, decide_with_sources};
+use crate::wire::product::guard::{Decision, Guarded, SourceSet, decide_with_sources};
 use std::collections::HashSet;
 
 use crate::model::wire::{Field, go_json};
@@ -147,37 +147,42 @@ impl Client {
             .map_err(|error| not_sent(*error))?;
             add_user_data(&input, &mut evidence);
             let preflight = self.server_deadline(ctx);
-            self.refuse_server_name(&preflight, &input.name, &mut evidence, attempt_check)
+            let mut write_sources = self
+                .refuse_server_name(&preflight, &input.name, &mut evidence, attempt_check)
                 .await?;
             let snapshot = if let Some(ids) = &floating_groups {
-                Some(
-                    self.exposure_snapshot(
+                let (digest, snap_sources) = self
+                    .exposure_snapshot(
                         &preflight,
                         ids,
                         input.allow_open_login,
                         &mut evidence,
                         attempt_check,
+                        &write_sources,
                     )
                     .await
-                    .map_err(|error| not_sent(*error))?,
-                )
+                    .map_err(|error| not_sent(*error))?;
+                write_sources = snap_sources;
+                Some(digest)
             } else {
                 None
             };
-            let quote = self
-                .create_quote(ctx, &input, info, &mut evidence, attempt_check)
+            let quoted = self
+                .create_quote(ctx, &input, info, &mut evidence, &write_sources)
                 .await
                 .map_err(|error| not_sent(*error))?;
+            let quote = quoted.quote;
             if input.attach_floating_ip {
                 watch
                     .retain_quote(&quote, &evidence)
                     .map_err(|error| not_sent(*error))?;
             }
-            check_price(
+            let price_sources = check_price(
                 CREATE.id,
+                &quoted.primary,
                 quote.optimum_price,
                 input.max_price,
-                &mut evidence,
+                &evidence,
             )
             .map_err(|error| {
                 let error = *error;
@@ -192,17 +197,21 @@ impl Client {
                     not_sent(error)
                 }
             })?;
+            write_sources.extend(&price_sources);
+            write_sources.extend(&quoted.extra_sources);
             if let (Some(ids), Some(snapshot)) = (&floating_groups, snapshot) {
-                let current = self
+                let (current, snap_sources) = self
                     .exposure_snapshot(
                         ctx,
                         ids,
                         input.allow_open_login,
                         &mut evidence,
                         attempt_check,
+                        &write_sources,
                     )
                     .await
                     .map_err(|error| not_sent(*error))?;
+                write_sources = snap_sources;
                 if current != snapshot {
                     let error = api(
                         "",
@@ -222,7 +231,14 @@ impl Client {
             let policy =
                 attempt_check.map_or_else(|| ReplyPolicy::from(sensitive), ReplyPolicy::Floating);
             let body = self
-                .send_mutation(ctx, &CREATE, &[], Some(&body), policy, &mut evidence)
+                .send_mutation(
+                    ctx,
+                    &CREATE,
+                    (&[], Some(&body)),
+                    policy,
+                    &write_sources,
+                    &mut evidence,
+                )
                 .await
                 .map_err(|failed| create_error(failed, sensitive, &evidence))?;
             let receipt = create_id(&body, &evidence)
@@ -231,26 +247,33 @@ impl Client {
                 .recheck(&evidence)
                 .map_err(|error| Failure::new(*error, None, WriteDispatch::MayHaveBeenSent))?
                 .to_owned();
-            evidence
-                .keep_acknowledgement(&receipt)
-                .map_err(|error| Failure::new(*error, None, WriteDispatch::MayHaveBeenSent))?;
             let mut server = Server {
                 uuid: id.clone(),
                 name: input.name,
                 ..Server::default()
             };
+            let mut settled_sources = SourceSet::default();
             let mut settlement = if input.no_wait {
                 Ok(())
             } else {
-                self.settle_server_with_attempt(
-                    ctx,
-                    &id,
-                    Settlement::Created(&receipt),
-                    &mut server,
-                    &mut evidence,
-                    attempt_check,
-                )
-                .await
+                let empty = SourceSet::default();
+                match self
+                    .settle_server_with_attempt(
+                        ctx,
+                        (&id, Settlement::Created(&receipt)),
+                        &empty,
+                        &mut server,
+                        &mut evidence,
+                        attempt_check,
+                    )
+                    .await
+                {
+                    Ok(sources) => {
+                        settled_sources = sources;
+                        Ok(())
+                    }
+                    Err(error) => Err(error),
+                }
             };
             if !input.no_wait
                 && input.attach_floating_ip
@@ -260,13 +283,14 @@ impl Client {
                 settlement = self
                     .settle_server_with_attempt(
                         ctx,
-                        &id,
-                        Settlement::FloatingAddress(&receipt),
+                        (&id, Settlement::FloatingAddress(&receipt)),
+                        &settled_sources,
                         &mut server,
                         &mut evidence,
                         attempt_check,
                     )
-                    .await;
+                    .await
+                    .map(drop);
             }
             let safe_floating =
                 !input.attach_floating_ip || floating::can_return_server(&server, &evidence);
@@ -326,26 +350,29 @@ impl Client {
             let body = json!({"deleteAllVolume": input.delete_volumes});
             self.guard_write(ctx, &json!([id, body]), &mut evidence)
                 .map_err(|error| not_sent(*error))?;
-            let mut server = self
-                .server_guard::<()>(ctx, id, &mut evidence)
+            let empty = SourceSet::default();
+            let server_guarded = self
+                .server_guard_source::<()>(ctx, id, &mut evidence, None, &empty)
                 .await
-                .map_err(|error| not_sent(error.into_parts().0))?
+                .map_err(|error| not_sent(error.into_parts().0))?;
+            let server_sources = server_guarded
+                .sources()
+                .map_err(|error| not_sent(*error))?
+                .clone();
+            let mut server = server_guarded
                 .into_checked(&evidence)
                 .map_err(|error| not_sent(*error))?;
             if serde_json::to_value(&server).map_or(true, |value| evidence.output_reflects(&value))
             {
                 return Err(not_sent(delete_inventory_error(&evidence)));
             }
-            let checkpoint = evidence.guard_checkpoint();
             let inventory = self
                 .volume
-                .list_volumes_by_server_source(ctx, id, &mut evidence)
+                .list_volumes_by_server_source(ctx, id, &mut evidence, &server_sources)
                 .await
                 .map_err(|error| not_sent(*error))?;
-            let volume_sources = inventory
-                .sources()
-                .map_err(|error| not_sent(*error))?
-                .clone();
+            let mut volume_sources = server_sources;
+            volume_sources.extend(inventory.sources().map_err(|error| not_sent(*error))?);
             let volumes = inventory
                 .into_checked(&evidence)
                 .map_err(|error| not_sent(*error))?;
@@ -371,31 +398,50 @@ impl Client {
                     ids.push(id);
                 }
             }
-            self.send_mutation(ctx, &DELETE, &[id], Some(&body), false, &mut evidence)
-                .await
-                .map(drop)?;
-            evidence.discard_guards_after(checkpoint);
+            self.send_mutation(
+                ctx,
+                &DELETE,
+                (&[id], Some(&body)),
+                false,
+                &volume_sources,
+                &mut evidence,
+            )
+            .await
+            .map(drop)?;
             if !input.no_wait {
-                if let Err(error) = self
-                    .settle_server(ctx, id, Settlement::Deleted, &mut server, &mut evidence)
+                let deleted_sources = match self
+                    .settle_server(
+                        ctx,
+                        id,
+                        Settlement::Deleted,
+                        &volume_sources,
+                        &mut server,
+                        &mut evidence,
+                    )
                     .await
                 {
-                    let partial = decide_with_sources(&evidence, &settlement_sources, |decision| {
-                        delete_output(decision, ids, input.delete_volumes)
-                    })
-                    .ok()
-                    .flatten();
-                    return Err(Failure::new(
-                        settlement_error(
-                            DELETE.id,
-                            *error,
-                            "call GetServer to check its status",
-                            &evidence,
-                        ),
-                        partial,
-                        WriteDispatch::MayHaveBeenSent,
-                    ));
-                }
+                    Ok(sources) => sources,
+                    Err(error) => {
+                        let partial =
+                            decide_with_sources(&evidence, &settlement_sources, |decision| {
+                                delete_output(decision, ids, input.delete_volumes)
+                            })
+                            .ok()
+                            .flatten();
+                        return Err(Failure::new(
+                            settlement_error(
+                                DELETE.id,
+                                *error,
+                                "call GetServer to check its status",
+                                &evidence,
+                            ),
+                            partial,
+                            WriteDispatch::MayHaveBeenSent,
+                        ));
+                    }
+                };
+                volume_sources.extend(&deleted_sources);
+                settlement_sources.extend(&deleted_sources);
                 if !input.delete_volumes {
                     let mut kept = Vec::with_capacity(ids.len());
                     for volume_id in ids {
@@ -410,13 +456,23 @@ impl Client {
                                 })?);
                                 kept.push(volume_id);
                             }
-                            Err(error)
-                                if evidence
-                                    .use_absence(&error, VOLUME_ABSENCE, &[&volume_id])
-                                    .map_err(|error| {
-                                        Failure::new(*error, None, WriteDispatch::MayHaveBeenSent)
-                                    })? => {}
                             Err(error) => {
+                                if let Some(absence) =
+                                    error.absence_sources(VOLUME_ABSENCE, &[&volume_id])
+                                {
+                                    decide_with_sources(&evidence, &absence, |_| ()).map_err(
+                                        |error| {
+                                            Failure::new(
+                                                *error,
+                                                None,
+                                                WriteDispatch::MayHaveBeenSent,
+                                            )
+                                        },
+                                    )?;
+                                    volume_sources.extend(&absence);
+                                    settlement_sources.extend(&absence);
+                                    continue;
+                                }
                                 let partial = decide_with_sources(
                                     &evidence,
                                     &settlement_sources,
@@ -463,68 +519,6 @@ impl Client {
                 )
             })
         })
-    }
-
-    async fn refuse_server_name(
-        &self,
-        ctx: &RequestContext,
-        name: &str,
-        evidence: &mut Evidence,
-        attempt_check: Option<AttemptCheck<'_>>,
-    ) -> Result<(), Failure<CreateServerOutput>> {
-        let ctx = self.server_deadline(ctx);
-        let invalid = || {
-            not_sent(invalid_input(
-                "compute.CreateServer: could not confirm no server has the requested name: incomplete inventory",
-            ))
-        };
-        let mut metadata = None;
-        let mut ids = HashSet::<[u8; 32]>::new();
-        for page in 1..=50 {
-            let results = self
-                .server_page_with_attempt::<()>(&ctx, page, 10_000, evidence, attempt_check, true)
-                .await;
-            decide(evidence, |_| ()).map_err(|error| not_sent(*error))?;
-            let results = results.map_err(|error| not_sent(error.into_parts().0))?;
-            let totals = (results.total_page, results.total_item, results.page_size);
-            let page_count = i64::try_from(results.items.len()).map_err(|_| invalid())?;
-            if results.page != page
-                || results.total_page > 50
-                || page_count > results.page_size
-                || (results.items.is_empty()
-                    && (results.total_item != 0 || page != 1 || results.total_page > 1))
-                || metadata.replace(totals).is_some_and(|old| old != totals)
-            {
-                return Err(invalid());
-            }
-            for server in results.items {
-                if server.name.is_empty()
-                    || server.uuid.is_empty()
-                    || evidence.text_reflects(&server.name)
-                    || evidence.text_reflects(&server.uuid)
-                    || !ids.insert(Sha256::digest(server.uuid.as_bytes()).into())
-                {
-                    return Err(invalid());
-                }
-                if server.name == name {
-                    return Err(not_sent(invalid_input(
-                        "compute.CreateServer: a server with the requested name already exists",
-                    )));
-                }
-            }
-            let count = i64::try_from(ids.len()).map_err(|_| invalid())?;
-            if count > results.total_item || (results.total_page == 0 && count != 0) {
-                return Err(invalid());
-            }
-            if page >= results.total_page {
-                return if count == results.total_item {
-                    Ok(())
-                } else {
-                    Err(invalid())
-                };
-            }
-        }
-        Err(invalid())
     }
 }
 
@@ -634,23 +628,25 @@ fn delete_output(
     })
 }
 
-pub(super) fn check_price(
+pub(super) fn check_price<T>(
     op: &str,
+    source: &Guarded<T>,
     quoted: f64,
     cap: f64,
-    evidence: &mut Evidence,
-) -> Result<(), Box<Error>> {
-    let (quoted, cap) = crate::wire::product::guard::Guarded::price(evidence, quoted, cap)?
-        .into_checked(evidence)
-        .map_err(|_| {
-            Box::new(api(
-                "pricing.GetQuote",
-                Some(200),
-                "InvalidResponse",
-                "invalid quote response; body withheld",
-                evidence,
-            ))
-        })?;
+    evidence: &Evidence,
+) -> Result<SourceSet, Box<Error>> {
+    let invalid = || {
+        Box::new(api(
+            "pricing.GetQuote",
+            Some(200),
+            "InvalidResponse",
+            "invalid quote response; body withheld",
+            evidence,
+        ))
+    };
+    let priced = Guarded::price_from(source, evidence, quoted, cap).map_err(|_| invalid())?;
+    let sources = priced.sources().map_err(|_| invalid())?.clone();
+    let (quoted, cap) = priced.into_checked(evidence).map_err(|_| invalid())?;
     let (class, code, message) = if quoted == 0.0 {
         (
             ErrorClass::Unpriced,
@@ -668,7 +664,7 @@ pub(super) fn check_price(
             ),
         )
     } else {
-        return Ok(());
+        return Ok(sources);
     };
     Err(Box::new(
         Error::new(class).with_cause(api("", None, code, &message, evidence)),

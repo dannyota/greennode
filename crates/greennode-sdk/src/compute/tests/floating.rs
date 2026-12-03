@@ -617,9 +617,11 @@ async fn exposure_checks_deadline_before_returning_digest() {
             true,
             &mut crate::wire::product::evidence::Evidence::new(),
             None,
+            &crate::wire::product::guard::SourceSet::default(),
         )
         .await
-        .unwrap_err();
+        .err()
+        .expect("exposure snapshot must fail");
     assert!(error.has_class(ErrorClass::DeadlineExceeded));
 }
 

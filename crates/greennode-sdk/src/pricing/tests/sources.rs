@@ -30,15 +30,18 @@ async fn unrelated_dirty_receipt_does_not_block_pricing_quote() {
             .await
             .unwrap();
         assert_eq!(first.optimum_price, 120_000.0);
+        let mut evidence = dirty();
         let second = client
-            .compute_quote_with_evidence(
+            .compute_quote_source(
                 &ctx,
                 GetQuoteInput::new(RESOURCE_SERVER),
-                &mut dirty(),
+                &mut evidence,
                 true,
-                None,
+                &crate::wire::product::guard::SourceSet::default(),
             )
             .await
+            .unwrap()
+            .into_checked(&evidence)
             .unwrap();
         assert_eq!(second.optimum_price, 120_000.0);
     })

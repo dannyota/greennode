@@ -3,6 +3,7 @@ mod floating;
 mod groups;
 mod paid;
 mod receipts;
+mod sources;
 mod ssh_keys;
 
 use super::*;
@@ -68,6 +69,7 @@ async fn resize_poll_refuses_a_reflecting_server_snapshot() {
             &RequestContext::new().0,
             "server-1",
             Settlement::Resized("flavor-2"),
+            &crate::wire::product::guard::SourceSet::default(),
             &mut last,
             &mut crate::wire::product::evidence::Evidence::new(),
         )

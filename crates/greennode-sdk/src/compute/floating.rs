@@ -6,9 +6,10 @@ use serde::Deserialize;
 use serde_json::value::RawValue;
 use sha2::{Digest, Sha256};
 
-use crate::network::{exposure_invalid, read_security_group_exposure};
+use crate::network::{exposure_invalid, read_security_group_exposure_with_sources};
 use crate::wire::product::{
     evidence::Evidence,
+    guard::{SourceSet, decide_with_sources},
     options::{AttemptCheck, PathIds},
     response::{BodyMatcher, ScanBudget, active_budget},
 };
@@ -66,20 +67,24 @@ impl Client {
         allow_open_login: bool,
         evidence: &mut Evidence,
         attempt_check: Option<AttemptCheck<'_>>,
-    ) -> Result<[u8; 32], Box<Error>> {
+        incoming: &SourceSet,
+    ) -> Result<([u8; 32], SourceSet), Box<Error>> {
         let ctx = self.server_deadline(ctx);
         let mut digest = Sha256::new();
         let mut rules = Vec::new();
+        let mut sources = incoming.clone();
         for id in groups {
-            let documents = read_security_group_exposure(
+            let (documents, next_sources) = read_security_group_exposure_with_sources(
                 &self.session,
                 &ctx,
                 id,
                 evidence,
                 attempt_check,
                 MAX_RULES - rules.len(),
+                &sources,
             )
             .await?;
+            sources = next_sources;
             if documents.rules.len() > MAX_RULES - rules.len() {
                 return Err(exposure_invalid(evidence));
             }
@@ -97,7 +102,7 @@ impl Client {
         if let Some(end) = ctx.check(self.session.clock()) {
             return Err(Box::new(end.into()));
         }
-        crate::wire::product::guard::decide(evidence, |decision| {
+        decide_with_sources(evidence, &sources, |decision| {
             if allow_open_login {
                 return Ok(());
             }
@@ -112,7 +117,7 @@ impl Client {
         if let Some(end) = ctx.check(self.session.clock()) {
             return Err(Box::new(end.into()));
         }
-        Ok(digest)
+        Ok((digest, sources))
     }
 }
 

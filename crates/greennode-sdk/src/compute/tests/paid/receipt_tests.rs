@@ -38,7 +38,7 @@ async fn duplicate_server_name_rechecks_all_inventory_receipts() {
             .detail::<crate::wire::product::operation::RefusedGuard>()
             .is_some()
     );
-    assert_eq!(server.requests(), 2);
+    assert_eq!(server.requests(), 1);
 }
 
 #[tokio::test]

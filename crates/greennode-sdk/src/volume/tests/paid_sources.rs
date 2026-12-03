@@ -329,8 +329,11 @@ async fn resize_volume_rechecks_preflight_and_quote_receipt_independently() {
 }
 
 #[tokio::test]
-async fn list_volumes_by_server_source_declares_independence_and_rechecks_legacy_compute_guard() {
+async fn list_volumes_by_server_source_rechecks_declared_sources_without_legacy_guard() {
+    use crate::wire::product::guard::SourceSet;
+
     let (ctx, _) = RequestContext::new();
+    let empty = SourceSet::default();
 
     let server = Server::start(vec![
         response(r#"[{"uuid":"volume-1"}]"#),
@@ -342,15 +345,13 @@ async fn list_volumes_by_server_source_declares_independence_and_rechecks_legacy
             let mut evidence = Evidence::for_write();
             let checkpoint = evidence.guard_checkpoint();
             let inventory = client
-                .list_volumes_by_server_source(&ctx, "server-1", &mut evidence)
+                .list_volumes_by_server_source(&ctx, "server-1", &mut evidence, &empty)
                 .await
                 .unwrap();
-            assert_eq!(evidence.guard_checkpoint(), checkpoint + 1);
+            assert_eq!(evidence.guard_checkpoint(), checkpoint);
             let sources = inventory.sources().unwrap().clone();
             let list = inventory.into_checked(&evidence).unwrap();
             assert_eq!(list.items.len(), 1);
-            evidence.discard_guards_after(checkpoint);
-            assert_eq!(evidence.guard_checkpoint(), checkpoint);
             let detail = client
                 .get_volume_source(&ctx, &list.items[0].uuid, &mut evidence, &sources)
                 .await
@@ -365,30 +366,34 @@ async fn list_volumes_by_server_source_declares_independence_and_rechecks_legacy
     assert_eq!(server.requests(), 2);
 
     let server = Server::start(vec![response(r#"[{"uuid":"volume-1"}]"#)]);
-    let client = sequenced_client(&server, vec![EARLY]);
+    let client = sequenced_client(&server, vec![LATE]);
     exit::scope(async {
-        let mut evidence = Evidence::new();
+        let mut evidence = Evidence::for_write();
+        let dirty = format!(r#"{{"ignored":"{LATE}"}}"#);
+        assert!(evidence.keep_guard_for_test("unrelated.Read", dirty.as_bytes()));
         let inventory = client
-            .list_volumes_by_server_source(&ctx, "server-1", &mut evidence)
+            .list_volumes_by_server_source(&ctx, "server-1", &mut evidence, &empty)
             .await
             .unwrap();
-        assert_eq!(evidence.guard_checkpoint(), 0);
         assert_eq!(inventory.into_checked(&evidence).unwrap().items.len(), 1);
     })
     .await;
     assert_eq!(server.requests(), 1);
 
-    let server = Server::start(vec![response("[]")]);
-    let client = sequenced_client(&server, vec![LATE]);
+    let server = Server::start(vec![volume_detail(1, LATE), response("[]")]);
+    let client = sequenced_client(&server, vec![EARLY, LATE]);
     let result = exit::scope(async {
         let mut evidence = Evidence::for_write();
-        let dirty = format!(r#"{{"ignored":"{LATE}"}}"#);
-        assert!(evidence.keep_guard_for_test("compute.GetServer", dirty.as_bytes()));
+        let preflight = client
+            .get_volume_source(&ctx, "volume-1", &mut evidence, &empty)
+            .await
+            .unwrap();
+        let declared = preflight.sources().unwrap().clone();
         client
-            .list_volumes_by_server_source(&ctx, "server-1", &mut evidence)
+            .list_volumes_by_server_source(&ctx, "server-1", &mut evidence, &declared)
             .await
     })
     .await;
     assert!(result.is_err());
-    assert_eq!(server.requests(), 0);
+    assert_eq!(server.requests(), 1);
 }

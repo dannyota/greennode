@@ -943,18 +943,70 @@ async fn flow_check_refuses_two_call_cli_cleanup_without_declared_source() {
     ];
     let (exit, stdout, stderr) = greennode_sdk::testing::flow_check_scope(
         "two_call_cli_cleanup",
-        &["compute.DeleteSSHKey"],
+        &[],
         None,
         invoke_with_options(&server, &args, false, options),
     )
     .await;
     std::fs::remove_file(destination).unwrap();
     std::fs::remove_dir(directory).unwrap();
-    assert_eq!((exit, server.requests()), (ExitCode::from(1), 1));
+    assert_eq!((exit, server.requests()), (ExitCode::from(1), 2));
     assert!(stdout.is_empty());
-    assert!(
-        String::from_utf8(stderr)
-            .unwrap()
-            .contains("exists and could not be deleted")
-    );
+    assert!(String::from_utf8(stderr).unwrap().contains("was deleted"));
+
+    let copy_dir = std::env::temp_dir().join(format!(
+        "greennode-flow-copy-{}-{}",
+        std::process::id(),
+        getrandom::u64().unwrap(),
+    ));
+    std::fs::create_dir(&copy_dir).unwrap();
+    let copy_dest = copy_dir.join("key");
+    let unproven = Server::start(vec![
+        response(
+            "201 Created",
+            include_str!("../../greennode-sdk/tests/fixtures/compute/ssh-key-created.json"),
+        ),
+        response("204 No Content", ""),
+    ]);
+    let (create_exit, delete_exit) = greennode_sdk::testing::flow_check_scope(
+        "two_call_cli_unproven_copy",
+        &[],
+        None,
+        RequestContext::with_response_screening(async {
+            let (first, _, _) = Box::pin(invoke(
+                &unproven,
+                &[
+                    "create-ssh-key",
+                    "--project-id",
+                    "proj-1",
+                    "--name",
+                    "example",
+                    "--secret-file",
+                    copy_dest.to_str().unwrap(),
+                ],
+                false,
+            ))
+            .await;
+            let (second, _, _) = Box::pin(invoke(
+                &unproven,
+                &[
+                    "delete-ssh-key",
+                    "--project-id",
+                    "proj-1",
+                    "--ssh-key-id",
+                    "key-1",
+                    "--yes",
+                ],
+                false,
+            ))
+            .await;
+            (first, second)
+        }),
+    )
+    .await;
+    let _ = std::fs::remove_file(copy_dest);
+    std::fs::remove_dir(copy_dir).unwrap();
+    assert_eq!(create_exit, ExitCode::SUCCESS);
+    assert_eq!(delete_exit, ExitCode::from(2));
+    assert_eq!(unproven.requests(), 1);
 }

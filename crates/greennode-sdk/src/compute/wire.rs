@@ -29,14 +29,23 @@ pub(super) enum ReadStyle {
     Console,
 }
 
-pub(super) struct GuardRead<'a>(pub(super) &'a Read);
-
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy)]
 struct ReadPolicy<'a> {
     guard: bool,
     attempt_check: Option<AttemptCheck<'a>>,
-    sources: Option<&'a SourceSet>,
+    sources: &'a SourceSet,
     receipt_class: ReceiptClass,
+}
+
+impl<'a> ReadPolicy<'a> {
+    const fn plain(sources: &'a SourceSet) -> Self {
+        Self {
+            guard: false,
+            attempt_check: None,
+            sources,
+            receipt_class: ReceiptClass::Ordinary,
+        }
+    }
 }
 
 pub(super) struct Read {
@@ -152,7 +161,6 @@ impl crate::error::DetailValue for EnvelopeDecode {}
 #[derive(Default)]
 pub(super) struct Envelope {
     fields: BTreeMap<String, Box<RawValue>>,
-    original: Bytes,
     names: FieldNames,
 }
 
@@ -161,14 +169,6 @@ pub(super) struct Envelope {
     reason = "The public API returns Failure by value"
 )]
 impl Envelope {
-    pub(super) fn reflects(&self, evidence: &Evidence) -> bool {
-        !self.original.is_empty() && !evidence.go_peer_body_screen(&self.original).is_clean()
-    }
-
-    pub(super) fn guard_reflects(&self, evidence: &Evidence) -> bool {
-        self.reflects(evidence)
-    }
-
     pub(super) fn has_field(&self, name: &str) -> bool {
         self.fields.contains_key(name)
     }
@@ -234,55 +234,9 @@ impl Client {
         query: &[(&str, &str)],
         evidence: &mut Evidence,
     ) -> Result<Envelope, Failure<O>> {
-        self.read_with_policy(ctx, read, ids, query, evidence, ReadPolicy::default())
+        let empty = SourceSet::default();
+        self.read_with_policy(ctx, read, ids, query, evidence, ReadPolicy::plain(&empty))
             .await
-    }
-
-    pub(super) async fn read_with_attempt<O>(
-        &self,
-        ctx: &RequestContext,
-        read: &Read,
-        ids: &[&str],
-        query: &[(&str, &str)],
-        evidence: &mut Evidence,
-        attempt_check: Option<AttemptCheck<'_>>,
-    ) -> Result<Envelope, Failure<O>> {
-        self.read_with_policy(
-            ctx,
-            read,
-            ids,
-            query,
-            evidence,
-            ReadPolicy {
-                attempt_check,
-                ..ReadPolicy::default()
-            },
-        )
-        .await
-    }
-
-    pub(super) async fn read_guard_with_attempt<O>(
-        &self,
-        ctx: &RequestContext,
-        guard: GuardRead<'_>,
-        ids: &[&str],
-        query: &[(&str, &str)],
-        evidence: &mut Evidence,
-        attempt_check: Option<AttemptCheck<'_>>,
-    ) -> Result<Envelope, Failure<O>> {
-        self.read_with_policy(
-            ctx,
-            guard.0,
-            ids,
-            query,
-            evidence,
-            ReadPolicy {
-                guard: true,
-                attempt_check,
-                ..ReadPolicy::default()
-            },
-        )
-        .await
     }
 
     pub(super) async fn read_with_sources<T: WireField + Serialize, O>(
@@ -294,10 +248,7 @@ impl Client {
         evidence: &mut Evidence,
         sources: &SourceSet,
     ) -> Result<T, Failure<O>> {
-        let policy = ReadPolicy {
-            sources: Some(sources),
-            ..ReadPolicy::default()
-        };
+        let policy = ReadPolicy::plain(sources);
         let response = self
             .read_response(ctx, read, ids, &[], evidence, policy)
             .await?;
@@ -319,14 +270,38 @@ impl Client {
         (sources, receipt_class): (&SourceSet, ReceiptClass),
         decode: impl FnOnce(Envelope, &Evidence) -> Result<T, Failure<O>>,
     ) -> Result<Guarded<T>, Failure<O>> {
+        self.read_guard_source(
+            ctx,
+            read,
+            (&[], query),
+            evidence,
+            (sources, receipt_class, None),
+            decode,
+        )
+        .await
+    }
+
+    pub(super) async fn read_guard_source<T: PublicOutput + Serialize, O>(
+        &self,
+        ctx: &RequestContext,
+        read: &Read,
+        (ids, query): (&[&str], &[(&str, &str)]),
+        evidence: &mut Evidence,
+        (sources, receipt_class, attempt_check): (
+            &SourceSet,
+            ReceiptClass,
+            Option<AttemptCheck<'_>>,
+        ),
+        decode: impl FnOnce(Envelope, &Evidence) -> Result<T, Failure<O>>,
+    ) -> Result<Guarded<T>, Failure<O>> {
         let policy = ReadPolicy {
             guard: true,
-            sources: Some(sources),
+            attempt_check,
+            sources,
             receipt_class,
-            ..ReadPolicy::default()
         };
         let response = self
-            .read_response(ctx, read, &[], query, evidence, policy)
+            .read_response(ctx, read, ids, query, evidence, policy)
             .await?;
         response
             .decode_source(evidence, |body| {
@@ -430,7 +405,7 @@ impl Client {
             operation,
             &Options {
                 attempt_check: policy.attempt_check,
-                sources: policy.sources.map_or(Sources::Legacy, Sources::Declared),
+                sources: Sources::Declared(policy.sources),
                 receipt_class: policy.receipt_class,
                 ..Options::DEFAULT
             },
@@ -525,11 +500,6 @@ fn decode_envelope(
     })?;
     Ok(Envelope {
         fields: fields.unwrap_or_default(),
-        original: if policy.guard && policy.sources.is_some() {
-            Bytes::new()
-        } else {
-            Bytes::copy_from_slice(body)
-        },
         names: if policy.guard {
             FieldNames::Canonical
         } else {

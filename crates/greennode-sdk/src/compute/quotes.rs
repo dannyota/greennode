@@ -4,8 +4,11 @@ use serde_json::{Value, json};
 
 use crate::pricing::{GetQuoteInput, GetQuoteOutput, PriceProperty};
 use crate::quote::{input, request::decode::invalid_quote};
-use crate::wire::product::evidence::Evidence;
-use crate::wire::product::options::{AttemptCheck, PathIds};
+use crate::wire::product::{
+    evidence::Evidence,
+    guard::{Guarded, SourceSet, decide_with_sources},
+    options::PathIds,
+};
 use crate::{Error, ErrorClass, Failure, RequestContext, Secret};
 
 use super::wire::{api, invalid_input};
@@ -121,8 +124,22 @@ impl Client {
                 .map_err(|error| failure(*error))?;
             let mut evidence = Evidence::new();
             add_user_data(&input, &mut evidence);
-            self.create_quote(ctx, &input, info, &mut evidence, None)
+            let empty = SourceSet::default();
+            if !input.attach_floating_ip {
+                let ctx = self.server_deadline(ctx);
+                let quote = GetQuoteInput {
+                    resource_type: "server".into(),
+                    action: "create".into(),
+                    resource_info: Some(info),
+                };
+                return self
+                    .pricing
+                    .quote_with_sources(&ctx, quote, &mut evidence, &empty)
+                    .await;
+            }
+            self.create_quote(ctx, &input, info, &mut evidence, &empty)
                 .await
+                .map(|quoted| quoted.quote)
                 .map_err(|error| failure(*error))
         })
     }
@@ -136,11 +153,25 @@ impl Client {
         crate::wire::product::exit::finish!("compute.QuoteResizeServer", async {
             let info = resize_info("compute.QuoteResizeServer", &input)
                 .map_err(|error| failure(*error))?;
-            self.server_quote(ctx, "server", "resize", info, false, &mut Evidence::new())
+            let ctx = self.server_deadline(ctx);
+            let quote = GetQuoteInput {
+                resource_type: "server".into(),
+                action: "resize".into(),
+                resource_info: Some(info),
+            };
+            let mut evidence = Evidence::new();
+            let empty = SourceSet::default();
+            self.pricing
+                .quote_with_sources(&ctx, quote, &mut evidence, &empty)
                 .await
-                .map_err(|error| failure(*error))
         })
     }
+}
+
+pub(super) struct QuotedServer {
+    pub(super) quote: GetQuoteOutput,
+    pub(super) primary: Guarded<()>,
+    pub(super) extra_sources: SourceSet,
 }
 
 impl Client {
@@ -150,24 +181,29 @@ impl Client {
         input: &CreateServerInput,
         info: BTreeMap<String, Value>,
         evidence: &mut Evidence,
-        attempt_check: Option<AttemptCheck<'_>>,
-    ) -> Result<GetQuoteOutput, Box<Error>> {
+        sources: &SourceSet,
+    ) -> Result<QuotedServer, Box<Error>> {
         let ctx = self.server_deadline(ctx);
-        let checkpoint = evidence.guard_checkpoint();
-        let mut server = self
-            .server_quote_with_attempt(
+        let server_guarded = self
+            .server_quote_source(
                 &ctx,
                 ("server", "create"),
                 info,
                 input.attach_floating_ip,
                 evidence,
-                attempt_check,
+                sources,
             )
             .await?;
+        let (mut server, primary) = server_guarded.into_checked_parts(evidence)?;
         if !input.attach_floating_ip {
-            return Ok(server);
+            return Ok(QuotedServer {
+                quote: server,
+                primary,
+                extra_sources: SourceSet::default(),
+            });
         }
         validate_component(&server, evidence)?;
+        let mut extra_sources = SourceSet::default();
         if matches!(self.region.as_str(), "han-1" | "hcm-3") {
             server.properties.push(PriceProperty {
                 name: "FLOATING IP".into(),
@@ -175,8 +211,10 @@ impl Client {
                 ..PriceProperty::default()
             });
         } else {
-            let ip = self
-                .server_quote_with_attempt(
+            let mut ip_sources = sources.clone();
+            ip_sources.extend(primary.sources()?);
+            let ip_guarded = self
+                .server_quote_source(
                     &ctx,
                     ("elastic-ip", "create"),
                     BTreeMap::from([
@@ -186,14 +224,15 @@ impl Client {
                     ]),
                     true,
                     evidence,
-                    attempt_check,
+                    &ip_sources,
                 )
                 .await?;
-            if evidence.guards_reads() {
-                crate::wire::product::guard::Guarded::from_checkpoint((), evidence, checkpoint)
-                    .and_then(|quotes| quotes.into_checked(evidence))
-                    .map_err(|_| component_error())?;
-            }
+            let (ip, ip_proof) = ip_guarded.into_checked_parts(evidence)?;
+            extra_sources.extend(ip_proof.sources()?);
+            let mut combined_sources = primary.sources()?.clone();
+            combined_sources.extend(&extra_sources);
+            decide_with_sources(evidence, &combined_sources, |_| ())
+                .map_err(|_| component_error())?;
             validate_component(&ip, evidence)?;
             combine_quote(&mut server, ip);
             validate_component(&server, evidence)?;
@@ -201,31 +240,22 @@ impl Client {
         if serde_json::to_value(&server).map_or(true, |value| evidence.output_reflects(&value)) {
             return Err(component_error());
         }
-        Ok(server)
+        Ok(QuotedServer {
+            quote: server,
+            primary,
+            extra_sources,
+        })
     }
 
-    pub(super) async fn server_quote(
-        &self,
-        ctx: &RequestContext,
-        resource: &str,
-        action: &str,
-        info: BTreeMap<String, Value>,
-        component: bool,
-        evidence: &mut Evidence,
-    ) -> Result<GetQuoteOutput, Box<Error>> {
-        self.server_quote_with_attempt(ctx, (resource, action), info, component, evidence, None)
-            .await
-    }
-
-    async fn server_quote_with_attempt(
+    pub(super) async fn server_quote_source(
         &self,
         ctx: &RequestContext,
         (resource, action): (&str, &str),
         info: BTreeMap<String, Value>,
         component: bool,
         evidence: &mut Evidence,
-        attempt_check: Option<AttemptCheck<'_>>,
-    ) -> Result<GetQuoteOutput, Box<Error>> {
+        sources: &SourceSet,
+    ) -> Result<Guarded<GetQuoteOutput>, Box<Error>> {
         let ctx = self.server_deadline(ctx);
         let input = GetQuoteInput {
             resource_type: resource.into(),
@@ -233,7 +263,7 @@ impl Client {
             resource_info: Some(info),
         };
         self.pricing
-            .compute_quote_with_evidence(&ctx, input, evidence, component, attempt_check)
+            .compute_quote_source(&ctx, input, evidence, component, sources)
             .await
             .map_err(|error| Box::new(error.into_parts().0))
     }

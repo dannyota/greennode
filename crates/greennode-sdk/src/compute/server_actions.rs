@@ -4,7 +4,11 @@ use http::{Method, StatusCode};
 use serde::Serialize;
 use serde_json::{Value, json};
 
-use crate::wire::product::{evidence::Evidence, redirect::Retry};
+use crate::wire::product::{
+    evidence::Evidence,
+    guard::{Guarded, SourceSet, decide_with_sources},
+    redirect::Retry,
+};
 use crate::{Error, Failure, RequestContext, WriteDispatch};
 
 use super::mutation::{
@@ -231,14 +235,25 @@ impl Client {
             const ADVICE: &str = "read get-server and inspect the console before repeating reboot";
             let mut evidence = Evidence::for_write();
             let id = &input.server_id;
-            let mut server = self
+            let current = self
                 .action_current(ctx, &REBOOT, id, None, &mut evidence)
                 .await?;
+            let preflight_sources = current.sources().map_err(|error| not_sent(*error))?.clone();
+            let mut server = current
+                .into_checked(&evidence)
+                .map_err(|error| not_sent(*error))?;
             require_status(&REBOOT, id, &server, &["ACTIVE"], &evidence)
                 .map_err(|error| not_sent(*error))?;
             let project = |server| RebootServerOutput { server };
             if let Err(error) = self
-                .send_mutation(ctx, &REBOOT, &[id], None, false, &mut evidence)
+                .send_mutation(
+                    ctx,
+                    &REBOOT,
+                    (&[id], None),
+                    false,
+                    &preflight_sources,
+                    &mut evidence,
+                )
                 .await
             {
                 return Err(ambiguous(
@@ -257,10 +272,12 @@ impl Client {
                     ctx,
                     id,
                     Settlement::Rebooted(earliest),
+                    &preflight_sources,
                     &mut server,
                     &mut evidence,
                 )
                 .await
+                .map(drop)
             };
             finish(
                 &REBOOT,
@@ -293,8 +310,16 @@ impl Client {
             let mut evidence = Evidence::for_write();
             self.guard_write(ctx, &json!([id, body]), &mut evidence)
                 .map_err(|error| not_sent(*error))?;
+            let empty = SourceSet::default();
             let raw = self
-                .send_mutation(ctx, &RENAME, &[id], Some(&body), false, &mut evidence)
+                .send_mutation(
+                    ctx,
+                    &RENAME,
+                    (&[id], Some(&body)),
+                    false,
+                    &empty,
+                    &mut evidence,
+                )
                 .await?;
             let receipt = raw.clean_receipt().ok_or_else(|| {
                 Failure::new(
@@ -339,7 +364,7 @@ impl Client {
             }
             let mut evidence = Evidence::for_write();
             let body = json!(info);
-            let mut server = self
+            let current = self
                 .action_current(
                     ctx,
                     &RESIZE,
@@ -348,6 +373,10 @@ impl Client {
                     &mut evidence,
                 )
                 .await?;
+            let preflight_sources = current.sources().map_err(|error| not_sent(*error))?.clone();
+            let mut server = current
+                .into_checked(&evidence)
+                .map_err(|error| not_sent(*error))?;
             if evidence.id_reflects(&server.flavor.flavor_id) {
                 return Err(not_sent(invalid_preflight(&evidence)));
             }
@@ -359,12 +388,30 @@ impl Client {
             require_status(&RESIZE, id, &server, &["ACTIVE", "STOPPED"], &evidence)
                 .map_err(|error| not_sent(*error))?;
             let quote = self
-                .server_quote(ctx, "server", "resize", info, false, &mut evidence)
+                .server_quote_source(
+                    ctx,
+                    ("server", "resize"),
+                    info,
+                    false,
+                    &mut evidence,
+                    &preflight_sources,
+                )
                 .await
                 .map_err(|error| not_sent(*error))?;
-            let quoted_adjustment = quote.optimum_price;
-            check_price(RESIZE.id, quoted_adjustment, input.max_price, &mut evidence)
-                .map_err(|error| not_sent(*error))?;
+            let quoted_adjustment = quote
+                .recheck(&evidence)
+                .map_err(|error| not_sent(*error))?
+                .optimum_price;
+            let price_sources = check_price(
+                RESIZE.id,
+                &quote,
+                quoted_adjustment,
+                input.max_price,
+                &evidence,
+            )
+            .map_err(|error| not_sent(*error))?;
+            let mut write_sources = preflight_sources;
+            write_sources.extend(&price_sources);
             let output = |server, evidence: &Evidence| {
                 safe_server(server, evidence)
                     .filter(|_| {
@@ -377,7 +424,14 @@ impl Client {
                     })
             };
             if let Err(error) = self
-                .send_mutation(ctx, &RESIZE, &[id], Some(&body), false, &mut evidence)
+                .send_mutation(
+                    ctx,
+                    &RESIZE,
+                    (&[id], Some(&body)),
+                    false,
+                    &write_sources,
+                    &mut evidence,
+                )
                 .await
             {
                 return Err(ambiguous(
@@ -395,10 +449,12 @@ impl Client {
                     ctx,
                     id,
                     Settlement::Resized(&input.flavor_id),
+                    &write_sources,
                     &mut server,
                     &mut evidence,
                 )
                 .await
+                .map(drop)
             };
             finish(
                 &RESIZE,
@@ -417,17 +473,14 @@ impl Client {
         id: &str,
         body: Option<&Value>,
         evidence: &mut Evidence,
-    ) -> Result<Server, Failure<O>> {
+    ) -> Result<Guarded<Server>, Failure<O>> {
         path_id(mutation.id, "ServerID", id).map_err(|error| not_sent(*error))?;
         self.guard_write(ctx, &json!([id, body]), evidence)
             .map_err(|error| not_sent(*error))?;
-        let server = self
-            .server_guard::<()>(ctx, id, evidence)
+        let empty = SourceSet::default();
+        self.server_guard_source::<()>(ctx, id, evidence, None, &empty)
             .await
-            .map_err(|error| not_sent(error.into_parts().0))?;
-        server
-            .into_checked(evidence)
-            .map_err(|error| not_sent(*error))
+            .map_err(|error| not_sent(error.into_parts().0))
     }
 
     async fn toggle<O>(
@@ -442,9 +495,13 @@ impl Client {
         const ADVICE: &str = "run this operation again to check";
         let (source, target) = states;
         let mut evidence = Evidence::for_write();
-        let mut server = self
+        let current = self
             .action_current(ctx, mutation, id, None, &mut evidence)
             .await?;
+        let preflight_sources = current.sources().map_err(|error| not_sent(*error))?.clone();
+        let mut server = current
+            .into_checked(&evidence)
+            .map_err(|error| not_sent(*error))?;
         require_status(mutation, id, &server, &[source, target], &evidence)
             .map_err(|error| not_sent(*error))?;
         let output = |server, changed, evidence: &Evidence| {
@@ -453,11 +510,21 @@ impl Client {
                 .map(|server| projection(server, changed))
         };
         if crate::go_text::go_equal_fold(&server.status, target) {
-            return output(server, false, &evidence)
-                .ok_or_else(|| not_sent(invalid_preflight(&evidence)));
+            return decide_with_sources(&evidence, &preflight_sources, |decision| {
+                output(server, false, decision.evidence())
+            })
+            .map_err(|error| not_sent(*error))?
+            .ok_or_else(|| not_sent(invalid_preflight(&evidence)));
         }
         if let Err(error) = self
-            .send_mutation(ctx, mutation, &[id], None, false, &mut evidence)
+            .send_mutation(
+                ctx,
+                mutation,
+                (&[id], None),
+                false,
+                &preflight_sources,
+                &mut evidence,
+            )
             .await
         {
             return Err(ambiguous(
@@ -475,10 +542,12 @@ impl Client {
                 ctx,
                 id,
                 Settlement::Status(target),
+                &preflight_sources,
                 &mut server,
                 &mut evidence,
             )
             .await
+            .map(drop)
         };
         finish(
             mutation,

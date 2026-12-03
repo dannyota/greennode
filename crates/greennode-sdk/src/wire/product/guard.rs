@@ -1102,7 +1102,7 @@ fn third() {}
             (
                 "compute/server_groups.rs",
                 "update_server_group",
-                ".group_detail::<()>(ctx, id, &mut evidence)",
+                ".group_detail_source::<()>(ctx, id, &mut evidence, &preflight_sources)",
             ),
             (
                 "iam/groups.rs",
