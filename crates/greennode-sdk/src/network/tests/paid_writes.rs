@@ -422,6 +422,96 @@ async fn endpoint_create_normalizes_go_surrogates_before_ack_decoding() {
 }
 
 #[tokio::test]
+async fn endpoint_create_ignores_dropped_fields_in_flow_check() {
+    use crate::testing::flow_check_scope;
+
+    let project = Server::start(vec![response(
+        "200 OK",
+        include_str!("../../../tests/fixtures/network/endpoint_quote_projects.json"),
+    )]);
+    let endpoint = Server::start(vec![
+        response("200 OK", ENDPOINT_REGIONS),
+        response(
+            "200 OK",
+            include_str!("../../../tests/fixtures/network/endpoint_quote_zones.json"),
+        ),
+        response(
+            "200 OK",
+            include_str!("../../../tests/fixtures/network/endpoint_quote_categories.json"),
+        ),
+        response(
+            "200 OK",
+            include_str!("../../../tests/fixtures/network/endpoint_quote_services.json"),
+        ),
+        response(
+            "200 OK",
+            include_str!("../../../tests/fixtures/network/endpoint_quote_packages.json"),
+        ),
+        response(
+            "200 OK",
+            include_str!("../../../tests/fixtures/network/endpoint_quote_vpcs.json"),
+        ),
+        response(
+            "200 OK",
+            include_str!("../../../tests/fixtures/network/endpoint_quote_subnets.json"),
+        ),
+        response("200 OK", NO_NATS),
+        response(
+            "200 OK",
+            include_str!("../../../tests/fixtures/network/quote_create_nat.json"),
+        ),
+        response(
+            "201 Created",
+            r#"{"success":true,"code":0,"data":{"uuid":"enp-00000000-0000-0000-0000-0000000000c1","name":"demo"},"zoneId":"zone-explicit"}"#,
+        ),
+        response("200 OK", ENDPOINT_ROW),
+        response(
+            "200 OK",
+            r#"{"data":[],"page":1,"size":10000,"totalPage":0,"total":0}"#,
+        ),
+    ]);
+    let client = endpoint_session(&project, &endpoint);
+    let reader = Client::new(
+        &Config::new(with_product_loopback(
+            Product::Vnetwork,
+            options().with_project_id("proj-2".into()),
+            &endpoint,
+        ))
+        .unwrap(),
+    );
+    let (ctx, _) = RequestContext::new();
+    let (created, listed) = flow_check_scope(
+        "endpoint_create_dropped_zone_id",
+        &[],
+        None,
+        RequestContext::with_response_screening(async {
+            let mut input = CreateEndpointInput::new(
+                "demo",
+                PAID_VPC,
+                "sub-00000000-0000-0000-0000-000000000003",
+            );
+            input.max_price = 712400.0;
+            let created = client.create_endpoint(&ctx, input).await.unwrap();
+            let listed = reader
+                .list_endpoints(
+                    &ctx,
+                    ListEndpointsInput {
+                        zone_id: "zone-explicit".into(),
+                        ..Default::default()
+                    },
+                )
+                .await
+                .unwrap();
+            (created, listed)
+        }),
+    )
+    .await;
+    assert_eq!(endpoint.requests(), 12);
+    assert_eq!(created.endpoint_id, PAID_ENDPOINT);
+    assert!(listed.items.is_empty());
+}
+
+#[tokio::test]
 async fn nat_delete_guard_omits_the_status_of_truncated_vpc_inventory() {
     use crate::testing::with_write_loopback;
     let server = Server::start(vec![Response::Http {

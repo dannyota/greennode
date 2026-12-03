@@ -482,3 +482,114 @@ fn price_failure_code(error: &Error) -> &'static str {
     .find_map(|(class, code)| error.has_class(class).then_some(code))
     .unwrap_or("QuoteFailed")
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::wire::test_server::{Response, Server};
+    use crate::{Config, ConfigOptions, CredentialsProvider, EndpointOverrides, Secret, Token};
+    use std::future::Future;
+    use std::pin::Pin;
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    };
+
+    const EARLY: &str = "toy-renewal-early-bearer";
+    const LATE: &str = "toy-renewal-late-bearer";
+
+    struct Rotating {
+        calls: AtomicUsize,
+        rotates_at: usize,
+    }
+
+    impl CredentialsProvider for Rotating {
+        fn token<'a>(
+            &'a self,
+            _: &'a RequestContext,
+        ) -> Pin<Box<dyn Future<Output = Result<Token, Error>> + Send + 'a>> {
+            let value = if self.calls.fetch_add(1, Ordering::SeqCst) < self.rotates_at {
+                EARLY
+            } else {
+                LATE
+            };
+            Box::pin(async move { Ok(Token::new(Secret::new(value), None)) })
+        }
+
+        fn invalidate<'a>(
+            &'a self,
+            _: &'a RequestContext,
+            _: &'a Secret,
+        ) -> Pin<Box<dyn Future<Output = Result<(), Error>> + Send + 'a>> {
+            Box::pin(async { Ok(()) })
+        }
+    }
+
+    fn ok(body: &str) -> Response {
+        Response::Http {
+            status: "200 OK".into(),
+            headers: vec![("Content-Length".into(), body.len().to_string())],
+            body: body.as_bytes().to_vec(),
+        }
+    }
+
+    #[tokio::test]
+    async fn observe_renewal_rechecks_region_and_projects_before_billing_resources() {
+        for (dirty, expected_requests) in [("region", 2), ("projects", 2), ("none", 3)] {
+            let region_note = if dirty == "region" { LATE } else { "ordinary" };
+            let project_note = if dirty == "projects" {
+                LATE
+            } else {
+                "ordinary"
+            };
+            let regions = format!(
+                r#"{{"success":true,"datas":[{{"regionId":"region-id-2","regionName":"HCM04","ignored":"{region_note}"}}]}}"#
+            );
+            let projects = format!(
+                r#"{{"success":true,"datas":[{{"projectId":"project-1","projectName":"backups","regionId":"region-id-2","regionName":"HCM04","status":1,"totalQuota":30,"projectType":1,"projectTypeName":"Gold","purchaseTypeId":4,"purchaseTypeName":"Pay monthly","enableAutoRenew":false,"autoRenewPeriod":0,"ignored":"{project_note}"}}]}}"#
+            );
+            let resources = r#"{"code":200,"data":{"data":[{"artifactId":"project-1","artifactType":"object-storage","product":"vstorage","renewType":"MANUAL","billingType":"PREPAID","channel":0,"isRenewing":null,"endBillingTime":1890000000123,"renewPeriod":null}]}}"#;
+            let server = Server::start(vec![ok(&regions), ok(&projects), ok(resources)]);
+            let config = Config::new(
+                ConfigOptions::default()
+                    .with_region("hcm-3".into())
+                    .with_clock(crate::testing::retry_clock())
+                    .with_credentials_provider(Arc::new(Rotating {
+                        calls: AtomicUsize::new(0),
+                        rotates_at: 2,
+                    }))
+                    .with_endpoint_overrides(EndpointOverrides {
+                        storage: Some(server.origin.clone()),
+                        billing: Some(server.origin.clone()),
+                        ..Default::default()
+                    }),
+            )
+            .unwrap();
+            config
+                .session()
+                .set_test_product_root(server.root_der.clone());
+            let client = Client::new(&config);
+            let (ctx, _) = RequestContext::new();
+            let mut evidence = Evidence::new();
+            let region = client
+                .resolve_region(&ctx, GET, "", &mut evidence)
+                .await
+                .unwrap();
+            let result = client
+                .observe_renewal(
+                    &ctx,
+                    GET,
+                    (&region, "project-1"),
+                    &SourceSet::default(),
+                    &mut evidence,
+                )
+                .await;
+            assert_eq!(server.requests(), expected_requests, "dirty source {dirty}");
+            if dirty == "none" {
+                assert!(result.is_ok());
+            } else {
+                assert!(result.is_err());
+            }
+        }
+    }
+}

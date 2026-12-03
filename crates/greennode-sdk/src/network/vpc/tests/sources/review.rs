@@ -208,7 +208,11 @@ async fn subnet_create_refuses_poll_when_the_acknowledgement_becomes_unsafe() {
 #[expect(clippy::result_large_err, reason = "SDK errors are returned by value")]
 async fn inventory_source_decode_shares_the_response_budget() {
     use crate::network::inventory::{InventoryRead, InventoryStyle, Selection, bind_response};
-    use crate::wire::product::{exit, guard::ReceiptClass, response::ScanBudget};
+    use crate::wire::product::{
+        exit,
+        guard::{ReceiptClass, SourceSet},
+        response::ScanBudget,
+    };
 
     let server = Server::start(vec![reply("200 OK", "{}"), reply("200 OK", "{}")]);
     let client = client(&server);
@@ -227,7 +231,7 @@ async fn inventory_source_decode_shares_the_response_budget() {
                     &ctx,
                     base,
                     read,
-                    Selection::path(&["proj-1"]),
+                    Selection::path(&["proj-1"]).with_sources(&SourceSet::default()),
                     &mut evidence,
                 )
                 .await
@@ -251,4 +255,100 @@ async fn inventory_source_decode_shares_the_response_budget() {
     })
     .await;
     assert_eq!(server.requests(), 2);
+}
+
+#[tokio::test]
+async fn list_all_security_group_rules_ignores_dropped_fields_in_flow_check() {
+    let server = Server::start(vec![
+        reply(
+            "200 OK",
+            r#"{"listData":[{"id":"sg-1"},{"id":"sg-2"}],"page":1,"pageSize":2,"totalPage":1,"totalItem":2}"#,
+        ),
+        reply(
+            "200 OK",
+            r#"{"data":[{"id":"rule-1"}],"projectId":"proj-1"}"#,
+        ),
+        reply("200 OK", r#"{"data":[{"id":"rule-2"}]}"#),
+    ]);
+    let (ctx, _) = RequestContext::new();
+    let output = flow(
+        "list_all_security_group_rules_dropped_project_id",
+        client(&server)
+            .list_all_security_group_rules(&ctx, ListAllSecurityGroupRulesInput::default()),
+    )
+    .await
+    .unwrap();
+    assert_eq!(server.requests(), 3);
+    assert_eq!(
+        output
+            .items
+            .iter()
+            .map(|rule| (rule.security_group_id.as_str(), rule.id.as_str()))
+            .collect::<Vec<_>>(),
+        [("sg-1", "rule-1"), ("sg-2", "rule-2")]
+    );
+}
+
+#[tokio::test]
+async fn mutation_decode_ignores_dropped_fields_in_flow_check() {
+    use crate::network::UpdateVirtualIpAddressInput;
+
+    let server = Server::start(vec![
+        reply(
+            "200 OK",
+            r#"{"data":{"uuid":"vip-1","name":"old","status":"ACTIVE"}}"#,
+        ),
+        reply(
+            "200 OK",
+            r#"{"data":{"uuid":"vip-1","name":"new","status":"ACTIVE"},"projectId":"proj-1"}"#,
+        ),
+        reply(
+            "200 OK",
+            r#"{"data":{"uuid":"vip-1","name":"new","status":"ACTIVE"}}"#,
+        ),
+    ]);
+    let (ctx, _) = RequestContext::new();
+    let mut input = UpdateVirtualIpAddressInput::new("vip-1");
+    input.name = Some("new".into());
+    let output = flow(
+        "mutation_decode_dropped_project_id",
+        client(&server).update_virtual_ip_address(&ctx, input),
+    )
+    .await
+    .unwrap();
+    assert_eq!(server.requests(), 3);
+    assert_eq!(output.virtual_ip_address.name, "new");
+}
+
+#[tokio::test]
+async fn vpc_create_ignores_dropped_fields_in_flow_check() {
+    let server = Server::start(vec![
+        reply(
+            "200 OK",
+            &format!(r#"{{"data":{SUBNET},"projectId":"proj-1"}}"#),
+        ),
+        reply(
+            "200 OK",
+            r#"{"uuid":"subnet-2","networkUuid":"vpc-2","status":"ACTIVE"}"#,
+        ),
+    ]);
+    let client = client(&server);
+    let (ctx, _) = RequestContext::new();
+    let (created, read) = flow(
+        "vpc_create_dropped_project_id",
+        RequestContext::with_response_screening(async {
+            let mut input = CreateSubnetInput::new("vpc-1", "zone-1", "subnet", "192.0.2.0/24");
+            input.no_wait = true;
+            let created = client.create_subnet(&ctx, input).await.unwrap();
+            let read = client
+                .get_subnet(&ctx, GetSubnetInput::new("vpc-2", "subnet-2"))
+                .await
+                .unwrap();
+            (created, read)
+        }),
+    )
+    .await;
+    assert_eq!(server.requests(), 2);
+    assert_eq!(created.subnet.uuid, "subnet-1");
+    assert_eq!(read.subnet.uuid, "subnet-2");
 }

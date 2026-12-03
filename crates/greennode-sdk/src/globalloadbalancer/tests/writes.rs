@@ -1,3 +1,5 @@
+mod sources;
+
 use super::*;
 use crate::testing::{Product, with_product_loopback, with_write_loopback};
 use serde_json::{Value, json};

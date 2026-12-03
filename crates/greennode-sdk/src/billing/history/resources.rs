@@ -33,10 +33,19 @@ impl Client {
         _input: ListResourcesInput,
     ) -> Result<ListResourcesOutput, Failure<ListResourcesOutput>> {
         crate::wire::product::exit::finish!("billing.ListResources", async {
-            billing_resources::list(&self.session, ctx, &mut Evidence::new())
+            self.list_resources_with_evidence(ctx, &mut Evidence::new())
                 .await
-                .map(billing_resources::ResourceList::into_projection)
-                .map_err(|error| failure(*error))
         })
+    }
+
+    pub(crate) async fn list_resources_with_evidence(
+        &self,
+        ctx: &RequestContext,
+        evidence: &mut Evidence,
+    ) -> Result<ListResourcesOutput, Failure<ListResourcesOutput>> {
+        billing_resources::list(&self.session, ctx, evidence)
+            .await
+            .map(billing_resources::ResourceList::into_projection)
+            .map_err(|error| failure(*error))
     }
 }

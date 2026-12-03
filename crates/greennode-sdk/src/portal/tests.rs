@@ -522,3 +522,40 @@ fn nested_portal_maps_serialize_in_sorted_order() {
         r#"{"data":{"a":2,"z":1}}"#
     );
 }
+
+#[tokio::test]
+async fn unrelated_dirty_receipt_does_not_block_portal_reads() {
+    use crate::wire::product::guard::Guarded;
+
+    let server = Server::start(vec![
+        response("200 OK", USER),
+        response("200 OK", br#"{"quota":{"limit":10}}"#),
+    ]);
+    let client = client(&server);
+    let (ctx, _) = RequestContext::new();
+    let mut evidence = Evidence::new();
+    assert!(evidence.keep_guard_for_test(
+        "unrelated.Read",
+        format!(r#"{{"note":"{BEARER}"}}"#).as_bytes(),
+    ));
+    Guarded::latest((), &evidence)
+        .unwrap()
+        .retain_carried(&mut evidence)
+        .unwrap();
+    let info = client
+        .user_info_with_evidence(&ctx, &mut evidence)
+        .await
+        .unwrap();
+    assert_eq!(info.user_info.fields["userId"], 100);
+    let tag = client
+        .project_read_with_evidence::<Envelope, GetTagQuotaOutput>(
+            &ctx,
+            "portal.GetTagQuota",
+            "v2/{}/tag/quota",
+            &mut evidence,
+        )
+        .await
+        .unwrap();
+    assert_eq!(tag.0.fields["limit"], 10);
+    assert_eq!(server.requests(), 2);
+}

@@ -119,12 +119,17 @@ async fn get_401_refresh_failure_preserves_the_screened_service_account_detail()
     let mut jitter = || 0;
     let runtime = session.runtime(&ctx, &mut jitter).unwrap();
     let source = RejectRefresh(AtomicUsize::new(0));
+    let empty = SourceSet::default();
+    let options = Options {
+        sources: Sources::Declared(&empty),
+        ..Options::DEFAULT
+    };
     let failure = refusal(
         operation::execute_raw(
             runtime,
             endpoint,
             &op,
-            &Options::DEFAULT,
+            &options,
             &[],
             &[],
             RouteAuth::Bearer(&source),
@@ -232,30 +237,48 @@ async fn rendered_raw_number_matching_a_late_bearer_prevents_put() {
     for (number, reflected) in [("7.8e1", true), ("7.9e1", false)] {
         let body =
             format!(r#"{{"code":200,"data":{{"data":[{{"status":{{"value":{number}}}}}]}}}}"#);
+        let account_body = r#"{"code":200,"data":{"accountId":123456}}"#;
         let acknowledgement =
             r#"{"code":200,"data":{"successAll":true,"errorAutoRenewResources":[]}}"#;
         let server = Server::start(vec![
             reply("200 OK", body),
+            reply("200 OK", account_body),
             reply("200 OK", acknowledgement),
         ]);
-        let config = rotating_config(&server, [FIRST, "x"]);
+        let config = config(
+            &server,
+            ConfigOptions::default().with_credentials_provider(Arc::new(Rotating {
+                sent: AtomicUsize::new(0),
+                values: [FIRST, "x"],
+                after: 2,
+            })),
+        );
         let (ctx, _) = RequestContext::new();
         let mut evidence = Evidence::for_write();
         let resources = list(config.session(), &ctx, &mut evidence).await.unwrap();
         assert!(resources.rows(&evidence).is_ok());
-        let result = put(
+        let account = account_with_sources(
+            config.session(),
+            &ctx,
+            resources.sources().unwrap(),
+            &mut evidence,
+        )
+        .await
+        .unwrap();
+        let result = put_with_sources(
             config.session(),
             &ctx,
             "put-test",
-            &AccountId::fixture("123456"),
+            &account,
             setting(),
+            Some(resources.sources().unwrap()),
             &mut evidence,
         )
         .await;
         if reflected {
             assert_eq!(
                 server.requests(),
-                1,
+                2,
                 "the rotated bearer must prevent the PUT"
             );
             let failure = refusal(result);
@@ -263,8 +286,8 @@ async fn rendered_raw_number_matching_a_late_bearer_prevents_put() {
             assert_eq!(failure.error().class(), ErrorClass::InvalidInput);
         } else {
             result.unwrap();
-            assert_eq!(server.requests(), 2);
-            assert!(server.heads()[1].starts_with(b"PUT /gateway/api/v1/resources/autoRenew "));
+            assert_eq!(server.requests(), 3);
+            assert!(server.heads()[2].starts_with(b"PUT /gateway/api/v1/resources/autoRenew "));
         }
     }
 }

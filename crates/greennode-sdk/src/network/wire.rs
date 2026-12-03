@@ -386,14 +386,15 @@ impl Client {
         Ok(evidence)
     }
 
-    pub(super) async fn read_query(
+    pub(super) async fn read_query<T: serde::Serialize>(
         &self,
         ctx: &RequestContext,
         base: &Base,
         read: Read,
         selection: Selection<'_>,
         evidence: &mut Evidence,
-    ) -> Result<Vec<u8>, Error> {
+        decode: impl FnOnce(&[u8], &Evidence) -> Result<T, Error>,
+    ) -> Result<T, Error> {
         let reply = self
             .exchange(
                 ctx,
@@ -408,9 +409,7 @@ impl Client {
                 evidence,
             )
             .await?;
-        reply
-            .decode_projection(|body| Ok(body.to_vec()))
-            .map_err(|error| evidence.screen_error(*error))
+        super::wire_fields::decode_accepted(&reply, evidence, decode)
     }
 
     pub(super) async fn read_response(

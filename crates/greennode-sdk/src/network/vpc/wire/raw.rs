@@ -83,18 +83,19 @@ impl RawRead<'_> {
         self.screen(read.invalid())
     }
 
-    pub(in crate::network::vpc) async fn request(
+    pub(in crate::network::vpc) async fn request<T: serde::Serialize>(
         &mut self,
         read: Read,
         ids: &[&str],
         query: &[(&str, &str)],
         options: &Options<'_>,
-    ) -> Result<String, Error> {
+        decode: impl FnOnce(&str) -> Result<T, ()>,
+    ) -> Result<T, Error> {
         let reply = self.response(read, ids, query, options).await?;
-        let text = reply
-            .decode_projection(|body| Ok(go_json(body).into_owned()))
-            .map_err(|error| self.screen(*error))?;
-        validate_text(text, read, self.evidence)
+        crate::network::wire_fields::decode_accepted(&reply, self.evidence, |body, evidence| {
+            let raw = text(body, read, evidence)?;
+            decode(&raw).map_err(|()| evidence.screen_error(read.invalid()))
+        })
     }
 
     pub(in crate::network::vpc) async fn response(
@@ -160,6 +161,15 @@ impl RawRead<'_> {
             report_redirect: protected,
             retry_config: retry::Config::default(),
         };
+        #[cfg(any(test, feature = "test-support"))]
+        assert!(
+            matches!(
+                options.sources,
+                crate::wire::product::options::Sources::Declared(_)
+            ),
+            "legacy dispatch for network raw read {}",
+            read.id
+        );
         let reply = operation::execute_raw(
             runtime,
             base,
@@ -233,7 +243,11 @@ fn response_target(base: &Base, template: &str, path: &[&str]) -> Option<url::Ur
 }
 
 #[expect(clippy::result_large_err, reason = "SDK errors are returned by value")]
-pub(super) fn text(body: &[u8], read: Read, evidence: &Evidence) -> Result<String, Error> {
+pub(in crate::network::vpc) fn text(
+    body: &[u8],
+    read: Read,
+    evidence: &Evidence,
+) -> Result<String, Error> {
     validate_text(go_json(body).into_owned(), read, evidence)
 }
 

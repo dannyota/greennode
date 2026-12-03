@@ -15,10 +15,13 @@ use crate::{
     ApiError, DEFAULT_PAGE, DEFAULT_PAGE_SIZE, Error, ErrorClass, PagedList, RequestContext,
 };
 
-use super::super::{Client, inventory::bind_response};
+use super::super::{
+    Client,
+    inventory::{bind_response, source_options},
+};
 
 mod raw;
-pub(super) use raw::{RawRead, attach_fallback_source, fallback_sources};
+pub(super) use raw::{RawRead, attach_fallback_source, fallback_sources, text as read_text};
 
 const CAP: usize = 8 << 20;
 const MAX_PAGES: i64 = 50;
@@ -261,15 +264,6 @@ impl<'a> Reads<'a> {
         path_ids.allows(id) && !self.evidence.id_reflects(id)
     }
 
-    async fn request(
-        &mut self,
-        read: Read,
-        ids: &[&str],
-        query: &[(&str, &str)],
-    ) -> Result<String, Error> {
-        self.request_in(self.ctx, read, ids, query).await
-    }
-
     pub(super) fn evidence(&self) -> &Evidence {
         &self.evidence
     }
@@ -278,23 +272,11 @@ impl<'a> Reads<'a> {
         &mut self.evidence
     }
 
-    pub(super) async fn request_in(
+    pub(super) async fn get<T: WireField + serde::Serialize>(
         &mut self,
-        ctx: &RequestContext,
         read: Read,
         ids: &[&str],
-        query: &[(&str, &str)],
-    ) -> Result<String, Error> {
-        RawRead {
-            session: &self.client.session,
-            ctx,
-            evidence: &mut self.evidence,
-        }
-        .request(read, ids, query, &Options::DEFAULT)
-        .await
-    }
-
-    pub(super) async fn get<T: WireField>(&mut self, read: Read, ids: &[&str]) -> Result<T, Error> {
+    ) -> Result<T, Error> {
         self.decode(read, ids, |raw| {
             serde_json::from_str::<Field<T>>(raw)
                 .map(|field| field.0)
@@ -303,42 +285,33 @@ impl<'a> Reads<'a> {
         .await
     }
 
-    pub(super) async fn decode<T>(
+    pub(super) async fn decode<T: serde::Serialize>(
         &mut self,
         read: Read,
         ids: &[&str],
         parse: impl FnOnce(&str) -> Result<T, ()>,
     ) -> Result<T, Error> {
-        let raw = self.request(read, ids, &[]).await?;
-        parse(&raw).map_err(|()| self.invalid(read))
+        self.decode_with_sources(read, ids, &SourceSet::default(), parse)
+            .await
     }
 
-    pub(super) async fn decode_with_sources<T>(
+    pub(super) async fn decode_with_sources<T: serde::Serialize>(
         &mut self,
         read: Read,
         ids: &[&str],
         sources: &SourceSet,
         parse: impl FnOnce(&str) -> Result<T, ()>,
     ) -> Result<T, Error> {
-        let raw = RawRead {
+        RawRead {
             session: &self.client.session,
             ctx: self.ctx,
             evidence: &mut self.evidence,
         }
-        .request(
-            read,
-            ids,
-            &[],
-            &Options {
-                sources: Sources::Declared(sources),
-                ..Options::DEFAULT
-            },
-        )
-        .await?;
-        parse(&raw).map_err(|()| self.invalid(read))
+        .request(read, ids, &[], &source_options(sources), parse)
+        .await
     }
 
-    pub(super) async fn page<T: WireField>(
+    pub(super) async fn page<T: WireField + serde::Serialize>(
         &mut self,
         read: Read,
         name: &str,
@@ -349,7 +322,7 @@ impl<'a> Reads<'a> {
             .await
     }
 
-    async fn page_in<T: WireField>(
+    async fn page_in<T: WireField + serde::Serialize>(
         &mut self,
         ctx: &RequestContext,
         read: Read,
@@ -360,21 +333,26 @@ impl<'a> Reads<'a> {
     ) -> Result<PagedList<T>, Error> {
         let page = if page > 0 { page } else { DEFAULT_PAGE }.to_string();
         let size = if size > 0 { size } else { DEFAULT_PAGE_SIZE }.to_string();
-        let raw = self
-            .request_in(
-                ctx,
-                read,
-                &[],
-                &[("name", name), ("page", &page), ("size", &size)],
-            )
-            .await?;
-        validate(&raw).map_err(|()| self.invalid(read))?;
-        parse_page(
-            &raw,
-            read.style == Style::Inventory,
-            read.id == "network.ListSecurityGroups",
+        RawRead {
+            session: &self.client.session,
+            ctx,
+            evidence: &mut self.evidence,
+        }
+        .request(
+            read,
+            &[],
+            &[("name", name), ("page", &page), ("size", &size)],
+            &source_options(&SourceSet::default()),
+            |raw| {
+                validate(raw)?;
+                parse_page(
+                    raw,
+                    read.style == Style::Inventory,
+                    read.id == "network.ListSecurityGroups",
+                )
+            },
         )
-        .map_err(|()| self.invalid(read))
+        .await
     }
 
     pub(super) async fn guard_in<T: serde::Serialize + PublicOutput>(

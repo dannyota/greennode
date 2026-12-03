@@ -9,7 +9,9 @@ use crate::wire::product::{
 };
 use crate::{Error, ErrorClass, Failure, List, RequestContext};
 
-use super::inventory::{InventoryRead, InventoryStyle, Selection, bind_response, screen};
+use super::inventory::{
+    InventoryRead, InventoryStyle, Selection, bind_response, screen, source_options,
+};
 use super::wire::Fields;
 use super::{Client, failure};
 
@@ -84,31 +86,36 @@ impl Client {
                 self.session.clock().monotonic_now() + Duration::from_secs(30),
             );
             let mut evidence = self.request_evidence(&ctx).map_err(failure)?;
-            let body = self
-                .server_inventory(&ctx, BY_GROUP, &input.security_group_id, &mut evidence)
-                .await
-                .map_err(failure)?;
-            let text = go_json(&body);
-            let fields: Option<Fields<'_>> = BY_GROUP
-                .decode(if text.is_empty() { "null" } else { &text }, &evidence)
-                .map_err(failure)?;
-            let items = fields
-                .map(|fields| {
-                    decode_lenient(|| {
-                        fields.output_raw("data").and_then(|raw| {
-                            raw.map(|raw| {
-                                serde_json::from_str::<Field<Vec<Server>>>(raw.get())
-                                    .map_err(|_| ())
+            self.server_inventory(
+                &ctx,
+                BY_GROUP,
+                &input.security_group_id,
+                &mut evidence,
+                |body, evidence| {
+                    let text = go_json(body);
+                    let fields: Option<Fields<'_>> =
+                        BY_GROUP.decode(if text.is_empty() { "null" } else { &text }, evidence)?;
+                    let items = fields
+                        .map(|fields| {
+                            decode_lenient(|| {
+                                fields.output_raw("data").and_then(|raw| {
+                                    raw.map(|raw| {
+                                        serde_json::from_str::<Field<Vec<Server>>>(raw.get())
+                                            .map_err(|_| ())
+                                    })
+                                    .transpose()
+                                })
                             })
-                            .transpose()
                         })
-                    })
-                })
-                .transpose()
-                .map_err(|()| failure(BY_GROUP.shape(&evidence)))?
-                .flatten()
-                .map_or_else(Vec::new, |field| field.0);
-            finish(BY_GROUP, items, &evidence)
+                        .transpose()
+                        .map_err(|()| BY_GROUP.shape(evidence))?
+                        .flatten()
+                        .map_or_else(Vec::new, |field| field.0);
+                    finish(BY_GROUP, items, evidence)
+                },
+            )
+            .await
+            .map_err(failure)
         })
     }
 
@@ -123,16 +130,21 @@ impl Client {
                 .check_path("SubnetID", &input.subnet_id)
                 .map_err(failure)?;
             let mut evidence = self.request_evidence(ctx).map_err(failure)?;
-            let body = self
-                .server_inventory(ctx, BY_SUBNET, &input.subnet_id, &mut evidence)
-                .await
-                .map_err(failure)?;
-            let text = go_json(&body);
-            let items: Field<Vec<Server>> = decode_lenient(|| {
-                BY_SUBNET.decode(if text.is_empty() { "null" } else { &text }, &evidence)
-            })
-            .map_err(failure)?;
-            finish(BY_SUBNET, items.0, &evidence)
+            self.server_inventory(
+                ctx,
+                BY_SUBNET,
+                &input.subnet_id,
+                &mut evidence,
+                |body, evidence| {
+                    let text = go_json(body);
+                    let items: Field<Vec<Server>> = decode_lenient(|| {
+                        BY_SUBNET.decode(if text.is_empty() { "null" } else { &text }, evidence)
+                    })?;
+                    finish(BY_SUBNET, items.0, evidence)
+                },
+            )
+            .await
+            .map_err(failure)
         })
     }
 
@@ -165,25 +177,9 @@ impl Client {
                 })
                 .map_err(|()| read.shape(evidence))?
                 .map_or_else(Vec::new, |field| field.0);
-                finish(read, items, evidence).map_err(|failure| failure.into_parts().0)
+                finish(read, items, evidence)
             },
         )
-    }
-
-    #[allow(dead_code)]
-    pub(super) async fn guard_servers_by_subnet(
-        &self,
-        ctx: &RequestContext,
-        id: &str,
-        evidence: &mut Evidence,
-    ) -> Result<ListServersBySubnetOutput, Error> {
-        let body = self.server_inventory(ctx, BY_SUBNET, id, evidence).await?;
-        let text = go_json(&body);
-        let items: Field<Vec<Server>> =
-            BY_SUBNET.decode(if text.is_empty() { "null" } else { &text }, evidence)?;
-        let output =
-            finish(BY_SUBNET, items.0, evidence).map_err(|failure| failure.into_parts().0)?;
-        super::mutations::guard_operands(BY_SUBNET.id, output, evidence)
     }
 
     pub(super) async fn guard_servers_by_subnet_with_sources(
@@ -206,22 +202,29 @@ impl Client {
                 let items: Field<Vec<Server>> = crate::model::wire::decode_guarded(|| {
                     BY_SUBNET.decode(if text.is_empty() { "null" } else { &text }, evidence)
                 })?;
-                finish(BY_SUBNET, items.0, evidence).map_err(|failure| failure.into_parts().0)
+                finish(BY_SUBNET, items.0, evidence)
             },
         )
     }
 
-    async fn server_inventory(
+    async fn server_inventory<T: serde::Serialize>(
         &self,
         ctx: &RequestContext,
         read: InventoryRead,
         id: &str,
         evidence: &mut Evidence,
-    ) -> Result<Vec<u8>, Error> {
-        self.server_response(ctx, read, id, Options::DEFAULT, evidence)
-            .await?
-            .decode_projection(|body| Ok(body.to_vec()))
-            .map_err(|error| screen(*error, evidence))
+        decode: impl FnOnce(&[u8], &Evidence) -> Result<T, Error>,
+    ) -> Result<T, Error> {
+        let reply = self
+            .server_response(
+                ctx,
+                read,
+                id,
+                source_options(&SourceSet::default()),
+                evidence,
+            )
+            .await?;
+        super::wire_fields::decode_accepted(&reply, evidence, decode)
     }
 
     async fn server_response(
@@ -312,7 +315,7 @@ fn finish(
     read: InventoryRead,
     items: Vec<Server>,
     evidence: &Evidence,
-) -> Result<List<Server>, Failure<List<Server>>> {
+) -> Result<List<Server>, Error> {
     let protected = InventoryRead {
         style: InventoryStyle::Server,
         ..read
@@ -321,11 +324,11 @@ fn finish(
         server_ids(item).any(|id| evidence.id_reflects(id))
             || evidence.identifier_output_reflects(&item.server_group_id)
     }) {
-        return Err(failure(protected.shape(evidence)));
+        return Err(protected.shape(evidence));
     }
     if !serde_json::to_value(&items).is_ok_and(|value| !evidence.output_reflects(&value)) {
-        return Err(failure(protected.shape(evidence)));
+        return Err(protected.shape(evidence));
     }
-    let items = read.retain(items, evidence).map_err(failure)?;
+    let items = read.retain(items, evidence)?;
     Ok(List { items })
 }

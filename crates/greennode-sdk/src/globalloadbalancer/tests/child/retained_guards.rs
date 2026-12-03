@@ -2,7 +2,7 @@ use super::super::tests::{TOKEN, child::*, response};
 use super::{Child, Write};
 use crate::wire::product::{evidence::Evidence, guard::SourceSet};
 use crate::{ConfigOptions, RequestContext, Secret, WriteDispatch};
-use serde_json::{Value, json};
+use serde_json::json;
 use std::{
     future::{Future, ready},
     pin::Pin,
@@ -15,7 +15,21 @@ use std::{
 #[tokio::test]
 async fn retained_pool_status_is_rechecked_with_the_delete_bearer() {
     use crate::globalloadbalancer::write::{guard_operation, write_operation};
-    use crate::wire::product::guard::Guarded;
+    use crate::wire::product::output::{FieldScan, PublicOutput};
+
+    #[derive(serde::Deserialize, serde::Serialize)]
+    struct PoolStatus {
+        id: String,
+        status: String,
+    }
+    crate::error::debug_record!(PoolStatus unit);
+    impl PublicOutput for PoolStatus {
+        fn public_reflects(&self, scan: &FieldScan<'_>, identifier: bool) -> bool {
+            scan.field(&self.id, identifier, "id", "id")
+                || scan.field(&self.status, identifier, "status", "status")
+        }
+    }
+
     let replies = vec![
         ok(&json!({"id":"pool-1", "status":"ACTIVE"})),
         response("400 Bad Request", "{}"),
@@ -31,24 +45,31 @@ async fn retained_pool_status_is_rechecked_with_the_delete_bearer() {
     let path = "v1/global-load-balancers/{}/global-pools/{}";
     let ids = &["glb-1", "pool-1"];
     let ctx = RequestContext::new().0;
+    let no_sources = SourceSet::default();
     let reply = write
         .guard_on(
             &ctx,
             &guard_operation(id, path),
             client.session.endpoints().global_load_balancer.as_ref(),
             ids,
+            &no_sources,
         )
         .await
         .unwrap();
-    let body: Value = serde_json::from_slice(reply.clean_receipt().unwrap().body()).unwrap();
-    let pool = Guarded::latest(body, &write.evidence).unwrap();
-    assert_eq!(pool.recheck(&write.evidence).unwrap()["status"], "ACTIVE");
+    let pool: crate::wire::product::guard::Guarded<PoolStatus> = reply
+        .decode_source(&write.evidence, |body| {
+            Ok(serde_json::from_slice(body).unwrap())
+        })
+        .unwrap();
+    let sources = pool.sources().unwrap().clone();
+    assert_eq!(pool.recheck(&write.evidence).unwrap().status, "ACTIVE");
     let failure = write
         .request(
             &ctx,
             &write_operation(id, path, http::Method::DELETE),
             ids,
             None,
+            &sources,
         )
         .await
         .err()

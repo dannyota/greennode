@@ -86,6 +86,7 @@ async fn endpoint_reads_look_up_the_zone_once_per_client_and_its_clones() {
 }
 
 #[tokio::test]
+#[expect(clippy::result_large_err, reason = "SDK errors are returned by value")]
 async fn warmed_endpoint_cache_requires_source_in_fresh_scope() {
     let detail = include_str!("../../../tests/fixtures/network/get_endpoint.json");
     let server = Server::start(vec![
@@ -124,6 +125,7 @@ async fn warmed_endpoint_cache_requires_source_in_fresh_scope() {
                     Selection::path(&[&zone.uuid, "proj-1", "endpoint-1"])
                         .with_sources(&SourceSet::default()),
                     &mut evidence,
+                    |_, _| Ok(()),
                 )
                 .await
         }),
@@ -405,4 +407,138 @@ async fn nat_region_source_stops_on_the_first_malformed_redirect() {
     assert_eq!(server.requests(), 1);
     assert!(server.heads()[0].starts_with(b"GET /vnetwork/v1/regions "));
     assert!(crate::wire::product::operation::TerminalGuardRedirect::is_in(failure.error()));
+}
+
+#[tokio::test]
+async fn v_network_regions_then_list_endpoints_ignores_dropped_fields_in_flow_check() {
+    use crate::testing::flow_check_scope;
+
+    let server = Server::start(vec![
+        response(
+            "200 OK",
+            r#"{"data":[{"uuid":"zone-discovered","name":"hcm-3"}],"projectId":"proj-1"}"#,
+        ),
+        response(
+            "200 OK",
+            r#"{"data":[],"page":1,"size":10000,"totalPage":0,"total":0}"#,
+        ),
+    ]);
+    let config = Config::new(with_product_loopback(
+        Product::Vnetwork,
+        options().with_project_id("proj-1".into()),
+        &server,
+    ))
+    .unwrap();
+    let client = Client::new(&config);
+    let (ctx, _) = RequestContext::new();
+    let (regions, endpoints) = flow_check_scope(
+        "v_network_regions_dropped_project_id",
+        &[],
+        None,
+        RequestContext::with_response_screening(async {
+            let regions = client
+                .list_v_network_regions(&ctx, ListVNetworkRegionsInput::default())
+                .await
+                .unwrap();
+            let endpoints = client
+                .list_endpoints(
+                    &ctx,
+                    ListEndpointsInput {
+                        zone_id: "zone-explicit".into(),
+                        ..Default::default()
+                    },
+                )
+                .await
+                .unwrap();
+            (regions, endpoints)
+        }),
+    )
+    .await;
+    assert_eq!(server.requests(), 2);
+    assert_eq!(regions.items.len(), 1);
+    assert!(endpoints.items.is_empty());
+}
+
+#[tokio::test]
+async fn read_query_ignores_dropped_fields_in_flow_check() {
+    use crate::testing::flow_check_scope;
+
+    let nat_one = include_str!("../../../tests/fixtures/network/get_nat_instance.json").replacen(
+        r#""ignored":"example""#,
+        r#""projectId":"proj-1""#,
+        1,
+    );
+    let nat_three = include_str!("../../../tests/fixtures/network/get_nat_instance.json")
+        .replace(r#""nat-1""#, r#""nat-3""#);
+    let vnetwork = Server::start(vec![
+        response("200 OK", &nat_one),
+        response(
+            "200 OK",
+            r#"{"success":true,"data":[{"uuid":"rule-1","protocol":"TCP","etherType":"IPv4","direction":"ingress","portRangeMin":80,"portRangeMax":80,"isSystem":false}],"projectId":"proj-1"}"#,
+        ),
+        response(
+            "200 OK",
+            r#"{"success":true,"data":[],"page":1,"size":10,"totalPage":0,"total":0,"projectId":"proj-1"}"#,
+        ),
+        response("200 OK", &nat_three),
+    ]);
+    let vserver = Server::start(vec![
+        response(
+            "200 OK",
+            r#"{"data":[{"uuid":"bw-1","name":"pkg","type":"DEDICATED","description":"desc","bandwidth":100}],"projectId":"proj-1"}"#,
+        ),
+        response("200 OK", r#"{"data":[]}"#),
+    ]);
+    let opts = with_product_loopback(
+        Product::Vnetwork,
+        options().with_project_id("proj-1".into()),
+        &vnetwork,
+    );
+    let config = Config::new(with_product_loopback(Product::Vserver, opts, &vserver)).unwrap();
+    let client = Client::new(&config);
+    let (ctx, _) = RequestContext::new();
+    let (first_nat, rules, nats, second_nat, first_bw, second_bw) = flow_check_scope(
+        "read_query_dropped_project_id",
+        &[],
+        None,
+        RequestContext::with_response_screening(async {
+            let mut detail_in = GetNatInstanceInput::new("nat-1");
+            detail_in.zone_id = "zone-1".into();
+            let first_nat = client.get_nat_instance(&ctx, detail_in).await.unwrap();
+            let mut rules_in = ListNatInboundRulesInput::new("nat-2");
+            rules_in.zone_id = "zone-1".into();
+            let rules = client.list_nat_inbound_rules(&ctx, rules_in).await.unwrap();
+            let nats = client
+                .list_nat_instances(
+                    &ctx,
+                    ListNatInstancesInput {
+                        zone_id: "zone-1".into(),
+                        ..Default::default()
+                    },
+                )
+                .await
+                .unwrap();
+            let mut detail_two = GetNatInstanceInput::new("nat-3");
+            detail_two.zone_id = "zone-1".into();
+            let second_nat = client.get_nat_instance(&ctx, detail_two).await.unwrap();
+            let first_bw = client
+                .list_bandwidth_packages(&ctx, ListBandwidthPackagesInput::default())
+                .await
+                .unwrap();
+            let second_bw = client
+                .list_bandwidth_packages(&ctx, ListBandwidthPackagesInput::default())
+                .await
+                .unwrap();
+            (first_nat, rules, nats, second_nat, first_bw, second_bw)
+        }),
+    )
+    .await;
+    assert_eq!(vnetwork.requests(), 4);
+    assert_eq!(vserver.requests(), 2);
+    assert_eq!(first_nat.nat.id, "nat-1");
+    assert_eq!(rules.items.len(), 1);
+    assert!(nats.items.is_empty());
+    assert_eq!(second_nat.nat.id, "nat-3");
+    assert_eq!(first_bw.items.len(), 1);
+    assert!(second_bw.items.is_empty());
 }

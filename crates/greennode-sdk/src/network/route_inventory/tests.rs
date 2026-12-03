@@ -500,3 +500,52 @@ async fn vpn_preserves_nullable_gateways_and_withholds_refusals() {
     assert_eq!(heads.len(), 4);
     assert!(heads[0].starts_with(b"GET /vnetwork/v1/proj-1/vpns?params=%7B%22search%22%3A%5B%7B%22field%22%3A%22any%22%2C%22value%22%3A%22%22%7D%5D%2C%22sort%22%3A%7B%7D%2C%22page%22%3A1%2C%22size%22%3A10%7D "));
 }
+
+#[tokio::test]
+async fn route_inventory_ignores_dropped_fields_in_flow_check() {
+    use crate::network::ListRouteTablesInput;
+    use crate::testing::flow_check_scope;
+
+    let server = Server::start(vec![
+        response(
+            "200 OK",
+            r#"{"listData":[{"uuid":"rt-1","status":"ACTIVE","networkId":"vpc-1","routes":[]}],"page":1,"pageSize":1,"totalPage":1,"totalItem":1,"projectId":"proj-1"}"#,
+        ),
+        response(
+            "200 OK",
+            r#"{"data":{"uuid":"rt-2","status":"ACTIVE","networkId":"vpc-1","routes":[]},"projectId":"proj-1"}"#,
+        ),
+        response(
+            "200 OK",
+            r#"{"listData":[],"page":1,"pageSize":1,"totalPage":0,"totalItem":0}"#,
+        ),
+    ]);
+    let config = config(Product::Vserver, &server, "toy-token", Some("proj-1"));
+    let client = Client::new(&config);
+    let (ctx, _) = RequestContext::new();
+    let (first, second, third) = flow_check_scope(
+        "route_inventory_dropped_project_id",
+        &[],
+        None,
+        RequestContext::with_response_screening(async {
+            let first = client
+                .list_route_tables(&ctx, ListRouteTablesInput::default())
+                .await
+                .unwrap();
+            let second = client
+                .get_route_table(&ctx, GetRouteTableInput::new("rt-2"))
+                .await
+                .unwrap();
+            let third = client
+                .list_route_tables(&ctx, ListRouteTablesInput::default())
+                .await
+                .unwrap();
+            (first, second, third)
+        }),
+    )
+    .await;
+    assert_eq!(server.requests(), 3);
+    assert_eq!(first.items.len(), 1);
+    assert_eq!(second.route_table.uuid, "rt-2");
+    assert!(third.items.is_empty());
+}
