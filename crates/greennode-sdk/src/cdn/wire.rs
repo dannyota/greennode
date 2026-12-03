@@ -1,3 +1,6 @@
+mod sources;
+pub(super) use sources::{missing_detail_sources, write_unauthorized_sources};
+
 use bytes::Bytes;
 use http::{Method, StatusCode};
 use serde::Deserialize;
@@ -9,10 +12,12 @@ use super::{Client, ErrorDetail};
 use crate::error::SafeText;
 use crate::wire::product::{
     evidence::Evidence,
+    guard::{Guarded, SourceSet},
     operation::{GuardOperation, Operation, RouteAuth, execute_raw},
-    options::Options,
+    options::{Options, Sources},
+    output::PublicOutput,
     redirect::{Classification, Retry},
-    response::{decision_text, sanitize_error_text},
+    response::{Screen, decision_text, sanitize_error_text},
     retry,
 };
 use crate::wire::strict_json::{Shape, ShapeField, validate_shape};
@@ -103,11 +108,11 @@ impl Call {
         status: u16,
         envelope: GuardEnvelope<'_>,
         evidence: &Evidence,
-        receipt: Option<crate::wire::product::absence::CleanRequest>,
+        reply: Option<(&crate::wire::product::sender::Response, &[&str])>,
     ) -> Error {
         let GuardEnvelope(envelope) = envelope;
-        let absent = |error: Error| match receipt.clone() {
-            Some(receipt) => error.with_outer_detail(AbsentDetailEnvelope(receipt)),
+        let absent = |error: Error| match reply {
+            Some((reply, path)) => sources::attach_absent_detail(error, reply, path, evidence),
             None => error,
         };
         if let Some(not_found) = self.not_found
@@ -199,21 +204,6 @@ impl Call {
     }
 }
 
-struct AbsentDetailEnvelope(crate::wire::product::absence::CleanRequest);
-
-crate::error::debug_record!(AbsentDetailEnvelope unit);
-
-pub(super) fn confirms_missing_detail(error: &Error, operation: &str) -> bool {
-    crate::confirms_absence(error, operation, "GET", super::reads::GET_WEB.route)
-        || error
-            .internal_detail::<AbsentDetailEnvelope>()
-            .is_some_and(|proof| {
-                proof
-                    .0
-                    .matches(operation, "GET", super::reads::GET_WEB.route)
-            })
-}
-
 #[derive(Deserialize)]
 struct Envelope {
     success: bool,
@@ -269,7 +259,7 @@ impl Client {
     ) -> Result<Answer, Failure<()>> {
         let mut evidence = Evidence::new();
         let data = self
-            .call_with_evidence(ctx, call, path, body, &mut evidence)
+            .call_with_evidence(ctx, call, path, body, &SourceSet::default(), &mut evidence)
             .await?;
         Ok(Answer { data, evidence })
     }
@@ -280,32 +270,48 @@ impl Client {
         call: &Call,
         path: &[&str],
         body: Bytes,
+        sources: &SourceSet,
         evidence: &mut Evidence,
     ) -> Result<Option<Box<RawValue>>, Failure<()>> {
-        self.call_with_policy(ctx, call, path, body, evidence, false)
+        self.call_with_policy(ctx, call, path, body, sources, evidence)
             .await
     }
 
-    pub(super) async fn call_guard(
+    pub(super) async fn call_guard_source<T, F>(
         &self,
         ctx: &RequestContext,
         guard: &GuardCall,
         path: &[&str],
+        sources: &SourceSet,
         evidence: &mut Evidence,
-    ) -> Result<Option<Box<RawValue>>, Failure<()>> {
-        self.call_with_policy(ctx, &guard.0, path, Bytes::new(), evidence, true)
-            .await
+        decode: F,
+    ) -> Result<Guarded<T>, Failure<()>>
+    where
+        T: PublicOutput + serde::Serialize,
+        F: FnOnce(&Call, Option<Box<RawValue>>) -> Result<T, Box<Error>>,
+    {
+        let reply = self
+            .send_call(ctx, &guard.0, (path, Bytes::new()), sources, evidence, true)
+            .await?;
+        let status = reply.status.as_u16();
+        let names = crate::wire::strict_json::FieldNames::Canonical;
+        reply
+            .decode_source(evidence, |body| {
+                let data = decode_envelope(&guard.0, status, body, names, evidence, &reply, path)?;
+                decode(&guard.0, data)
+            })
+            .map_err(|error| Failure::new(*error, None, guard.0.dispatch(true)))
     }
 
-    async fn call_with_policy(
+    async fn send_call(
         &self,
         ctx: &RequestContext,
         call: &Call,
-        path: &[&str],
-        body: Bytes,
+        (path, body): (&[&str], Bytes),
+        sources: &SourceSet,
         evidence: &mut Evidence,
         guard: bool,
-    ) -> Result<Option<Box<RawValue>>, Failure<()>> {
+    ) -> Result<crate::wire::product::sender::Response, Failure<()>> {
         let mut operation = operation(
             call.id,
             call.route,
@@ -326,7 +332,7 @@ impl Client {
         } else {
             &operation
         };
-        let reply = raw(self, ctx, operation, path, body, evidence, false)
+        let reply = raw(self, ctx, operation, (path, body), sources, evidence, false)
             .await
             .map_err(|failure| {
                 let dispatch = match failure.write_dispatch() {
@@ -384,14 +390,31 @@ impl Client {
             } else {
                 error
             };
+            let error = if call.write && status == 401 {
+                sources::attach_write_unauthorized(error, &reply, evidence)
+            } else {
+                error
+            };
             return Err(sent_failure(reply.with_absence(error)));
         }
+        Ok(reply)
+    }
+
+    async fn call_with_policy(
+        &self,
+        ctx: &RequestContext,
+        call: &Call,
+        path: &[&str],
+        body: Bytes,
+        sources: &SourceSet,
+        evidence: &mut Evidence,
+    ) -> Result<Option<Box<RawValue>>, Failure<()>> {
+        let reply = self
+            .send_call(ctx, call, (path, body), sources, evidence, false)
+            .await?;
+        let status = reply.status.as_u16();
         let clean = reply.clean_receipt().is_some();
-        let names = if guard {
-            crate::wire::strict_json::FieldNames::Canonical
-        } else {
-            evidence.field_names()
-        };
+        let names = evidence.field_names();
         reply
             .decode_projection(|body| {
                 if body.len() > RESPONSE_CAP {
@@ -412,23 +435,54 @@ impl Client {
                     let checked = GuardEnvelope::checked(
                         &envelope,
                         if clean {
-                            crate::wire::product::response::Screen::Clean
+                            Screen::Clean
                         } else {
                             reply.reflection
                         },
                     )
                     .ok_or_else(|| Box::new(call.unexpected(status)))?;
-                    return Err(Box::new(call.refused(
-                        status,
-                        checked,
-                        evidence,
-                        reply.clean_request(),
-                    )));
+                    return Err(Box::new(call.refused(status, checked, evidence, None)));
                 }
                 Ok(envelope.data)
             })
-            .map_err(|error| sent_failure(*error))
+            .map_err(|error| Failure::new(*error, None, call.dispatch(true)))
     }
+}
+
+fn decode_envelope(
+    call: &Call,
+    status: u16,
+    body: &[u8],
+    names: crate::wire::strict_json::FieldNames,
+    evidence: &Evidence,
+    reply: &crate::wire::product::sender::Response,
+    path: &[&str],
+) -> Result<Option<Box<RawValue>>, Box<Error>> {
+    if body.len() > RESPONSE_CAP {
+        return Err(Box::new(call.unexpected(status)));
+    }
+    let envelope: Envelope = lossy::with_normalized(body, |text| {
+        if names.has_case_variant(text.as_bytes(), &ENVELOPE) {
+            return Err(Box::new(
+                crate::wire::product::operation::unsafe_guard_response(call.id),
+            ));
+        }
+        names
+            .validate(text.as_bytes(), &ENVELOPE, text.len())
+            .map_err(|_| Box::new(call.unexpected(status)))?;
+        serde_json::from_str(text).map_err(|_| Box::new(call.unexpected(status)))
+    })?;
+    if !envelope.success {
+        let checked = GuardEnvelope::checked(&envelope, Screen::Clean)
+            .ok_or_else(|| Box::new(call.unexpected(status)))?;
+        return Err(Box::new(call.refused(
+            status,
+            checked,
+            evidence,
+            Some((reply, path)),
+        )));
+    }
+    Ok(envelope.data)
 }
 
 pub(super) fn operation(
@@ -464,18 +518,21 @@ pub(super) async fn raw(
     client: &Client,
     ctx: &RequestContext,
     operation: &Operation,
-    path: &[&str],
-    body: Bytes,
+    (path, body): (&[&str], Bytes),
+    sources: &SourceSet,
     evidence: &mut Evidence,
     public: bool,
 ) -> Result<crate::wire::product::sender::Response, Failure<()>> {
+    #[cfg(test)]
+    let rotated = (!public).then(super::tests::test_cdn_key).flatten();
     let (base, auth) = if public {
         (&client.session.endpoints().cdn_docs, RouteAuth::PublicHtml)
     } else {
-        (
-            &client.session.endpoints().cdn,
-            RouteAuth::CdnKey(client.session.cdn_key()),
-        )
+        #[cfg(test)]
+        let key = rotated.as_ref().or_else(|| client.session.cdn_key());
+        #[cfg(not(test))]
+        let key = client.session.cdn_key();
+        (&client.session.endpoints().cdn, RouteAuth::CdnKey(key))
     };
     let base = base
         .as_ref()
@@ -490,6 +547,7 @@ pub(super) async fn raw(
         base,
         operation,
         &Options {
+            sources: Sources::Declared(sources),
             receipt_policy: if matches!(operation.class, Classification::Write) {
                 crate::wire::product::guard::ReceiptPolicy::Transport
             } else {

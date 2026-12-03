@@ -2,6 +2,7 @@ use super::options::Sources;
 
 const SERVICES: &[&str] = &[
     "dns",
+    "cdn",
     "globalloadbalancer",
     "containerregistry",
     "billing",
@@ -32,6 +33,9 @@ mod tests {
         assert!(covers("dns.CreateHostedZone"));
         assert!(!covers("not-dns.CreateHostedZone"));
         assert!(!covers("dns"));
+        assert!(covers("cdn.GetWebAccelerator"));
+        assert!(!covers("not-cdn.GetWebAccelerator"));
+        assert!(!covers("cdn"));
         assert!(covers("globalloadbalancer.GetLoadBalancer"));
         assert!(!covers("not-globalloadbalancer.GetLoadBalancer"));
         assert!(!covers("globalloadbalancer"));
