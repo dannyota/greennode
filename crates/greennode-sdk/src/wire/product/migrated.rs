@@ -1,6 +1,15 @@
 use super::options::Sources;
 
-const SERVICES: &[&str] = &["dns", "globalloadbalancer", "containerregistry", "billing", "backup", "network", "tagging", "vks"];
+const SERVICES: &[&str] = &[
+    "dns",
+    "globalloadbalancer",
+    "containerregistry",
+    "billing",
+    "backup",
+    "network",
+    "tagging",
+    "vks",
+];
 
 pub(super) fn covers(id: &str) -> bool {
     id.split_once('.')
