@@ -186,7 +186,7 @@ impl Client {
             };
             let id = acknowledged.recheck(&evidence).map_err(|_| create_unsettled("vngcloud: write outcome not confirmed: create response lacks a valid instance ID", &evidence))?;
             evidence.keep_acknowledgement(&acknowledged).map_err(|_| create_unsettled("vngcloud: write outcome not confirmed: create response lacks a valid instance ID", &evidence))?;
-            let result = self.poll_instance(ctx, crate::wire::product::guard::ConfirmationTarget::Acknowledged(&acknowledged), &mut evidence, INTERRUPTED, |instance| {
+            let result = self.poll_instance(ctx, crate::wire::product::guard::ConfirmationTarget::Acknowledged(&acknowledged), SourceSet::default(), &mut evidence, INTERRUPTED, |instance| {
                 match instance {
                     None => Poll::Pending,
                     Some(instance) => match crate::go_text::go_upper(&instance.status).as_str() {

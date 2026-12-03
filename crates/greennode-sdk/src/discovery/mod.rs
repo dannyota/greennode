@@ -100,6 +100,17 @@ impl Discovery {
             .is_some_and(|(_, proof)| proof.retained_in(evidence))
     }
 
+    pub(crate) fn project_sources(
+        &self,
+        evidence: &Evidence,
+    ) -> Result<Option<SourceSet>, Box<Error>> {
+        match self.cached_proof() {
+            Some((_, proof)) => proof.sources(evidence).map(Some),
+            None if self.configured => Ok(None),
+            None => Err(Box::new(operation::unsafe_guard_response(LIST_PROJECTS))),
+        }
+    }
+
     pub(crate) fn project_guard(
         &self,
         inputs: &[&[u8]],
@@ -644,34 +655,23 @@ struct Inventory {
     extra: BTreeMap<String, serde_json::Value>,
 }
 
+const fn any_field(name: &'static str) -> ShapeField<'static> {
+    ShapeField {
+        name,
+        shape: Shape::Any,
+    }
+}
+
 impl Inventory {
     const SCHEMA: Shape<'static> = Shape::Object(&[ShapeField {
         name: "projects",
         shape: Shape::Array(&Shape::Object(&[
-            ShapeField {
-                name: "projectId",
-                shape: Shape::Any,
-            },
-            ShapeField {
-                name: "name",
-                shape: Shape::Any,
-            },
-            ShapeField {
-                name: "region",
-                shape: Shape::Any,
-            },
-            ShapeField {
-                name: "status",
-                shape: Shape::Any,
-            },
-            ShapeField {
-                name: "isDefault",
-                shape: Shape::Any,
-            },
-            ShapeField {
-                name: "userId",
-                shape: Shape::Any,
-            },
+            any_field("projectId"),
+            any_field("name"),
+            any_field("region"),
+            any_field("status"),
+            any_field("isDefault"),
+            any_field("userId"),
         ])),
     }]);
 }

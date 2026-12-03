@@ -197,6 +197,19 @@ impl Session {
             .map(|project| project.id)
     }
 
+    pub(crate) async fn require_project_id_with_sources(
+        &self,
+        ctx: &RequestContext,
+        evidence: &mut crate::wire::product::evidence::Evidence,
+    ) -> Result<(String, crate::wire::product::guard::SourceSet), Box<Error>> {
+        let project = self.require_project_id_with_evidence(ctx, evidence).await?;
+        let sources = self
+            .discovery
+            .project_sources(evidence)?
+            .unwrap_or_default();
+        Ok((project, sources))
+    }
+
     pub(crate) async fn require_project_id_with_limits(
         &self,
         ctx: &RequestContext,

@@ -122,6 +122,44 @@ impl Proof {
         self.price.set(price).is_ok()
     }
 
+    pub(in crate::wire::product) fn with_price(&self, price: DecisionPrice) -> Option<Self> {
+        if self.price.get().is_some() {
+            return None;
+        }
+        let ids: Vec<_> = self
+            .acknowledged_ids
+            .lock()
+            .ok()?
+            .iter()
+            .map(|id| {
+                Arc::new(BoundId {
+                    value: id.value.clone(),
+                    revoked: AtomicBool::new(id.revoked.load(std::sync::atomic::Ordering::Relaxed)),
+                })
+            })
+            .collect();
+        let attached = OnceLock::new();
+        let _ = attached.set(price);
+        let operands = OnceLock::new();
+        if let Some(fields) = self.operands.get() {
+            let _ = operands.set(fields.clone());
+        }
+        Some(Self {
+            id: self.id,
+            body: self.body.clone(),
+            not_found_stream: self.not_found_stream,
+            discovery_stream: self.discovery_stream,
+            billing_history: self.billing_history,
+            classified_mode: self.classified_mode,
+            request: self.request.clone(),
+            price: attached,
+            operands,
+            acknowledged_ids: Mutex::new(ids),
+            #[cfg(test)]
+            checks: std::sync::atomic::AtomicUsize::new(0),
+        })
+    }
+
     pub(in crate::wire::product) fn input_bytes(&self) -> usize {
         self.body.len() + self.operands.get().map_or(0, Operands::input_bytes)
     }

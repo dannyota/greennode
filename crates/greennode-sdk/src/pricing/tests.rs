@@ -11,6 +11,7 @@ macro_rules! fixture {
 
 mod cause_chain;
 mod marker;
+mod sources;
 
 const CANARY: &str = "estimate-canary";
 const OK: &str = "200 OK";
