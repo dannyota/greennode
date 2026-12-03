@@ -41,8 +41,9 @@ pub use threshold_writes::{
 use crate::config::Session;
 use crate::wire::product::{
     evidence::Evidence,
+    guard::SourceSet,
     operation::{self, Operation},
-    options::Options,
+    options::{Options, Sources},
     redirect::{Classification, Retry},
     retry,
 };
@@ -171,6 +172,18 @@ impl Client {
         path: &[&str],
         query: &[(&str, &str)],
     ) -> Result<T, Failure<O>> {
+        self.read_output_with_evidence(ctx, operation, path, query, &mut Evidence::new())
+            .await
+    }
+
+    async fn read_output_with_evidence<T: operation::Output, O>(
+        &self,
+        ctx: &RequestContext,
+        operation: &Operation,
+        path: &[&str],
+        query: &[(&str, &str)],
+        evidence: &mut Evidence,
+    ) -> Result<T, Failure<O>> {
         let failure = |error| Failure::new(error, None, WriteDispatch::NotAWrite);
         let session = &self.session;
         let base = session
@@ -182,17 +195,21 @@ impl Client {
         let runtime = session
             .runtime(ctx, &mut jitter)
             .map_err(|error| failure(*error))?;
-        let mut evidence = Evidence::new();
+        let empty = SourceSet::default();
+        let options = Options {
+            sources: Sources::Declared(&empty),
+            ..Options::DEFAULT
+        };
         operation::execute_with_evidence::<T>(
             runtime,
             base,
             operation,
-            &Options::DEFAULT,
+            &options,
             path,
             query,
             session.bearer_source(),
             bytes::Bytes::new(),
-            &mut evidence,
+            evidence,
         )
         .await
         .map(|(_, output)| output)

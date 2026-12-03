@@ -83,7 +83,18 @@ pub(crate) async fn list(
     ctx: &RequestContext,
     evidence: &mut Evidence,
 ) -> Result<ResourceList, Box<Error>> {
-    list_with_options(session, ctx, &Options::DEFAULT, evidence).await
+    let empty = SourceSet::default();
+    list_with_options(
+        session,
+        ctx,
+        &Options {
+            sources: Sources::Declared(&empty),
+            ..Options::DEFAULT
+        },
+        evidence.guards_reads(),
+        evidence,
+    )
+    .await
 }
 
 pub(crate) async fn list_with_sources(
@@ -99,6 +110,7 @@ pub(crate) async fn list_with_sources(
             sources: Sources::Declared(sources),
             ..Options::DEFAULT
         },
+        true,
         evidence,
     )
     .await
@@ -108,11 +120,11 @@ async fn list_with_options(
     session: &Session,
     ctx: &RequestContext,
     options: &Options<'_>,
+    guarded: bool,
     evidence: &mut Evidence,
 ) -> Result<ResourceList, Box<Error>> {
     let mut op = operation(LIST, "gateway/api/v1/resources", Method::GET);
-    let declared = matches!(options.sources, Sources::Declared(_));
-    if declared {
+    if guarded {
         op.reflection = Reflection::Guard;
     }
     let reply = exchange(session, ctx, &op, options, Bytes::new(), evidence)
@@ -131,7 +143,7 @@ async fn list_with_options(
         }
         Ok((projection, periods))
     };
-    let (projection, renew_periods, receipt) = if declared {
+    let (projection, renew_periods, receipt) = if guarded {
         let mut renew_periods = Vec::new();
         let guarded = reply.decode_source(evidence, |body| {
             let (projection, periods) = decode(body)?;
@@ -142,13 +154,7 @@ async fn list_with_options(
         (projection, renew_periods, receipt)
     } else {
         let (projection, renew_periods) = reply.decode_projection(decode)?;
-        let receipt = if evidence.guards_reads() {
-            evidence.keep_decoded_operands(op.id, &projection)?;
-            Guarded::latest_direct((), evidence, op.id)?
-        } else {
-            receipt.guard(())?
-        };
-        (projection, renew_periods, receipt)
+        (projection, renew_periods, receipt.guard(())?)
     };
     Ok(ResourceList {
         projection,
@@ -163,34 +169,19 @@ pub(crate) async fn account_with_sources(
     sources: &SourceSet,
     evidence: &mut Evidence,
 ) -> Result<AccountId, Box<Error>> {
-    account_with_options(
-        session,
-        ctx,
-        &Options {
-            sources: Sources::Declared(sources),
-            ..Options::DEFAULT
-        },
-        evidence,
-    )
-    .await
-}
-
-async fn account_with_options(
-    session: &Session,
-    ctx: &RequestContext,
-    options: &Options<'_>,
-    evidence: &mut Evidence,
-) -> Result<AccountId, Box<Error>> {
     let mut op = operation(ACCOUNT, "gateway/api/v1/home/user-info", Method::GET);
     op.reflection = Reflection::Guard;
-    let reply = exchange(session, ctx, &op, options, Bytes::new(), evidence)
+    let options = Options {
+        sources: Sources::Declared(sources),
+        ..Options::DEFAULT
+    };
+    let reply = exchange(session, ctx, &op, &options, Bytes::new(), evidence)
         .await
         .map_err(|failure| Box::new(failure.into_parts().0))?;
-    let receipt = reply
+    reply
         .clean_receipt()
         .ok_or_else(|| invalid(&op, evidence))?;
-    let declared = matches!(options.sources, Sources::Declared(_));
-    let decode = |body: &[u8]| {
+    let guarded = reply.decode_source(evidence, |body| {
         let id = lossy::with_normalized(body, |text| {
             let data = decode_data(&op, text, evidence)?;
             decode::account(data).map_err(|()| invalid(&op, evidence))
@@ -198,23 +189,11 @@ async fn account_with_options(
         if evidence.id_reflects(&id) {
             return Err(invalid(&op, evidence));
         }
-        Ok(id)
-    };
-    let (id, receipt) = if declared {
-        let guarded = reply.decode_source(evidence, |body| {
-            decode(body).map(|id| AccountOperand { id })
-        })?;
-        let (operand, receipt) = guarded.into_checked_parts(evidence)?;
-        (operand.id, receipt)
-    } else {
-        let id = reply.decode_projection(decode)?;
-        evidence.keep_decoded_operands(op.id, &AccountOperand { id: id.as_str() })?;
-        let receipt = receipt.guard(())?;
-        receipt.recheck(evidence)?;
-        (id, receipt)
-    };
+        Ok(AccountOperand { id })
+    })?;
+    let (operand, receipt) = guarded.into_checked_parts(evidence)?;
     Ok(AccountId {
-        id: Secret::new(id),
+        id: Secret::new(operand.id),
         receipt: Some(receipt),
     })
 }

@@ -1,6 +1,6 @@
 use super::options::Sources;
 
-const SERVICES: &[&str] = &["network", "dns", "tagging", "vks"];
+const SERVICES: &[&str] = &["billing", "backup", "dns", "network", "tagging", "vks"];
 
 fn covers(id: &str) -> bool {
     id.split_once('.')
@@ -20,12 +20,18 @@ mod tests {
 
     #[test]
     fn covers_only_the_migrated_service_prefix() {
-        assert!(covers("network.GetVPC"));
-        assert!(!covers("networking.GetVPC"));
-        assert!(!covers("network"));
+        assert!(covers("billing.GetBudget"));
+        assert!(covers("backup.GetPolicy"));
+        assert!(!covers("portal.GetUserInfo"));
+        assert!(!covers("billingresources.GetAccount"));
+        assert!(!covers("backups.GetPolicy"));
+        assert!(!covers("portal"));
         assert!(covers("dns.CreateHostedZone"));
         assert!(!covers("not-dns.CreateHostedZone"));
         assert!(!covers("dns"));
+        assert!(covers("network.GetVPC"));
+        assert!(!covers("networking.GetVPC"));
+        assert!(!covers("network"));
         assert!(covers("tagging.ListResourceTags"));
         assert!(covers("vks.GetCluster"));
         assert!(!covers("taggings.ListResourceTags"));
