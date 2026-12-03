@@ -278,7 +278,13 @@ impl Envelope {
     }
 
     pub(super) fn screen_key_metadata(&self, evidence: &Evidence) -> bool {
-        key_diagnostics_clean(self.code.as_deref(), self.error_msg.as_deref(), evidence)
+        let decoded = self.code.as_deref().and_then(parse_code);
+        key_diagnostics_clean(
+            self.code.as_deref(),
+            decoded.as_deref(),
+            self.error_msg.as_deref(),
+            evidence,
+        )
     }
 
     pub(super) fn require_success(
@@ -317,15 +323,15 @@ impl Envelope {
 }
 
 pub(super) fn key_diagnostics_clean(
-    code: Option<&RawValue>,
+    raw_code: Option<&RawValue>,
+    decoded_code: Option<&str>,
     message: Option<&str>,
     evidence: &Evidence,
 ) -> bool {
     let message = message.unwrap_or_default();
-    !code.is_some_and(|raw| {
-        evidence.text_reflects(raw.get())
-            || parse_code(raw).is_some_and(|text| evidence.text_reflects(&text))
-    }) && !go_marshal_reflects(&code, evidence)
+    !raw_code.is_some_and(|raw| evidence.text_reflects(raw.get()))
+        && !decoded_code.is_some_and(|text| evidence.text_reflects(text))
+        && !go_marshal_reflects(&raw_code, evidence)
         && !evidence.text_reflects(message)
         && !go_marshal_reflects(&message, evidence)
 }

@@ -3,7 +3,7 @@ mod ack;
 pub(super) use ack::{Ack, ProjectWriteRefused};
 
 use ack::{
-    ProjectEcho, charge_decode, decode, key_has_other_container, project_refusal,
+    DecodeError, ProjectEcho, charge_decode, decode, key_has_other_container, project_refusal,
     project_refusal_code,
 };
 use bytes::Bytes;
@@ -210,11 +210,11 @@ impl Change {
                     if !charge_decode(body.len()) {
                         return Err(Box::new(unsafe_guard_response(self.op)));
                     }
-                    Ok(
-                        lossy::with_normalized(body, |text| decode(text, status.as_u16()))
-                            .filter(|ack| ack.success == Some(false))
-                            .and_then(|ack| ack.code().filter(|code| project_refusal_code(code))),
-                    )
+                    Ok(lossy::with_normalized(body, |text| {
+                        decode(text, status.as_u16(), false).ok()
+                    })
+                    .filter(|ack| ack.success == Some(false))
+                    .and_then(|ack| ack.code.filter(|code| project_refusal_code(code))))
                 });
                 if let Ok(Some(code)) = refusal {
                     return Err(sent(project_refusal(
@@ -310,7 +310,7 @@ impl Change {
         } else {
             None
         };
-        let invalid = || {
+        let empty = || {
             Box::new(api(
                 self.op,
                 Some(status.as_u16()),
@@ -319,14 +319,21 @@ impl Change {
                 evidence,
             ))
         };
+        let invalid = || Box::new(evidence.screen_error(unsafe_guard_response(self.op)));
         let decoded = reply.decode_projection(|body| {
             if !charge_decode(body.len()) {
                 return Err(invalid());
             }
             lossy::with_normalized(body, |text| {
-                let mut ack = decode(text, status.as_u16()).ok_or_else(invalid)?;
+                let mut ack =
+                    decode(text, status.as_u16(), self.op == CREATE_KEY).map_err(|failure| {
+                        match failure {
+                            DecodeError::Empty => empty(),
+                            DecodeError::Invalid => invalid(),
+                        }
+                    })?;
                 if self.op == CREATE_KEY && key_has_other_container(text) {
-                    return Err(Box::new(unsafe_guard_response(self.op)));
+                    return Err(invalid());
                 }
                 if self.op == CREATE_PROJECT
                     && ack.success == Some(true)
@@ -335,7 +342,7 @@ impl Change {
                     #[cfg(test)]
                     super::sources_tests::record_write_decode_budget();
                     if !charge_decode(data.get().len()) {
-                        return Err(Box::new(unsafe_guard_response(self.op)));
+                        return Err(invalid());
                     }
                     ack.project = ProjectEcho::decode(&data);
                 }
@@ -370,7 +377,7 @@ impl Change {
                     );
                 }
             } else if self.op == DELETE_KEY.op
-                && ack.code().as_deref() == Some("114")
+                && ack.code.as_deref() == Some("114")
                 && let Some(key) = target.path.first()
             {
                 let sources = receipt
@@ -411,6 +418,7 @@ impl Change {
             Err(error) => {
                 if bucket
                     && reply.clean_receipt().is_some()
+                    && error.detail::<RefusedGuard>().is_none()
                     && error
                         .api_error()
                         .is_some_and(|api| api.code() == "EmptyResponse")

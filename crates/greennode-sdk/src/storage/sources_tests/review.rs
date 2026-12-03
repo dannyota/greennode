@@ -330,3 +330,104 @@ async fn project_echo_and_http_refusal_decode_under_their_response_budgets() {
         })
         .await;
 }
+
+#[tokio::test]
+async fn bucket_setting_write_rejects_mis_cased_ack_without_probing_the_bucket() {
+    let (ctx, _) = RequestContext::new();
+    let mis_cased = Server::start(vec![
+        response("200 OK", REGIONS),
+        response("200 OK", r#"{"Success":true}"#),
+        response("404 Not Found", "{}"),
+    ]);
+    let failure = client(&mis_cased, usize::MAX)
+        .put_bucket_versioning(
+            &ctx,
+            PutBucketVersioningInput {
+                project_id: "project-1".into(),
+                bucket: "bucket-a".into(),
+                enabled: Some(true),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(mis_cased.requests(), 2);
+    assert_eq!(failure.write_dispatch(), WriteDispatch::MayHaveBeenSent);
+    assert_eq!(
+        failure.error().api_error().unwrap().code(),
+        "InvalidResponse"
+    );
+    assert!(!failure.error().has_class(ErrorClass::NotFound));
+
+    let empty = Server::start(vec![
+        response("200 OK", REGIONS),
+        response("200 OK", ""),
+        response("404 Not Found", "{}"),
+    ]);
+    let failure = client(&empty, usize::MAX)
+        .put_bucket_versioning(
+            &ctx,
+            PutBucketVersioningInput {
+                project_id: "project-1".into(),
+                bucket: "bucket-a".into(),
+                enabled: Some(true),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(empty.requests(), 3);
+    assert_eq!(failure.write_dispatch(), WriteDispatch::MayHaveBeenSent);
+    assert!(failure.error().has_class(ErrorClass::NotFound));
+}
+
+#[tokio::test]
+async fn http_200_project_refusal_decodes_code_once_under_budget() {
+    let (ctx, _) = RequestContext::new();
+    ACK_CODE_DECODE_BUDGETS
+        .scope(Default::default(), async {
+            let refused =
+                project_replies([response("200 OK", r#"{"success":false,"code":"403"}"#)]);
+            let failure = client(&refused, usize::MAX)
+                .create_project(&ctx, project_input())
+                .await
+                .unwrap_err();
+            assert_eq!(refused.requests(), 10);
+            assert_eq!(failure.write_dispatch(), WriteDispatch::MayHaveBeenSent);
+            assert!(
+                failure
+                    .error()
+                    .detail::<crate::storage::write_wire::ProjectWriteRefused>()
+                    .is_some()
+            );
+            assert!(!failure.error().has_identity(ErrorClass::NotSettled));
+            assert_eq!(failure.error().api_error().unwrap().code(), "403");
+            ACK_CODE_DECODE_BUDGETS
+                .with(|budgets| assert_eq!(budgets.borrow().as_slice(), &[true]));
+        })
+        .await;
+}
+
+#[tokio::test]
+async fn http_200_key_cleanup_decodes_code_once_under_budget() {
+    let (ctx, _) = RequestContext::new();
+    for (code, expected_deleted) in [("114", true), ("112", false)] {
+        ACK_CODE_DECODE_BUDGETS
+            .scope(Default::default(), async {
+                let server = Server::start(vec![
+                    response("200 OK", REGIONS),
+                    response("201 Created", CREATED_KEY),
+                    response("200 OK", &format!(r#"{{"success":false,"code":"{code}"}}"#)),
+                ]);
+                let mut key = client(&server, usize::MAX)
+                    .create_s3_key(&ctx, CreateS3KeyInput::new("project-1"))
+                    .await
+                    .unwrap();
+                assert_eq!(key.discard_after_delivery_failure().await, expected_deleted);
+                assert_eq!(server.requests(), 3);
+                ACK_CODE_DECODE_BUDGETS
+                    .with(|budgets| assert_eq!(budgets.borrow().as_slice(), &[true]));
+            })
+            .await;
+    }
+}

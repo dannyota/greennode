@@ -206,10 +206,19 @@ async fn storage_renewal_rechecks_rejection_before_reconciling() {
 
 tokio::task_local! {
     static WRITE_DECODE_BUDGETS: std::cell::RefCell<Vec<bool>>;
+    static ACK_CODE_DECODE_BUDGETS: std::cell::RefCell<Vec<bool>>;
 }
 
 pub(super) fn record_write_decode_budget() {
     let _ = WRITE_DECODE_BUDGETS.try_with(|budgets| {
+        budgets
+            .borrow_mut()
+            .push(crate::wire::product::response::active_budget().is_some());
+    });
+}
+
+pub(super) fn record_ack_code_decode_budget() {
+    let _ = ACK_CODE_DECODE_BUDGETS.try_with(|budgets| {
         budgets
             .borrow_mut()
             .push(crate::wire::product::response::active_budget().is_some());

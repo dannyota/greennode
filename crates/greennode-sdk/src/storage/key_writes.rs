@@ -93,6 +93,7 @@ impl Client {
             };
             if key.as_ref().is_some_and(|key| key_reflects(key, &evidence))
                 || !key_diagnostics_clean(
+                    answer.raw_code.as_deref(),
                     answer.code.as_deref(),
                     answer.error_msg.as_deref(),
                     &evidence,

@@ -3,7 +3,7 @@ use serde_json::value::RawValue;
 
 use super::*;
 use crate::storage::project_write_models::ProjectRecord;
-use crate::wire::strict_json::{Shape, ShapeField, validate_canonical_shape};
+use crate::wire::strict_json::{FieldNames, Shape, ShapeFailure, ShapeField, response_shape};
 
 #[derive(Debug)]
 pub(in crate::storage) struct ProjectWriteRefused;
@@ -31,25 +31,33 @@ pub(super) fn charge_decode(bytes: usize) -> bool {
     bytes <= CAP && active_budget().is_some_and(|budget| budget.charge(bytes.saturating_mul(4)))
 }
 
-#[derive(Default, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Default)]
 pub(in crate::storage) struct Ack {
-    #[serde(skip)]
     pub(in crate::storage) status: Option<u16>,
-    #[serde(skip)]
     pub(in crate::storage) acknowledged: Option<AcknowledgedId>,
-    #[serde(skip)]
     pub(in crate::storage) sources: Option<SourceSet>,
-    #[serde(skip)]
     pub(super) gone: Option<KeyAlreadyGone>,
-    #[serde(skip)]
     pub(in crate::storage) project: Option<ProjectEcho>,
-    #[serde(skip)]
     pub(in crate::storage) issued: Option<Secret>,
     pub(in crate::storage) success: Option<bool>,
-    pub(in crate::storage) code: Option<Box<RawValue>>,
+    pub(in crate::storage) code: Option<String>,
+    pub(in crate::storage) raw_code: Option<Box<RawValue>>,
     pub(in crate::storage) error_msg: Option<String>,
     pub(in crate::storage) data: Option<Box<RawValue>>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RawAck {
+    success: Option<bool>,
+    code: Option<Box<RawValue>>,
+    error_msg: Option<String>,
+    data: Option<Box<RawValue>>,
+}
+
+pub(super) enum DecodeError {
+    Empty,
+    Invalid,
 }
 
 const fn member(name: &'static str) -> ShapeField<'static> {
@@ -78,12 +86,47 @@ pub(super) fn key_has_other_container(text: &str) -> bool {
     )
 }
 
-pub(super) fn decode(text: &str, status: u16) -> Option<Ack> {
-    validate_canonical_shape(text.as_bytes(), &ACK, text.len()).ok()?;
-    let mut ack: Ack = serde_json::from_str(text).ok()?;
-    ack.success?;
-    ack.status = Some(status);
-    Some(ack)
+pub(super) fn decode(text: &str, status: u16, keep_raw_code: bool) -> Result<Ack, DecodeError> {
+    let raw = serde_json::from_str::<&RawValue>(text).map_err(|_| DecodeError::Empty)?;
+    if raw.get() == "null" {
+        return Err(DecodeError::Empty);
+    }
+    match response_shape(raw, &ACK, FieldNames::Canonical) {
+        Ok(()) => {}
+        Err(ShapeFailure::Field) => return Err(DecodeError::Invalid),
+        Err(ShapeFailure::Type) => return Err(DecodeError::Empty),
+    }
+    let raw_ack: RawAck = serde_json::from_str(text).map_err(|_| DecodeError::Empty)?;
+    let success = raw_ack.success.ok_or(DecodeError::Empty)?;
+    let code = raw_ack
+        .code
+        .as_deref()
+        .map(decode_code)
+        .transpose()?
+        .flatten();
+    Ok(Ack {
+        status: Some(status),
+        success: Some(success),
+        code,
+        raw_code: keep_raw_code.then_some(raw_ack.code).flatten(),
+        error_msg: raw_ack.error_msg,
+        data: raw_ack.data,
+        ..Default::default()
+    })
+}
+
+fn decode_code(raw: &RawValue) -> Result<Option<String>, DecodeError> {
+    #[cfg(test)]
+    super::super::sources_tests::record_ack_code_decode_budget();
+    let text = raw.get();
+    if !charge_decode(text.len()) {
+        return Err(DecodeError::Invalid);
+    }
+    Ok(match text.as_bytes().first() {
+        Some(b'"') => serde_json::from_str(text).ok(),
+        Some(b'-' | b'0'..=b'9') => Some(text.to_owned()),
+        _ => None,
+    })
 }
 
 pub(super) fn project_refusal_code(code: &str) -> bool {
@@ -133,15 +176,6 @@ impl Ack {
             .ok_or_else(|| Box::new(unsafe_guard_response(op)))
     }
 
-    pub(in crate::storage) fn code(&self) -> Option<String> {
-        let raw = self.code.as_deref()?.get();
-        match raw.as_bytes().first() {
-            Some(b'"') => serde_json::from_str(raw).ok(),
-            Some(b'-' | b'0'..=b'9') => Some(raw.to_owned()),
-            _ => None,
-        }
-    }
-
     #[expect(
         clippy::result_large_err,
         reason = "Write failures retain the error and dispatch state"
@@ -155,12 +189,12 @@ impl Ack {
         if self.success == Some(true) {
             return Ok(());
         }
-        let code = self.code().unwrap_or_default();
+        let code = self.code.as_deref().unwrap_or_default();
         if matches!(op, CREATE_PROJECT | DELETE_PROJECT)
             && let Some(status) = self.status
-            && project_refusal_code(&code)
+            && project_refusal_code(code)
         {
-            return Err(sent(project_refusal(op, status, &code, evidence)));
+            return Err(sent(project_refusal(op, status, code, evidence)));
         }
         let sanitized = sanitize_error_text(
             self.error_msg.as_deref().unwrap_or_default(),
@@ -171,7 +205,7 @@ impl Ack {
             text.get(..text.floor_char_boundary(text.len().min(256)))
                 .unwrap_or_default()
         });
-        let error = api(op, self.status, &code, message, evidence);
+        let error = api(op, self.status, code, message, evidence);
         let error = match &self.gone {
             Some(proof) => error.with_receipt_detail(proof.clone()),
             None => error,
