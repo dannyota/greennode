@@ -1,6 +1,6 @@
 use super::options::Sources;
 
-const SERVICES: &[&str] = &["dns"];
+const SERVICES: &[&str] = &["dns", "cdn"];
 
 pub(super) fn covers(id: &str) -> bool {
     id.split_once('.')
@@ -23,5 +23,8 @@ mod tests {
         assert!(covers("dns.CreateHostedZone"));
         assert!(!covers("not-dns.CreateHostedZone"));
         assert!(!covers("dns"));
+        assert!(covers("cdn.GetWebAccelerator"));
+        assert!(!covers("not-cdn.GetWebAccelerator"));
+        assert!(!covers("cdn"));
     }
 }
