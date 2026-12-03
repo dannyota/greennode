@@ -124,7 +124,7 @@ impl Client {
                 .await
                 .map_err(|failure| with_advice(failure, "monitor.CreateLogAlarm: create may have already reached the server; list log alarms by name before creating again"))?;
             drop(sources);
-            let (alarm_id, decoded_ack) = ack_id(&reply, &CREATE, &evidence).map_err(maybe_sent)?;
+            let alarm_id = ack_id(&reply, &CREATE, &evidence).map_err(maybe_sent)?;
             let (acknowledged, stable) = if !alarm_id.is_empty() {
                 let id = reply
                     .acknowledged_id(&alarm_id)
@@ -133,7 +133,7 @@ impl Client {
                 id.recheck(&evidence).map_err(|error| maybe_sent(*error))?;
                 let sources = id.sources();
                 (Some(id), sources)
-            } else if decoded_ack {
+            } else {
                 let sources = reply
                     .clean_receipt()
                     .ok_or_else(|| maybe_sent(CREATE.invalid(reply.status, &evidence)))?
@@ -143,8 +143,6 @@ impl Client {
                     .map_err(|error| maybe_sent(*error))?
                     .clone();
                 (None, sources)
-            } else {
-                (None, SourceSet::default())
             };
             if no_wait {
                 return Ok(CreateLogAlarmOutput {
@@ -412,28 +410,13 @@ fn with_advice<T>(failure: Failure<T>, message: &str) -> Failure<T> {
     )
 }
 
-fn ack_id(
-    reply: &Reply,
-    mutation: &Mutation,
-    evidence: &Evidence,
-) -> Result<(String, bool), Error> {
+fn ack_id(reply: &Reply, mutation: &Mutation, evidence: &Evidence) -> Result<String, Error> {
     #[derive(Default, Deserialize)]
     struct Ack {
         id: Option<Box<RawValue>>,
         data: Option<Box<RawValue>>,
     }
-    let raw = match reply.decode::<Box<RawValue>>(mutation, &Shape::Any, evidence) {
-        Ok(value) => value,
-        Err(error)
-            if error.has_class(ErrorClass::NotSettled)
-                || error
-                    .api_error()
-                    .is_some_and(|api| api.code() == "InvalidResponse") =>
-        {
-            return Err(error);
-        }
-        Err(_) => return Ok((String::new(), false)),
-    };
+    let raw: Box<RawValue> = reply.decode(mutation, &Shape::Any, evidence)?;
     fn read(
         raw: &RawValue,
         mutation: &Mutation,
@@ -469,7 +452,7 @@ fn ack_id(
     if !id.is_empty() && (!PathIds::Strict.allows(&id) || evidence.id_reflects(&id)) {
         return Err(mutation.invalid(reply.status, evidence));
     }
-    Ok((id, true))
+    Ok(id)
 }
 fn scalar_id(raw: &RawValue) -> Option<String> {
     let value = raw.get();

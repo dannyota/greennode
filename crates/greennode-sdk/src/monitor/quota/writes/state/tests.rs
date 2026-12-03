@@ -330,3 +330,48 @@ async fn refused_poll_route_does_not_record_the_bearer_in_the_ledger() {
     );
     assert!(retained.evidence.can_retain_partial());
 }
+
+#[tokio::test]
+async fn full_receipt_pool_refuses_null_and_empty_order_acknowledgements() {
+    use crate::wire::product::{exit, operation::RefusedGuard, redirect::Retry};
+
+    for body in [b"" as &[u8], b"null"] {
+        let server = Server::start(vec![Response::Http {
+            status: "200 OK".into(),
+            headers: vec![("Content-Length".into(), body.len().to_string())],
+            body: body.to_vec(),
+        }]);
+        let options = ConfigOptions::default()
+            .with_region("hcm-3".into())
+            .with_static_token(Secret::new("fixture-pool-bearer"));
+        let config = Config::new(with_write_loopback(Product::Monitor, options, &server)).unwrap();
+        let client = Client::new(&config);
+        let (ctx, _) = RequestContext::new();
+        exit::scope(async {
+            let mut evidence = Evidence::for_write();
+            let op = Mutation {
+                retry: Retry::NonIdempotent,
+                ..Mutation::standard(
+                    "monitor.CreateSyntheticQuota",
+                    "billing-api/v2/synthetic/quota",
+                    &Method::POST,
+                )
+            };
+            let body = serde_json::json!({"packageId": "unit_1"});
+            let reply = client
+                .mutate::<()>(&ctx, &op, &[], Some(&body), &mut evidence)
+                .await
+                .unwrap();
+            for _ in 0..512 {
+                assert!(evidence.keep_guard_for_test("test.guard", b"{}"));
+            }
+            let error = decode_order(&reply, &op, &evidence, NOTIFICATION_REDIRECT, true)
+                .err()
+                .expect("full receipt pool must refuse empty and null order acknowledgements");
+            assert!(error.has_class(ErrorClass::InvalidInput));
+            assert!(error.detail::<RefusedGuard>().is_some());
+        })
+        .await;
+        assert_eq!(server.requests(), 1);
+    }
+}

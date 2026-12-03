@@ -1,9 +1,11 @@
 use super::mutation::SendGuard;
-use super::mutation::{GuardedBody, Mutation, before_write, maybe_sent, not_sent, screen_details};
+use super::mutation::{
+    GuardedBody, Mutation, Reply, before_write, maybe_sent, not_sent, screen_details,
+};
 use super::settlement::{NAME_PAGE_CAP, Names, Wait, name_failure, uncertain};
 use super::wire::{check_path_id, input_error, requires_failure};
 use super::{Client, CreateLogProjectInput, LogProject, ResponseField};
-use crate::wire::product::guard::{ReceiptClass, SourceSet, decide_with_sources};
+use crate::wire::product::guard::{AcknowledgedId, ReceiptClass, SourceSet, decide_with_sources};
 use crate::wire::product::{
     absence::AbsenceRoute, evidence::Evidence, options::PathIds, redirect::Retry,
 };
@@ -147,66 +149,7 @@ impl Client {
                 .await
                 .map_err(order_advice)?;
             drop(terms);
-            #[derive(Default, Deserialize)]
-            struct Acknowledgement {
-                #[serde(rename = "orderId")]
-                order_id: Option<Box<RawValue>>,
-            }
-            let raw: Box<RawValue> = reply
-                .decode(&ORDER, &Shape::Any, &evidence)
-                .map_err(|error| order_advice(maybe_sent(error)))?;
-            let (ack, decoded_ack) = if raw.get() == "null" {
-                (Acknowledgement::default(), false)
-            } else {
-                crate::wire::strict_json::validate_canonical_shape(
-                    raw.get().as_bytes(),
-                    &ORDER_BODY,
-                    raw.get().len(),
-                )
-                .map_err(|_| order_advice(maybe_sent(ORDER.invalid(reply.status, &evidence))))?;
-                let ack: Acknowledgement = serde_json::from_str(raw.get()).map_err(|_| {
-                    order_advice(maybe_sent(ORDER.error(
-                        None,
-                        "",
-                        "response failed to decode; body withheld",
-                        &evidence,
-                    )))
-                })?;
-                (ack, true)
-            };
-            let order_id = ack
-                .order_id
-                .as_deref()
-                .and_then(order_id)
-                .unwrap_or_default();
-            if !order_id.is_empty()
-                && (!PathIds::WithUnderscore.allows(&order_id) || evidence.id_reflects(&order_id))
-            {
-                return Err(maybe_sent(ORDER.invalid(reply.status, &evidence)));
-            }
-            let (receipt, stable) = if !order_id.is_empty() {
-                let receipt = reply
-                    .acknowledged_id(&order_id)
-                    .map_err(maybe_sent)?
-                    .ok_or_else(|| maybe_sent(ORDER.invalid(reply.status, &evidence)))?;
-                receipt
-                    .recheck(&evidence)
-                    .map_err(|error| maybe_sent(*error))?;
-                let sources = receipt.sources();
-                (Some(receipt), sources)
-            } else if decoded_ack {
-                let sources = reply
-                    .clean_receipt()
-                    .ok_or_else(|| maybe_sent(ORDER.invalid(reply.status, &evidence)))?
-                    .guard_source((), ReceiptClass::Ordinary, &evidence)
-                    .map_err(|error| maybe_sent(*error))?
-                    .sources()
-                    .map_err(|error| maybe_sent(*error))?
-                    .clone();
-                (None, sources)
-            } else {
-                (None, SourceSet::default())
-            };
+            let (order_id, receipt, stable) = decode_order_ack(&reply, &evidence)?;
             let mut output = CreateLogProjectOutput {
                 log_project: LogProject::default(),
                 order_id,
@@ -457,6 +400,52 @@ impl Client {
     }
 }
 
+fn decode_order_ack(
+    reply: &Reply,
+    evidence: &Evidence,
+) -> Result<(String, Option<AcknowledgedId>, SourceSet), Failure<CreateLogProjectOutput>> {
+    #[derive(Default, Deserialize)]
+    struct Acknowledgement {
+        #[serde(rename = "orderId")]
+        order_id: Option<Box<RawValue>>,
+    }
+    let ack: Acknowledgement = reply
+        .decode(&ORDER, &ORDER_BODY, evidence)
+        .map_err(|error| order_advice(maybe_sent(error)))?;
+    let order_id = ack
+        .order_id
+        .as_deref()
+        .and_then(order_id)
+        .unwrap_or_default();
+    if !order_id.is_empty()
+        && (!PathIds::WithUnderscore.allows(&order_id) || evidence.id_reflects(&order_id))
+    {
+        return Err(maybe_sent(ORDER.invalid(reply.status, evidence)));
+    }
+    let (receipt, stable) = if !order_id.is_empty() {
+        let receipt = reply
+            .acknowledged_id(&order_id)
+            .map_err(maybe_sent)?
+            .ok_or_else(|| maybe_sent(ORDER.invalid(reply.status, evidence)))?;
+        receipt
+            .recheck(evidence)
+            .map_err(|error| maybe_sent(*error))?;
+        let sources = receipt.sources();
+        (Some(receipt), sources)
+    } else {
+        let sources = reply
+            .clean_receipt()
+            .ok_or_else(|| maybe_sent(ORDER.invalid(reply.status, evidence)))?
+            .guard_source((), ReceiptClass::Ordinary, evidence)
+            .map_err(|error| maybe_sent(*error))?
+            .sources()
+            .map_err(|error| maybe_sent(*error))?
+            .clone();
+        (None, sources)
+    };
+    Ok((order_id, receipt, stable))
+}
+
 fn order_id(raw: &RawValue) -> Option<String> {
     let value = raw.get();
     match value.as_bytes().first() {
@@ -497,4 +486,57 @@ pub(super) fn safe_project_guard(project: &LogProject, evidence: &Evidence) -> b
         ]
         .into_iter()
         .any(|value| evidence.text_reflects(value)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::testing::{Product, Response, Server, with_write_loopback};
+    use crate::wire::product::{exit, operation::RefusedGuard};
+    use crate::{Config, ConfigOptions, Secret};
+
+    #[tokio::test]
+    async fn full_receipt_pool_refuses_empty_and_null_log_project_acks() {
+        for body in [b"" as &[u8], b"null"] {
+            let server = Server::start(vec![Response::Http {
+                status: "201 Created".into(),
+                headers: vec![("Content-Length".into(), body.len().to_string())],
+                body: body.to_vec(),
+            }]);
+            let options = ConfigOptions::default()
+                .with_region("hcm-3".into())
+                .with_static_token(Secret::new("fixture-log-pool-bearer"));
+            let config =
+                Config::new(with_write_loopback(Product::Monitor, options, &server)).unwrap();
+            let client = Client::new(&config);
+            let (ctx, _) = RequestContext::new();
+            exit::scope(async {
+                let mut evidence = Evidence::for_write();
+                let wire = serde_json::json!({"packageId": "pkg-1"});
+                let body = GuardedBody {
+                    value: &wire,
+                    ids: &["pkg-1"],
+                };
+                let op = Mutation {
+                    retry: Retry::NonIdempotent,
+                    ..ORDER
+                };
+                let reply = client
+                    .mutate::<()>(&ctx, &op, &[], Some(&body), &mut evidence)
+                    .await
+                    .unwrap();
+                for _ in 0..512 {
+                    assert!(evidence.keep_guard_for_test("test.guard", b"{}"));
+                }
+                let failure = decode_order_ack(&reply, &evidence)
+                    .err()
+                    .expect("full receipt pool must refuse empty and null log project acks");
+                assert_eq!(failure.write_dispatch(), WriteDispatch::MayHaveBeenSent);
+                assert!(failure.error().has_class(ErrorClass::InvalidInput));
+                assert!(failure.error().detail::<RefusedGuard>().is_some());
+            })
+            .await;
+            assert_eq!(server.requests(), 1);
+        }
+    }
 }
