@@ -1,23 +1,25 @@
-use std::collections::{BTreeMap, HashSet};
+use std::collections::HashSet;
 
 use http::{Method, StatusCode};
 use serde::Serialize;
-use serde_json::{Value, value::RawValue};
+use serde_json::Value;
 
-use super::user_guard::USER;
+use super::user_guard::{CreateAck, USER, valid_username};
 use super::user_password::validate_password;
-use super::wire::{ObservedResponse, REDACTED, Screen, Wire};
-use super::writes::{error_reason, guard_failed, guard_refusal, settle, write_operation};
+use super::wire::{ObservedResponse, REDACTED, Screen};
+use super::writes::{
+    error_reason, guard_failed, guard_refusal, not_sent, settle, take_source, write_operation,
+};
 use super::{
     Api, Client, LIST_CAP, Operation, Page, User, UserDetail, WriteError, id_input, invalid_input,
     read_operation,
 };
 use crate::wire::product::{
     evidence::{Evidence, HeldEvidence, Redactor},
-    options::PathIds,
+    guard::{AcknowledgedId, Guarded, SourceSet},
+    options::{PathIds, Sources},
     redirect::Retry,
 };
-use crate::wire::strict_json::{Shape, ShapeField};
 use crate::{Error, ErrorClass, Failure, RecoveryAdvice, RequestContext, Secret, WriteDispatch};
 
 const USERS: &str = "accounts-api/v1/iam-users";
@@ -205,40 +207,6 @@ pub fn redact_reset_user_id<'a>(
     redact_user_id(&evidence, id)
 }
 
-#[derive(Default)]
-enum CreateAck {
-    #[default]
-    Empty,
-    Object(Box<crate::wire::product::guard::AcknowledgedId>),
-}
-
-impl Wire for CreateAck {
-    const SHAPE: Shape<'static> = Shape::Object(&[ShapeField {
-        name: "id",
-        shape: Shape::Any,
-    }]);
-
-    fn decode(_: &RawValue) -> Result<Self, serde_json::Error> {
-        Ok(Self::Empty)
-    }
-
-    fn decode_acknowledgement(
-        raw: &RawValue,
-        receipt: crate::wire::product::guard::CleanReceipt<'_>,
-    ) -> Result<Self, crate::iam::wire::AcknowledgementError> {
-        let fields: BTreeMap<String, &RawValue> = serde_json::from_str(raw.get())?;
-        let id = super::wire::field(&fields, "id")
-            .map(|raw| serde_json::from_str::<String>(raw.get()))
-            .transpose()?
-            .unwrap_or_default();
-        Ok(if id.is_empty() {
-            Self::Empty
-        } else {
-            Self::Object(Box::new(receipt.bind_id(&id)?))
-        })
-    }
-}
-
 #[expect(clippy::result_large_err, reason = "The SDK returns Failure by value")]
 impl Client {
     /// Sends one create and confirms its attributable response ID. An exact-name candidate alone cannot prove ownership.
@@ -286,6 +254,7 @@ impl Client {
                     &op,
                     &[],
                     (Some(&username), &password),
+                    &SourceSet::default(),
                     &mut evidence,
                 )
                 .await;
@@ -302,27 +271,29 @@ impl Client {
                     ));
                 }
             };
-            let CreateAck::Object(acknowledged) = ack else {
-                let (candidate, cause) = match self
-                    .lookup_created_user(ctx, &username, &mut evidence)
-                    .await
-                {
-                    Ok(candidate) => (candidate.unwrap_or_default(), None),
-                    Err(failure) => (String::new(), Some(failure.into_parts().0)),
-                };
-                return Err(create_failed(
-                    cause,
-                    WriteError::UserCreateUncertain,
-                    fallback_user(&username, "", &candidate, &evidence),
-                    generated.then_some(password),
-                    &evidence,
-                ));
+            let acknowledged = match ack {
+                CreateAck::Object(acknowledged) => acknowledged,
+                other => {
+                    let (candidate, cause) = match self
+                        .lookup_created_user(ctx, &username, other.empty_receipt(), &mut evidence)
+                        .await
+                    {
+                        Ok(candidate) => (candidate.unwrap_or_default(), None),
+                        Err(failure) => (String::new(), Some(failure.into_parts().0)),
+                    };
+                    return Err(create_failed(
+                        cause,
+                        WriteError::UserCreateUncertain,
+                        fallback_user(&username, "", &candidate, &evidence),
+                        generated.then_some(password),
+                        &evidence,
+                    ));
+                }
             };
-            let id = acknowledged
+            let Some(id) = acknowledged
                 .recheck(&evidence)
                 .ok()
-                .filter(|id| safe_user_id(id, &evidence));
-            let Some(id) = id.filter(|_| evidence.keep_acknowledgement(&acknowledged).is_ok())
+                .filter(|id| safe_user_id(id, &evidence))
             else {
                 return Err(create_failed(
                     None,
@@ -333,7 +304,13 @@ impl Client {
                 ));
             };
             let result = self
-                .confirm_created_user::<CreateUserOutput>(ctx, id, &username, &mut evidence)
+                .confirm_created_user::<CreateUserOutput>(
+                    ctx,
+                    id,
+                    &username,
+                    &acknowledged.sources(),
+                    &mut evidence,
+                )
                 .await;
             if let Err(error) = acknowledged.recheck(&evidence) {
                 return Err(create_failed(
@@ -375,7 +352,8 @@ impl Client {
         crate::wire::product::exit::finish!("iam.DeleteUser", async {
             let id = input.user_id.as_str();
             let mut evidence = self.write_evidence(ctx, DELETE, &[("UserID", id)], &[])?;
-            self.guard_user(ctx, DELETE, id, false, &mut evidence)
+            let (_, sources) = self
+                .guard_user(ctx, DELETE, id, false, &mut evidence)
                 .await?;
             let op = user_write(
                 DELETE,
@@ -384,8 +362,15 @@ impl Client {
                 Retry::Repeatable,
                 &[StatusCode::NO_CONTENT],
             );
-            self.write::<Value, _>(ctx, Api::Accounts, &op, &[id], None, &mut evidence)
-                .await?;
+            self.write_with_sources::<Value, _>(
+                ctx,
+                Api::Accounts,
+                &op,
+                &[id],
+                (None, Sources::Declared(&sources)),
+                &mut evidence,
+            )
+            .await?;
             Ok(DeleteUserOutput {})
         })
     }
@@ -404,7 +389,7 @@ impl Client {
             if let Some(password) = &input.password {
                 evidence.add_operation_password(password);
             }
-            self.guard_user(ctx, RESET, id, true, &mut evidence).await?;
+            let (_, sources) = self.guard_user(ctx, RESET, id, true, &mut evidence).await?;
             let (password, generated) = self.prepare_password(ctx, input.password, length)?;
             let op = user_write(
                 RESET,
@@ -414,7 +399,14 @@ impl Client {
                 &[StatusCode::NO_CONTENT],
             );
             match self
-                .write_user_password::<Value, _>(ctx, &op, &[id], (None, &password), &mut evidence)
+                .write_user_password::<Value, _>(
+                    ctx,
+                    &op,
+                    &[id],
+                    (None, &password),
+                    &sources,
+                    &mut evidence,
+                )
                 .await
             {
                 Ok(_) => Ok(ResetUserPasswordOutput {
@@ -449,9 +441,12 @@ impl Client {
         ctx: &RequestContext,
         id: &str,
         username: &str,
+        sources: &SourceSet,
         evidence: &mut Evidence,
     ) -> Result<UserDetail, Failure<O>> {
-        let user = self.fetch_verified_user(ctx, CREATE, id, evidence).await?;
+        let (user, _) = self
+            .fetch_verified_user(ctx, CREATE, id, sources, evidence)
+            .await?;
         if user.username != username || evidence.text_reflects(username) {
             return Err(guard_refusal(
                 "iam: iam.CreateUser: user confirmation identity mismatch",
@@ -465,27 +460,34 @@ impl Client {
         &self,
         ctx: &RequestContext,
         username: &str,
+        ack: Option<&AcknowledgedId>,
         evidence: &mut Evidence,
     ) -> Result<Option<String>, Failure<()>> {
+        let ack_sources = ack.map(AcknowledgedId::sources).unwrap_or_default();
         let op = Operation {
             sensitive: true,
             reflection: crate::wire::product::operation::Reflection::Refuse,
             ..read_operation(CREATE, USERS, LIST_CAP, false)
         };
-        let page: Page<User> = self
-            .fetch::<_, ()>(
+        let page: Guarded<Page<User>> = self
+            .fetch_source::<_, ()>(
                 ctx,
                 Api::Accounts,
                 &op,
-                &[],
-                &[
-                    ("name", username),
-                    ("pageNumber", "0"),
-                    ("pageSize", "1000"),
-                ],
+                (
+                    &[],
+                    &[
+                        ("name", username),
+                        ("pageNumber", "0"),
+                        ("pageSize", "1000"),
+                    ],
+                ),
+                &ack_sources,
                 evidence,
             )
             .await?;
+        let (page, mut confirm_sources) = take_source(page, evidence)?;
+        confirm_sources.extend(&ack_sources);
         let lookup_failure = |reason| guard_refusal(&format!("iam: {CREATE}: {reason}"), None);
         let count = i64::try_from(page.items.len()).unwrap_or(i64::MAX);
         if page.page_number != Some(0)
@@ -518,9 +520,13 @@ impl Client {
             }
         }
         let found = found.ok_or_else(|| lookup_failure("no exact user lookup match"))?;
-        self.confirm_created_user(ctx, found, username, evidence)
-            .await
-            .map(|user| Some(user.id))
+        let user = self
+            .confirm_created_user(ctx, found, username, &confirm_sources, evidence)
+            .await?;
+        if let Some(ack) = ack {
+            ack.recheck(evidence).map_err(|error| not_sent(*error))?;
+        }
+        Ok(Some(user.id))
     }
 }
 
@@ -577,13 +583,6 @@ pub(super) fn uncertain_write<T>(
     Failure::new(error, partial, dispatch)
 }
 
-fn valid_username(username: &str) -> bool {
-    !username.is_empty()
-        && username.len() <= 4096
-        && !username
-            .chars()
-            .any(|ch| ch.is_whitespace() || ch.is_control())
-}
 fn safe_user_id(id: &str, evidence: &impl Redactor) -> bool {
     PathIds::Strict.allows(id) && !evidence.id_reflects(id)
 }
@@ -738,7 +737,7 @@ mod case_tests {
             let client = Client::new(&config);
             let mut evidence = Evidence::new();
             let _ = client
-                .lookup_created_user(&RequestContext::new().0, "target", &mut evidence)
+                .lookup_created_user(&RequestContext::new().0, "target", None, &mut evidence)
                 .await;
             assert_eq!(server.requests(), if should_confirm { 2 } else { 1 });
         }

@@ -97,6 +97,28 @@ crate::error::debug_record!(ListVolumesByServerInput { server_id });
 /// Volumes attached to the server, including the boot volume.
 pub type ListVolumesByServerOutput = List<Volume>;
 
+#[derive(Serialize)]
+pub(super) struct VolumeDetail {
+    pub(super) volume: Volume,
+    #[serde(skip)]
+    pub(super) attachment_known: bool,
+}
+
+crate::error::debug_record!(VolumeDetail {
+    volume,
+    attachment_known
+});
+
+impl crate::wire::product::output::PublicOutput for VolumeDetail {
+    fn public_reflects(
+        &self,
+        scan: &crate::wire::product::output::FieldScan<'_>,
+        identifier: bool,
+    ) -> bool {
+        self.volume.public_reflects(scan, identifier)
+    }
+}
+
 #[expect(
     clippy::result_large_err,
     reason = "The public API returns Failure by value"
@@ -135,6 +157,7 @@ impl Client {
     pub(super) async fn volumes_source(
         &self,
         ctx: &RequestContext,
+        name: &str,
         page: i64,
         evidence: &mut Evidence,
         sources: &SourceSet,
@@ -146,7 +169,7 @@ impl Client {
             VOLUMES,
             (
                 &[&project],
-                &[("name", ""), ("page", &page), ("size", &size)],
+                &[("name", name), ("page", &page), ("size", &size)],
             ),
             evidence,
             (sources, ReceiptClass::Page),
@@ -217,6 +240,18 @@ impl Client {
         id: &str,
         evidence: &mut Evidence,
     ) -> Result<Guarded<Volume>, Box<Error>> {
+        self.volume_source_with_sources(ctx, id, evidence, &SourceSet::default())
+            .await
+    }
+
+    pub(super) async fn volume_source_with_sources(
+        &self,
+        ctx: &RequestContext,
+        id: &str,
+        evidence: &mut Evidence,
+        sources: &SourceSet,
+    ) -> Result<Guarded<Volume>, Box<Error>> {
+        path_id(VOLUME.id, "VolumeID", id)?;
         let project = self.project(ctx, evidence).await?;
         let current = self
             .read_source(
@@ -224,11 +259,41 @@ impl Client {
                 VOLUME,
                 (&[&project, id], &[]),
                 evidence,
-                (&SourceSet::default(), ReceiptClass::Ordinary),
+                (sources, ReceiptClass::Ordinary),
                 |raw, names| decode_volume_detail(raw, names, id).map(|(volume, _)| volume),
             )
             .await?;
         require_status(current.recheck(evidence)?)?;
+        Ok(current)
+    }
+
+    pub(super) async fn volume_detail_source(
+        &self,
+        ctx: &RequestContext,
+        id: &str,
+        evidence: &mut Evidence,
+        sources: &SourceSet,
+    ) -> Result<Guarded<VolumeDetail>, Box<Error>> {
+        path_id(VOLUME.id, "VolumeID", id)?;
+        let project = self.project(ctx, evidence).await?;
+        let current = self
+            .read_source(
+                ctx,
+                VOLUME,
+                (&[&project, id], &[]),
+                evidence,
+                (sources, ReceiptClass::Ordinary),
+                |raw, names| {
+                    decode_volume_detail(raw, names, id).map(|(volume, attachment_known)| {
+                        VolumeDetail {
+                            volume,
+                            attachment_known,
+                        }
+                    })
+                },
+            )
+            .await?;
+        require_status(&current.recheck(evidence)?.volume)?;
         Ok(current)
     }
 
@@ -256,11 +321,14 @@ impl Client {
             VOLUME,
             &[&project, id],
             evidence,
-            &Options {
-                sources: Sources::Declared(sources),
-                attempt_check: carried.as_ref().map(|_| AttemptCheck(&check)),
-                ..Options::DEFAULT
-            },
+            (
+                &Options {
+                    sources: Sources::Declared(sources),
+                    attempt_check: carried.as_ref().map(|_| AttemptCheck(&check)),
+                    ..Options::DEFAULT
+                },
+                false,
+            ),
             |raw, names| {
                 let (volume, _) = decode_volume_detail(raw, names, id)
                     .map_err(|issue| VOLUME.decode_error(issue))?;
@@ -346,12 +414,31 @@ impl Client {
     ) -> Result<Guarded<ListVolumesByServerOutput>, Box<Error>> {
         path_id(BY_SERVER.id, "ServerID", id)?;
         let project = self.project(ctx, evidence).await?;
+        let empty = SourceSet::default();
+        let carried = (evidence.guard_checkpoint() != 0)
+            .then(|| Guarded::from_checkpoint((), evidence, 0))
+            .transpose()?;
+        let check = |credentials: &_| {
+            carried.as_ref().and_then(|proof| {
+                proof
+                    .recheck(&Evidence::from_credentials(credentials))
+                    .err()
+            })
+        };
+        let retain_for_legacy = evidence.guards_reads();
         self.read_inventory_source(
             ctx,
             BY_SERVER,
             &[&project, id],
             evidence,
-            &Options::DEFAULT,
+            (
+                &Options {
+                    sources: Sources::Declared(&empty),
+                    attempt_check: carried.as_ref().map(|_| AttemptCheck(&check)),
+                    ..Options::DEFAULT
+                },
+                retain_for_legacy,
+            ),
             |raw, names| {
                 decode_volumes_by_server(raw, names).map_err(|issue| BY_SERVER.decode_error(issue))
             },
@@ -365,7 +452,7 @@ impl Client {
         read: Read,
         path: &[&str],
         evidence: &mut Evidence,
-        options: &Options<'_>,
+        (options, retain_for_legacy): (&Options<'_>, bool),
         from_wire: impl FnOnce(&RawValue, FieldNames) -> Result<T, Box<Error>>,
     ) -> Result<Guarded<T>, Box<Error>> {
         let mut jitter = || self.session.retry_jitter();
@@ -408,6 +495,13 @@ impl Client {
             .map_err(|issue| read.decode_error(issue))?
         })?;
         guarded.recheck(evidence)?;
+        if retain_for_legacy {
+            reply
+                .clean_receipt()
+                .ok_or_else(|| Box::new(operation::unsafe_guard_response(read.id)))?
+                .guard(())?
+                .retain(evidence)?;
+        }
         reply.accept_read();
         Ok(guarded)
     }

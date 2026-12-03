@@ -1,9 +1,11 @@
-use crate::wire::product::guard::Guarded;
+use crate::wire::product::{
+    evidence::Evidence,
+    guard::{Guarded, ReceiptClass, SourceSet, decide_with_sources},
+};
 use http::Method;
 use serde::Serialize;
 use serde_json::json;
 
-use crate::wire::product::evidence::Evidence;
 use crate::{Error, ErrorClass, Failure, RequestContext, WriteDispatch};
 
 use super::wire::{DETAIL_SHAPE, Object, Redact, api, shape};
@@ -231,20 +233,21 @@ impl Client {
             Some(&body),
         )
         .map_err(not_sent)?;
-        let volume = Guarded::read_preflight(
-            &mut evidence,
-            async |evidence| self.volume(ctx, input.volume, evidence).await,
-            std::convert::identity,
-        )
-        .await
-        .map_err(not_sent)?;
+        let volume = self
+            .volume_source(ctx, input.volume, &mut evidence)
+            .await
+            .map_err(not_sent)?;
+        let mut write_sources = volume.sources().map_err(not_sent)?.clone();
         let current = volume.recheck(&evidence).map_err(not_sent)?;
         screen_state(&evidence, current).map_err(not_sent)?;
         let attach = matches!(input.mode, AttachmentMode::Attach);
         if attached(current, input.server) == attach {
+            let current = volume.into_checked(&evidence).map_err(not_sent)?;
+            let current =
+                decide_with_sources(&evidence, &write_sources, |_| current).map_err(not_sent)?;
             return finish(
                 AttachVolumeOutput {
-                    volume: volume.into_checked(&evidence).map_err(not_sent)?,
+                    volume: current,
                     changed: false,
                 },
                 Ok(()),
@@ -257,9 +260,17 @@ impl Client {
         }
         let project = self.project(ctx, &mut evidence).await.map_err(not_sent)?;
         if let AttachmentMode::Detach { allow_running } = input.mode {
-            self.check_detachment(ctx, &project, &input, &volume, allow_running, &mut evidence)
+            let server_sources = self
+                .check_detachment(
+                    ctx,
+                    (&project, &input),
+                    (&volume, &write_sources),
+                    allow_running,
+                    &mut evidence,
+                )
                 .await
                 .map_err(not_sent)?;
+            write_sources.extend(&server_sources);
         }
         let mut volume = volume.into_checked(&evidence).map_err(not_sent)?;
         self.send_write(
@@ -267,6 +278,7 @@ impl Client {
             mutation,
             &[&project, input.volume, input.server],
             Some(&body),
+            &write_sources,
             &mut evidence,
         )
         .await?;
@@ -280,9 +292,9 @@ impl Client {
             };
             self.settle(
                 ctx,
-                mutation.id,
-                input.volume,
+                (mutation.id, input.volume),
                 settlement,
+                &write_sources,
                 &mut volume,
                 &mut evidence,
             )
@@ -305,45 +317,41 @@ impl Client {
     async fn check_detachment(
         &self,
         ctx: &RequestContext,
-        project: &str,
-        input: &Attachment<'_>,
-        volume: &Guarded<Volume>,
+        (project, input): (&str, &Attachment<'_>),
+        (volume, volume_sources): (&Guarded<Volume>, &SourceSet),
         allow_running: bool,
         evidence: &mut Evidence,
-    ) -> Result<(), Box<Error>> {
+    ) -> Result<SourceSet, Box<Error>> {
         let read = Read::vserver(
             DETACH.id,
             "v2/{}/servers/{}",
             "invalid response shape; body withheld",
         );
-        let server = Guarded::read_preflight(
-            evidence,
-            async |evidence| {
-                self.read(
-                    ctx,
-                    read,
-                    &[project, input.server],
-                    &[],
-                    evidence,
-                    |raw, names| {
-                        let envelope = Object::parse(raw, names)?;
-                        envelope.get("data")?.map_or_else(
-                            || Ok(DetachServerState::default()),
-                            |data| {
-                                let row = Object::parse(data, names)?;
-                                Ok(DetachServerState {
-                                    status: row.value("status")?,
-                                    boot_volume_id: row.value("bootVolumeId")?,
-                                })
-                            },
-                        )
-                    },
-                )
-                .await
-            },
-            std::convert::identity,
-        )
-        .await?;
+        let server = self
+            .read_source(
+                ctx,
+                read,
+                (&[project, input.server], &[]),
+                evidence,
+                (volume_sources, ReceiptClass::Ordinary),
+                |raw, names| {
+                    let envelope = Object::parse(raw, names)?;
+                    envelope.get("data")?.map_or_else(
+                        || Ok(DetachServerState::default()),
+                        |data| {
+                            let row = Object::parse(data, names)?;
+                            Ok(DetachServerState {
+                                status: row.value("status")?,
+                                boot_volume_id: row.value("bootVolumeId")?,
+                            })
+                        },
+                    )
+                },
+            )
+            .await?;
+        let server_sources = server.sources()?.clone();
+        let mut check_sources = volume_sources.clone();
+        check_sources.extend(&server_sources);
         let DetachServerState {
             status,
             boot_volume_id: boot,
@@ -352,30 +360,36 @@ impl Client {
         let server = safe_label(input.server, evidence);
         let id = safe_label(input.volume, evidence);
         if !super::inventory::response_id(boot) {
-            return Err(refusal(
-                WriteRefusal::BootVolume,
-                &format!(
-                    "volume: cannot detach the boot volume: volume.DetachVolume: server {server} reported no boot volume id; refusing to detach volume {id} until this is confirmed safe"
-                ),
-            ));
+            return Err(decide_with_sources(evidence, &check_sources, |_| {
+                refusal(
+                    WriteRefusal::BootVolume,
+                    &format!(
+                        "volume: cannot detach the boot volume: volume.DetachVolume: server {server} reported no boot volume id; refusing to detach volume {id} until this is confirmed safe"
+                    ),
+                )
+            })?);
         }
         if volume.bootable || volume.uuid == *boot {
-            return Err(refusal(
-                WriteRefusal::BootVolume,
-                &format!(
-                    "volume: cannot detach the boot volume: volume.DetachVolume: volume {id} is server {server}'s boot volume"
-                ),
-            ));
+            return Err(decide_with_sources(evidence, &check_sources, |_| {
+                refusal(
+                    WriteRefusal::BootVolume,
+                    &format!(
+                        "volume: cannot detach the boot volume: volume.DetachVolume: volume {id} is server {server}'s boot volume"
+                    ),
+                )
+            })?);
         }
         if !allow_running && !crate::go_text::go_equal_fold(status, "STOPPED") {
-            return Err(refusal(
-                WriteRefusal::ServerRunning,
-                &format!(
-                    "volume: server is running: volume.DetachVolume: server {server} is {status:?}, not STOPPED; stop it first, or unmount and pass AllowRunning"
-                ),
-            ));
+            return Err(decide_with_sources(evidence, &check_sources, |_| {
+                refusal(
+                    WriteRefusal::ServerRunning,
+                    &format!(
+                        "volume: server is running: volume.DetachVolume: server {server} is {status:?}, not STOPPED; stop it first, or unmount and pass AllowRunning"
+                    ),
+                )
+            })?);
         }
-        Ok(())
+        decide_with_sources(evidence, &check_sources, |_| server_sources)
     }
 
     /// Deletes a volume only after a current read confirms it is detached.
@@ -390,14 +404,14 @@ impl Client {
             path_id(DELETE.id, "VolumeID", id).map_err(not_sent)?;
             self.guard_inputs(ctx, &mut evidence, &[id], None)
                 .map_err(not_sent)?;
-            let guarded = Guarded::read_preflight(
-                &mut evidence,
-                async |evidence| self.volume_detail(ctx, id, evidence).await,
-                std::convert::identity,
-            )
-            .await
-            .map_err(not_sent)?;
-            let (volume, attachment_known) = guarded.recheck(&evidence).map_err(not_sent)?;
+            let guarded = self
+                .volume_detail_source(ctx, id, &mut evidence, &SourceSet::default())
+                .await
+                .map_err(not_sent)?;
+            let write_sources = guarded.sources().map_err(not_sent)?.clone();
+            let detail = guarded.recheck(&evidence).map_err(not_sent)?;
+            let volume = &detail.volume;
+            let attachment_known = detail.attachment_known;
             screen_state(&evidence, volume).map_err(not_sent)?;
             if in_use(volume)
                 || !volume.server_id.is_empty()
@@ -406,31 +420,48 @@ impl Client {
                     .as_ref()
                     .is_some_and(|servers| !servers.is_empty())
             {
-                return Err(not_sent(refusal(
-                    WriteRefusal::VolumeInUse,
-                    &format!(
-                        "volume: volume in use: volume.DeleteVolume: volume {} is attached to a server; detach it first",
-                        safe_label(id, &evidence)
-                    ),
-                )));
+                return Err(not_sent(
+                    decide_with_sources(&evidence, &write_sources, |_| {
+                        refusal(
+                            WriteRefusal::VolumeInUse,
+                            &format!(
+                                "volume: volume in use: volume.DeleteVolume: volume {} is attached to a server; detach it first",
+                                safe_label(id, &evidence)
+                            ),
+                        )
+                    })
+                    .map_err(not_sent)?,
+                ));
             }
             if !attachment_known
                 || (!available(volume) && !crate::go_text::go_equal_fold(&volume.status, "ERROR"))
             {
-                return Err(not_sent(shape(DELETE.id, DETAIL_SHAPE)));
+                return Err(not_sent(
+                    decide_with_sources(&evidence, &write_sources, |_| {
+                        shape(DELETE.id, DETAIL_SHAPE)
+                    })
+                    .map_err(not_sent)?,
+                ));
             }
             let project = self.project(ctx, &mut evidence).await.map_err(not_sent)?;
-            let (mut volume, _) = guarded.into_checked(&evidence).map_err(not_sent)?;
-            self.send_write(ctx, &DELETE, &[&project, id], None, &mut evidence)
-                .await?;
+            let mut volume = guarded.into_checked(&evidence).map_err(not_sent)?.volume;
+            self.send_write(
+                ctx,
+                &DELETE,
+                &[&project, id],
+                None,
+                &write_sources,
+                &mut evidence,
+            )
+            .await?;
             let result = if input.no_wait {
                 Ok(())
             } else {
                 self.settle(
                     ctx,
-                    DELETE.id,
-                    id,
+                    (DELETE.id, id),
                     Settlement::Deleted,
+                    &write_sources,
                     &mut volume,
                     &mut evidence,
                 )

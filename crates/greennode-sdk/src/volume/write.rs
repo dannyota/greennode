@@ -1,4 +1,6 @@
-use crate::wire::product::guard::{AcknowledgedId, guarded_poll};
+use crate::wire::product::guard::{
+    AcknowledgedId, Guarded, SourceSet, decide_with_sources, guarded_poll,
+};
 use std::time::Duration;
 
 use http::{Method, StatusCode};
@@ -8,7 +10,7 @@ use serde_json::Value;
 use crate::wire::product::{
     evidence::Evidence,
     operation::{self, Operation, Output},
-    options::Options,
+    options::{Options, Sources},
     redirect::{Classification, Retry},
     retry, sender,
 };
@@ -134,6 +136,7 @@ impl Client {
         mutation: &Mutation,
         path: &[&str],
         body: Option<&Value>,
+        sources: &SourceSet,
         evidence: &mut Evidence,
     ) -> Result<Acknowledgement, Failure<O>> {
         self.guard_inputs(ctx, evidence, path, body)
@@ -175,11 +178,15 @@ impl Client {
             report_redirect: mutation.once,
             retry_config: retry::Config::default(),
         };
+        let options = Options {
+            sources: Sources::Declared(sources),
+            ..Options::DEFAULT
+        };
         operation::execute_with_evidence::<Acknowledgement>(
             runtime,
             base,
             &operation,
-            &Options::DEFAULT,
+            &options,
             path,
             &[],
             self.session.bearer_source(),
@@ -209,15 +216,17 @@ impl Client {
     pub(super) async fn settle(
         &self,
         ctx: &RequestContext,
-        op: &str,
-        id: &str,
+        (op, id): (&str, &str),
         settlement: Settlement<'_>,
+        initial_sources: &SourceSet,
         latest: &mut Volume,
         evidence: &mut Evidence,
     ) -> Result<(), Box<Error>> {
         let clock = self.session.clock();
         let deadline = clock.monotonic_now() + WAIT_BOUND;
         let wait = ctx.child_with_deadline(deadline);
+        let stable = settlement.stable_sources();
+        let mut carried = initial_sources.clone();
         guarded_poll!(evidence, {
             if let Some(end) = ctx.check(clock) {
                 return Err(Box::new(end.into()));
@@ -226,14 +235,18 @@ impl Client {
                 return Err(settlement.timeout(op, id, None, evidence));
             }
             settlement.check_receipt(evidence)?;
-            let read = self.volume(&wait, id, evidence).await;
+            let mut poll_sources = stable.clone();
+            poll_sources.extend(&carried);
+            let read = self
+                .volume_source_with_sources(&wait, id, evidence, &poll_sources)
+                .await;
             #[cfg(any(test, feature = "test-support"))]
             clock.volume_confirmation_read_completed();
             let step = match read {
                 Err(error) if error.has_identity(ErrorClass::Auth) => Err(error),
-                read => settlement
-                    .check_receipt(evidence)
-                    .and_then(|()| settlement.observe(id, read, latest, evidence)),
+                read => settlement.check_receipt(evidence).and_then(|()| {
+                    settlement.observe(id, read, &poll_sources, &mut carried, latest, evidence)
+                }),
             };
             let wait_end = wait.check(clock);
             if let Some(end) = ctx.check(clock) {
@@ -267,6 +280,13 @@ pub(super) enum Settlement<'a> {
 }
 
 impl Settlement<'_> {
+    fn stable_sources(&self) -> SourceSet {
+        match self {
+            Self::Created(receipt) => receipt.sources(),
+            _ => SourceSet::default(),
+        }
+    }
+
     fn check_receipt(&self, evidence: &Evidence) -> Result<(), Box<Error>> {
         match self {
             Self::Created(receipt) => receipt.recheck(evidence).map(drop),
@@ -277,29 +297,51 @@ impl Settlement<'_> {
     fn observe(
         &self,
         id: &str,
-        read: Result<Volume, Box<Error>>,
+        read: Result<Guarded<Volume>, Box<Error>>,
+        poll_sources: &SourceSet,
+        carried: &mut SourceSet,
         latest: &mut Volume,
         evidence: &mut Evidence,
     ) -> Result<bool, Box<Error>> {
         match read {
-            Err(error)
-                if matches!(self, Self::Created(_) | Self::Deleted)
-                    && evidence.use_absence(&error, super::inventory::VOLUME_ABSENCE, &[id])? =>
-            {
+            Err(error) if matches!(self, Self::Created(_) | Self::Deleted) => {
+                let Some(absence) = error.absence_sources(super::inventory::VOLUME_ABSENCE, &[id])
+                else {
+                    return Err(error);
+                };
+                let mut decision = poll_sources.clone();
+                decision.extend(&absence);
+                decide_with_sources(evidence, &decision, |_| ())?;
                 match self {
-                    Self::Created(_) => Ok(false),
+                    Self::Created(_) => {
+                        *carried = absence;
+                        Ok(false)
+                    }
                     Self::Deleted => Ok(true),
                     _ => Err(error),
                 }
             }
             Err(error) => Err(error),
-            Ok(volume) => {
+            Ok(guarded) => {
+                let current = guarded.sources()?.clone();
+                let mut decision = poll_sources.clone();
+                decision.extend(&current);
+                let volume = guarded.into_checked(evidence)?;
                 screen_state(evidence, &volume)?;
+                let (failed, done) = decide_with_sources(evidence, &decision, |_| {
+                    (
+                        crate::go_text::go_equal_fold(&volume.status, "ERROR"),
+                        self.matches(&volume),
+                    )
+                })?;
                 *latest = volume;
-                if crate::go_text::go_equal_fold(&latest.status, "ERROR") {
+                if failed {
                     Err(Box::new(Error::new(ErrorClass::Failed)))
                 } else {
-                    Ok(self.matches(latest))
+                    if !done {
+                        *carried = current;
+                    }
+                    Ok(done)
                 }
             }
         }

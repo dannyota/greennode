@@ -1,4 +1,6 @@
+mod paid_sources;
 mod sources;
+mod write_sources;
 mod writes;
 
 use super::*;
