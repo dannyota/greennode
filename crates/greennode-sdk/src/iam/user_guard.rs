@@ -26,7 +26,17 @@ const USER_GROUPS: &str = "policies-api/v1/user-attachments/iam-users/{}/groups"
 pub(super) enum CreateAck {
     #[default]
     Empty,
+    WithoutId(Box<crate::wire::product::guard::AcknowledgedId>),
     Object(Box<crate::wire::product::guard::AcknowledgedId>),
+}
+
+impl CreateAck {
+    pub(super) fn empty_receipt(&self) -> Option<&crate::wire::product::guard::AcknowledgedId> {
+        match self {
+            Self::WithoutId(receipt) => Some(receipt),
+            Self::Empty | Self::Object(_) => None,
+        }
+    }
 }
 
 impl Wire for CreateAck {
@@ -49,7 +59,7 @@ impl Wire for CreateAck {
             .transpose()?
             .unwrap_or_default();
         Ok(if id.is_empty() {
-            Self::Empty
+            Self::WithoutId(Box::new(receipt.bind_id("")?))
         } else {
             Self::Object(Box::new(receipt.bind_id(&id)?))
         })
@@ -173,13 +183,7 @@ impl Client {
                         .api_error()
                         .and_then(crate::ApiError::observed_status)
                         .is_some()
-                    || failure.error().detail::<RefusedGuard>().is_some()
-                    || failure
-                        .error()
-                        .detail::<RecoveryAdvice>()
-                        .is_some_and(|advice| {
-                            advice.message().contains("unsafe cached guard response")
-                        })
+                    || pre_send_source_refusal(op, failure.error())
                 {
                     guard_failed(failure)
                 } else {
@@ -264,6 +268,29 @@ impl Client {
         require_safe(&target, "IAM user response withheld", evidence)?;
         Ok((target, sources))
     }
+}
+
+fn pre_send_source_refusal(op: &str, error: &Error) -> bool {
+    if error
+        .detail::<RecoveryAdvice>()
+        .is_some_and(|advice| advice.message().contains("unsafe cached guard response"))
+    {
+        return true;
+    }
+    error.detail::<RefusedGuard>().is_some()
+        && !error.is_body_too_large()
+        && error.detail::<super::DecodeError>().is_none()
+        && !error
+            .api_error()
+            .is_some_and(|api| api.is_for_operation(op))
+}
+
+pub(super) fn valid_username(username: &str) -> bool {
+    !username.is_empty()
+        && username.len() <= 4096
+        && !username
+            .chars()
+            .any(|ch| ch.is_whitespace() || ch.is_control())
 }
 
 fn unproven_origin<O>(op: &str, cause: Option<Error>, evidence: &Evidence) -> Failure<O> {

@@ -513,3 +513,93 @@ async fn user_mfa_rechecks_guard_sources_and_confirms_without_write_only_sources
         }
     }
 }
+
+#[tokio::test]
+async fn user_guard_target_decode_and_screen_refusals_keep_origin_not_iam() {
+    let reflected = json!({"id": "user-1", "from": "iam", "username": EARLY}).to_string();
+    for (label, body) in [
+        ("malformed", b"{".as_slice()),
+        (
+            "case_variant",
+            br#"{"id":"user-1","From":"iam"}"#.as_slice(),
+        ),
+        ("reflected", reflected.as_bytes()),
+    ] {
+        let server = Server::start(vec![
+            response(
+                "200 OK",
+                br#"{"userId":"caller-1","userType":"iam-user","username":"alice"}"#,
+            ),
+            response("200 OK", body),
+        ]);
+        let sdk = provider_client(&server, vec![EARLY, EARLY]);
+        let (ctx, _) = RequestContext::new();
+        let err = sdk
+            .delete_user(&ctx, DeleteUserInput::new("user-1"))
+            .await
+            .unwrap_err();
+        assert_eq!(err.write_dispatch(), WriteDispatch::NotSent, "{label}");
+        assert_eq!(server.requests(), 2, "{label}");
+        assert_eq!(
+            err.error().detail::<WriteError>(),
+            Some(&WriteError::OriginNotIam),
+            "{label}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn create_user_empty_id_json_ack_rechecks_receipt_on_lookup_and_confirmation() {
+    let page = json!({
+        "data": [{"id": "user-1", "username": "worker", "createdAt": "2025-01-01T00:00:00Z"}],
+        "pageNumber": 0,
+        "pageSize": 1,
+        "totalItems": 1,
+        "totalPages": 1
+    })
+    .to_string();
+    for ack_body in [
+        json!({"note": LATE}).to_string(),
+        json!({"id": "", "note": LATE}).to_string(),
+    ] {
+        for (rotate_at, expected_requests, expected_candidate) in
+            [(Some(1), 1, ""), (Some(2), 2, ""), (None, 3, "user-1")]
+        {
+            let server = Server::start(vec![
+                response("201 Created", ack_body.as_bytes()),
+                response("200 OK", page.as_bytes()),
+                response(
+                    "200 OK",
+                    br#"{"id":"user-1","username":"worker","from":"iam"}"#,
+                ),
+            ]);
+            let mut tokens = vec![EARLY; 3];
+            if let Some(at) = rotate_at {
+                tokens[at..].fill(LATE);
+            }
+            let sdk = provider_client(&server, tokens);
+            let (ctx, _) = RequestContext::new();
+            let mut input = CreateUserInput::new("worker");
+            input.password = Some(Secret::new("Toy-pass9@word"));
+            let err = flow_check_scope("IAM create user empty-id ack receipt", &[], None, async {
+                sdk.create_user(&ctx, input).await.unwrap_err()
+            })
+            .await;
+            assert_eq!(err.write_dispatch(), WriteDispatch::MayHaveBeenSent);
+            assert_eq!(
+                err.error().detail::<WriteError>(),
+                Some(&WriteError::UserCreateUncertain)
+            );
+            assert_eq!(
+                server.requests(),
+                expected_requests,
+                "ack {ack_body} rotate {rotate_at:?}"
+            );
+            assert_eq!(
+                err.partial().unwrap().candidate_id,
+                expected_candidate,
+                "ack {ack_body} rotate {rotate_at:?}"
+            );
+        }
+    }
+}
