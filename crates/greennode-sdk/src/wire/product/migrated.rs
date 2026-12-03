@@ -10,8 +10,7 @@ fn covers(id: &str) -> bool {
 pub(super) fn assert_not_legacy(id: &str, sources: &Sources<'_>) {
     assert!(
         !(matches!(sources, Sources::Legacy) && covers(id)),
-        "legacy dispatch for migrated operation {}",
-        id
+        "legacy dispatch for a migrated operation"
     );
 }
 
