@@ -1,9 +1,9 @@
-use crate::wire::product::guard::SourceSet;
+use crate::wire::product::guard::{ReceiptClass, SourceSet};
 use crate::wire::product::options::PathIds;
 use http::{Method, StatusCode};
 use serde_json::json;
 
-use crate::monitor::mutation::not_sent;
+use crate::monitor::mutation::{Reply, not_sent};
 use crate::monitor::wire::check_path_id;
 use crate::monitor::{Client, ErrorDetail, Quota};
 use crate::wire::product::evidence::Evidence;
@@ -498,7 +498,7 @@ impl Client {
                         &attempt.evidence,
                     );
                 }
-                if reply.is_none_or(|reply| !reply.is_empty()) {
+                let Some(reply) = reply.filter(Reply::is_empty) else {
                     return lifecycle_result(
                         project,
                         out,
@@ -509,6 +509,45 @@ impl Client {
                         WriteDispatch::MayHaveBeenSent,
                         &attempt.evidence,
                     );
+                };
+                let bound = reply
+                    .clean_receipt()
+                    .ok_or_else(|| request.invalid(attempt.observed_status, &attempt.evidence))
+                    .and_then(|receipt| {
+                        receipt
+                            .guard_source((), ReceiptClass::Ordinary, &attempt.evidence)
+                            .map_err(|error| *error)
+                    })
+                    .and_then(|proof| {
+                        proof
+                            .sources()
+                            .map_err(|error| *error)?
+                            .clone()
+                            .into_cached()
+                            .map_err(|error| *error)
+                    });
+                match bound {
+                    Ok(sources) => {
+                        attempt.order_sources = sources;
+                        if let Err(error) = self.quota_ledger.put(&attempt) {
+                            return lifecycle_result(
+                                project,
+                                out,
+                                Err(unsettled(input.op, Some(error))),
+                                WriteDispatch::MayHaveBeenSent,
+                                &attempt.evidence,
+                            );
+                        }
+                    }
+                    Err(error) => {
+                        return lifecycle_result(
+                            project,
+                            out,
+                            Err(unsettled(input.op, Some(error))),
+                            WriteDispatch::MayHaveBeenSent,
+                            &attempt.evidence,
+                        );
+                    }
                 }
             }
         }

@@ -39,6 +39,12 @@ mod synthetic_quotes;
 #[path = "monitor/sources.rs"]
 mod sources;
 
+#[path = "monitor/sources_orders.rs"]
+mod sources_orders;
+
+#[path = "monitor/sources_writes.rs"]
+mod sources_writes;
+
 use greennode_sdk::monitor::{
     Client, GetDashboardInput, ListCheckResponseTimesInput, ListDashboardsInput,
 };

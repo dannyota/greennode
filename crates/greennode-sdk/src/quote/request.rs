@@ -193,29 +193,6 @@ fn check_response(op: &Operation, response: &sender::Response) -> Result<(), Box
         .map(drop)
 }
 
-#[cfg(test)]
-pub(crate) async fn exchange(
-    session: &Session,
-    ctx: &RequestContext,
-    evidence: &mut Evidence,
-    req: Request<'_>,
-    pacing: Option<&Pacing>,
-) -> Result<Box<RawValue>, Box<Error>> {
-    let operation = req.operation;
-    exchange_validated_with_attempt(
-        session,
-        ctx,
-        evidence,
-        req,
-        pacing,
-        (operation, |_| Ok(()), None),
-        None,
-    )
-    .await
-    .and_then(ExchangeDocument::projection)
-    .map(|(raw, _)| raw)
-}
-
 pub(crate) async fn exchange_with_sources_and_attempt(
     session: &Session,
     ctx: &RequestContext,

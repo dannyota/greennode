@@ -518,19 +518,21 @@ async fn synthetic_create_uses_the_retained_auto_renew_settlement_bound() {
 #[tokio::test]
 async fn dropped_settlement_retains_the_later_bearer() {
     use super::quota_writes::{DispatchBearer, with_dispatch_bearer};
+    const DROPPED: &str = "fixture-dropped-settlement-bearer";
     let (started, receipt) = tokio::sync::oneshot::channel();
     let mut replies = change_plan(ACTIVE, ACTIVE, SETTINGS);
     let extended = ACTIVE.replace("2099-02-01", "2099-03-01");
+    let reflected = extended.replacen('{', &format!(r#"{{"ignored":"{DROPPED}","#), 1);
     replies.extend([
         response("200 OK", ACK),
         Response::StallBeforeHead(started),
-        response("200 OK", &extended),
+        response("200 OK", &reflected),
         response("200 OK", DETAIL),
     ]);
     let server = Server::start(replies);
     let client = with_dispatch_bearer(
         &server,
-        std::sync::Arc::new(DispatchBearer::changing_at(14, "synth-order")),
+        std::sync::Arc::new(DispatchBearer::changing_at(14, DROPPED)),
     );
     let (ctx, _) = RequestContext::new();
     let mut input = RenewSyntheticQuotaInput::new("2099-02-01T00:00:00Z");
@@ -546,10 +548,14 @@ async fn dropped_settlement_retains_the_later_bearer() {
             _ = &mut settle => panic!("the settlement finished before its response was held"),
         }
     }
-    let output = client.renew_synthetic_quota(&ctx, input).await.unwrap();
-    assert!(output.renewed);
-    assert!(output.order_id == "<redacted>");
-    assert_eq!(server.requests(), 17);
+    let failure = client.renew_synthetic_quota(&ctx, input).await.unwrap_err();
+    assert_eq!(failure.write_dispatch(), WriteDispatch::MayHaveBeenSent);
+    assert!(
+        failure
+            .error()
+            .has_class(greennode_sdk::ErrorClass::NotSettled)
+    );
+    assert_eq!(server.requests(), 16);
 }
 
 #[tokio::test]
