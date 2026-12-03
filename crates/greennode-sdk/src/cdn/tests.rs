@@ -72,6 +72,7 @@ const TOGGLED: &str = include_str!("../../tests/fixtures/cdn/write-toggle.json")
 const UPDATED: &str = include_str!("../../tests/fixtures/cdn/write-update.json");
 const PURGED: &str = include_str!("../../tests/fixtures/cdn/purge-success.json");
 const BUSY_UPDATE: &str = include_str!("../../tests/fixtures/cdn/write-busy-update.json");
+const NOT_FOUND: &str = include_str!("../../tests/fixtures/cdn/webaccelerator-not-found.json");
 
 struct PollClock(TestClock);
 
@@ -615,4 +616,54 @@ async fn empty_declared_requests_ignore_unrelated_dirty_receipts() {
         .await;
     assert!(result.is_ok());
     assert_eq!(server.requests(), 1);
+}
+
+#[tokio::test]
+async fn settlement_classifies_only_clean_detail_absence_as_not_found() {
+    let reflected_envelope = envelope_field(NOT_FOUND, "message", json!(INITIAL_KEY));
+    let reflected_404 = json!({"message": INITIAL_KEY}).to_string();
+    let cases = [
+        ("envelope clean", reply(NOT_FOUND), ErrorClass::NotFound),
+        (
+            "envelope reflected",
+            reply(&reflected_envelope),
+            ErrorClass::NotSettled,
+        ),
+        (
+            "http 404 clean",
+            with_status("404 Not Found", ""),
+            ErrorClass::NotFound,
+        ),
+        (
+            "http 404 reflected",
+            with_status("404 Not Found", &reflected_404),
+            ErrorClass::NotSettled,
+        ),
+    ];
+    for (label, response, expected) in cases {
+        let server = Server::start(vec![
+            reply(ACTIVE),
+            reply(UPDATED),
+            reply(DEPLOYING),
+            response,
+        ]);
+        let client = cdn_client(&server);
+        let failure = client
+            .update_web_accelerator(
+                &RequestContext::new().0,
+                UpdateWebAcceleratorInput {
+                    origin_host_header: Some("new.example.test".into()),
+                    ..UpdateWebAcceleratorInput::new("cdn-1")
+                },
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(server.requests(), 4, "{label}");
+        assert_eq!(
+            failure.write_dispatch(),
+            WriteDispatch::MayHaveBeenSent,
+            "{label}"
+        );
+        assert_eq!(failure.error().class(), expected, "{label}");
+    }
 }

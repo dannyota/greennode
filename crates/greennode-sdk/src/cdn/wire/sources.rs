@@ -73,7 +73,9 @@ pub(super) fn attach_absent_detail(
 ) -> Error {
     let source = (|| {
         let request = reply.clean_request()?;
-        let cdn_id = path.first().copied()?;
+        let &[cdn_id] = path else {
+            return None;
+        };
         let receipt = reply.clean_receipt()?;
         let proof = receipt
             .guard_source((), ReceiptClass::Ordinary, evidence)
