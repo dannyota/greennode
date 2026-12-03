@@ -639,7 +639,6 @@ impl Guarded<(f64, f64)> {
         Ok(Self::legacy((quoted, cap), vec![proof]))
     }
 
-    #[cfg_attr(not(test), expect(dead_code, reason = "Used by paid write callers"))]
     pub(crate) fn price_from<T>(
         source: &Guarded<T>,
         evidence: &Evidence,
