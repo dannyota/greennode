@@ -7,6 +7,7 @@ use serde_json::value::RawValue;
 
 use super::reads::{decode_list, read_failure};
 use super::wire::{Read, error, invalid_input};
+use super::write_wire::Target;
 use super::{
     Client, CreateProjectInput, ListProjectTypesInput, ListProjectTypesOutput, ProjectType,
     QuoteCreateProjectOutput,
@@ -18,7 +19,7 @@ use crate::quote::catalog::storage::{
 use crate::quote::input;
 use crate::wire::product::{
     evidence::Evidence,
-    guard::Guarded,
+    guard::{Guarded, SourceSet},
     output::{FieldScan, PublicOutput},
     response::{ScanBudget, ScanWriter, active_budget},
 };
@@ -35,7 +36,7 @@ const CONFIG_KEYS: [&str; 4] = [
     "enable_iam_checkout",
 ];
 
-#[derive(Debug, Default, Deserialize)]
+#[derive(Debug, Default, Deserialize, Serialize)]
 #[serde(default)]
 struct Purchase {
     id: i64,
@@ -53,7 +54,7 @@ impl WireField for Purchase {
     }
 }
 
-#[derive(Debug, Default, Deserialize)]
+#[derive(Debug, Default, Deserialize, Serialize)]
 #[serde(default)]
 struct Configuration {
     key: String,
@@ -68,7 +69,7 @@ impl WireField for Configuration {
 
 impl PublicOutput for Purchase {
     fn public_reflects(&self, scan: &FieldScan<'_>, identifier: bool) -> bool {
-        scan.field(&self.id, identifier, "id", "id")
+        scan.field(&self.id, true, "id", "id")
             || self.name.public_reflects(scan, identifier)
             || self.title.public_reflects(scan, identifier)
             || self.status.public_reflects(scan, identifier)
@@ -77,7 +78,13 @@ impl PublicOutput for Purchase {
 
 impl PublicOutput for Configuration {
     fn public_reflects(&self, scan: &FieldScan<'_>, identifier: bool) -> bool {
-        self.key.public_reflects(scan, identifier) || self.value.public_reflects(scan, identifier)
+        self.key.public_reflects(scan, identifier)
+            || self.value.public_reflects(scan, identifier)
+            || self
+                .value
+                .parse::<i64>()
+                .ok()
+                .public_reflects(scan, identifier)
     }
 }
 
@@ -143,7 +150,7 @@ impl Client {
             .resolve_region(ctx, QUOTE, &input.region, evidence)
             .await?;
         let catalog = self
-            .read_catalog(ctx, QUOTE, &region.region_id, evidence)
+            .read_catalog(ctx, QUOTE, (&region.region_id, &region.sources), evidence)
             .await?;
         let spec = resolve(
             QUOTE,
@@ -152,51 +159,73 @@ impl Client {
             input.quota_gb,
             evidence,
         )?;
-        self.submit_quote(ctx, QUOTE, &region.region_id, spec, evidence)
-            .await?
-            .into_checked(evidence)
+        let mut sources = region.sources;
+        sources.extend(catalog.sources()?);
+        let quote = self
+            .submit_quote(
+                ctx,
+                QUOTE,
+                (&region.region_id, &sources),
+                (spec, None),
+                evidence,
+            )
+            .await?;
+        sources.extend(quote.sources()?);
+        crate::wire::product::guard::decide_with_sources(evidence, &sources, |_| {
+            quote.into_checked(evidence)
+        })?
     }
 
     pub(super) async fn submit_quote(
         &self,
         ctx: &RequestContext,
         op: &'static str,
-        id: &str,
-        spec: Spec,
+        target: (&str, &SourceSet),
+        (spec, cap): (Spec, Option<(Option<i64>, f64)>),
         evidence: &mut Evidence,
     ) -> Result<Guarded<QuoteCreateProjectOutput>, Box<Error>> {
         let request = input::storage(spec.quota, spec.purchase, spec.project);
-        let quote = Read::get(op, "billing-api/v2/price")
-            .price(self, ctx, id, &request, evidence, |answer, evidence| {
+        Read::get(op, "billing-api/v2/price")
+            .price(self, ctx, target, &request, evidence, |answer, evidence| {
                 answer.require_success(op, evidence)?;
                 let (quote, has_properties) = decode_quote(op, answer.data(), evidence)?;
-                retain_quote(op, &quote, has_properties, evidence)?;
-                Ok(quote)
+                let wire = quote_wire(op, &quote, has_properties, evidence)?;
+                let decision = cap.map(|(months, cap)| {
+                    let charge = months.map_or(quote.total_price, |months| {
+                        quote.monthly_price * months as f64
+                    });
+                    PriceOperands::new(charge, cap)
+                });
+                Ok(QuoteOperands {
+                    wire,
+                    quote,
+                    decision,
+                })
             })
-            .await?;
-        evidence.recheck_read_proofs()?;
-        Guarded::latest_direct(quote, evidence, op)
+            .await?
+            .try_map(evidence, |operands| Ok(operands.quote))
     }
 
     pub(super) async fn read_catalog(
         &self,
         ctx: &RequestContext,
         op: &'static str,
-        region: &str,
+        (region, sources): (&str, &SourceSet),
         evidence: &mut Evidence,
     ) -> Result<Guarded<CatalogDetail>, Box<Error>> {
-        let checkpoint = evidence.guard_checkpoint();
-        let mut types: Vec<ProjectType> = self
-            .catalog_list(
+        let mut sources = sources.clone();
+        let types = self
+            .catalog_list::<ProjectType>(
                 ctx,
                 op,
-                region,
+                Target::region(region, &sources),
                 "internal/v1/billing/project_types",
-                &[],
                 evidence,
                 &TYPE_SHAPE,
             )
             .await?;
+        let (mut types, mut proof) = types.into_checked_parts(evidence)?;
+        sources.extend(proof.sources()?);
         if conflicting_identities(
             types
                 .iter()
@@ -227,17 +256,19 @@ impl Client {
                 .map_err(|_| error(op, "", "invalid storage class", evidence))?
                 .unwrap_or_default();
         }
-        let purchases: Vec<Purchase> = self
-            .catalog_list(
+        let purchases = self
+            .catalog_list::<Purchase>(
                 ctx,
                 op,
-                region,
+                Target::region(region, &sources),
                 "internal/v1/billing/purchase_types",
-                &[],
                 evidence,
                 &PURCHASE_SHAPE,
             )
             .await?;
+        let (purchases, purchase_proof) = purchases.into_checked_parts(evidence)?;
+        sources.extend(purchase_proof.sources()?);
+        proof = proof.with_proofs_of(&purchase_proof);
         if conflicting_identities(
             purchases
                 .iter()
@@ -249,53 +280,52 @@ impl Client {
         }
         let mut settings = Vec::new();
         for key in CONFIG_KEYS {
-            let rows: Vec<Configuration> = self
-                .catalog_list(
+            let rows = self
+                .catalog_list::<Configuration>(
                     ctx,
                     op,
-                    region,
+                    Target {
+                        query: &[("keys", key), ("region_id", region)],
+                        ..Target::region(region, &sources)
+                    },
                     CONFIG_PATH,
-                    &[("keys", key), ("region_id", region)],
                     evidence,
                     &CONFIG_SHAPE,
                 )
                 .await?;
-            let [row] = rows.as_slice() else {
+            let [row] = rows.recheck(evidence)?.as_slice() else {
                 return Err(error(op, "", "invalid project configuration", evidence));
             };
             if row.key != key || evidence.text_reflects(&row.value) {
                 return Err(error(op, "", "invalid project configuration", evidence));
             }
             settings.push(row.value.clone());
+            sources.extend(rows.sources()?);
+            proof = proof.with_proofs_of(&rows);
         }
-        evidence.recheck_read_proofs()?;
-        let catalog = build_catalog(op, types, purchases, &settings, evidence)?;
-        Guarded::from_checkpoint(catalog, evidence, checkpoint)
+        proof.try_map(evidence, |_| {
+            build_catalog(op, types, purchases, &settings, evidence)
+        })
     }
 
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "Each catalog read declares its route, parameters, and schema"
-    )]
-    async fn catalog_list<T: WireField + PublicOutput>(
+    async fn catalog_list<T: WireField + PublicOutput + Serialize>(
         &self,
         ctx: &RequestContext,
         op: &'static str,
-        region: &str,
+        target: Target<'_>,
         path: &'static str,
-        query: &[(&str, &str)],
         evidence: &mut Evidence,
         shape: &Shape<'_>,
-    ) -> Result<Vec<T>, Box<Error>> {
-        let rows = Read {
+    ) -> Result<Guarded<Vec<T>>, Box<Error>> {
+        Read {
             list_guard: Some(super::wire::ListGuard::Catalog(op)),
             ..Read::get(op, path)
         }
-        .send(
+        .source(
             self,
             ctx,
-            Some(region),
-            query,
+            Some(target),
+            false,
             evidence,
             |answer, evidence| {
                 answer.require_success(op, evidence)?;
@@ -306,10 +336,7 @@ impl Client {
                 decode_list(raw, shape, FieldNames::Canonical, op, evidence)
             },
         )
-        .await?;
-        evidence.keep_decoded_operands(op, &rows)?;
-        evidence.recheck_read_proofs()?;
-        Ok(rows)
+        .await
     }
 }
 
@@ -589,24 +616,62 @@ impl<'a> GoQuote<'a> {
     }
 }
 
-#[derive(Debug)]
-struct QuoteOperands<'a> {
-    wire: &'a RawValue,
-    quote: &'a QuoteCreateProjectOutput,
+#[derive(Debug, Serialize)]
+struct QuoteOperands {
+    wire: Box<RawValue>,
+    quote: QuoteCreateProjectOutput,
+    #[serde(skip)]
+    decision: Option<PriceOperands>,
 }
 
-impl PublicOutput for QuoteOperands<'_> {
-    fn public_reflects(&self, scan: &FieldScan<'_>, identifier: bool) -> bool {
-        self.wire.public_reflects(scan, identifier) || self.quote.public_reflects(scan, identifier)
+#[derive(Debug)]
+struct PriceOperands {
+    charge: f64,
+    cap: f64,
+    spellings: [String; 5],
+}
+
+impl PriceOperands {
+    fn new(charge: f64, cap: f64) -> Self {
+        Self {
+            charge,
+            cap,
+            spellings: [
+                format!("{charge:.0}"),
+                format!("{cap:.0}"),
+                crate::output_number::fixed_two(charge),
+                crate::output_number::fixed_two(cap),
+                format!("{charge:.0} {cap:.0}"),
+            ],
+        }
     }
 }
 
-fn retain_quote(
+impl PublicOutput for PriceOperands {
+    fn public_reflects(&self, scan: &FieldScan<'_>, identifier: bool) -> bool {
+        self.charge.public_reflects(scan, identifier)
+            || self.cap.public_reflects(scan, identifier)
+            || self
+                .spellings
+                .iter()
+                .any(|value| value.public_reflects(scan, identifier))
+    }
+}
+
+impl PublicOutput for QuoteOperands {
+    fn public_reflects(&self, scan: &FieldScan<'_>, identifier: bool) -> bool {
+        self.wire.public_reflects(scan, identifier)
+            || self.quote.public_reflects(scan, identifier)
+            || self.decision.public_reflects(scan, identifier)
+    }
+}
+
+fn quote_wire(
     op: &'static str,
     quote: &QuoteCreateProjectOutput,
     has_properties: bool,
-    evidence: &mut Evidence,
-) -> Result<(), Box<Error>> {
+    evidence: &Evidence,
+) -> Result<Box<RawValue>, Box<Error>> {
     let invalid = || {
         error(
             op,
@@ -620,8 +685,7 @@ fn retain_quote(
     GoQuote::new(quote, has_properties)
         .write(&mut writer)
         .map_err(|_| invalid())?;
-    let wire = serde_json::from_slice::<&RawValue>(writer.bytes()).map_err(|_| invalid())?;
-    evidence.keep_decoded_operands(op, &QuoteOperands { wire, quote })
+    serde_json::from_slice(writer.bytes()).map_err(|_| invalid())
 }
 
 #[cfg(test)]

@@ -1,3 +1,5 @@
+mod sources;
+
 use super::*;
 use serde_json::{Value, json};
 
@@ -10,57 +12,12 @@ fn client_with_confirmation_bearer(server: &Server, bearer: &'static str) -> Cli
 }
 
 fn client_with_rotating_bearer(server: &Server, bearer: &'static str, after: usize) -> Client {
-    use crate::{CredentialsProvider, Token};
-    use std::future::{Future, ready};
-    use std::pin::Pin;
-    use std::sync::{
-        Arc,
-        atomic::{AtomicUsize, Ordering},
-    };
-
-    struct Provider {
-        calls: AtomicUsize,
-        confirmation_bearer: &'static str,
-        after: usize,
-    }
-    impl CredentialsProvider for Provider {
-        fn token<'a>(
-            &'a self,
-            _: &'a RequestContext,
-        ) -> Pin<Box<dyn Future<Output = Result<Token, Error>> + Send + 'a>> {
-            let value = if self.calls.fetch_add(1, Ordering::Relaxed) < self.after {
-                BEARER
-            } else {
-                self.confirmation_bearer
-            };
-            Box::pin(ready(Ok(Token::new(Secret::new(value), None))))
-        }
-        fn invalidate<'a>(
-            &'a self,
-            _: &'a RequestContext,
-            _: &'a Secret,
-        ) -> Pin<Box<dyn Future<Output = Result<(), Error>> + Send + 'a>> {
-            Box::pin(ready(Ok(())))
-        }
-    }
-    let config = Config::new(
-        ConfigOptions::default()
-            .with_region("hcm-3".into())
-            .with_credentials_provider(Arc::new(Provider {
-                calls: AtomicUsize::new(0),
-                confirmation_bearer: bearer,
-                after,
-            }))
-            .with_endpoint_overrides(EndpointOverrides {
-                dns: Some(format!("{}/vdns-api/", server.origin)),
-                ..Default::default()
-            }),
+    sources::rotating_client(
+        server,
+        bearer,
+        after,
+        std::sync::Arc::new(crate::SystemClock),
     )
-    .unwrap();
-    config
-        .session()
-        .set_test_product_root(server.root_der.clone());
-    Client::new(&config)
 }
 
 #[tokio::test]
@@ -257,7 +214,7 @@ async fn record_confirmation_rechecks_the_earlier_zone_with_the_final_bearer() {
         .unwrap_err();
     assert_eq!(failure.write_dispatch(), WriteDispatch::MayHaveBeenSent);
     assert!(failure.error().has_identity(ErrorClass::NotSettled));
-    assert_eq!(server.requests(), 4);
+    assert_eq!(server.requests(), 3);
 }
 
 #[tokio::test]

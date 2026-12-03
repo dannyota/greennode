@@ -18,13 +18,18 @@ impl Client {
             .resolve_region(ctx, TYPES, region, &mut evidence)
             .await?;
         let id = &region.region_id;
-        let CatalogDetail {
-            mut types,
-            selection,
-        } = self
-            .read_catalog(ctx, TYPES, id, &mut evidence)
+        let (
+            CatalogDetail {
+                mut types,
+                selection,
+            },
+            proof,
+        ) = self
+            .read_catalog(ctx, TYPES, (id, &region.sources), &mut evidence)
             .await?
-            .into_checked(&evidence)?;
+            .into_checked_parts(&evidence)?;
+        let mut sources = region.sources;
+        sources.extend(proof.sources()?);
         let monthly = monthly(TYPES, &selection)?;
         let mut titles = HashMap::new();
         for purchase in &selection.purchases {
@@ -69,7 +74,7 @@ impl Client {
                         &evidence,
                     )?;
                     let quote = self
-                        .submit_quote(ctx, TYPES, id, spec, &mut evidence)
+                        .submit_quote(ctx, TYPES, (id, &sources), (spec, None), &mut evidence)
                         .await?
                         .into_checked(&evidence)?;
                     offer.quoted_quota_gb = spec.quota;

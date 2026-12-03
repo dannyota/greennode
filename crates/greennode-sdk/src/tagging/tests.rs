@@ -332,15 +332,10 @@ async fn catalog_refuses_discovery_receipt_reflecting_later_bearer() {
     let mut catalog = crate::quote::catalog::Catalog::new(config.session(), &ctx, 10);
     let project = catalog.project().await.unwrap();
     let error = catalog
-        .regional(
-            "portal.ListZones",
-            "portal.ListZones",
-            "v1/{}/zones",
-            &[&project],
-            &[],
-        )
+        .zones_source(&project, "portal.ListZones")
         .await
-        .unwrap_err();
+        .err()
+        .unwrap();
     assert!(!format!("{error:?} {error}").contains("new-toy-bearer"));
     assert_eq!(server.requests(), 1);
 }

@@ -45,26 +45,6 @@ impl Image {
 }
 
 impl Catalog<'_> {
-    pub(crate) async fn images(
-        &mut self,
-        project: &str,
-        zone: &str,
-    ) -> Result<Vec<Image>, Box<Error>> {
-        let raw = self
-            .regional(
-                IMAGES,
-                IMAGES,
-                IMAGES_ROUTE,
-                &[project],
-                &[("zoneId", zone)],
-            )
-            .await?;
-        let rows = decode_images(&raw)?;
-        self.rows(rows.len())?;
-        self.retain_operands(IMAGES, &rows)?;
-        Ok(rows)
-    }
-
     pub(crate) async fn images_source(
         &mut self,
         project: &str,

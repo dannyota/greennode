@@ -1,6 +1,6 @@
 use super::options::Sources;
 
-const SERVICES: &[&str] = &["tagging", "vks"];
+const SERVICES: &[&str] = &["tagging", "vks", "dns"];
 
 fn covers(id: &str) -> bool {
     id.split_once('.')
@@ -26,5 +26,8 @@ mod tests {
         assert!(!covers("vkss.GetCluster"));
         assert!(!covers("tagging"));
         assert!(!covers("vks"));
+        assert!(covers("dns.CreateHostedZone"));
+        assert!(!covers("not-dns.CreateHostedZone"));
+        assert!(!covers("dns"));
     }
 }

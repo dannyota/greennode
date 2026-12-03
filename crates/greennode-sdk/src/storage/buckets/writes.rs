@@ -66,7 +66,8 @@ impl Client {
                 .await
                 .map_err(|error| not_sent(*error))?;
             let target = BucketTarget {
-                region: &region,
+                region: &region.region_id,
+                sources: &region.sources,
                 project: &input.project_id,
                 bucket: &input.bucket,
             };
@@ -83,16 +84,33 @@ impl Client {
                 .map_err(|failure| create_error(failure, &evidence))?;
             ack.accepted(CREATE.op, &evidence, None)
                 .map_err(|failure| create_error(failure, &evidence))?;
+            let mut sources = target.sources.clone();
+            sources.extend(
+                &ack.confirmation_sources(CREATE.op)
+                    .map_err(|error| sent(*error))?,
+            );
             if input.encryption {
-                self.set_bucket_encryption(ctx, &target, true, &mut evidence)
+                let target = BucketTarget {
+                    sources: &sources,
+                    ..target
+                };
+                let encryption = self
+                    .set_bucket_encryption(ctx, &target, true, &mut evidence)
                     .await
                     .map_err(|failure| incomplete_bucket_encryption(failure, &target, &evidence))?;
+                sources.extend(&encryption);
             }
+            let target = BucketTarget {
+                sources: &sources,
+                ..target
+            };
             let bucket = self
-                .read_bucket(ctx, &target, true, &mut evidence)
+                .read_bucket_source(ctx, &target, &mut evidence)
                 .await
                 .and_then(|bucket| {
-                    Guarded::latest_direct(bucket, &evidence, GET.id)?.into_checked(&evidence)
+                    let mut sources = sources.clone();
+                    sources.extend(bucket.sources()?);
+                    decide_with_sources(&evidence, &sources, |_| bucket.into_checked(&evidence))?
                 })
                 .map_err(|cause| {
                     let note = if input.encryption {
@@ -128,26 +146,46 @@ impl Client {
                 .await
                 .map_err(|error| not_sent(*error))?;
             let target = BucketTarget {
-                region: &region,
+                region: &region.region_id,
+                sources: &region.sources,
                 project: &input.project_id,
                 bucket: &input.bucket,
             };
-            self.check_bucket_empty(ctx, &target, &mut evidence)
-                .await
-                .map_err(|error| not_sent(*error))?;
+            let mut sources = target.sources.clone();
+            sources.extend(
+                &self
+                    .check_bucket_empty(ctx, &target, &mut evidence)
+                    .await
+                    .map_err(|error| not_sent(*error))?,
+            );
+            let deletion = BucketTarget {
+                sources: &sources,
+                ..target
+            };
             let result = DELETE
                 .send_bucket(
                     self,
                     ctx,
-                    target.wire(&target.path()),
+                    deletion.wire(&deletion.path()),
                     None::<&()>,
                     &mut evidence,
                 )
                 .await;
-            result
-                .and_then(|ack| ack.accepted(DELETE.op, &evidence, None))
+            let ack = result
+                .and_then(|ack| {
+                    ack.accepted(DELETE.op, &evidence, None)?;
+                    Ok(ack)
+                })
                 .map_err(|failure| delete_error(failure, &evidence))?;
             if !input.no_wait {
+                sources.extend(
+                    &ack.confirmation_sources(DELETE.op)
+                        .map_err(|error| sent(*error))?,
+                );
+                let target = BucketTarget {
+                    sources: &sources,
+                    ..target
+                };
                 self.wait_bucket_gone(ctx, &target, &mut evidence).await?;
             }
             Ok(DeleteBucketOutput {})
@@ -159,14 +197,14 @@ impl Client {
         ctx: &RequestContext,
         target: &BucketTarget<'_>,
         evidence: &mut Evidence,
-    ) -> Result<(), Box<Error>> {
+    ) -> Result<SourceSet, Box<Error>> {
         let usage = GET
-            .bucket(
+            .bucket_source(
                 self,
                 ctx,
                 target.wire(&target.path()),
                 evidence,
-                BucketRead::Guard,
+                BucketRead::Output,
                 |reply, evidence| {
                     reply.require_success(GET.id, evidence)?;
                     let fields = reply.fields();
@@ -215,7 +253,6 @@ impl Client {
                             evidence,
                         ));
                     }
-                    evidence.keep_decoded_operands(GET.id, &usage)?;
                     Ok(usage)
                 },
             )
@@ -227,13 +264,16 @@ impl Client {
                     evidence,
                 ))
             })?;
+        let mut sources = target.sources.clone();
+        sources.extend(usage.sources()?);
+        let usage = usage.recheck(evidence)?;
         let reason = match (usage.count, usage.size.unwrap_or_default(), usage.used_capacity.unwrap_or_default()) {
             (Some(count), _, _) if count < 0 => "bucket usage is invalid; nothing was deleted".to_owned(),
             (_, size, used) if size < 0.0 || used < 0.0 => "bucket usage is invalid; nothing was deleted".to_owned(),
             (None, _, _) => "the bucket read did not report an object count; nothing was deleted".to_owned(),
             (Some(count), _, _) if count > 0 => format!("bucket holds {count} objects; empty it with an S3 client first"),
             (_, size, used) if size > 0.0 || used > 0.0 => "bucket reports stored data though the object count is 0; empty it with an S3 client first".to_owned(),
-            _ => return Guarded::latest_direct((), evidence, GET.id)?.into_checked(evidence),
+            _ => return decide_with_sources(evidence, &sources, |_| sources.clone()),
         };
         Err(Box::new(
             Error::new(ErrorClass::Api)
@@ -280,36 +320,47 @@ impl Client {
             }
             Ok(())
         };
+        let mut next = target.sources.clone();
         crate::wire::product::guard::guarded_poll!(evidence, {
             check_wait(evidence)?;
-            let result = self.read_bucket(&bounded, target, true, evidence).await;
+            let read = BucketTarget {
+                sources: &next,
+                ..*target
+            };
+            let result = self.read_bucket_source(&bounded, &read, evidence).await;
             check_wait(evidence)?;
-            if let Err(error) = result {
-                if use_bucket_absence(&error, target, evidence)
-                    .map_err(|cause| failure(*cause, evidence))?
-                {
-                    return Ok(());
+            let mut sources = target.sources.clone();
+            match result {
+                Err(error) => {
+                    if let Some(absence) = bucket_absence(&error, target) {
+                        sources.extend(&absence);
+                        return decide_with_sources(evidence, &sources, |_| ())
+                            .map_err(|cause| failure(*cause, evidence));
+                    }
+                    if is_not_found_diagnostic(&error) {
+                        return Err(unsettled(
+                            DELETE.op,
+                            *error,
+                            None,
+                            DELETE_RECOVERY,
+                            evidence,
+                        ));
+                    }
+                    if !still_deleting(&error) {
+                        return Err(failure(*error, evidence));
+                    }
+                    let Some(observed) = error.receipt_detail::<BucketObservation>() else {
+                        return Err(failure(*error, evidence));
+                    };
+                    sources.extend(&observed.0);
                 }
-                if is_not_found_diagnostic(&error) {
-                    return Err(unsettled(
-                        DELETE.op,
-                        *error,
-                        None,
-                        DELETE_RECOVERY,
-                        evidence,
-                    ));
-                }
-                if !still_deleting(&error) {
-                    return Err(failure(*error, evidence));
-                }
-                let Some(observed) = error.receipt_detail::<BucketObservation>() else {
-                    return Err(failure(*error, evidence));
-                };
-                observed
-                    .0
-                    .retain(evidence)
-                    .map_err(|cause| failure(*cause, evidence))?;
+                Ok(observed) => sources.extend(
+                    observed
+                        .sources()
+                        .map_err(|cause| failure(*cause, evidence))?,
+                ),
             }
+            next = sources;
             let pause = bounded.child_with_deadline(clock.monotonic_now() + Duration::from_secs(1));
             let _ = pause.wait(clock).await;
         });
@@ -480,6 +531,7 @@ mod tests {
             let ctx = ctx.child_with_deadline(clock.monotonic_now() + duration);
             let target = BucketTarget {
                 region: "region-id-2",
+                sources: &SourceSet::default(),
                 project: "proj-s1",
                 bucket: "bucket-a",
             };
@@ -506,7 +558,8 @@ mod tests {
             let failure = client
                 .set_bucket_encryption(&ctx, &target, true, &mut evidence)
                 .await
-                .unwrap_err();
+                .err()
+                .unwrap();
             let diagnostic = incomplete_bucket_encryption(failure, &target, &evidence);
             assert!(diagnostic.error().has_identity(class));
             assert_eq!(server.requests(), 1);
