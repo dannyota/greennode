@@ -569,3 +569,27 @@ async fn resources_refuse_encoded_credentials_in_unknown_fields() {
     );
     assert!(failure.partial().is_none());
 }
+
+#[tokio::test]
+async fn unrelated_dirty_receipt_does_not_block_list_resources() {
+    use crate::wire::product::guard::Guarded;
+
+    let server = Server::start(vec![response("200 OK", RESOURCES)]);
+    let (ctx, _) = RequestContext::new();
+    let client = client(&server, BEARER);
+    let mut evidence = Evidence::new();
+    assert!(evidence.keep_guard_for_test(
+        "unrelated.Read",
+        format!(r#"{{"note":"{BEARER}"}}"#).as_bytes(),
+    ));
+    Guarded::latest((), &evidence)
+        .unwrap()
+        .retain_carried(&mut evidence)
+        .unwrap();
+    let output = client
+        .list_resources_with_evidence(&ctx, &mut evidence)
+        .await
+        .unwrap();
+    assert_eq!(output.items.len(), 3);
+    assert_eq!(server.requests(), 1);
+}

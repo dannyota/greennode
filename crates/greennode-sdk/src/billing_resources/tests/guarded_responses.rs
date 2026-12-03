@@ -119,12 +119,17 @@ async fn get_401_refresh_failure_preserves_the_screened_service_account_detail()
     let mut jitter = || 0;
     let runtime = session.runtime(&ctx, &mut jitter).unwrap();
     let source = RejectRefresh(AtomicUsize::new(0));
+    let empty = SourceSet::default();
+    let options = Options {
+        sources: Sources::Declared(&empty),
+        ..Options::DEFAULT
+    };
     let failure = refusal(
         operation::execute_raw(
             runtime,
             endpoint,
             &op,
-            &Options::DEFAULT,
+            &options,
             &[],
             &[],
             RouteAuth::Bearer(&source),
@@ -242,6 +247,7 @@ async fn rendered_raw_number_matching_a_late_bearer_prevents_put() {
         let (ctx, _) = RequestContext::new();
         let mut evidence = Evidence::for_write();
         let resources = list(config.session(), &ctx, &mut evidence).await.unwrap();
+        resources.retain(&mut evidence).unwrap();
         assert!(resources.rows(&evidence).is_ok());
         let result = put(
             config.session(),
@@ -372,24 +378,25 @@ async fn auto_renew_rechecks_account_header_source() {
         let (ctx, _) = RequestContext::new();
         let result = RequestContext::with_response_screening(async {
             let mut evidence = Evidence::for_write();
-            let resources = guarded_list(config.session(), &ctx, &mut evidence)
+            let empty = SourceSet::default();
+            let resources = list_with_sources(config.session(), &ctx, &empty, &mut evidence)
                 .await
                 .unwrap();
             assert_eq!(resources.rows(&evidence).unwrap().count(), 0);
-            let checkpoint = evidence.guard_checkpoint();
-            let account = guarded_account(config.session(), &ctx, &mut evidence)
+            let account = account_with_sources(config.session(), &ctx, &empty, &mut evidence)
                 .await
                 .unwrap();
-            evidence.discard_guards_after(checkpoint);
-            put(
+            put_with_sources(
                 config.session(),
                 &ctx,
                 "put-test",
                 &account,
                 setting(),
+                Some(resources.sources().unwrap()),
                 &mut evidence,
             )
             .await
+            .map(drop)
         })
         .await;
         assert_eq!(server.requests(), expected);

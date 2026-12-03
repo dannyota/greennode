@@ -61,6 +61,10 @@ impl ResourceList {
         self.projection
     }
 
+    pub(crate) fn retain(&self, evidence: &mut Evidence) -> Result<(), Box<Error>> {
+        self.receipt.clone().into_cached()?.get().1.retain(evidence)
+    }
+
     #[allow(dead_code, reason = "Used by the NAT auto-renew port")]
     pub(crate) fn rows<'a>(
         &'a self,
@@ -88,7 +92,18 @@ pub(crate) async fn list(
     ctx: &RequestContext,
     evidence: &mut Evidence,
 ) -> Result<ResourceList, Box<Error>> {
-    list_with_options(session, ctx, &Options::DEFAULT, evidence).await
+    let empty = SourceSet::default();
+    list_with_options(
+        session,
+        ctx,
+        &Options {
+            sources: Sources::Declared(&empty),
+            ..Options::DEFAULT
+        },
+        evidence.guards_reads(),
+        evidence,
+    )
+    .await
 }
 
 pub(crate) async fn list_with_sources(
@@ -97,35 +112,39 @@ pub(crate) async fn list_with_sources(
     sources: &SourceSet,
     evidence: &mut Evidence,
 ) -> Result<ResourceList, Box<Error>> {
+    list_with_sources_and_check(session, ctx, sources, None, evidence).await
+}
+
+pub(crate) async fn list_with_sources_and_check(
+    session: &Session,
+    ctx: &RequestContext,
+    sources: &SourceSet,
+    attempt_check: Option<AttemptCheck<'_>>,
+    evidence: &mut Evidence,
+) -> Result<ResourceList, Box<Error>> {
     list_with_options(
         session,
         ctx,
         &Options {
             sources: Sources::Declared(sources),
+            attempt_check,
             ..Options::DEFAULT
         },
+        true,
         evidence,
     )
     .await
-}
-
-pub(crate) async fn guarded_list(
-    session: &Session,
-    ctx: &RequestContext,
-    evidence: &mut Evidence,
-) -> Result<ResourceList, Box<Error>> {
-    list_with_options(session, ctx, &RECHECK_GUARDS, evidence).await
 }
 
 async fn list_with_options(
     session: &Session,
     ctx: &RequestContext,
     options: &Options<'_>,
+    guarded: bool,
     evidence: &mut Evidence,
 ) -> Result<ResourceList, Box<Error>> {
     let mut op = operation(LIST, "gateway/api/v1/resources", Method::GET);
-    let declared = matches!(options.sources, Sources::Declared(_));
-    if declared {
+    if guarded {
         op.reflection = Reflection::Guard;
     }
     let reply = exchange(session, ctx, &op, options, Bytes::new(), evidence)
@@ -144,7 +163,7 @@ async fn list_with_options(
         }
         Ok((projection, periods))
     };
-    let (projection, renew_periods, receipt) = if declared {
+    let (projection, renew_periods, receipt) = if guarded {
         let mut renew_periods = Vec::new();
         let guarded = reply.decode_source(evidence, |body| {
             let (projection, periods) = decode(body)?;
@@ -155,13 +174,7 @@ async fn list_with_options(
         (projection, renew_periods, receipt)
     } else {
         let (projection, renew_periods) = reply.decode_projection(decode)?;
-        let receipt = if evidence.guards_reads() {
-            evidence.keep_decoded_operands(op.id, &projection)?;
-            Guarded::latest_direct((), evidence, op.id)?
-        } else {
-            receipt.guard(())?
-        };
-        (projection, renew_periods, receipt)
+        (projection, renew_periods, receipt.guard(())?)
     };
     Ok(ResourceList {
         projection,

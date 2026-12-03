@@ -563,3 +563,36 @@ async fn billing_transport_arrays_validate_every_item_and_success_requires_exact
         assert_eq!(api.code(), code);
     }
 }
+
+#[tokio::test]
+async fn unrelated_dirty_receipt_does_not_block_billing_read() {
+    use crate::wire::product::guard::Guarded;
+
+    let server = Server::start(vec![response(
+        "200 OK",
+        include_bytes!("fixtures/GetBudget.json"),
+    )]);
+    let (ctx, _) = RequestContext::new();
+    let client = client(&server, BEARER);
+    let mut evidence = Evidence::new();
+    assert!(evidence.keep_guard_for_test(
+        "unrelated.Read",
+        format!(r#"{{"note":"{BEARER}"}}"#).as_bytes(),
+    ));
+    Guarded::latest((), &evidence)
+        .unwrap()
+        .retain_carried(&mut evidence)
+        .unwrap();
+    let envelope: Envelope<Budget> = client
+        .read_output_with_evidence::<Envelope<Budget>, GetBudgetOutput>(
+            &ctx,
+            &read_operation("billing.GetBudget", "gateway/api/v1/budgets/{}"),
+            &[BUDGET_ID],
+            &[],
+            &mut evidence,
+        )
+        .await
+        .unwrap();
+    assert_eq!(envelope.data.uuid, BUDGET_ID);
+    assert_eq!(server.requests(), 1);
+}

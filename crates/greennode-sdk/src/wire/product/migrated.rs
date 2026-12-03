@@ -1,0 +1,30 @@
+use super::options::Sources;
+
+const SERVICES: &[&str] = &["billing", "backup"];
+
+fn covers(id: &str) -> bool {
+    id.split_once('.')
+        .is_some_and(|(service, _)| SERVICES.contains(&service))
+}
+
+pub(super) fn assert_not_legacy(id: &str, sources: &Sources<'_>) {
+    assert!(
+        !(matches!(sources, Sources::Legacy) && covers(id)),
+        "legacy dispatch for a migrated operation"
+    );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::covers;
+
+    #[test]
+    fn covers_only_the_migrated_service_prefix() {
+        assert!(covers("billing.GetBudget"));
+        assert!(covers("backup.GetPolicy"));
+        assert!(!covers("portal.GetUserInfo"));
+        assert!(!covers("billingresources.GetAccount"));
+        assert!(!covers("backups.GetPolicy"));
+        assert!(!covers("portal"));
+    }
+}

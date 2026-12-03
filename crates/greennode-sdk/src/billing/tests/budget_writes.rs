@@ -330,3 +330,82 @@ async fn create_budget_refusal_screens_the_operation_at_the_sdk_exit() {
     );
     assert!(!format!("{} {api} {failure:?}", failure.error()).contains(bearer));
 }
+
+#[tokio::test]
+async fn unrelated_dirty_receipt_does_not_block_budget_writes() {
+    use crate::billing::budget_writes::write_operation;
+    use crate::wire::product::evidence::Evidence;
+    use crate::wire::product::guard::Guarded;
+    use http::Method;
+
+    let server = Server::start(vec![
+        response("201 Created", CREATED),
+        response("200 OK", include_bytes!("../fixtures/UpdateBudget.json")),
+        response("204 No Content", b""),
+    ]);
+    let (ctx, _) = RequestContext::new();
+    let client = client(&server, BEARER);
+    let mut evidence = Evidence::new();
+    assert!(evidence.keep_guard_for_test(
+        "unrelated.Read",
+        format!(r#"{{"note":"{BEARER}"}}"#).as_bytes(),
+    ));
+    Guarded::latest((), &evidence)
+        .unwrap()
+        .retain_carried(&mut evidence)
+        .unwrap();
+
+    let created: Budget = client
+        .write_with_evidence::<Budget, CreateBudgetOutput>(
+            &ctx,
+            &write_operation(
+                "billing.CreateBudget",
+                Method::POST,
+                "gateway/api/v1/budgets",
+                false,
+            ),
+            &[],
+            Some(serde_json::json!({
+                "name": "example-budget",
+                "periodType": "MONTHLY",
+                "type": "ACTUAL",
+                "limitAmount": 1_000_000,
+                "status": "ACTIVE",
+            })),
+            &mut evidence,
+        )
+        .await
+        .unwrap();
+    assert_eq!(created.uuid, BUDGET_ID);
+    client
+        .write_with_evidence::<(), UpdateBudgetOutput>(
+            &ctx,
+            &write_operation(
+                "billing.UpdateBudget",
+                Method::PUT,
+                "gateway/api/v1/budgets/{}",
+                true,
+            ),
+            &[BUDGET_ID],
+            Some(serde_json::json!({ "status": "PAUSED" })),
+            &mut evidence,
+        )
+        .await
+        .unwrap();
+    client
+        .write_with_evidence::<(), DeleteBudgetOutput>(
+            &ctx,
+            &write_operation(
+                "billing.DeleteBudget",
+                Method::DELETE,
+                "gateway/api/v1/budgets/{}",
+                true,
+            ),
+            &[BUDGET_ID],
+            None,
+            &mut evidence,
+        )
+        .await
+        .unwrap();
+    assert_eq!(server.requests(), 3);
+}

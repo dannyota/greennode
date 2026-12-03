@@ -83,7 +83,19 @@ impl Client {
         evidence: &mut Evidence,
     ) -> Result<Observation, Box<Error>> {
         let checkpoint = evidence.guard_checkpoint();
+        let prior = (checkpoint > 0)
+            .then(|| Guarded::from_checkpoint((), evidence, 0))
+            .transpose()?;
         let selected = self.resolve_region(ctx, op, region, evidence).await?;
+        let mut sources = self
+            .regions
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
+            .ok_or_else(|| error(op, "", "region receipt is missing", evidence))?
+            .get()
+            .1
+            .sources(evidence)?;
         let StorageRegion {
             region_id,
             region_name,
@@ -110,6 +122,10 @@ impl Client {
             )
             .await?;
         evidence.keep_decoded_operands(PROJECTS, &rows)?;
+        let project_sources = Guarded::latest_direct((), evidence, PROJECTS)?
+            .into_cached_legacy()?
+            .sources(evidence)?;
+        sources.extend(&project_sources);
         evidence.recheck_read_proofs()?;
         let project = rows
             .into_iter()
@@ -122,7 +138,23 @@ impl Client {
                     Error::new(ErrorClass::NotFound).with_detail(RecoveryAdvice::new(&message)),
                 )
             })?;
-        let resources = billing_resources::guarded_list(&self.session, ctx, evidence).await?;
+        let check = |credentials: &crate::wire::product::evidence::SentCredentials| {
+            let mut current = Evidence::new();
+            current.absorb(credentials);
+            prior.as_ref()?.recheck(&current).err()
+        };
+        let attempt_check = prior
+            .as_ref()
+            .map(|_| crate::wire::product::options::AttemptCheck(&check));
+        let resources = billing_resources::list_with_sources_and_check(
+            &self.session,
+            ctx,
+            &sources,
+            attempt_check,
+            evidence,
+        )
+        .await?;
+        resources.retain(evidence)?;
         evidence.recheck_read_proofs()?;
         let invalid = |message| error(op, "", message, evidence);
         let mut matches = resources.rows(evidence)?.filter(|(row, _)| {
@@ -444,4 +476,106 @@ fn price_failure_code(error: &Error) -> &'static str {
     .into_iter()
     .find_map(|(class, code)| error.has_class(class).then_some(code))
     .unwrap_or("QuoteFailed")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::wire::test_server::{Response, Server};
+    use crate::{Config, ConfigOptions, CredentialsProvider, EndpointOverrides, Secret, Token};
+    use std::future::Future;
+    use std::pin::Pin;
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    };
+
+    const EARLY: &str = "toy-renewal-early-bearer";
+    const LATE: &str = "toy-renewal-late-bearer";
+
+    struct Rotating {
+        calls: AtomicUsize,
+        rotates_at: usize,
+    }
+
+    impl CredentialsProvider for Rotating {
+        fn token<'a>(
+            &'a self,
+            _: &'a RequestContext,
+        ) -> Pin<Box<dyn Future<Output = Result<Token, Error>> + Send + 'a>> {
+            let value = if self.calls.fetch_add(1, Ordering::SeqCst) < self.rotates_at {
+                EARLY
+            } else {
+                LATE
+            };
+            Box::pin(async move { Ok(Token::new(Secret::new(value), None)) })
+        }
+
+        fn invalidate<'a>(
+            &'a self,
+            _: &'a RequestContext,
+            _: &'a Secret,
+        ) -> Pin<Box<dyn Future<Output = Result<(), Error>> + Send + 'a>> {
+            Box::pin(async { Ok(()) })
+        }
+    }
+
+    fn ok(body: &str) -> Response {
+        Response::Http {
+            status: "200 OK".into(),
+            headers: vec![("Content-Length".into(), body.len().to_string())],
+            body: body.as_bytes().to_vec(),
+        }
+    }
+
+    #[tokio::test]
+    async fn observe_renewal_rechecks_region_and_projects_before_billing_resources() {
+        for (dirty, expected_requests) in [("region", 2), ("projects", 2), ("none", 3)] {
+            let region_note = if dirty == "region" { LATE } else { "ordinary" };
+            let project_note = if dirty == "projects" {
+                LATE
+            } else {
+                "ordinary"
+            };
+            let regions = format!(
+                r#"{{"success":true,"datas":[{{"regionId":"region-id-2","regionName":"HCM04","ignored":"{region_note}"}}]}}"#
+            );
+            let projects = format!(
+                r#"{{"success":true,"datas":[{{"projectId":"project-1","projectName":"backups","regionId":"region-id-2","regionName":"HCM04","status":1,"totalQuota":30,"projectType":1,"projectTypeName":"Gold","purchaseTypeId":4,"purchaseTypeName":"Pay monthly","enableAutoRenew":false,"autoRenewPeriod":0,"ignored":"{project_note}"}}]}}"#
+            );
+            let resources = r#"{"code":200,"data":{"data":[{"artifactId":"project-1","artifactType":"object-storage","product":"vstorage","renewType":"MANUAL","billingType":"PREPAID","channel":0,"isRenewing":null,"endBillingTime":1890000000123,"renewPeriod":null}]}}"#;
+            let server = Server::start(vec![ok(&regions), ok(&projects), ok(resources)]);
+            let config = Config::new(
+                ConfigOptions::default()
+                    .with_region("hcm-3".into())
+                    .with_clock(crate::testing::retry_clock())
+                    .with_credentials_provider(Arc::new(Rotating {
+                        calls: AtomicUsize::new(0),
+                        rotates_at: 2,
+                    }))
+                    .with_endpoint_overrides(EndpointOverrides {
+                        storage: Some(server.origin.clone()),
+                        billing: Some(server.origin.clone()),
+                        ..Default::default()
+                    }),
+            )
+            .unwrap();
+            config
+                .session()
+                .set_test_product_root(server.root_der.clone());
+            let client = Client::new(&config);
+            let (ctx, _) = RequestContext::new();
+            let mut evidence = Evidence::new();
+            let _scope = evidence.guard_reads();
+            let result = client
+                .observe_renewal(&ctx, GET, "", "project-1", &mut evidence)
+                .await;
+            assert_eq!(server.requests(), expected_requests, "dirty source {dirty}");
+            if dirty == "none" {
+                assert!(result.is_ok());
+            } else {
+                assert!(result.is_err());
+            }
+        }
+    }
 }

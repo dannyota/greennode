@@ -379,6 +379,17 @@ impl Client {
         id: &'static str,
         template: &'static str,
     ) -> Result<T, Failure<O>> {
+        self.project_read_with_evidence(ctx, id, template, &mut Evidence::new())
+            .await
+    }
+
+    pub(super) async fn project_read_with_evidence<T: Output, O>(
+        &self,
+        ctx: &RequestContext,
+        id: &'static str,
+        template: &'static str,
+        evidence: &mut Evidence,
+    ) -> Result<T, Failure<O>> {
         let failure = |error| Failure::new(error, None, WriteDispatch::NotAWrite);
         let project = self
             .session
@@ -401,14 +412,21 @@ impl Client {
             .session
             .runtime(&ctx, &mut jitter)
             .map_err(|e| failure(*e))?;
-        operation::execute::<T>(
+        let empty = SourceSet::default();
+        let options = Options {
+            sources: Sources::Declared(&empty),
+            ..Options::DEFAULT
+        };
+        operation::execute_with_evidence::<T>(
             runtime,
             base,
             &operation,
+            &options,
             &[&project],
             &[],
             self.session.bearer_source(),
             bytes::Bytes::new(),
+            evidence,
         )
         .await
         .map(|(_, output)| output)

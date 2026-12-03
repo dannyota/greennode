@@ -15,7 +15,10 @@ use serde::Serialize;
 use crate::config::Session;
 use crate::endpoint::Base;
 use crate::wire::product::{
+    evidence::Evidence,
+    guard::SourceSet,
     operation::{self, Operation, Output},
+    options::{Options, Sources},
     redirect::{Classification, Retry},
     retry,
 };
@@ -232,19 +235,39 @@ impl Client {
         path: &[&str],
         query: &[(&str, &str)],
     ) -> Result<T, Failure<O>> {
+        self.read_with_evidence(ctx, base, operation, path, query, &mut Evidence::new())
+            .await
+    }
+
+    async fn read_with_evidence<T: Output, O>(
+        &self,
+        ctx: &RequestContext,
+        base: &Base,
+        operation: &Operation,
+        path: &[&str],
+        query: &[(&str, &str)],
+        evidence: &mut Evidence,
+    ) -> Result<T, Failure<O>> {
         let session = &self.session;
         let mut jitter = || session.retry_jitter();
         let runtime = session
             .runtime(ctx, &mut jitter)
             .map_err(|error| failure(*error))?;
-        operation::execute::<T>(
+        let empty = SourceSet::default();
+        let options = Options {
+            sources: Sources::Declared(&empty),
+            ..Options::DEFAULT
+        };
+        operation::execute_with_evidence::<T>(
             runtime,
             base,
             operation,
+            &options,
             path,
             query,
             session.bearer_source(),
             bytes::Bytes::new(),
+            evidence,
         )
         .await
         .map(|(_, output)| output)
