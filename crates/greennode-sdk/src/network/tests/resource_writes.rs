@@ -86,18 +86,28 @@ async fn subnet_delete_guard_refuses_server_field_variants() {
         response("200 OK", r#"[{"UUID":"server-1"}]"#),
         response("200 OK", r#"[{"uuid":"server-1"}]"#),
     ]);
-    let mut evidence = client.request_evidence(&ctx).unwrap();
-    assert!(
-        client
-            .guard_servers_by_subnet(&ctx, "sub-1", &mut evidence)
+    RequestContext::with_response_screening(async {
+        use crate::network::inventory::source_options;
+        use crate::wire::product::{evidence::Evidence, guard::SourceSet};
+
+        let mut evidence = client
+            .request_evidence_from(&ctx, Evidence::for_write())
+            .unwrap();
+        let sources = SourceSet::default();
+        let options = source_options(&sources);
+        assert!(
+            client
+                .guard_servers_by_subnet_with_sources(&ctx, "sub-1", options, &mut evidence)
+                .await
+                .is_err()
+        );
+        let (rows, _) = client
+            .guard_servers_by_subnet_with_sources(&ctx, "sub-1", options, &mut evidence)
             .await
-            .is_err()
-    );
-    let rows = client
-        .guard_servers_by_subnet(&ctx, "sub-1", &mut evidence)
-        .await
-        .unwrap();
-    assert_eq!(rows.items.len(), 1);
+            .unwrap();
+        assert_eq!(rows.items.len(), 1);
+    })
+    .await;
     assert!(
         server
             .heads()
@@ -495,4 +505,38 @@ async fn creates_keep_polling_after_a_clean_404_for_the_new_resource() {
         .unwrap();
     assert_eq!(output.virtual_ip_address.status, "ACTIVE");
     assert!(server.heads()[2].starts_with(b"GET /v2/proj-1/virtualIpAddress/vip-1 "));
+}
+
+#[tokio::test]
+async fn group_rule_create_ignores_an_unrelated_dirty_receipt() {
+    use super::paid_receipts::{LATER, rotated_options};
+    use crate::network::security_group_writes::CREATE_RULE;
+    use crate::wire::product::evidence::Evidence;
+
+    let server = Server::start(vec![response(
+        "201 Created",
+        r#"{"data":{"uuid":"rule-1","secgroupUuid":"sg-1","ruleId":1}}"#,
+    )]);
+    let config = Config::new(with_product_loopback(
+        Product::Vserver,
+        rotated_options(0).with_project_id("proj-1".into()),
+        &server,
+    ))
+    .unwrap();
+    let client = Client::new(&config);
+    let ctx = RequestContext::new().0;
+    let result = RequestContext::with_response_screening(async {
+        let mut evidence = Evidence::for_write();
+        let unrelated = serde_json::json!({"ignored": LATER}).to_string();
+        assert!(evidence.keep_guard_for_test("network.UnrelatedFixture", unrelated.as_bytes()));
+        let body = serde_json::json!({"securityGroupId":"sg-1"});
+        client
+            .mutate_vserver::<()>(&ctx, &CREATE_RULE, &["sg-1"], Some(&body), &mut evidence)
+            .await
+            .map(|_| ())
+    })
+    .await;
+    assert_eq!(server.requests(), 1);
+    assert!(result.is_ok());
+    assert!(server.heads()[0].starts_with(b"POST /v2/proj-1/secgroups/sg-1/secgroupRules "));
 }

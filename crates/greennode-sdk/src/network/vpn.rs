@@ -66,18 +66,16 @@ impl Client {
             let params = format!(
                 r#"{{"search":[{{"field":"any","value":""}}],"sort":{{}},"page":{page},"size":{size}}}"#
             );
-            let raw = self
-                .read_route_inventory(
-                    ctx,
-                    &base,
-                    VPN,
-                    &[&project],
-                    &[("params", &params)],
-                    &mut evidence,
-                )
-                .await
-                .map_err(failure)?;
-            decode_vpn(&go_json(&raw), &evidence).map_err(failure)
+            self.read_route_inventory(
+                ctx,
+                &base,
+                VPN,
+                (&[&project], &[("params", &params)]),
+                &mut evidence,
+                |raw, evidence| decode_vpn(&go_json(raw), evidence),
+            )
+            .await
+            .map_err(failure)
         })
     }
 
