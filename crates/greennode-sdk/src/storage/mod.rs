@@ -15,6 +15,8 @@ mod prices;
 mod project_write_models;
 mod project_writes;
 mod reads;
+#[cfg(test)]
+mod sources_tests;
 mod wire;
 mod write_wire;
 

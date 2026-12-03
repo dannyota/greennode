@@ -23,8 +23,10 @@ use serde::Serialize;
 use crate::config::Session;
 use crate::error::SafeText;
 use crate::wire::product::{
+    evidence::Evidence,
+    guard::SourceSet,
     operation::{self, Operation, Output},
-    options::Options,
+    options::{Options, Sources},
     redirect::{Classification, Retry},
     retry,
 };
@@ -283,18 +285,27 @@ impl Client {
         let runtime = session
             .runtime(ctx, &mut jitter)
             .map_err(|error| failure(*error))?;
-        operation::execute(
+        operation::execute_with_evidence(
             runtime,
             base,
             operation,
+            &source_options(&SourceSet::default()),
             path,
             query,
             session.bearer_source(),
             bytes::Bytes::new(),
+            &mut Evidence::new(),
         )
         .await
         .map(|(_, output)| output)
         .map_err(|result| failure(result.into_parts().0))
+    }
+}
+
+fn source_options(sources: &SourceSet) -> Options<'_> {
+    Options {
+        sources: Sources::Declared(sources),
+        ..Options::DEFAULT
     }
 }
 

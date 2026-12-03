@@ -279,8 +279,6 @@ pub(super) async fn exchange_validated(
 
 #[derive(Clone, Copy)]
 pub(super) enum CatalogueGuard<'a> {
-    Legacy,
-    Retained,
     Declared(&'a SourceSet),
     Projected(&'a SourceSet),
 }
@@ -301,10 +299,7 @@ async fn exchange_validated_with_attempt(
     let direct = pacing.is_none();
     let monitor_log =
         matches!(req.product, Product::Monitor { .. }) && monitor::is_log_price(req.operation);
-    let bound_catalogue = matches!(
-        guard,
-        Some(CatalogueGuard::Retained | CatalogueGuard::Declared(_))
-    );
+    let bound_catalogue = matches!(guard, Some(CatalogueGuard::Declared(_)));
     if bound_catalogue && (direct || matches!(req.product, Product::Monitor { .. })) {
         return Err(Box::new(Error::new(ErrorClass::InvalidInput)));
     }
@@ -334,7 +329,7 @@ async fn exchange_validated_with_attempt(
         response_guard: (!direct).then_some(guard_catalogue),
         catalogue_stream: !direct,
         recheck_guards: !direct,
-        keep_catalogue_receipt: bound_catalogue || matches!(guard, Some(CatalogueGuard::Legacy)),
+        keep_catalogue_receipt: bound_catalogue,
         sources: match guard {
             Some(CatalogueGuard::Declared(sources) | CatalogueGuard::Projected(sources)) => {
                 Sources::Declared(sources)
@@ -593,7 +588,9 @@ mod tests {
             let config = catalogue_config(&server, Arc::new(Rotate(AtomicBool::new(false))));
             let context = RequestContext::new().0;
             let mut catalog = Catalog::new(config.session(), &context, 2);
-            let retained = catalog.volume_parents("project-1", PARENTS).await;
+            let retained = catalog
+                .volume_parents_source("project-1", PARENTS, &SourceSet::default())
+                .await;
             let declared = catalog
                 .guard_source(
                     volume_parents_request(&["project-1"]),
@@ -767,11 +764,11 @@ mod tests {
             let result = crate::wire::product::exit::scope(async {
                 let mut catalog =
                     crate::quote::catalog::Catalog::new(config.session(), &context, 3);
-                catalog
-                    .zones("project-1", "volume.ListVolumePrices")
+                let zones = catalog
+                    .zones_source("project-1", "volume.ListVolumePrices")
                     .await?;
                 catalog
-                    .volume_parents("project-1", "volume.ListVolumePrices")
+                    .volume_parents_source("project-1", "volume.ListVolumePrices", zones.sources()?)
                     .await
             })
             .await;
@@ -796,15 +793,10 @@ mod tests {
         .unwrap();
         let (context, _) = RequestContext::new();
         let error = crate::quote::catalog::Catalog::new(config.session(), &context, 4)
-            .regional(
-                "portal.ListZones",
-                "portal.ListZones",
-                "v1/{}/zones",
-                &["project-1"],
-                &[],
-            )
+            .zones_source("project-1", "portal.ListZones")
             .await
-            .unwrap_err();
+            .err()
+            .unwrap();
         let api = error.api_error().unwrap();
         assert_eq!(
             (api.status(), api.code(), api.message()),

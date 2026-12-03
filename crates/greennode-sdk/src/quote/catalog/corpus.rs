@@ -6,6 +6,7 @@ use serde_json::Value;
 
 use super::Catalog;
 use crate::testing::{Response, Server};
+use crate::wire::product::guard::SourceSet;
 use crate::{Config, ConfigOptions, EndpointOverrides, Error, RequestContext, Secret};
 
 #[derive(Deserialize)]
@@ -280,9 +281,11 @@ async fn run_case(case: &Case, server: &Server) -> Result<Option<Value>, CaseFai
             }
         }
         "images" => {
-            let rows = Catalog::new(config.session(), &ctx, 10)
-                .images("project-1", "zone-1")
-                .await?;
+            let mut catalog = Catalog::new(config.session(), &ctx, 10);
+            let rows = catalog
+                .images_source("project-1", "zone-1", &SourceSet::default())
+                .await?
+                .into_checked(&catalog.evidence)?;
             let image = &rows[0];
             Ok(serde_json::json!([
                 image.id,
@@ -293,9 +296,11 @@ async fn run_case(case: &Case, server: &Server) -> Result<Option<Value>, CaseFai
             ]))
         }
         "regions" => {
-            let rows = Catalog::new(config.session(), &ctx, 10)
-                .storage_regions()
-                .await?;
+            let mut catalog = Catalog::new(config.session(), &ctx, 10);
+            let rows = catalog
+                .storage_regions_source()
+                .await?
+                .into_checked(&catalog.evidence)?;
             Ok(Value::Array(
                 rows.iter()
                     .map(|row| serde_json::json!({"regionId":row.region_id,"regionName":row.region_name}))
@@ -303,9 +308,11 @@ async fn run_case(case: &Case, server: &Server) -> Result<Option<Value>, CaseFai
             ))
         }
         "storage" => {
-            let out = Catalog::new(config.session(), &ctx, 10)
-                .storage_catalog("pricing.Estimate", "region-1")
-                .await?;
+            let mut catalog = Catalog::new(config.session(), &ctx, 10);
+            let out = catalog
+                .storage_catalog_source("pricing.Estimate", "region-1", &SourceSet::default(), true)
+                .await?
+                .into_checked(&catalog.evidence)?;
             Ok(serde_json::json!([
                 out.min_quota,
                 out.max_quota,

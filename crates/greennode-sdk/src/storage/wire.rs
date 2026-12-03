@@ -1,13 +1,15 @@
 mod bucket_proofs;
 
-pub(super) use bucket_proofs::{BUCKET_READ, BucketAbsent, BucketObservation, still_deleting};
+pub(super) use bucket_proofs::{
+    BUCKET_READ, BucketAbsent, BucketObservation, EmptyRead, still_deleting,
+};
 
-use bytes::Bytes;
-use http::{Method, StatusCode};
+mod transport;
+
+use http::StatusCode;
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, value::RawValue};
+use serde_json::value::RawValue;
 
-use super::Client;
 use crate::error::SafeText;
 use crate::go_text::go_lower_ascii;
 use crate::quote::catalog::storage::storage_refusal_class;
@@ -15,18 +17,11 @@ use crate::quote::go_marshal::GoMarshal;
 use crate::wire::product::{
     absence::CleanRequest,
     evidence::Evidence,
-    guard::Guarded,
-    lossy,
-    operation::{MalformedGuard, Operation, Reflection, RouteAuth, execute_raw},
-    options::Options,
-    redirect::{Classification, Retry},
+    operation::MalformedGuard,
     response::{ScanBudget, ScanWriter, active_budget, sanitize_error_text, with_budget},
-    retry,
 };
-use crate::wire::strict_json::{
-    self, Field, Shape, ShapeField, field_matches, validate_exact_shape,
-};
-use crate::{ApiError, Error, ErrorClass, RequestContext};
+use crate::wire::strict_json::{self, Shape, ShapeField, field_matches, validate_exact_shape};
+use crate::{ApiError, Error, ErrorClass};
 
 const CAP: usize = 8 << 20;
 const OK: &[StatusCode] = &[StatusCode::OK];
@@ -49,16 +44,6 @@ pub(super) enum ListGuard {
 pub(super) enum BucketRead {
     Output,
     Setting,
-    Guard,
-    GuardSetting,
-}
-
-struct ReadRoute<'a> {
-    scope: Option<&'a str>,
-    path: &'a [&'a str],
-    query: &'a [(&'a str, &'a str)],
-    no_redirect: bool,
-    probe_empty: bool,
 }
 
 impl Read {
@@ -71,255 +56,10 @@ impl Read {
         }
     }
 
-    pub(super) async fn send<T>(
-        self,
-        client: &Client,
-        ctx: &RequestContext,
-        scope: Option<&str>,
-        query: &[(&str, &str)],
-        evidence: &mut Evidence,
-        project: impl FnOnce(Envelope, &mut Evidence) -> Result<T, Box<Error>>,
-    ) -> Result<T, Box<Error>> {
-        self.exchange(
-            client,
-            ctx,
-            ReadRoute {
-                scope,
-                path: &[],
-                query,
-                no_redirect: false,
-                probe_empty: false,
-            },
-            Bytes::new(),
-            evidence,
-            project,
-        )
-        .await
-    }
-
-    pub(super) async fn scoped_guard<T>(
-        self,
-        client: &Client,
-        ctx: &RequestContext,
-        target: super::write_wire::Target<'_>,
-        evidence: &mut Evidence,
-        project: impl FnOnce(Envelope, &mut Evidence) -> Result<T, Box<Error>>,
-    ) -> Result<T, Box<Error>> {
-        self.exchange(
-            client,
-            ctx,
-            ReadRoute {
-                scope: Some(target.region),
-                path: target.path,
-                query: target.query,
-                no_redirect: true,
-                probe_empty: false,
-            },
-            Bytes::new(),
-            evidence,
-            project,
-        )
-        .await
-    }
-
-    pub(super) async fn bucket<T>(
-        self,
-        client: &Client,
-        ctx: &RequestContext,
-        target: super::write_wire::Target<'_>,
-        evidence: &mut Evidence,
-        mode: BucketRead,
-        project: impl FnOnce(Envelope, &mut Evidence) -> Result<T, Box<Error>>,
-    ) -> Result<T, Box<Error>> {
-        self.exchange(
-            client,
-            ctx,
-            ReadRoute {
-                scope: Some(target.region),
-                path: target.path,
-                query: target.query,
-                no_redirect: matches!(mode, BucketRead::Guard | BucketRead::GuardSetting),
-                probe_empty: matches!(mode, BucketRead::Setting | BucketRead::GuardSetting),
-            },
-            Bytes::new(),
-            evidence,
-            project,
-        )
-        .await
-    }
-
-    pub(super) async fn price<T>(
-        self,
-        client: &Client,
-        ctx: &RequestContext,
-        region: &str,
-        body: &Value,
-        evidence: &mut Evidence,
-        project: impl FnOnce(Envelope, &mut Evidence) -> Result<T, Box<Error>>,
-    ) -> Result<T, Box<Error>> {
-        let body = crate::model::sorted_value::to_vec(body).map_err(|_| invalid_input(self.id))?;
-        self.exchange(
-            client,
-            ctx,
-            ReadRoute {
-                scope: Some(region),
-                path: &[],
-                query: &[("region_id", region)],
-                no_redirect: true,
-                probe_empty: false,
-            },
-            Bytes::from(body),
-            evidence,
-            project,
-        )
-        .await
-    }
-
-    async fn exchange<T>(
-        self,
-        client: &Client,
-        ctx: &RequestContext,
-        target: ReadRoute<'_>,
-        body: Bytes,
-        evidence: &mut Evidence,
-        project: impl FnOnce(Envelope, &mut Evidence) -> Result<T, Box<Error>>,
-    ) -> Result<T, Box<Error>> {
-        let ReadRoute {
-            scope,
-            path,
-            query,
-            no_redirect,
-            probe_empty,
-        } = target;
-        let is_quote = !body.is_empty();
-        let session = &client.session;
-        let base = session
-            .endpoints()
-            .storage
-            .as_ref()
-            .ok_or_else(|| Box::new(Error::new(ErrorClass::InvalidConfig)))?;
-        let mut jitter = || session.retry_jitter();
-        let runtime = session.runtime(ctx, &mut jitter)?;
-        let operation = Operation {
-            id: self.id,
-            template: self.route,
-            method: if is_quote { Method::POST } else { Method::GET },
-            class: Classification::Read,
-            retry: Retry::Repeatable,
-            success: OK,
-            cap: CAP,
-            allow_recovery: true,
-            allow_empty: false,
-            no_output: false,
-            keep_status: false,
-            overflow_overrides_status: false,
-            sensitive: self.sensitive,
-            raw_body: false,
-            reflection: if self.list_guard.is_some() || no_redirect {
-                Reflection::Guard
-            } else {
-                Reflection::Redact
-            },
-            no_redirect,
-            report_redirect: no_redirect,
-            retry_config: retry::Config::default(),
-        };
-        let headers = scope.map(|id| [("region", id), ("region_id", id)]);
-        let options = Options {
-            headers: headers.as_ref().map_or(&[], |headers| headers.as_slice()),
-            storage_bucket_segment: (path.len() == 2
-                && self.route.starts_with("internal/v1/ceph/projects/"))
-            .then_some(1),
-            identifier_query_keys: &["projectId", "region_id"],
-            identifier_paths: if is_quote {
-                crate::quote::input::STORAGE_IDENTIFIERS
-            } else {
-                &[]
-            },
-            recheck_guards: scope.is_some(),
-            ..Options::DEFAULT
-        };
-        let answer = execute_raw(
-            runtime,
-            base,
-            &operation,
-            &options,
-            path,
-            query,
-            RouteAuth::Bearer(session.bearer_source()),
-            body,
-            evidence,
-        )
-        .await
-        .map_err(|failure| {
-            let (error, _, _) = failure.into_parts();
-            self.http_error(error, evidence)
-        })?;
-        let fields = [
-            Field {
-                name: "code",
-                children: &[],
-            },
-            Field {
-                name: "message",
-                children: &[],
-            },
-        ];
-        if let Err(error) = answer
-            .classify_strict_json(self.id, OK, (true, false, Retry::Repeatable), &fields)
-            .map_err(|error| self.http_error(*error, evidence))
-        {
-            return bucket_proofs::observe(self.id, Err(error), &answer);
-        }
-        let result = answer.decode_projection(|body| {
-            if body.len() > CAP
-                || active_budget().is_some_and(|work| !work.charge(body.len().saturating_mul(4)))
-            {
-                return Err(self.empty(evidence));
-            }
-            lossy::with_normalized(body, |text| self.decode(text, evidence)).and_then(
-                |mut envelope| {
-                    envelope.clean_request = answer.clean_request();
-                    envelope.absence = bucket_proofs::envelope_absence(
-                        self.id,
-                        envelope.success,
-                        envelope.code.as_deref().and_then(parse_code),
-                        &answer,
-                    )?;
-                    if operation.reflection == Reflection::Guard
-                        && has_alias(&envelope.fields, ENVELOPE.iter().map(|field| field.name))
-                    {
-                        return Err(error(
-                            self.id,
-                            "InvalidResponse",
-                            "invalid storage response; body withheld",
-                            evidence,
-                        ));
-                    }
-                    if operation.reflection == Reflection::Guard {
-                        crate::model::wire::decode_guarded(|| project(envelope, evidence))
-                    } else {
-                        project(envelope, evidence)
-                    }
-                },
-            )
-        });
-        let result = bucket_proofs::observe(self.id, result, &answer);
-        if probe_empty
-            && result
-                .as_ref()
-                .err()
-                .is_some_and(|error| is_empty_response(error))
-            && let Some(receipt) = answer.clean_receipt()
-        {
-            receipt.guard(())?.retain(evidence)?;
-        }
-        result
-    }
-
     pub(super) fn decode(
         self,
         normalized: &str,
+        guarded: bool,
         evidence: &Evidence,
     ) -> Result<Envelope, Box<Error>> {
         let invalid = || match self.list_guard {
@@ -382,9 +122,17 @@ impl Read {
             )
             .map_err(|_| invalid())?;
         }
-        if self.list_guard.is_some() && has_alias(&fields, ENVELOPE.iter().map(|field| field.name))
-        {
-            return Err(invalid());
+        if guarded && has_alias(&fields, ENVELOPE.iter().map(|field| field.name)) {
+            return Err(if self.list_guard.is_some() || self.sensitive {
+                invalid()
+            } else {
+                error(
+                    self.id,
+                    "InvalidResponse",
+                    "invalid storage response; body withheld",
+                    evidence,
+                )
+            });
         }
         if let Some(ListGuard::Catalog(op)) = self.list_guard {
             check_pagination(&fields, op, evidence)?;
@@ -493,7 +241,7 @@ pub(super) struct Envelope {
     #[serde(skip)]
     clean_request: Option<CleanRequest>,
     #[serde(skip)]
-    absence: Option<Guarded<()>>,
+    absence: Option<BucketAbsent>,
 }
 
 impl Envelope {
@@ -530,7 +278,13 @@ impl Envelope {
     }
 
     pub(super) fn screen_key_metadata(&self, evidence: &Evidence) -> bool {
-        key_diagnostics_clean(self.code.as_deref(), self.error_msg.as_deref(), evidence)
+        let decoded = self.code.as_deref().and_then(parse_code);
+        key_diagnostics_clean(
+            self.code.as_deref(),
+            decoded.as_deref(),
+            self.error_msg.as_deref(),
+            evidence,
+        )
     }
 
     pub(super) fn require_success(
@@ -569,15 +323,15 @@ impl Envelope {
 }
 
 pub(super) fn key_diagnostics_clean(
-    code: Option<&RawValue>,
+    raw_code: Option<&RawValue>,
+    decoded_code: Option<&str>,
     message: Option<&str>,
     evidence: &Evidence,
 ) -> bool {
     let message = message.unwrap_or_default();
-    !code.is_some_and(|raw| {
-        evidence.text_reflects(raw.get())
-            || parse_code(raw).is_some_and(|text| evidence.text_reflects(&text))
-    }) && !go_marshal_reflects(&code, evidence)
+    !raw_code.is_some_and(|raw| evidence.text_reflects(raw.get()))
+        && !decoded_code.is_some_and(|text| evidence.text_reflects(text))
+        && !go_marshal_reflects(&raw_code, evidence)
         && !evidence.text_reflects(message)
         && !go_marshal_reflects(&message, evidence)
 }

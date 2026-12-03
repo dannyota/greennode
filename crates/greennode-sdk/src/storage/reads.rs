@@ -1,7 +1,7 @@
-use std::{
-    collections::{HashMap, HashSet},
-    sync::Arc,
-};
+mod region;
+
+pub(super) use region::{RegionCatalog, ResolvedRegion};
+pub(crate) use region::{ValidatedRegionRows, decode_catalogue_regions};
 
 use serde::{Serialize, ser::SerializeStruct};
 use serde_json::value::RawValue;
@@ -9,16 +9,9 @@ use zeroize::Zeroizing;
 
 use super::wire::{Envelope, Read, error, go_marshal_reflects, invalid_input_with_evidence};
 use super::{Client, Project, Region, S3Key};
-use crate::go_text::go_upper;
 use crate::model::wire::{Field, WireField};
 use crate::output_number::{self, Style};
-use crate::quote::catalog::{StorageRegion, storage_region_name};
-use crate::wire::product::{
-    evidence::Evidence,
-    guard::{CachedValue, Guarded},
-    identifier,
-    options::PathIds,
-};
+use crate::wire::product::{evidence::Evidence, identifier, options::PathIds};
 use crate::wire::strict_json::{
     FieldNames, Shape, ShapeFailure, ShapeField, response_shape, validate_canonical_shape,
 };
@@ -124,7 +117,7 @@ impl Client {
                 .send(
                     self,
                     ctx,
-                    Some(&region.region_id),
+                    Some((&region.region_id, &region.sources)),
                     &[],
                     &mut evidence,
                     |found, evidence| {
@@ -187,198 +180,13 @@ impl Client {
         KEYS.send(
             self,
             ctx,
-            Some(&region.region_id),
+            Some((&region.region_id, &region.sources)),
             &[("projectId", &input.project_id)],
             &mut evidence,
             decode_keys,
         )
         .await
     }
-
-    pub(super) async fn resolve_region(
-        &self,
-        ctx: &RequestContext,
-        op: &'static str,
-        region: &str,
-        evidence: &mut Evidence,
-    ) -> Result<StorageRegion, Box<Error>> {
-        evidence.absorb(self.session.configured_credentials());
-        let name = storage_region_name(&self.configured_region, region).ok_or_else(|| {
-            invalid_input_with_evidence(
-                &format!("{op} requires Region: config region has no default vStorage region"),
-                evidence,
-            )
-        })?;
-        if !region.is_empty() && evidence.id_reflects(region) {
-            return Err(invalid_input_with_evidence(
-                &format!("{op} requires Region"),
-                evidence,
-            ));
-        }
-        if let Some(row) = self.cached_region(&name, evidence)? {
-            return Ok(row);
-        }
-        let request = Read {
-            list_guard: Some(super::wire::ListGuard::Catalog(op)),
-            ..REGIONS
-        };
-        let rows = request
-            .send(self, ctx, None, &[], evidence, |found, evidence| {
-                decode_region_list(found, op, evidence).map(Option::unwrap_or_default)
-            })
-            .await?;
-        let regions = validate_region_catalogue(rows, op, evidence)?;
-        if !region.is_empty() && evidence.id_reflects(region) {
-            return Err(invalid_input_with_evidence(
-                &format!("{op} requires Region"),
-                evidence,
-            ));
-        }
-        let selected = self.cache_selected_region(&name, regions, evidence)?;
-        selected.ok_or_else(|| {
-            invalid_input_with_evidence(&format!("{op}: unknown vStorage region"), evidence)
-        })
-    }
-    pub(super) fn cached_region(
-        &self,
-        name: &str,
-        evidence: &mut Evidence,
-    ) -> Result<Option<StorageRegion>, Box<Error>> {
-        let cached = self
-            .regions
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .clone();
-        let Some(catalog) = cached.as_ref() else {
-            return Ok(None);
-        };
-        let (rows, proof) = catalog.get();
-        let Some(row) = rows.get(name) else {
-            return Ok(None);
-        };
-        proof.retain(evidence)?;
-        Ok(Some(row.clone()))
-    }
-
-    pub(super) fn cache_selected_region(
-        &self,
-        name: &str,
-        regions: ValidatedRegionRows,
-        evidence: &Evidence,
-    ) -> Result<Option<StorageRegion>, Box<Error>> {
-        let mut rows = HashMap::new();
-        for row in regions.0 {
-            let id = go_upper(&row.region_id);
-            let name = go_upper(&row.region_name);
-            if name != id {
-                rows.insert(name, row.clone());
-            }
-            rows.insert(id, row);
-        }
-        let Some(selected) = rows.get(name).cloned() else {
-            return Ok(None);
-        };
-        let proof = Guarded::latest_direct((), evidence, REGIONS.id)?.into_cached_legacy()?;
-        *self
-            .regions
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) =
-            Some(Arc::new(RegionCatalog::new(rows, proof)));
-        Ok(Some(selected))
-    }
-}
-
-pub(super) type RegionCatalog = CachedValue<HashMap<String, StorageRegion>>;
-
-pub(crate) struct ValidatedRegionRows(Vec<StorageRegion>);
-
-impl ValidatedRegionRows {
-    pub(crate) fn len(&self) -> usize {
-        self.0.len()
-    }
-}
-
-pub(crate) fn decode_catalogue_regions(
-    raw: &RawValue,
-    evidence: &mut Evidence,
-) -> Result<ValidatedRegionRows, Box<Error>> {
-    let op = REGIONS.id;
-    let envelope = Read {
-        list_guard: Some(super::wire::ListGuard::Catalog(op)),
-        ..REGIONS
-    }
-    .decode(raw.get(), evidence)?;
-    let rows = decode_region_list(envelope, op, evidence).map_err(|error| {
-        let class = error.api_error().and_then(|api| {
-            crate::quote::catalog::storage::storage_refusal_class(api.code().parse().ok())
-        });
-        match class {
-            Some(class) => Box::new(Error::new(class).with_cause(*error)),
-            None => error,
-        }
-    })?;
-    let rows = rows.ok_or_else(|| {
-        error(
-            op,
-            "InvalidResponse",
-            "invalid discovery response; body withheld",
-            evidence,
-        )
-    })?;
-    validate_region_catalogue(rows, op, evidence)
-}
-
-fn decode_region_list(
-    found: Envelope,
-    op: &'static str,
-    evidence: &Evidence,
-) -> Result<Option<Vec<Region>>, Box<Error>> {
-    found.require_success(REGIONS.id, evidence)?;
-    found.complete(op, evidence)?;
-    found
-        .list()
-        .map(|raw| decode_list::<Region>(raw, &REGION_FIELDS, FieldNames::Canonical, op, evidence))
-        .transpose()
-}
-
-fn validate_region_catalogue(
-    rows: Vec<Region>,
-    op: &'static str,
-    evidence: &mut Evidence,
-) -> Result<ValidatedRegionRows, Box<Error>> {
-    evidence.keep_decoded_operands(REGIONS.id, &rows)?;
-    evidence.recheck_read_proofs()?;
-    let mut aliases = HashSet::new();
-    let mut regions = Vec::with_capacity(rows.len());
-    for row in rows {
-        let id = go_upper(&row.id);
-        let name = go_upper(&row.name);
-        if id.is_empty() || name.is_empty() {
-            return Err(invalid_input_with_evidence(
-                &format!("{op}: invalid vStorage region catalog"),
-                evidence,
-            ));
-        }
-        if !PathIds::Strict.allows(&row.id)
-            || row.id.len() > 128
-            || evidence.id_reflects(&row.id)
-            || evidence.text_reflects(&row.name)
-            || (name != id && !aliases.insert(name))
-            || !aliases.insert(id)
-        {
-            return Err(error(
-                op,
-                "InvalidResponse",
-                "invalid discovery response; body withheld",
-                evidence,
-            ));
-        }
-        regions.push(StorageRegion {
-            region_id: row.id,
-            region_name: row.name,
-        });
-    }
-    Ok(ValidatedRegionRows(regions))
 }
 
 fn decode_keys(found: Envelope, evidence: &mut Evidence) -> Result<ListS3KeysOutput, Box<Error>> {

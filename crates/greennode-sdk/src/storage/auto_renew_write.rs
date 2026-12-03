@@ -1,16 +1,17 @@
 use std::time::Duration;
 
 use super::auto_renew::{
-    ARTIFACT, Observation, PRODUCT, RenewalDisagreement, present, price_interruption,
+    ARTIFACT, Observation, PRODUCT, RenewalContinuation, present, price_interruption,
     supported_period, validate_period,
 };
+use super::reads::ResolvedRegion;
 use super::wire::{error, invalid_input};
 use super::write_wire::{ProjectPoll, join_causes, not_sent, unsettled};
 use super::{Client, ProjectAutoRenew, PutProjectAutoRenewInput, PutProjectAutoRenewOutput};
-use crate::billing_resources::{self, AutoRenewInfo, Setting};
+use crate::billing_resources::{self, AutoRenewInfo, RenewalRejection, Setting};
 use crate::wire::product::{
     evidence::Evidence,
-    guard::{Guarded, guarded_poll},
+    guard::{SourceSet, decide_with_sources, guarded_poll},
 };
 use crate::{Error, ErrorClass, Failure, RecoveryAdvice, RequestContext, WriteDispatch};
 
@@ -23,17 +24,19 @@ const RECOVERY: &str =
 
 struct LastObservation {
     state: ProjectAutoRenew,
-    proof: Guarded<()>,
+    sources: SourceSet,
 }
 
 impl LastObservation {
     fn output(self, evidence: &Evidence, changed: bool) -> Option<PutProjectAutoRenewOutput> {
-        (evidence.can_retain_partial() && self.proof.recheck(evidence).is_ok()).then_some(
-            PutProjectAutoRenewOutput {
-                state: Some(self.state),
-                changed,
-            },
-        )
+        if !evidence.can_retain_partial() {
+            return None;
+        }
+        decide_with_sources(evidence, &self.sources, |_| PutProjectAutoRenewOutput {
+            state: Some(self.state),
+            changed,
+        })
+        .ok()
     }
 }
 
@@ -74,16 +77,27 @@ impl Client {
         {
             return Err(invalid());
         }
-        let mut observed = self
-            .observe_renewal(ctx, PUT, &input.region, &input.project_id, &mut evidence)
+        let preflight_failure = |error: Box<Error>| {
+            Failure::new(
+                *error,
+                Some(PutProjectAutoRenewOutput::default()),
+                WriteDispatch::NotSent,
+            )
+        };
+        let region = self
+            .resolve_region(ctx, PUT, &input.region, &mut evidence)
             .await
-            .map_err(|error| {
-                Failure::new(
-                    *error,
-                    Some(PutProjectAutoRenewOutput::default()),
-                    WriteDispatch::NotSent,
-                )
-            })?;
+            .map_err(preflight_failure)?;
+        let mut observed = self
+            .observe_renewal(
+                ctx,
+                PUT,
+                (&region, &input.project_id),
+                &SourceSet::default(),
+                &mut evidence,
+            )
+            .await
+            .map_err(preflight_failure)?;
         let months = if enabled {
             observed.state.preview(input.period_months)
         } else {
@@ -91,14 +105,14 @@ impl Client {
         };
         if observed.state.is_target(enabled, months) {
             let priced = if enabled {
-                self.price_renewal(ctx, &mut observed, months, &mut evidence)
+                self.price_renewal(ctx, &mut observed, (months, None), &mut evidence)
                     .await
             } else {
                 Ok(())
             };
             let partial = LastObservation {
                 state: observed.state,
-                proof: observed.proof,
+                sources: observed.sources,
             }
             .output(&evidence, false);
             if let Err(error) = price_interruption(ctx, self.session.clock(), priced) {
@@ -113,7 +127,7 @@ impl Client {
             .await;
         let last = LastObservation {
             state: observed.state,
-            proof: observed.proof,
+            sources: observed.sources,
         };
         let channel = match terms {
             Ok(channel) => channel,
@@ -125,18 +139,24 @@ impl Client {
                 ));
             }
         };
-        let account =
-            match billing_resources::guarded_account(&self.session, ctx, &mut evidence).await {
-                Ok(account) => account,
-                Err(error) => {
-                    return Err(Failure::new(
-                        *error,
-                        last.output(&evidence, false),
-                        WriteDispatch::NotSent,
-                    ));
-                }
-            };
-        let sent = billing_resources::put(
+        let account = match billing_resources::account_with_sources(
+            &self.session,
+            ctx,
+            &last.sources,
+            &mut evidence,
+        )
+        .await
+        {
+            Ok(account) => account,
+            Err(error) => {
+                return Err(Failure::new(
+                    *error,
+                    last.output(&evidence, false),
+                    WriteDispatch::NotSent,
+                ));
+            }
+        };
+        let sent = billing_resources::put_with_sources(
             &self.session,
             ctx,
             PUT,
@@ -151,11 +171,19 @@ impl Client {
                     period: 43200 * months,
                 },
             },
+            Some(&last.sources),
             &mut evidence,
         )
         .await;
-        self.settle_renewal(ctx, &input, (enabled, months), sent, last, &mut evidence)
-            .await
+        self.settle_renewal(
+            ctx,
+            (&region, &input.project_id),
+            (enabled, months),
+            sent,
+            last,
+            &mut evidence,
+        )
+        .await
     }
 
     async fn renewal_terms(
@@ -203,13 +231,14 @@ impl Client {
         if observed.state.end_time <= self.session.clock().utc_now() {
             return Err(refused("project has no active future term"));
         }
-        self.price_renewal(ctx, observed, months, evidence).await?;
+        self.price_renewal(ctx, observed, (months, Some(input.max_price)), evidence)
+            .await?;
         let quote = observed
             .state
             .quoted_renewal_charge
             .ok_or_else(|| error(PUT, "", "renewal estimate is missing", evidence))?;
-        let terms = Guarded::price(evidence, quote, input.max_price)?;
-        let (quote, max_price) = terms.into_checked(evidence)?;
+        let (quote, max_price) =
+            decide_with_sources(evidence, &observed.sources, |_| (quote, input.max_price))?;
         if quote > max_price {
             return Err(Box::new(Error::new(ErrorClass::PriceAboveMax).with_detail(RecoveryAdvice::new(
                 "vngcloud: quoted price is above MaxPrice: storage.PutProjectAutoRenew: renewal estimate exceeds MaxPrice",
@@ -221,14 +250,18 @@ impl Client {
     async fn settle_renewal(
         &self,
         ctx: &RequestContext,
-        input: &PutProjectAutoRenewInput,
+        identity: (&ResolvedRegion, &str),
         target: (bool, i64),
-        sent: Result<(), Failure<()>>,
+        sent: Result<SourceSet, Failure<()>>,
         mut last: LastObservation,
         evidence: &mut Evidence,
     ) -> Result<PutProjectAutoRenewOutput, Failure<PutProjectAutoRenewOutput>> {
+        let mut sources = last.sources.clone();
         let send_error = match sent {
-            Ok(()) => None,
+            Ok(acknowledgement) => {
+                sources.extend(&acknowledgement);
+                None
+            }
             Err(failure) => {
                 let (error, _, dispatch) = failure.into_parts();
                 if dispatch == WriteDispatch::NotSent
@@ -238,6 +271,21 @@ impl Client {
                         .is_some_and(|status| (400..500).contains(&status))
                 {
                     return Err(Failure::new(error, last.output(evidence, false), dispatch));
+                }
+                match billing_resources::renewal_rejection(&error) {
+                    Some(RenewalRejection::WithSource(acknowledgement)) => {
+                        sources.extend(acknowledgement)
+                    }
+                    Some(RenewalRejection::WithoutSource) => {
+                        return Err(unsettled(
+                            PUT,
+                            error,
+                            last.output(evidence, false),
+                            RECOVERY,
+                            evidence,
+                        ));
+                    }
+                    None => {}
                 }
                 Some(error)
             }
@@ -250,44 +298,37 @@ impl Client {
         let confirm = ProjectPoll::new(ctx, self.session.clock(), WAIT, PUT, timeout);
         let (enabled, months) = target;
         let prices = last.state.clone();
-        let price_proof = last.proof.clone();
+        let price_proof = last.sources.clone();
         let settled: Result<bool, Box<Error>> = async {
+            let mut next = sources.clone();
             guarded_poll!(evidence, {
                 confirm.result(evidence, Ok(()))?;
                 let step = self
-                    .observe_renewal(
-                        &confirm.context,
-                        PUT,
-                        &input.region,
-                        &input.project_id,
-                        evidence,
-                    )
-                    .await
-                    .map(|mut observed| {
+                    .observe_renewal(&confirm.context, PUT, identity, &next, evidence)
+                    .await;
+                next = sources.clone();
+                match confirm.result(evidence, step) {
+                    Ok(mut observed) => {
+                        next.extend(&observed.sources);
                         observed.state.copy_prices(&prices);
-                        let proof = if prices.monthly_price.is_some() {
-                            observed.proof.with_proofs_of(&price_proof)
-                        } else {
-                            observed.proof
-                        };
-                        let reached = observed.state.is_target(enabled, months);
+                        if prices.monthly_price.is_some() {
+                            observed.sources.extend(&price_proof);
+                        }
+                        let reached = decide_with_sources(evidence, &next, |_| {
+                            observed.state.is_target(enabled, months)
+                        })?;
                         last = LastObservation {
                             state: observed.state,
-                            proof,
+                            sources: observed.sources,
                         };
-                        reached
-                    });
-                match confirm.result(evidence, step) {
-                    Ok(reached) if send_error.is_some() || reached => {
-                        evidence.recheck_read_proofs()?;
-                        last.proof.recheck(evidence)?;
-                        return Ok(reached);
+                        if send_error.is_some() || reached {
+                            return Ok(reached);
+                        }
                     }
-                    Ok(_) => {}
-                    Err(error)
-                        if send_error.is_none()
-                            && error.detail::<RenewalDisagreement>().is_some() => {}
-                    Err(error) => return Err(error),
+                    Err(error) => match error.receipt_detail::<RenewalContinuation>() {
+                        Some(continuation) if send_error.is_none() => next.extend(&continuation.0),
+                        _ => return Err(error),
+                    },
                 }
                 confirm.pause(evidence).await?;
             })
@@ -303,11 +344,7 @@ impl Client {
                     evidence,
                 )
             }),
-            (Some(error), Ok(false))
-                if error
-                    .api_error()
-                    .is_some_and(|api| api.code() == "AutoRenewRejected") =>
-            {
+            (Some(error), Ok(false)) if billing_resources::renewal_rejection(&error).is_some() => {
                 Err(Failure::new(
                     error,
                     last.output(evidence, false),

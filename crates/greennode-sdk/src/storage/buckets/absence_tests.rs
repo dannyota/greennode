@@ -15,9 +15,10 @@ fn client(server: &Server) -> Client {
     Client::new(&Config::new(with_product_loopback(Product::Storage, options, server)).unwrap())
 }
 
-fn target<'a>(project: &'a str, bucket: &'a str) -> BucketTarget<'a> {
+fn target<'a>(project: &'a str, bucket: &'a str, sources: &'a SourceSet) -> BucketTarget<'a> {
     BucketTarget {
         region: "hcm-3",
+        sources,
         project,
         bucket,
     }
@@ -37,18 +38,22 @@ async fn a_bucket_absence_decides_only_its_exact_bucket() {
     crate::wire::product::exit::scope(async {
         let (ctx, _) = RequestContext::new();
         let mut evidence = client.bucket_evidence();
-        let read = target("project-1", "bucket-a");
+        let sources = SourceSet::default();
+        let read = target("project-1", "bucket-a", &sources);
         let error = client
-            .read_bucket(&ctx, &read, true, &mut evidence)
+            .read_bucket_source(&ctx, &read, &mut evidence)
             .await
-            .unwrap_err();
+            .err()
+            .unwrap();
         for other in [
-            target("project-1", "bucket-b"),
-            target("project-2", "bucket-a"),
+            target("project-1", "bucket-b", &sources),
+            target("project-2", "bucket-a", &sources),
         ] {
-            assert!(!use_bucket_absence(&error, &other, &mut evidence).unwrap());
+            assert!(bucket_absence(&error, &other).is_none());
         }
-        assert!(use_bucket_absence(&error, &read, &mut evidence).unwrap());
+        assert!(
+            decide_with_sources(&evidence, &bucket_absence(&error, &read).unwrap(), |_| ()).is_ok()
+        );
         let public = evidence.screen_public_error(*error);
         assert!(public.receipt_detail::<BucketAbsent>().is_none());
     })
