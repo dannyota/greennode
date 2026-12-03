@@ -150,28 +150,6 @@ pub(in crate::quote) fn decode_volume_parents(
 }
 
 impl Catalog<'_> {
-    pub(crate) async fn volume_parents(
-        &mut self,
-        project: &str,
-        validation_op: &'static str,
-    ) -> Result<Vec<VolumeParent>, Box<Error>> {
-        self.guard_catalogue(
-            super::Request {
-                operation: PARENTS,
-                template: PARENTS_ROUTE,
-                product: super::Product::Regional,
-                path: &[project],
-                query: &[],
-                body: None,
-            },
-            validation_op,
-            super::CatalogueGuard::Retained,
-            |raw| decode_volume_parents(validation_op, raw),
-        )
-        .await?
-        .into_checked(&self.evidence)
-    }
-
     pub(crate) async fn volume_parents_source(
         &mut self,
         project: &str,
@@ -192,22 +170,6 @@ impl Catalog<'_> {
             |raw| decode_volume_parents(validation_op, raw),
         )
         .await
-    }
-
-    pub(crate) async fn volume_types(
-        &mut self,
-        project: &str,
-        parent: &str,
-        details: bool,
-        validation_op: &'static str,
-    ) -> Result<Vec<VolumeType>, Box<Error>> {
-        let raw = self
-            .regional(TYPES, validation_op, TYPES_ROUTE, &[project, parent], &[])
-            .await?;
-        let rows = decode_volume_types(validation_op, &raw, parent, details)?;
-        self.rows(rows.len())?;
-        self.retain_operands(TYPES, &rows)?;
-        Ok(rows)
     }
 
     pub(crate) async fn volume_types_source(
@@ -250,17 +212,6 @@ impl Catalog<'_> {
         .await
     }
 
-    pub(crate) async fn volume_catalog(
-        &mut self,
-        project: &str,
-    ) -> Result<Vec<VolumeType>, Box<Error>> {
-        let mut disks = DiskCatalog::default();
-        for parent in self.volume_parents(project, PARENTS).await? {
-            disks.extend(self.volume_types(project, &parent.id, false, TYPES).await?)?;
-        }
-        Ok(disks.rows)
-    }
-
     pub(crate) async fn volume_catalog_source(
         &mut self,
         project: &str,
@@ -285,26 +236,6 @@ impl Catalog<'_> {
             disks = disks.with_proofs_of(&proof);
         }
         Ok(disks)
-    }
-
-    pub(crate) async fn encryptions(
-        &mut self,
-        project: &str,
-        validation_op: &'static str,
-    ) -> Result<Vec<Encryption>, Box<Error>> {
-        let raw = self
-            .regional(
-                ENCRYPTIONS,
-                validation_op,
-                ENCRYPTIONS_ROUTE,
-                &[project],
-                &[],
-            )
-            .await?;
-        let rows = decode_encryptions(validation_op, &raw)?;
-        self.rows(rows.len())?;
-        self.retain_operands(ENCRYPTIONS, &rows)?;
-        Ok(rows)
     }
 
     pub(crate) async fn encryptions_source(

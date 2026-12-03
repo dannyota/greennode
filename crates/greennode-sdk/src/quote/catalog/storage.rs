@@ -5,7 +5,11 @@ use super::{
 use crate::go_text::go_upper;
 use crate::quote::request::{Product, Request, api, invalid};
 use crate::storage::{ValidatedRegionRows, decode_catalogue_regions};
-use crate::wire::product::options::PathIds;
+use crate::wire::product::{
+    guard::{Guarded, SourceSet},
+    options::PathIds,
+    output::PublicOutput,
+};
 use crate::{Error, ErrorClass};
 use serde::Deserialize;
 use serde_json::Value;
@@ -209,263 +213,341 @@ pub(crate) fn monthly(rows: &[StoragePurchase]) -> Result<Option<&StoragePurchas
 }
 
 impl Catalog<'_> {
-    pub(crate) async fn storage_regions(&mut self) -> Result<Vec<StorageRegion>, Box<Error>> {
-        let raw = self
-            .storage_read(REGIONS, "internal/v1/regions", None, &[])
-            .await?;
-        let rows: Vec<StorageRegion> = array(REGIONS, &raw, None, &["regionId", "regionName"])?;
-        unique(
-            REGIONS,
-            rows.iter().map(|row| row.region_id.as_str()),
-            PathIds::Strict,
-        )?;
-        let mut aliases = HashMap::new();
-        for row in &rows {
-            if row.region_name.is_empty()
-                || aliases
-                    .insert(go_upper(&row.region_name), &row.region_id)
-                    .is_some()
-            {
-                return Err(invalid(REGIONS, 200));
-            }
-        }
-        for row in &rows {
-            if aliases
-                .insert(go_upper(&row.region_id), &row.region_id)
-                .is_some_and(|id| id != &row.region_id)
-            {
-                return Err(invalid(REGIONS, 200));
-            }
-        }
-        self.rows(rows.len())?;
-        self.retain_operands(REGIONS, &rows)?;
-        Ok(rows)
-    }
-
-    pub(crate) async fn storage_regions_for_cache(
+    pub(crate) async fn storage_regions_source(
         &mut self,
-    ) -> Result<ValidatedRegionRows, Box<Error>> {
-        let raw = self
-            .guard_exchange(Request {
-                operation: REGIONS,
-                template: "internal/v1/regions",
-                product: Product::Storage(None),
-                path: &[],
-                query: &[],
-                body: None,
-            })
-            .await?;
-        let rows = decode_catalogue_regions(&raw, &mut self.evidence)?;
-        self.rows(rows.len())?;
-        Ok(rows)
+    ) -> Result<Guarded<Vec<StorageRegion>>, Box<Error>> {
+        self.storage_read_source(
+            REGIONS,
+            "internal/v1/regions",
+            None,
+            &[],
+            &SourceSet::default(),
+            |raw| {
+                let rows = decode_regions(raw)?;
+                let count = rows.len();
+                Ok((rows, count))
+            },
+        )
+        .await
     }
 
-    async fn storage_read(
+    pub(crate) async fn storage_regions_for_cache_source(
+        &mut self,
+    ) -> Result<Guarded<ValidatedRegionRows>, Box<Error>> {
+        self.guard_source_with_evidence(
+            storage_request(REGIONS, "internal/v1/regions", None, &[]),
+            REGIONS,
+            &SourceSet::default(),
+            |raw, evidence| {
+                let rows = decode_catalogue_regions(raw, evidence)?;
+                let count = rows.len();
+                Ok((rows, count))
+            },
+        )
+        .await
+    }
+
+    async fn storage_read_source<T: PublicOutput + serde::Serialize>(
         &mut self,
         op: &'static str,
         template: &'static str,
         id: Option<&str>,
         query: &[(&str, &str)],
-    ) -> Result<Value, Box<Error>> {
-        let raw = self
-            .guard_exchange(Request {
-                operation: op,
-                template,
-                product: Product::Storage(id),
-                path: &[],
-                query,
-                body: None,
-            })
-            .await?;
-        let data = value(op, &raw)?;
-        let rows = storage_data(op, &data, true)?;
-        if !rows.is_array() {
-            return Err(invalid(op, 200));
-        }
-        Ok(rows.clone())
-    }
-
-    pub(crate) async fn storage_catalog(
-        &mut self,
-        op: &'static str,
-        id: &str,
-    ) -> Result<StorageCatalog, Box<Error>> {
-        self.read_storage_catalog(op, id, true).await
-    }
-
-    pub(crate) async fn storage_discovery_catalog(
-        &mut self,
-        op: &'static str,
-        id: &str,
-    ) -> Result<StorageCatalog, Box<Error>> {
-        self.read_storage_catalog(op, id, false).await
-    }
-
-    async fn read_storage_catalog(
-        &mut self,
-        op: &'static str,
-        id: &str,
-        require_all_offers: bool,
-    ) -> Result<StorageCatalog, Box<Error>> {
-        let kinds = self
-            .storage_read(op, "internal/v1/billing/project_types", Some(id), &[])
-            .await?;
-        let types: Vec<StorageType> = array(
+        sources: &SourceSet,
+        decode: impl FnOnce(&Value) -> Result<(T, usize), Box<Error>>,
+    ) -> Result<Guarded<T>, Box<Error>> {
+        self.guard_source(
+            storage_request(op, template, id, query),
             op,
-            &kinds,
-            None,
-            &[
-                "id",
-                "name",
-                "title",
-                "status",
-                "allowPeriod",
-                "billableResources",
-            ],
-        )?;
-        for row in kinds.as_array().into_iter().flatten() {
-            if ["allowPeriod", "billableResources"]
-                .into_iter()
-                .any(|key| row.get(key).is_none_or(Value::is_null))
-            {
-                return Err(invalid(op, 200));
-            }
-            for item in row
-                .get("billableResources")
-                .and_then(Value::as_array)
-                .into_iter()
-                .flatten()
-            {
-                if item.is_null() {
-                    continue;
+            sources,
+            |raw| {
+                let data = value(op, raw)?;
+                let rows = storage_data(op, &data, true)?;
+                if !rows.is_array() {
+                    return Err(invalid(op, 200));
                 }
-                exact(
-                    op,
-                    item.as_object().ok_or_else(|| invalid(op, 200))?,
-                    &[
-                        "id",
-                        "name",
-                        "priceKey",
-                        "purchaseTypeId",
-                        "projectTypeId",
-                        "period",
-                    ],
-                )?;
-            }
-        }
-        self.rows(types.len())?;
-        self.retain_operands(op, &types)?;
-        let raw = self
-            .storage_read(op, "internal/v1/billing/purchase_types", Some(id), &[])
+                decode(rows)
+            },
+        )
+        .await
+    }
+
+    pub(crate) async fn storage_catalog_source(
+        &mut self,
+        op: &'static str,
+        id: &str,
+        sources: &SourceSet,
+        require_all_offers: bool,
+    ) -> Result<Guarded<StorageCatalog>, Box<Error>> {
+        let types = self
+            .storage_read_source(
+                op,
+                "internal/v1/billing/project_types",
+                Some(id),
+                &[],
+                sources,
+                |raw| {
+                    let rows = decode_types(op, raw)?;
+                    let count = rows.len();
+                    Ok((rows, count))
+                },
+            )
             .await?;
-        let purchases: Vec<StoragePurchase> =
-            array(op, &raw, None, &["id", "name", "title", "status"])?;
-        self.rows(purchases.len())?;
-        self.retain_operands(op, &purchases)?;
-        let mut ids = HashSet::new();
-        let mut names = HashSet::new();
-        if types.iter().any(|row| {
-            row.id <= 0 || row.name.is_empty() || !ids.insert(row.id) || !names.insert(&row.name)
-        }) {
-            return Err(invalid(op, 200));
-        }
-        ids.clear();
-        if purchases
-            .iter()
-            .any(|row| row.id <= 0 || row.name.is_empty() || !ids.insert(row.id))
-        {
-            return Err(invalid(op, 200));
-        }
-        let offering = monthly(&purchases).map_err(|()| invalid(op, 200))?;
-        for row in &types {
+        let purchases = self
+            .storage_read_source(
+                op,
+                "internal/v1/billing/purchase_types",
+                Some(id),
+                &[],
+                sources,
+                |raw| {
+                    let rows: Vec<StoragePurchase> =
+                        array(op, raw, None, &["id", "name", "title", "status"])?;
+                    let count = rows.len();
+                    Ok((rows, count))
+                },
+            )
+            .await?;
+        let type_rows = types.recheck(&self.evidence)?;
+        validate_offers(
+            op,
+            type_rows,
+            purchases.recheck(&self.evidence)?,
+            require_all_offers,
+        )?;
+        for row in type_rows {
             self.rows(row.billable_resources.len())?;
-            if require_all_offers
-                && let Some(offer) = offering
-                && row.status == 1
-                && row.allow_period.contains(&1)
-                && storage_price_key(row, offer.id).is_none()
-            {
-                return Err(invalid(op, 200));
-            }
         }
+        let mut config_sources = sources.clone();
+        config_sources.extend(types.sources()?);
+        config_sources.extend(purchases.sources()?);
         let min_quota = self
-            .configuration_integer(op, id, "vos_billing_normal_min_quota")
+            .configuration_integer_source(op, id, "vos_billing_normal_min_quota", &config_sources)
             .await?;
         let max_quota = self
-            .configuration_integer(op, id, "vos_billing_normal_max_quota")
+            .configuration_integer_source(op, id, "vos_billing_normal_max_quota", &config_sources)
             .await?;
         let max_projects = self
-            .configuration_integer(op, id, "max_project_per_user_per_region")
+            .configuration_integer_source(
+                op,
+                id,
+                "max_project_per_user_per_region",
+                &config_sources,
+            )
             .await?;
-        if min_quota > max_quota {
+        let minimum = *min_quota.recheck(&self.evidence)?;
+        let maximum = *max_quota.recheck(&self.evidence)?;
+        if minimum > maximum {
             return Err(invalid(op, 200));
         }
-        let iam_checkout = match self
-            .configuration(op, id, "enable_iam_checkout")
-            .await?
-            .as_str()
-        {
-            "true" => true,
-            "false" => false,
-            _ => return Err(invalid(op, 200)),
-        };
-        self.retain_operands(op, &iam_checkout)?;
-        Ok(StorageCatalog {
-            types,
-            purchases,
-            min_quota,
-            max_quota,
-            max_projects,
-            iam_checkout,
+        config_sources.extend(min_quota.sources()?);
+        config_sources.extend(max_quota.sources()?);
+        let iam_checkout =
+            self.configuration_source(op, id, "enable_iam_checkout", &config_sources, |text| {
+                match text {
+                    "true" => Ok(true),
+                    "false" => Ok(false),
+                    _ => Err(invalid(op, 200)),
+                }
+            })
+            .await?;
+        let (purchases, purchase_proof) = purchases.into_checked_parts(&self.evidence)?;
+        let guarded = types
+            .with_proofs_of(&purchase_proof)
+            .with_proofs_of(&min_quota)
+            .with_proofs_of(&max_quota)
+            .with_proofs_of(&max_projects)
+            .with_proofs_of(&iam_checkout);
+        let max_projects = *max_projects.recheck(&self.evidence)?;
+        let iam_checkout = *iam_checkout.recheck(&self.evidence)?;
+        guarded.try_map(&self.evidence, |types| {
+            Ok(StorageCatalog {
+                types,
+                purchases,
+                min_quota: minimum,
+                max_quota: maximum,
+                max_projects,
+                iam_checkout,
+            })
         })
     }
 
-    async fn configuration(
+    async fn configuration_source<T: PublicOutput + serde::Serialize>(
         &mut self,
         op: &'static str,
         id: &str,
         key: &str,
-    ) -> Result<String, Box<Error>> {
-        let raw = self
-            .storage_read(
-                op,
-                "billing-api/v1/configurations",
-                Some(id),
-                &[("keys", key), ("region_id", id)],
-            )
-            .await?;
-        let [row] = raw.as_array().map(Vec::as_slice).unwrap_or_default() else {
-            return Err(invalid(op, 200));
-        };
-        exact(
+        sources: &SourceSet,
+        decode: impl FnOnce(&str) -> Result<T, Box<Error>>,
+    ) -> Result<Guarded<T>, Box<Error>> {
+        self.storage_read_source(
             op,
-            row.as_object().ok_or_else(|| invalid(op, 200))?,
-            &["key", "value"],
-        )?;
-        let value = row
-            .get("value")
-            .and_then(Value::as_str)
-            .filter(|_| row.get("key").and_then(Value::as_str) == Some(key));
-        let value = value.ok_or_else(|| invalid(op, 200))?.to_owned();
-        self.rows(1)?;
-        Ok(value)
+            "billing-api/v1/configurations",
+            Some(id),
+            &[("keys", key), ("region_id", id)],
+            sources,
+            |raw| Ok((decode(&decode_configuration(op, raw, key)?)?, 1)),
+        )
+        .await
     }
 
-    async fn configuration_integer(
+    async fn configuration_integer_source(
         &mut self,
         op: &'static str,
         id: &str,
         key: &str,
-    ) -> Result<i64, Box<Error>> {
-        let value = self.configuration(op, id, key).await?;
-        let number = value
-            .parse::<i64>()
-            .ok()
-            .filter(|number| *number > 0 && value.bytes().all(|byte| byte.is_ascii_digit()))
-            .ok_or_else(|| invalid(op, 200))?;
-        self.retain_operands(op, &number)?;
-        Ok(number)
+        sources: &SourceSet,
+    ) -> Result<Guarded<i64>, Box<Error>> {
+        self.configuration_source(op, id, key, sources, |text| {
+            text.parse::<i64>()
+                .ok()
+                .filter(|number| *number > 0 && text.bytes().all(|byte| byte.is_ascii_digit()))
+                .ok_or_else(|| invalid(op, 200))
+        })
+        .await
     }
+}
+
+fn storage_request<'a>(
+    operation: &'static str,
+    template: &'static str,
+    id: Option<&'a str>,
+    query: &'a [(&'a str, &'a str)],
+) -> Request<'a> {
+    Request {
+        operation,
+        template,
+        product: Product::Storage(id),
+        path: &[],
+        query,
+        body: None,
+    }
+}
+
+fn decode_regions(raw: &Value) -> Result<Vec<StorageRegion>, Box<Error>> {
+    let rows: Vec<StorageRegion> = array(REGIONS, raw, None, &["regionId", "regionName"])?;
+    unique(
+        REGIONS,
+        rows.iter().map(|row| row.region_id.as_str()),
+        PathIds::Strict,
+    )?;
+    let mut aliases = HashMap::new();
+    for row in &rows {
+        if row.region_name.is_empty()
+            || aliases
+                .insert(go_upper(&row.region_name), &row.region_id)
+                .is_some()
+        {
+            return Err(invalid(REGIONS, 200));
+        }
+    }
+    for row in &rows {
+        if aliases
+            .insert(go_upper(&row.region_id), &row.region_id)
+            .is_some_and(|id| id != &row.region_id)
+        {
+            return Err(invalid(REGIONS, 200));
+        }
+    }
+    Ok(rows)
+}
+
+fn decode_types(op: &'static str, kinds: &Value) -> Result<Vec<StorageType>, Box<Error>> {
+    let types: Vec<StorageType> = array(
+        op,
+        kinds,
+        None,
+        &[
+            "id",
+            "name",
+            "title",
+            "status",
+            "allowPeriod",
+            "billableResources",
+        ],
+    )?;
+    for row in kinds.as_array().into_iter().flatten() {
+        if ["allowPeriod", "billableResources"]
+            .into_iter()
+            .any(|key| row.get(key).is_none_or(Value::is_null))
+        {
+            return Err(invalid(op, 200));
+        }
+        for item in row
+            .get("billableResources")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+        {
+            if item.is_null() {
+                continue;
+            }
+            exact(
+                op,
+                item.as_object().ok_or_else(|| invalid(op, 200))?,
+                &[
+                    "id",
+                    "name",
+                    "priceKey",
+                    "purchaseTypeId",
+                    "projectTypeId",
+                    "period",
+                ],
+            )?;
+        }
+    }
+    Ok(types)
+}
+
+fn validate_offers(
+    op: &'static str,
+    types: &[StorageType],
+    purchases: &[StoragePurchase],
+    require_all_offers: bool,
+) -> Result<(), Box<Error>> {
+    let mut ids = HashSet::new();
+    let mut names = HashSet::new();
+    if types.iter().any(|row| {
+        row.id <= 0 || row.name.is_empty() || !ids.insert(row.id) || !names.insert(&row.name)
+    }) {
+        return Err(invalid(op, 200));
+    }
+    ids.clear();
+    if purchases
+        .iter()
+        .any(|row| row.id <= 0 || row.name.is_empty() || !ids.insert(row.id))
+    {
+        return Err(invalid(op, 200));
+    }
+    let offering = monthly(purchases).map_err(|()| invalid(op, 200))?;
+    for row in types {
+        if require_all_offers
+            && let Some(offer) = offering
+            && row.status == 1
+            && row.allow_period.contains(&1)
+            && storage_price_key(row, offer.id).is_none()
+        {
+            return Err(invalid(op, 200));
+        }
+    }
+    Ok(())
+}
+
+fn decode_configuration(op: &'static str, raw: &Value, key: &str) -> Result<String, Box<Error>> {
+    let [row] = raw.as_array().map(Vec::as_slice).unwrap_or_default() else {
+        return Err(invalid(op, 200));
+    };
+    exact(
+        op,
+        row.as_object().ok_or_else(|| invalid(op, 200))?,
+        &["key", "value"],
+    )?;
+    let value = row
+        .get("value")
+        .and_then(Value::as_str)
+        .filter(|_| row.get("key").and_then(Value::as_str) == Some(key));
+    let value = value.ok_or_else(|| invalid(op, 200))?.to_owned();
+    Ok(value)
 }
 
 catalogue_operands!(StorageResource {

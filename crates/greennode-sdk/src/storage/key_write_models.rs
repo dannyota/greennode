@@ -5,7 +5,7 @@ use crate::{
     Secret,
     wire::product::{
         evidence::{HeldEvidence, Redactor},
-        guard::AcknowledgedId,
+        guard::{CachedSources, DetachedAcknowledgement},
     },
 };
 
@@ -42,11 +42,13 @@ pub struct CreateS3KeyOutput {
     #[serde(skip)]
     pub(super) evidence: HeldEvidence,
     #[serde(skip)]
-    pub(super) acknowledged: AcknowledgedId,
+    pub(super) acknowledged: DetachedAcknowledgement,
     #[serde(skip)]
     pub(super) client: Client,
     #[serde(skip)]
     pub(super) region_id: String,
+    #[serde(skip)]
+    pub(super) region_sources: CachedSources,
 }
 
 crate::error::debug_record!(CreateS3KeyOutput => |self, f| {

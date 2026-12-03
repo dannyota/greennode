@@ -7,8 +7,8 @@ use super::reads::key_reflects;
 use super::wire::key_diagnostics_clean;
 use super::write_wire::{Change, Target, api, field_id, not_sent, sent, unsettled};
 use super::{Client, S3Key};
-use crate::wire::product::evidence::Evidence;
 use crate::wire::product::redirect::Retry;
+use crate::wire::product::{evidence::Evidence, guard::SourceSet};
 use crate::wire::strict_json::{Shape, ShapeField, validate_canonical_shape};
 use crate::{Error, Failure, RecoveryAdvice, RequestContext, Secret, WriteDispatch};
 
@@ -80,7 +80,7 @@ impl Client {
                 .send(
                     self,
                     ctx,
-                    Target::region(&region.region_id),
+                    Target::region(&region.region_id, &region.sources),
                     Some(&body),
                     &mut evidence,
                 )
@@ -93,6 +93,7 @@ impl Client {
             };
             if key.as_ref().is_some_and(|key| key_reflects(key, &evidence))
                 || !key_diagnostics_clean(
+                    answer.raw_code.as_deref(),
                     answer.code.as_deref(),
                     answer.error_msg.as_deref(),
                     &evidence,
@@ -107,7 +108,7 @@ impl Client {
             };
             if key.access_key.is_empty()
                 || evidence.id_reflects(&input.project_id)
-                || evidence.keep_acknowledgement(&acknowledged).is_err()
+                || acknowledged.recheck(&evidence).is_err()
             {
                 return Err(unconfirmed_key(answer.issued, &evidence));
             }
@@ -116,6 +117,13 @@ impl Client {
                 .issued
                 .filter(crate::wire::product::exit::private_safe)
                 .unwrap_or_else(|| Secret::new(""));
+            let Some(acknowledged) = acknowledged.detach() else {
+                return Err(unconfirmed_key(Some(secret), &evidence));
+            };
+            let region_sources = region
+                .sources
+                .into_cached()
+                .map_err(|_| unconfirmed_key(Some(secret.clone()), &evidence))?;
             let output = CreateS3KeyOutput {
                 key,
                 secret_key: secret,
@@ -123,6 +131,7 @@ impl Client {
                 evidence: evidence.held(crate::wire::product::evidence::HeldRoles::All),
                 client: self.clone(),
                 region_id: region.region_id,
+                region_sources,
             };
             if output.secret_key.expose_secret().is_empty() {
                 let error = api(
@@ -155,6 +164,7 @@ impl Client {
                 DELETE_KEY,
                 (&input.region, &input.project_id, &input.user_key_id),
                 None,
+                None,
                 &mut self.write_evidence(),
             )
             .await
@@ -175,6 +185,7 @@ impl Client {
                 ATTACH_KEY,
                 (&input.region, &input.project_id, &input.user_key_id),
                 Some(&input.service_account_id),
+                None,
                 &mut self.write_evidence(),
             )
             .await
@@ -202,6 +213,7 @@ impl Client {
                 ctx,
                 change,
                 (&input.region, &input.project_id, &input.user_key_id),
+                None,
                 None,
                 &mut self.write_evidence(),
             )
@@ -237,6 +249,7 @@ impl Client {
             let operation = ENSURE_PRINCIPAL;
             let target = Target {
                 region: &region.region_id,
+                sources: &region.sources,
                 path: &[],
                 query: &[
                     ("generated", "true"),
@@ -265,6 +278,7 @@ impl Client {
         change: Change,
         path: (&str, &str, &str),
         account: Option<&str>,
+        delivered: Option<&SourceSet>,
         evidence: &mut Evidence,
     ) -> Result<(), Failure<()>> {
         let (region, project_id, user_key_id) = path;
@@ -275,16 +289,23 @@ impl Client {
             field_id(change.op, "ServiceAccountID", account, evidence)
                 .map_err(|error| not_sent(*error))?;
         }
-        let region = self
-            .resolve_region(ctx, change.op, region, evidence)
-            .await
-            .map_err(|error| not_sent(*error))?;
+        let resolved;
+        let (region, sources) = if let Some(sources) = delivered {
+            (region, sources)
+        } else {
+            resolved = self
+                .resolve_region(ctx, change.op, region, evidence)
+                .await
+                .map_err(|error| not_sent(*error))?;
+            (resolved.region_id.as_str(), &resolved.sources)
+        };
         let body = match account {
             Some(account) => json!({ "projectId": project_id, "serviceAccountId": account }),
             None => json!({ "projectId": project_id }),
         };
         let target = Target {
-            region: &region.region_id,
+            region,
+            sources,
             path: &[user_key_id],
             query: &[],
         };

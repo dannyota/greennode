@@ -290,6 +290,20 @@ fn estimate_allow_partial_keeps_quotes_on_both_sides_of_a_storage_112() {
 }
 
 #[test]
+fn estimate_stops_at_the_first_storage_catalogue_redirect() {
+    let server = Server::start(vec![Response::Raw(
+        b"HTTP/1.1 302 Found\r\nLocation: /catalogue\r\nContent-Length: 2\r\n\r\n{}".to_vec(),
+    )]);
+    let input = r#"{"Storage":[{"Key":"objects","Type":"Gold","Quantity":1,"QuotaGB":30}]}"#;
+    let (exit, stdout, stderr) = invoke(&["estimate", "--cli-input-json", input], &server);
+    assert_eq!(exit, ExitCode::FAILURE);
+    assert!(stdout.is_empty());
+    let error: serde_json::Value = serde_json::from_str(&stderr).unwrap();
+    assert_eq!(error["error"]["status"], 302);
+    assert_eq!(server.requests(), 1);
+}
+
+#[test]
 fn estimate_limit_prints_its_local_diagnostic() {
     let server = Server::start(Vec::new());
     let input = r#"{"PublicIPs":[{"Key":"first","Kind":"public-vip","Type":"public","Quantity":1},{"Key":"second","Kind":"public-vip","Type":"public-vm","Quantity":1}]}"#;

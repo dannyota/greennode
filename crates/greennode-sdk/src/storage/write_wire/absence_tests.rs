@@ -38,6 +38,7 @@ async fn a_missing_key_reply_without_a_receipt_slot_is_a_typed_refusal() {
         while filler.keep_guard_for_test("test.guard", b"{}") {}
         let (ctx, _) = RequestContext::new();
         let target = Target {
+            sources: &SourceSet::default(),
             region: "hcm-3",
             path: &["key-1"],
             query: &[],
@@ -84,6 +85,7 @@ async fn a_missing_key_receipt_never_reaches_a_public_error() {
     let client = client(&server);
     let (ctx, _) = RequestContext::new();
     let target = Target {
+        sources: &SourceSet::default(),
         region: "hcm-3",
         path: &["key-1"],
         query: &[],

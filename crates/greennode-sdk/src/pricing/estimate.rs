@@ -1,5 +1,7 @@
 mod accounting;
 mod prepare;
+#[cfg(test)]
+mod sources_tests;
 
 use super::{Client, EstimateInput, EstimateItem, EstimateOutput};
 use crate::model::pricing::DiscoveryPrice;
@@ -8,6 +10,7 @@ use crate::quote::{
     catalog::{self, Catalog, Encryption, Image, StorageCatalog, StorageRegion, VolumeType, Zone},
     request::{self, Product, Request, decode},
 };
+use crate::wire::product::guard::{Guarded, SourceSet, decide_with_sources};
 use crate::{Error, ErrorClass, Failure, RequestContext, WriteDispatch};
 use serde_json::Value;
 use std::{
@@ -18,16 +21,17 @@ use std::{
 const OP: &str = "pricing.Estimate";
 type Shared<T> = Result<T, Arc<Error>>;
 type Cache<T> = Option<Shared<T>>;
+type GuardCache<T> = Cache<Arc<Guarded<T>>>;
 
 #[derive(Default)]
 struct Memo {
     project: Cache<String>,
-    zones: Cache<Vec<Zone>>,
-    volumes: Cache<Vec<VolumeType>>,
-    encryption: Cache<Vec<Encryption>>,
-    images: HashMap<String, Cache<Vec<Image>>>,
-    regions: Cache<Vec<StorageRegion>>,
-    storage: HashMap<String, Cache<StorageCatalog>>,
+    zones: GuardCache<Vec<Zone>>,
+    volumes: GuardCache<Vec<VolumeType>>,
+    encryption: GuardCache<Vec<Encryption>>,
+    images: HashMap<String, GuardCache<Vec<Image>>>,
+    regions: GuardCache<Vec<StorageRegion>>,
+    storage: HashMap<String, GuardCache<StorageCatalog>>,
 }
 
 struct Run<'a> {
@@ -43,13 +47,15 @@ struct Run<'a> {
 struct QuoteRequest {
     storage: Option<String>,
     body: Value,
+    sources: SourceSet,
 }
 
 impl QuoteRequest {
-    fn regional(body: Value) -> Self {
+    fn regional(body: Value, sources: SourceSet) -> Self {
         Self {
             storage: None,
             body,
+            sources,
         }
     }
 
@@ -60,25 +66,31 @@ impl QuoteRequest {
     async fn send(&self, catalog: &mut Catalog<'_>) -> Result<decode::Quote, Box<Error>> {
         let raw = if let Some(id) = self.storage.as_deref() {
             catalog
-                .exchange(Request {
-                    operation: OP,
-                    template: "billing-api/v2/price",
-                    product: Product::Storage(Some(id)),
-                    path: &[],
-                    query: &[("region_id", id)],
-                    body: Some(&self.body),
-                })
+                .exchange_with_sources(
+                    Request {
+                        operation: OP,
+                        template: "billing-api/v2/price",
+                        product: Product::Storage(Some(id)),
+                        path: &[],
+                        query: &[("region_id", id)],
+                        body: Some(&self.body),
+                    },
+                    &self.sources,
+                )
                 .await?
         } else {
             catalog
-                .exchange(Request {
-                    operation: OP,
-                    template: "v1/price",
-                    product: Product::Portal,
-                    path: &[],
-                    query: &[],
-                    body: Some(&self.body),
-                })
+                .exchange_with_sources(
+                    Request {
+                        operation: OP,
+                        template: "v1/price",
+                        product: Product::Portal,
+                        path: &[],
+                        query: &[],
+                        body: Some(&self.body),
+                    },
+                    &self.sources,
+                )
                 .await?
         };
         let output = decode::estimate(OP, &catalog::value(OP, &raw)?, self.storage.is_some())?;
@@ -188,16 +200,21 @@ impl Run<'_> {
         if let Err(error) = self.catalog.preflight(distinct) {
             return self.handle("", Arc::from(error));
         }
-        let mut memo = HashMap::new();
+        let mut memo = HashMap::<_, Shared<decode::Quote>>::new();
         for (index, request) in requests.iter().enumerate() {
             let Some(request) = request else {
                 continue;
             };
             let result = match memo.entry(request.key()) {
-                std::collections::hash_map::Entry::Occupied(entry) => entry.into_mut(),
-                std::collections::hash_map::Entry::Vacant(entry) => {
-                    entry.insert(request.send(&mut self.catalog).await.map_err(Arc::from))
+                std::collections::hash_map::Entry::Occupied(entry) => {
+                    decide_with_sources(&self.catalog.evidence, &request.sources, |_| ())
+                        .map_err(Arc::from)
+                        .and_then(|()| entry.into_mut().as_ref().map_err(Arc::clone))
                 }
+                std::collections::hash_map::Entry::Vacant(entry) => entry
+                    .insert(request.send(&mut self.catalog).await.map_err(Arc::from))
+                    .as_ref()
+                    .map_err(Arc::clone),
             };
             let Some(item) = self.output.items.get_mut(index) else {
                 continue;
@@ -209,7 +226,7 @@ impl Run<'_> {
                     &mut self.output.metadata.notes,
                     &self.catalog.evidence,
                 ),
-                Err(error) => Err(Arc::clone(error)),
+                Err(error) => Err(error),
             };
             if let Err(error) = result {
                 let key = item.key.clone();
