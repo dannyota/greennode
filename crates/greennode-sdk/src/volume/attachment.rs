@@ -1,7 +1,6 @@
 use crate::wire::product::{
     evidence::Evidence,
     guard::{Guarded, ReceiptClass, SourceSet, decide_with_sources},
-    options::Sources,
 };
 use http::Method;
 use serde::Serialize;
@@ -279,7 +278,7 @@ impl Client {
             mutation,
             &[&project, input.volume, input.server],
             Some(&body),
-            Sources::Declared(&write_sources),
+            &write_sources,
             &mut evidence,
         )
         .await?;
@@ -451,7 +450,7 @@ impl Client {
                 &DELETE,
                 &[&project, id],
                 None,
-                Sources::Declared(&write_sources),
+                &write_sources,
                 &mut evidence,
             )
             .await?;

@@ -136,7 +136,7 @@ impl Client {
         mutation: &Mutation,
         path: &[&str],
         body: Option<&Value>,
-        sources: Sources<'_>,
+        sources: &SourceSet,
         evidence: &mut Evidence,
     ) -> Result<Acknowledgement, Failure<O>> {
         self.guard_inputs(ctx, evidence, path, body)
@@ -179,7 +179,7 @@ impl Client {
             retry_config: retry::Config::default(),
         };
         let options = Options {
-            sources,
+            sources: Sources::Declared(sources),
             ..Options::DEFAULT
         };
         operation::execute_with_evidence::<Acknowledgement>(
@@ -227,7 +227,6 @@ impl Client {
         let wait = ctx.child_with_deadline(deadline);
         let stable = settlement.stable_sources();
         let mut carried = initial_sources.clone();
-        evidence.discard_guards_after(0);
         guarded_poll!(evidence, {
             if let Some(end) = ctx.check(clock) {
                 return Err(Box::new(end.into()));

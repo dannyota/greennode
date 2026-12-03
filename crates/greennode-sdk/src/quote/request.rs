@@ -252,10 +252,6 @@ pub(crate) async fn exchange_with_sources(
     exchange_with_sources_and_attempt(session, ctx, evidence, req, sources, None).await
 }
 
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "Declared quote proof path for paid write callers")
-)]
 pub(crate) async fn exchange_direct_response_with_sources(
     session: &Session,
     ctx: &RequestContext,

@@ -218,7 +218,7 @@ async fn unrelated_dirty_receipt_does_not_block_empty_volume_reads() {
         .unwrap();
         let empty = crate::wire::product::guard::SourceSet::default();
         let quoted = client
-            .request_volume_quote_using(&ctx, quote, &mut evidence, Some(&empty))
+            .request_volume_quote_using(&ctx, quote, &mut evidence, &empty)
             .await
             .unwrap();
         assert_eq!(quoted.optimum_price, 3200.0);

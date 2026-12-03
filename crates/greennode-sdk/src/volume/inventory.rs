@@ -154,28 +154,10 @@ impl Client {
         .await
     }
 
-    pub(super) async fn volumes_legacy(
-        &self,
-        ctx: &RequestContext,
-        input: &ListVolumesInput,
-        evidence: &mut Evidence,
-    ) -> Result<ListVolumesOutput, Box<Error>> {
-        let project = self.project(ctx, evidence).await?;
-        let (page, size) = page_query(input.page, input.size);
-        self.read_legacy(
-            ctx,
-            VOLUMES,
-            &[&project],
-            &[("name", &input.name), ("page", &page), ("size", &size)],
-            evidence,
-            volume_page,
-        )
-        .await
-    }
-
     pub(super) async fn volumes_source(
         &self,
         ctx: &RequestContext,
+        name: &str,
         page: i64,
         evidence: &mut Evidence,
         sources: &SourceSet,
@@ -187,7 +169,7 @@ impl Client {
             VOLUMES,
             (
                 &[&project],
-                &[("name", ""), ("page", &page), ("size", &size)],
+                &[("name", name), ("page", &page), ("size", &size)],
             ),
             evidence,
             (sources, ReceiptClass::Page),
@@ -250,26 +232,6 @@ impl Client {
             evidence.keep_decoded_operands(VOLUME.id, &volume)?;
         }
         Ok((volume, attachment_known))
-    }
-
-    pub(super) async fn volume_legacy(
-        &self,
-        ctx: &RequestContext,
-        id: &str,
-        evidence: &mut Evidence,
-    ) -> Result<Volume, Box<Error>> {
-        path_id(VOLUME.id, "VolumeID", id)?;
-        let project = self.project(ctx, evidence).await?;
-        let (volume, _) = self
-            .read_value_legacy(ctx, VOLUME, &[&project, id], &[], evidence, |raw, names| {
-                decode_volume_detail(raw, names, id)
-            })
-            .await?;
-        require_status(&volume)?;
-        if matches!(evidence.field_names(), FieldNames::Canonical) {
-            evidence.keep_decoded_operands(VOLUME.id, &volume)?;
-        }
-        Ok(volume)
     }
 
     pub(super) async fn volume_source(
@@ -449,12 +411,27 @@ impl Client {
     ) -> Result<Guarded<ListVolumesByServerOutput>, Box<Error>> {
         path_id(BY_SERVER.id, "ServerID", id)?;
         let project = self.project(ctx, evidence).await?;
+        let empty = SourceSet::default();
+        let carried = (evidence.guard_checkpoint() != 0)
+            .then(|| Guarded::from_checkpoint((), evidence, 0))
+            .transpose()?;
+        let check = |credentials: &_| {
+            carried.as_ref().and_then(|proof| {
+                proof
+                    .recheck(&Evidence::from_credentials(credentials))
+                    .err()
+            })
+        };
         self.read_inventory_source(
             ctx,
             BY_SERVER,
             &[&project, id],
             evidence,
-            &Options::DEFAULT,
+            &Options {
+                sources: Sources::Declared(&empty),
+                attempt_check: carried.as_ref().map(|_| AttemptCheck(&check)),
+                ..Options::DEFAULT
+            },
             |raw, names| {
                 decode_volumes_by_server(raw, names).map_err(|issue| BY_SERVER.decode_error(issue))
             },

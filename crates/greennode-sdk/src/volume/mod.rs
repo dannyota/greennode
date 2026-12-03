@@ -291,26 +291,6 @@ impl Client {
         .await
     }
 
-    async fn read_legacy<T: Serialize + crate::wire::product::output::PublicOutput>(
-        &self,
-        ctx: &RequestContext,
-        read: Read,
-        path: &[&str],
-        query: &[(&str, &str)],
-        evidence: &mut Evidence,
-        from_wire: impl FnOnce(&RawValue, FieldNames) -> ShapeResult<T>,
-    ) -> Result<T, Box<Error>> {
-        self.read_output(
-            ctx,
-            read,
-            (path, query),
-            evidence,
-            &Options::DEFAULT,
-            from_wire,
-        )
-        .await
-    }
-
     async fn read_output<T: Serialize + crate::wire::product::output::PublicOutput>(
         &self,
         ctx: &RequestContext,
@@ -351,22 +331,6 @@ impl Client {
                     ..Options::DEFAULT
                 },
             )
-            .await?;
-        let names = evidence.field_names();
-        decode(&document, names, from_wire).map_err(|issue| read.decode_error(issue))
-    }
-
-    async fn read_value_legacy<T>(
-        &self,
-        ctx: &RequestContext,
-        read: Read,
-        path: &[&str],
-        query: &[(&str, &str)],
-        evidence: &mut Evidence,
-        from_wire: impl FnOnce(&RawValue, FieldNames) -> ShapeResult<T>,
-    ) -> Result<T, Box<Error>> {
-        let document = self
-            .document(ctx, read, (path, query), evidence, &Options::DEFAULT)
             .await?;
         let names = evidence.field_names();
         decode(&document, names, from_wire).map_err(|issue| read.decode_error(issue))
