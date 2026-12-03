@@ -18,8 +18,9 @@ use crate::config::Session;
 use crate::error::SafeText;
 use crate::wire::product::{
     evidence::Evidence,
+    guard::SourceSet,
     operation::{self, Operation},
-    options::Options,
+    options::{Options, Sources},
     redirect::{Classification, Retry},
     retry,
 };
@@ -548,11 +549,16 @@ impl Client {
             .runtime(ctx, &mut jitter)
             .map_err(|error| failure(*error))?;
         let mut evidence = Evidence::new();
+        let no_sources = SourceSet::default();
+        let options = Options {
+            sources: Sources::Declared(&no_sources),
+            ..Options::DEFAULT
+        };
         let (_, Field(mut output)) = operation::execute_with_evidence::<Field<T>>(
             runtime,
             base,
             operation,
-            &Options::DEFAULT,
+            &options,
             &path,
             query,
             session.bearer_source(),

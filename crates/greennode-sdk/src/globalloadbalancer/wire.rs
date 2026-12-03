@@ -51,6 +51,8 @@ pub(super) fn deserialize_field<'de, D: Deserializer<'de>, T: WireField>(
     T::read(d)
 }
 
+#[derive(Serialize)]
+#[serde(transparent)]
 pub(super) struct Field<T>(pub(super) T);
 
 impl<'de, T: WireField> Deserialize<'de> for Field<T> {

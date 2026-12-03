@@ -268,3 +268,165 @@ async fn registry_source_decoder_shares_the_response_budget() {
     .await;
     assert_eq!(server.requests(), 1);
 }
+
+#[tokio::test]
+async fn empty_declaration_registry_write_is_not_blocked_by_unrelated_dirty_receipt() {
+    let server = Server::start(vec![
+        response(
+            "200 OK",
+            r#"{"uuid":"other-1","backendName":"synthetic-bearer-1"}"#,
+        ),
+        response("202 Accepted", r#"{"uuid":"repo-1","name":"images"}"#),
+    ]);
+    let client = with_rotating_bearer(&server);
+    let ctx = RequestContext::new().0;
+    let mut evidence = Evidence::for_write();
+    let unrelated = operation::GuardOperation::new(read_operation(
+        "test.unrelatedRegistryRead",
+        "v1/repository/{}",
+    ));
+    let _: Repository = client
+        .request_with_options::<Repository, ()>(
+            &ctx,
+            &unrelated,
+            &["other-1"],
+            &[],
+            (bytes::Bytes::new(), Options::DEFAULT),
+            &mut evidence,
+        )
+        .await
+        .unwrap();
+    let create = Operation {
+        allow_empty: true,
+        reflection: operation::Reflection::Redact,
+        ..write_operation(
+            "containerregistry.CreateRepository",
+            Method::POST,
+            "v1/repository",
+            &[StatusCode::ACCEPTED],
+        )
+    };
+    let body =
+        bytes::Bytes::from_static(br#"{"isPublic":false,"quotaLimit":4,"repoName":"images"}"#);
+    let _: Repository = client
+        .request::<Repository, ()>(&ctx, &create, &[], &[], body, &mut evidence)
+        .await
+        .unwrap();
+    assert_eq!(server.requests(), 2);
+}
+
+#[tokio::test]
+async fn delete_repository_rechecks_preflight_before_delete_and_continuation_before_next_poll() {
+    let preflight = Server::start(vec![
+        response(
+            "200 OK",
+            r#"{"uuid":"repo-1","name":"images","backendName":"synthetic-bearer-1","imageCount":0}"#,
+        ),
+        response("202 Accepted", ""),
+        response("404 Not Found", "{}"),
+    ]);
+    let failure = with_rotating_bearer(&preflight)
+        .delete_repository(
+            &RequestContext::new().0,
+            DeleteRepositoryInput::new("repo-1"),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(preflight.requests(), 1);
+    assert_eq!(failure.write_dispatch(), WriteDispatch::NotSent);
+    assert!(!format!("{failure:?}").contains("synthetic-bearer-1"));
+
+    let independent = Server::start(vec![
+        response(
+            "200 OK",
+            r#"{"uuid":"repo-1","name":"images","backendName":"synthetic-bearer-2","imageCount":0}"#,
+        ),
+        response("202 Accepted", ""),
+        response("404 Not Found", "{}"),
+    ]);
+    with_rotating_bearer(&independent)
+        .delete_repository(
+            &RequestContext::new().0,
+            DeleteRepositoryInput::new("repo-1"),
+        )
+        .await
+        .unwrap();
+    assert_eq!(independent.requests(), 3);
+
+    let continuation = Server::start(vec![
+        response(
+            "200 OK",
+            r#"{"uuid":"repo-1","name":"images","imageCount":0}"#,
+        ),
+        response("202 Accepted", ""),
+        response(
+            "200 OK",
+            r#"{"uuid":"repo-1","name":"images","backendName":"synthetic-bearer-3","imageCount":0}"#,
+        ),
+        response("404 Not Found", "{}"),
+    ]);
+    let failure = with_rotating_bearer(&continuation)
+        .delete_repository(
+            &RequestContext::new().0,
+            DeleteRepositoryInput::new("repo-1"),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(continuation.requests(), 3);
+    assert_eq!(failure.write_dispatch(), WriteDispatch::MayHaveBeenSent);
+    assert_eq!(failure.error().class(), ErrorClass::NotSettled);
+    assert!(!format!("{failure:?}").contains("synthetic-bearer-3"));
+}
+
+#[tokio::test]
+async fn create_repository_settlement_rechecks_acknowledgement_and_absence_independently() {
+    let first_poll = Server::start(vec![
+        response(
+            "202 Accepted",
+            r#"{"uuid":"repo-1","name":"images","backendName":"synthetic-bearer-1"}"#,
+        ),
+        response("200 OK", r#"{"uuid":"repo-1","name":"images"}"#),
+    ]);
+    let failure = with_rotating_bearer(&first_poll)
+        .create_repository(
+            &RequestContext::new().0,
+            CreateRepositoryInput::new("images", 4),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(first_poll.requests(), 1);
+    assert_eq!(failure.write_dispatch(), WriteDispatch::MayHaveBeenSent);
+    assert!(failure.partial().is_none());
+    assert!(!format!("{failure:?}").contains("synthetic-bearer-1"));
+
+    for dirty_ack in [true, false] {
+        let accepted = if dirty_ack {
+            r#"{"uuid":"repo-1","name":"images","backendName":"synthetic-bearer-2"}"#
+        } else {
+            r#"{"uuid":"repo-1","name":"images"}"#
+        };
+        let not_found = if dirty_ack {
+            "{}"
+        } else {
+            r#"{"message":"synthetic-bearer-2"}"#
+        };
+        let server = Server::start(vec![
+            response("202 Accepted", accepted),
+            response("404 Not Found", not_found),
+            response("200 OK", r#"{"uuid":"repo-1","name":"images"}"#),
+        ]);
+        let failure = with_rotating_bearer(&server)
+            .create_repository(
+                &RequestContext::new().0,
+                CreateRepositoryInput::new("images", 4),
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(server.requests(), 2, "dirty_ack={dirty_ack}");
+        assert_eq!(failure.write_dispatch(), WriteDispatch::MayHaveBeenSent);
+        if dirty_ack {
+            assert!(failure.partial().is_none());
+        }
+        assert!(!format!("{failure:?}").contains("synthetic-bearer-2"));
+    }
+}
