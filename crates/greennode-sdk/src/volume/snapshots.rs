@@ -176,7 +176,9 @@ impl Client {
             SourceSet::default(),
             |volume: &super::Volume| Some(volume.uuid.as_str()),
             PathIds::Strict,
-            async |page, evidence, sources| self.volumes_source(ctx, page, evidence, sources).await,
+            async |page, evidence, sources| {
+                self.volumes_source(ctx, "", page, evidence, sources).await
+            },
         )
         .await?;
         let mut items = Vec::new();

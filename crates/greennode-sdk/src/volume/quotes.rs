@@ -4,7 +4,11 @@ use serde_json::{Value, json};
 
 use crate::pricing::{GetQuoteInput, GetQuoteOutput};
 use crate::quote::input;
-use crate::wire::product::{evidence::Evidence, guard::SourceSet, operation::RefusedGuard};
+use crate::wire::product::{
+    evidence::Evidence,
+    guard::{Guarded, SourceSet},
+    operation::RefusedGuard,
+};
 use crate::{Failure, RequestContext};
 
 use super::inventory::response_id;
@@ -76,7 +80,8 @@ impl Client {
     ) -> Result<GetQuoteOutput, Failure<GetQuoteOutput>> {
         crate::wire::product::exit::finish!("volume.QuoteCreateVolume", async {
             let quote = create_quote("volume.QuoteCreateVolume", &volume).map_err(failure)?;
-            self.request_volume_quote(ctx, quote, &mut Evidence::new())
+            let empty = SourceSet::default();
+            self.request_volume_quote_using(ctx, quote, &mut Evidence::new(), &empty)
                 .await
                 .map_err(failure)
         })
@@ -127,39 +132,49 @@ impl Client {
                 .map_err(failure)?;
             let sources = quote.sources().map_err(failure)?.clone();
             let quote = quote.into_checked(&evidence).map_err(failure)?;
-            self.request_volume_quote_using(ctx, quote, &mut evidence, Some(&sources))
+            self.request_volume_quote_using(ctx, quote, &mut evidence, &sources)
                 .await
                 .map_err(failure)
         })
     }
 
-    pub(super) async fn request_volume_quote(
+    pub(super) async fn request_volume_quote_source(
         &self,
         ctx: &RequestContext,
         quote: GetQuoteInput,
         evidence: &mut Evidence,
-    ) -> Result<GetQuoteOutput, Box<crate::Error>> {
-        self.request_volume_quote_using(ctx, quote, evidence, None)
+        sources: &SourceSet,
+    ) -> Result<Guarded<GetQuoteOutput>, Box<crate::Error>> {
+        self.guard_body(ctx, evidence, &json!(quote.resource_info))?;
+        let output = self
+            .pricing
+            .quote_source(ctx, quote, evidence, sources)
             .await
+            .map_err(|error| Box::new(error.into_parts().0))?;
+        if evidence.serialized_output_reflects(output.recheck(evidence)?) {
+            return Err(Box::new(super::wire::api(
+                "pricing.GetQuote",
+                Some(200),
+                "InvalidResponse",
+                "volume response withheld",
+            )));
+        }
+        Ok(output)
     }
 
-    async fn request_volume_quote_using(
+    pub(super) async fn request_volume_quote_using(
         &self,
         ctx: &RequestContext,
         quote: GetQuoteInput,
         evidence: &mut Evidence,
-        sources: Option<&SourceSet>,
+        sources: &SourceSet,
     ) -> Result<GetQuoteOutput, Box<crate::Error>> {
         self.guard_body(ctx, evidence, &json!(quote.resource_info))?;
-        let output = match sources {
-            Some(sources) => {
-                self.pricing
-                    .quote_with_sources(ctx, quote, evidence, sources)
-                    .await
-            }
-            None => self.pricing.quote_with_evidence(ctx, quote, evidence).await,
-        }
-        .map_err(|error| Box::new(error.into_parts().0))?;
+        let output = self
+            .pricing
+            .quote_with_sources(ctx, quote, evidence, sources)
+            .await
+            .map_err(|error| Box::new(error.into_parts().0))?;
         screen(evidence, output, "pricing.GetQuote")
     }
 }

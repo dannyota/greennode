@@ -11,6 +11,10 @@ const SERVICES: &[&str] = &[
     "tagging",
     "vks",
     "iam",
+    "database",
+    "portal",
+    "pricing",
+    "volume",
 ];
 
 pub(super) fn covers(id: &str) -> bool {
@@ -45,7 +49,6 @@ mod tests {
         assert!(!covers("containerregistry"));
         assert!(covers("billing.GetBudget"));
         assert!(covers("backup.GetPolicy"));
-        assert!(!covers("portal.GetUserInfo"));
         assert!(!covers("billingresources.GetAccount"));
         assert!(!covers("backups.GetPolicy"));
         assert!(!covers("portal"));
@@ -61,5 +64,16 @@ mod tests {
         assert!(covers("iam.GetUser"));
         assert!(!covers("iams.GetUser"));
         assert!(!covers("iam"));
+        assert!(covers("database.DeleteDatabaseInstance"));
+        assert!(covers("portal.GetUserInfo"));
+        assert!(covers("pricing.GetQuote"));
+        assert!(!covers("databases.DeleteDatabaseInstance"));
+        assert!(!covers("portals.GetUserInfo"));
+        assert!(!covers("pricings.GetQuote"));
+        assert!(!covers("database"));
+        assert!(!covers("pricing"));
+        assert!(covers("volume.GetVolume"));
+        assert!(!covers("volumes.GetVolume"));
+        assert!(!covers("volume"));
     }
 }

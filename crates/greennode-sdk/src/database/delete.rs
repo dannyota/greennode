@@ -5,9 +5,10 @@ use super::write::{
 use super::{Client, ListDatabaseInstancesInput, read_operation};
 use crate::wire::product::{
     evidence::Evidence,
-    guard::Guarded,
+    guard::{Guarded, ReceiptClass, SourceSet, decide_with_sources},
     operation::{self, Operation, Output},
-    options::{Options, PathIds},
+    options::{Options, PathIds, Sources},
+    output::{FieldScan, PublicOutput},
     sender::Response,
 };
 use crate::wire::strict_json::{Shape, ShapeField};
@@ -85,14 +86,9 @@ impl Client {
             }
             self.write_provenance()?;
             let mut evidence = Evidence::for_write();
-            Guarded::read_preflight(
-                &mut evidence,
-                async |evidence| self.delete_preflight(ctx, &id, evidence).await,
-                |error| not_sent(*error),
-            )
-            .await?
-            .into_checked(&evidence)
-            .map_err(|error| not_sent(*error))?;
+            let preflight_sources = self.delete_preflight(ctx, &id, &mut evidence).await?;
+            decide_with_sources(&evidence, &preflight_sources, |_| ())
+                .map_err(|error| not_sent(*error))?;
             let body = json!({
                 "databaseInstances": [{"instancesId": id, "config": {"createFinalBackup": false, "deleteAllBackup": false}}],
                 "action": "delete", "resType": "dbaas",
@@ -105,6 +101,7 @@ impl Client {
             );
             let options = Options {
                 path_ids: PathIds::WithUnderscore,
+                sources: Sources::Declared(&preflight_sources),
                 ..Options::DEFAULT
             };
             let reply = match self
@@ -157,10 +154,15 @@ impl Client {
                     WriteDispatch::MayHaveBeenSent,
                 ));
             }
+            let mut poll_sources = preflight_sources;
+            if let Some(reply_sources) = reply.guarded.as_ref().and_then(|g| g.sources().ok()) {
+                poll_sources.extend(reply_sources);
+            }
             let result = self
                 .poll_instance(
                     ctx,
                     crate::wire::product::guard::ConfirmationTarget::Explicit(&id),
+                    poll_sources,
                     &mut evidence,
                     INTERRUPTED,
                     delete_progress,
@@ -191,11 +193,19 @@ impl Client {
         ctx: &RequestContext,
         id: &str,
         evidence: &mut Evidence,
-    ) -> Result<(), Failure<DeleteDatabaseInstanceOutput>> {
+    ) -> Result<SourceSet, Failure<DeleteDatabaseInstanceOutput>> {
+        let empty = SourceSet::default();
         let instance = self
-            .get_instance::<()>(ctx, id, evidence)
+            .get_instance_source::<()>(ctx, id, &empty, evidence)
             .await
             .map_err(|failure| preflight(failure, "GetDatabaseInstance"))?;
+        let mut carried = instance
+            .sources()
+            .map_err(|error| not_sent(*error))?
+            .clone();
+        let instance = instance
+            .into_checked(evidence)
+            .map_err(|error| not_sent(*error))?;
         if !crate::go_text::go_equal_fold(&instance.datastore_type, "mysql") {
             return Err(refuse("the instance is not MySQL"));
         }
@@ -215,6 +225,10 @@ impl Client {
         if self
             .session
             .is_write_fixture(crate::testing::Product::Database)
+            && !(cfg!(test)
+                && self
+                    .session
+                    .is_write_fixture(crate::testing::Product::Vserver))
             && self
                 .session
                 .project_id_context(ctx)
@@ -224,19 +238,27 @@ impl Client {
         {
             return Err(not_sent(Error::new(ErrorClass::InvalidConfig)));
         }
-        let project = self
+        let (project, project_sources) = self
             .session
-            .require_project_id_with_evidence(ctx, evidence)
+            .require_project_id_with_sources(ctx, evidence)
             .await
             .map_err(|error| not_sent(*error))?;
+        carried.extend(&project_sources);
+        decide_with_sources(evidence, &carried, |_| ()).map_err(|error| not_sent(*error))?;
         if !instance.project_id.is_empty() && instance.project_id != project {
             return Err(refuse("the instance is not in the selected project"));
         }
-        self.prove_in_project(ctx, id, &project, evidence).await?;
+        self.prove_in_project(ctx, id, &project, &mut carried, evidence)
+            .await?;
         let zones = self
-            .zones(ctx, evidence)
+            .zones_source(ctx, &carried, evidence)
             .await
             .map_err(|failure| preflight(failure, "ListDatabaseZones"))?;
+        carried.extend(zones.sources().map_err(|error| not_sent(*error))?);
+        let zones = zones
+            .into_checked(evidence)
+            .map_err(|error| not_sent(*error))?;
+        decide_with_sources(evidence, &carried, |_| ()).map_err(|error| not_sent(*error))?;
         if instance.zone_id.is_empty()
             || !zones
                 .items
@@ -247,20 +269,27 @@ impl Client {
                 "the instance zone is not a database zone of this region",
             ));
         }
-        let backups: Vec<Backup> = self
-            .read_path(
+        let backups = self
+            .read_source::<Vec<Backup>, ()>(
                 ctx,
                 &read_operation(DELETE, "vdb-relational/v1/backups/insId/{}"),
                 &[id],
                 &[],
+                ReceiptClass::Ordinary,
                 evidence,
+                &carried,
             )
             .await
-            .map_err(|failure: Failure<()>| preflight(failure, DELETE))?;
+            .map_err(|failure| preflight(failure, DELETE))?;
+        carried.extend(backups.sources().map_err(|error| not_sent(*error))?);
+        let backups = backups
+            .into_checked(evidence)
+            .map_err(|error| not_sent(*error))?;
+        decide_with_sources(evidence, &carried, |_| ()).map_err(|error| not_sent(*error))?;
         if !backups.is_empty() {
             return Err(refuse("the instance has backups"));
         }
-        Ok(())
+        Ok(carried)
     }
 
     async fn prove_in_project(
@@ -268,6 +297,7 @@ impl Client {
         ctx: &RequestContext,
         id: &str,
         project: &str,
+        carried: &mut SourceSet,
         evidence: &mut Evidence,
     ) -> Result<(), Failure<DeleteDatabaseInstanceOutput>> {
         let mut totals = (0, 0);
@@ -275,16 +305,22 @@ impl Client {
         let mut matches = 0u64;
         for page_number in 1..=MAX_LIST_PAGES {
             let got = self
-                .instances(
+                .instances_source(
                     ctx,
                     ListDatabaseInstancesInput {
                         page_number,
                         page_size: 0,
                     },
+                    carried,
                     evidence,
                 )
                 .await
                 .map_err(|failure| preflight(failure, "ListDatabaseInstances"))?;
+            carried.extend(got.sources().map_err(|error| not_sent(*error))?);
+            let got = got
+                .into_checked(evidence)
+                .map_err(|error| not_sent(*error))?;
+            decide_with_sources(evidence, carried, |_| ()).map_err(|error| not_sent(*error))?;
             if got.project_id != project {
                 return Err(refuse("the instance list is not for the selected project"));
             }
@@ -348,7 +384,15 @@ fn unconfirmed(id: String) -> DeleteDatabaseInstanceOutput {
 #[derive(Deserialize)]
 struct Backup {
     #[serde(default, rename = "id")]
-    _id: Option<String>,
+    id: Option<String>,
+}
+
+crate::error::debug_record!(Backup { id });
+
+impl PublicOutput for Backup {
+    fn public_reflects(&self, scan: &FieldScan<'_>, _identifier: bool) -> bool {
+        scan.field(&self.id, true, "id", "id")
+    }
 }
 
 impl Data for Vec<Backup> {
@@ -362,11 +406,23 @@ impl Data for Vec<Backup> {
 }
 
 #[derive(Default, Deserialize)]
-struct DeleteReply(Value);
+struct DeleteBody(Value);
+
+impl Output for DeleteBody {
+    const SCHEMA: Shape<'static> = Shape::Any;
+}
+
+#[derive(Default, Deserialize)]
+struct DeleteReply {
+    #[serde(skip)]
+    body: Value,
+    #[serde(skip)]
+    guarded: Option<Guarded<()>>,
+}
 
 impl DeleteReply {
     fn rejected(&self) -> bool {
-        self.0
+        self.body
             .get("data")
             .and_then(Value::as_array)
             .is_some_and(|rows| {
@@ -385,16 +441,27 @@ impl Output for DeleteReply {
     const SCHEMA: Shape<'static> = Shape::Any;
 
     fn decode_response(operation: &Operation, response: &Response) -> Result<Self, Box<Error>> {
-        if response.status.is_success() && response.empty_body() {
-            return Ok(Self::default());
-        }
-        operation::decode_response(operation, response).map_err(|error| {
-            if response.status.is_success() && !response.malformed_json() {
-                Box::new(error.with_detail(UnsafeReply))
-            } else {
-                error
-            }
-        })
+        let body = if response.status.is_success() && response.empty_body() {
+            response.decode_projection(|_| Ok(Value::Null))?
+        } else {
+            operation::decode_response::<DeleteBody>(operation, response)
+                .map(|reply| reply.0)
+                .map_err(|error| {
+                    if response.status.is_success() && !response.malformed_json() {
+                        Box::new(error.with_detail(UnsafeReply))
+                    } else {
+                        error
+                    }
+                })?
+        };
+        let guarded = response
+            .clean_receipt()
+            .map(|receipt| {
+                let evidence = Evidence::from_credentials(&response.credentials);
+                receipt.guard_source((), ReceiptClass::Ordinary, &evidence)
+            })
+            .transpose()?;
+        Ok(Self { body, guarded })
     }
 }
 

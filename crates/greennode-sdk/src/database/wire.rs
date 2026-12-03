@@ -256,6 +256,18 @@ pub(super) struct InstanceData {
     pub(super) data: Vec<Instance>,
     pub(super) page_object: Page,
 }
+crate::error::debug_record!(InstanceData {
+    project_id,
+    data,
+    page_object
+});
+impl PublicOutput for InstanceData {
+    fn public_reflects(&self, scan: &FieldScan<'_>, identifier: bool) -> bool {
+        scan.field(&self.project_id, identifier, "projectId", "ProjectID")
+            || scan.field(&self.data, identifier, "data", "Items")
+            || scan.field(&self.page_object, identifier, "pageObject", "Page")
+    }
+}
 impl Data for InstanceData {
     const SHAPE: Shape<'static> = Shape::Object(&[
         field("projectId", Shape::Any),

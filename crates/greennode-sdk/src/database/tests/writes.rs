@@ -575,7 +575,7 @@ async fn database_early_refusal_rechecks_prior_proofs() {
             result.error().detail::<DeleteRefused>().is_some(),
             !reflects
         );
-        assert_eq!(server.requests(), 4);
+        assert_eq!(server.requests(), if reflects { 3 } else { 4 });
     }
 }
 

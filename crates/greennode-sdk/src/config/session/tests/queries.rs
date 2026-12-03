@@ -139,6 +139,64 @@ async fn fresh_project_metadata_refuses_lone_case_fields_after_id_is_cached() {
 }
 
 #[tokio::test]
+async fn require_project_id_with_sources_returns_discovery_receipt_only_when_unconfigured() {
+    use crate::wire::product::{evidence::Evidence, exit, guard::decide_with_sources};
+
+    const LATE: &str = "late-session-discovery-token";
+    let server = crate::wire::test_server::Server::start(vec![project_response(
+        format!(r#"{{"projects":[{{"projectId":"discovered","ignored":"{LATE}"}}]}}"#).as_bytes(),
+    )]);
+    let (ctx, _) = RequestContext::new();
+    let configured = project_config(&server, Some("configured"));
+    let discovered = project_config(&server, None);
+    exit::scope(async {
+        let mut evidence = Evidence::new();
+        let (id, configured_sources) = configured
+            .session()
+            .require_project_id_with_sources(&ctx, &mut evidence)
+            .await
+            .unwrap();
+        assert_eq!(id, "configured");
+        assert_eq!(server.requests(), 0);
+        evidence.add_bearer(&Secret::new(LATE));
+        assert!(decide_with_sources(&evidence, &configured_sources, |_| ()).is_ok());
+
+        let mut first_evidence = Evidence::new();
+        assert!(
+            discovered
+                .session()
+                .discovery
+                .project_sources(&first_evidence)
+                .is_err()
+        );
+
+        let (id, first_sources) = discovered
+            .session()
+            .require_project_id_with_sources(&ctx, &mut first_evidence)
+            .await
+            .unwrap();
+        assert_eq!(id, "discovered");
+        assert_eq!(server.requests(), 1);
+        assert!(decide_with_sources(&first_evidence, &first_sources, |_| ()).is_ok());
+        first_evidence.add_bearer(&Secret::new(LATE));
+        assert!(decide_with_sources(&first_evidence, &first_sources, |_| ()).is_err());
+
+        let mut second_evidence = Evidence::new();
+        let (id, cached_sources) = discovered
+            .session()
+            .require_project_id_with_sources(&ctx, &mut second_evidence)
+            .await
+            .unwrap();
+        assert_eq!(id, "discovered");
+        assert_eq!(server.requests(), 1);
+        assert!(decide_with_sources(&second_evidence, &cached_sources, |_| ()).is_ok());
+        second_evidence.add_bearer(&Secret::new(LATE));
+        assert!(decide_with_sources(&second_evidence, &cached_sources, |_| ()).is_err());
+    })
+    .await;
+}
+
+#[tokio::test]
 async fn cached_project_access_registers_the_producer_in_a_fresh_scope() {
     use crate::quote::{
         catalog::Catalog,

@@ -59,6 +59,8 @@ struct Document {
     raw: Option<Box<RawValue>>,
     #[serde(skip)]
     raw_len: usize,
+    #[serde(skip)]
+    guard: Option<crate::wire::product::guard::Guarded<()>>,
 }
 
 pub(super) enum ExchangeDocument {
@@ -129,9 +131,18 @@ impl Output for Document {
             {
                 return Err(invalid(op.id, status));
             }
+            let guard = if op.reflection == operation::Reflection::Guard {
+                let receipt = response
+                    .clean_receipt()
+                    .ok_or_else(|| Box::new(operation::unsafe_guard_response(op.id)))?;
+                Some(receipt.guard(())?)
+            } else {
+                None
+            };
             Ok(Self {
                 raw: Some(raw),
                 raw_len: body.trim_ascii().len(),
+                guard,
             })
         })
     }
@@ -204,12 +215,12 @@ pub(crate) async fn exchange(
     .map(|(raw, _)| raw)
 }
 
-pub(crate) async fn exchange_with_attempt(
+pub(crate) async fn exchange_with_sources_and_attempt(
     session: &Session,
     ctx: &RequestContext,
     evidence: &mut Evidence,
     req: Request<'_>,
-    pacing: Option<&Pacing>,
+    sources: &SourceSet,
     attempt_check: Option<AttemptCheck<'_>>,
 ) -> Result<Box<RawValue>, Box<Error>> {
     let operation = req.operation;
@@ -218,8 +229,12 @@ pub(crate) async fn exchange_with_attempt(
         ctx,
         evidence,
         req,
-        pacing,
-        (operation, |_| Ok(()), None),
+        None,
+        (
+            operation,
+            |_| Ok(()),
+            Some(CatalogueGuard::Projected(sources)),
+        ),
         attempt_check,
     )
     .await
@@ -234,23 +249,88 @@ pub(crate) async fn exchange_with_sources(
     req: Request<'_>,
     sources: &SourceSet,
 ) -> Result<Box<RawValue>, Box<Error>> {
-    let operation = req.operation;
-    exchange_validated_with_attempt(
-        session,
-        ctx,
+    exchange_with_sources_and_attempt(session, ctx, evidence, req, sources, None).await
+}
+
+pub(crate) async fn exchange_direct_response_with_sources(
+    session: &Session,
+    ctx: &RequestContext,
+    evidence: &mut Evidence,
+    req: Request<'_>,
+    sources: &SourceSet,
+) -> Result<sender::Response, Box<Error>> {
+    if matches!(req.product, Product::Monitor { .. }) {
+        return Err(Box::new(Error::new(ErrorClass::InvalidInput)));
+    }
+    let pricing_quote =
+        req.operation == "pricing.GetQuote" && matches!(req.product, Product::Portal);
+    let base = req
+        .product
+        .endpoint(session)
+        .ok_or_else(|| Box::new(Error::new(ErrorClass::InvalidConfig)))?;
+    let region = match req.product {
+        Product::Storage(region) => region,
+        _ => None,
+    };
+    let headers = region.map(|id| [("region", id), ("region_id", id)]);
+    let options = Options {
+        response_guard: Some(guard_discovery),
+        sources: Sources::Declared(sources),
+        identifier_paths: if matches!(req.product, Product::Storage(_)) && req.body.is_some() {
+            super::input::STORAGE_IDENTIFIERS
+        } else {
+            &[]
+        },
+        headers: headers.as_ref().map_or(&[], |headers| headers.as_slice()),
+        ..Options::DEFAULT
+    };
+    let operation = Operation {
+        id: req.operation,
+        template: req.template,
+        method: if req.body.is_some() {
+            Method::POST
+        } else {
+            Method::GET
+        },
+        class: Classification::Read,
+        retry: Retry::Repeatable,
+        success: &[StatusCode::OK],
+        cap: 1 << 20,
+        allow_recovery: true,
+        allow_empty: false,
+        no_output: false,
+        keep_status: pricing_quote,
+        raw_body: false,
+        overflow_overrides_status: false,
+        sensitive: false,
+        reflection: operation::Reflection::Guard,
+        no_redirect: true,
+        report_redirect: true,
+        retry_config: retry::Config::default(),
+    };
+    let body = req
+        .body
+        .map(crate::model::sorted_value::to_vec)
+        .transpose()
+        .map_err(|_| Box::new(Error::new(ErrorClass::InvalidInput)))?
+        .map_or_else(Bytes::new, Bytes::from);
+    let mut jitter = || session.retry_jitter();
+    let runtime = session.runtime(ctx, &mut jitter)?;
+    let reply = operation::execute_raw(
+        runtime,
+        base,
+        &operation,
+        &options,
+        req.path,
+        req.query,
+        RouteAuth::Bearer(session.bearer_source()),
+        body,
         evidence,
-        req,
-        None,
-        (
-            operation,
-            |_| Ok(()),
-            Some(CatalogueGuard::Projected(sources)),
-        ),
-        None,
     )
     .await
-    .and_then(ExchangeDocument::projection)
-    .map(|(raw, _)| raw)
+    .map_err(|failure| Box::new(failure.into_parts().0))?;
+    check_response(&operation, &reply)?;
+    Ok(reply)
 }
 
 pub(super) async fn exchange_validated(
@@ -367,7 +447,11 @@ async fn exchange_validated_with_attempt(
         raw_body: false,
         overflow_overrides_status: false,
         sensitive: !direct,
-        reflection: crate::wire::product::operation::Reflection::Redact,
+        reflection: if direct && evidence.guards_reads() {
+            operation::Reflection::Guard
+        } else {
+            operation::Reflection::Redact
+        },
         no_redirect,
         report_redirect: no_redirect,
         retry_config: retry::Config::default(),
@@ -426,6 +510,12 @@ async fn exchange_validated_with_attempt(
         )
         .await
         .map_err(|failure| Box::new(failure.into_parts().0))?;
+        if evidence.guards_reads()
+            && guard.is_some()
+            && let Some(receipt) = document.guard
+        {
+            receipt.retain(evidence)?;
+        }
         (status, document.raw, document.raw_len)
     } else {
         let (status, document) = operation::execute_with_evidence::<DiscoveryDocument>(
@@ -803,5 +893,112 @@ mod tests {
             (Some(302), "", "Found")
         );
         assert_eq!(server.requests(), 1);
+    }
+
+    #[tokio::test]
+    async fn unrelated_dirty_receipt_does_not_block_paced_catalog_exchange() {
+        use crate::quote::catalog::Catalog;
+        use crate::wire::product::{exit, guard::Guarded};
+
+        let server = Server::start(vec![reply("200 OK", r#"{"optimumPrice":1000}"#)]);
+        let config = Config::new(with_product_loopback(
+            crate::testing::Product::Portal,
+            ConfigOptions::default()
+                .with_region("hcm-3".into())
+                .with_static_token(Secret::new("toy-paced-token")),
+            &server,
+        ))
+        .unwrap();
+        let (context, _) = RequestContext::new();
+        let body = crate::quote::input::public_ip("public");
+        exit::scope(async {
+            let mut catalog = Catalog::new(config.session(), &context, 2);
+            assert!(
+                catalog
+                    .evidence
+                    .keep_guard_for_test("unrelated.Read", br#"{"note":"toy-paced-token"}"#,)
+            );
+            Guarded::latest((), &catalog.evidence)
+                .unwrap()
+                .retain_carried(&mut catalog.evidence)
+                .unwrap();
+            let raw = catalog
+                .exchange(Request {
+                    operation: "pricing.GetQuote",
+                    template: "v1/price",
+                    product: Product::Portal,
+                    path: &[],
+                    query: &[],
+                    body: Some(&body),
+                })
+                .await
+                .unwrap();
+            assert_eq!(raw.get(), r#"{"optimumPrice":1000}"#);
+        })
+        .await;
+        assert_eq!(server.requests(), 1);
+    }
+
+    #[tokio::test]
+    async fn direct_response_with_sources_rechecks_declared_sources_and_binds_receipt() {
+        use crate::quote::catalog::{Catalog, PARENTS};
+        use crate::wire::product::exit;
+
+        for (note, expected) in [("toy-later-token", 2), ("clean", 3)] {
+            let parents =
+                format!(r#"{{"volumeTypeZones":[{{"id":"parent-1","description":"{note}"}}]}}"#);
+            let server = Server::start(vec![
+                reply("200 OK", &parents),
+                reply("401 Unauthorized", "{}"),
+                reply("200 OK", r#"{"optimumPrice":1000,"properties":[]}"#),
+            ]);
+            let config = Config::new(with_product_loopback(
+                crate::testing::Product::Portal,
+                with_product_loopback(
+                    crate::testing::Product::Vserver,
+                    ConfigOptions::default()
+                        .with_region("hcm-3".into())
+                        .with_credentials_provider(Arc::new(Rotate(AtomicBool::new(false)))),
+                    &server,
+                ),
+                &server,
+            ))
+            .unwrap();
+            let (context, _) = RequestContext::new();
+            let body = crate::quote::input::public_ip("public");
+            let result = exit::scope(async {
+                let mut catalog = Catalog::new(config.session(), &context, 3);
+                let parents = catalog
+                    .guard_source(
+                        volume_parents_request(&["project-1"]),
+                        PARENTS,
+                        &SourceSet::default(),
+                        |raw| crate::quote::catalog::volume::decode_volume_parents(PARENTS, raw),
+                    )
+                    .await?;
+                let reply = exchange_direct_response_with_sources(
+                    config.session(),
+                    &context,
+                    &mut catalog.evidence,
+                    Request {
+                        operation: "pricing.GetQuote",
+                        template: "v1/price",
+                        product: Product::Portal,
+                        path: &[],
+                        query: &[],
+                        body: Some(&body),
+                    },
+                    parents.sources()?,
+                )
+                .await?;
+                reply.decode_source(&catalog.evidence, |raw| {
+                    let text = std::str::from_utf8(raw).unwrap().to_owned();
+                    Ok(text)
+                })
+            })
+            .await;
+            assert_eq!(server.requests(), expected);
+            assert_eq!(result.is_ok(), expected == 3);
+        }
     }
 }
