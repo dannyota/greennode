@@ -130,18 +130,16 @@ impl Client {
                 input.page.max(1),
                 if input.size == 0 { 10 } else { input.size },
             );
-            let body = self
-                .nat_catalog_request(
-                    ctx,
-                    INSTANCES,
-                    &scope,
-                    &[("params", &params)],
-                    &mut evidence,
-                )
-                .await
-                .map_err(failure)?;
-            let text = go_json(&body);
-            decode_instances(&text, &evidence).map_err(failure)
+            self.nat_catalog_request(
+                ctx,
+                INSTANCES,
+                &scope,
+                &[("params", &params)],
+                &mut evidence,
+                |body, evidence| decode_instances(&go_json(body), evidence),
+            )
+            .await
+            .map_err(failure)
         })
     }
 
@@ -291,14 +289,15 @@ impl Client {
         })
     }
 
-    pub(super) async fn nat_catalog_request(
+    pub(super) async fn nat_catalog_request<T: serde::Serialize>(
         &self,
         ctx: &RequestContext,
         read: Read,
         scope: &NatScope,
         query: &[(&str, &str)],
         evidence: &mut Evidence,
-    ) -> Result<Vec<u8>, Error> {
+        decode: impl FnOnce(&[u8], &Evidence) -> Result<T, Error>,
+    ) -> Result<T, Error> {
         self.read_query(
             ctx,
             &scope.base,
@@ -310,6 +309,7 @@ impl Client {
             }
             .with_sources(&scope.sources),
             evidence,
+            decode,
         )
         .await
     }

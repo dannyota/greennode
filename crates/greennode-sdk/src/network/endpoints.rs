@@ -172,23 +172,24 @@ impl Client {
                 .resolve_zone(ctx, &base, DETAIL, &mut evidence)
                 .await
                 .map_err(failure)?;
-            let body = self
+            let endpoint = self
                 .inventory(
                     ctx,
                     &base,
                     DETAIL,
                     Selection::path(&[&zone, &project, &input.endpoint_id]).with_sources(&sources),
                     &mut evidence,
+                    |body, evidence| {
+                        let text = go_json(body);
+                        let fields = envelope(DETAIL, &text, evidence)?;
+                        let endpoint: Endpoint = member(&fields, "data", DETAIL, evidence)?;
+                        validate_endpoint_ids(evidence, &endpoint)
+                            .map_err(|()| DETAIL.refused(evidence))?;
+                        DETAIL.retain(endpoint, evidence)
+                    },
                 )
-                .await;
-            let body = body
+                .await
                 .map_err(|error| failure(recheck(DETAIL, error, &zone, discovered, &evidence)))?;
-            let text = go_json(&body);
-            let fields = envelope(DETAIL, &text, &evidence).map_err(failure)?;
-            let endpoint: Endpoint = member(&fields, "data", DETAIL, &evidence).map_err(failure)?;
-            validate_endpoint_ids(&evidence, &endpoint)
-                .map_err(|()| failure(DETAIL.refused(&evidence)))?;
-            let endpoint = DETAIL.retain(endpoint, &evidence).map_err(failure)?;
             Ok(GetEndpointOutput { endpoint })
         })
     }
@@ -232,39 +233,39 @@ impl Client {
             let encoded = serde_json::to_string(&params)
                 .map_err(|_| failure(Error::new(ErrorClass::InvalidInput)))?;
             let identifiers = Filter::identifiers(&params.search);
-            let body = self
-                .inventory(
-                    ctx,
-                    &base,
-                    LIST,
-                    Selection {
-                        path: &[&zone, &project],
-                        query: &[("params", &encoded)],
-                        options: Options {
-                            identifier_values: &identifiers,
-                            sources: Sources::Declared(&sources),
-                            ..Options::DEFAULT
-                        },
+            self.inventory(
+                ctx,
+                &base,
+                LIST,
+                Selection {
+                    path: &[&zone, &project],
+                    query: &[("params", &encoded)],
+                    options: Options {
+                        identifier_values: &identifiers,
+                        sources: Sources::Declared(&sources),
+                        ..Options::DEFAULT
                     },
-                    &mut evidence,
-                )
-                .await;
-            let body =
-                body.map_err(|error| failure(recheck(LIST, error, &zone, discovered, &evidence)))?;
-            let text = go_json(&body);
-            let fields = envelope(LIST, &text, &evidence).map_err(failure)?;
-            let items: Vec<Endpoint> = member(&fields, "data", LIST, &evidence).map_err(failure)?;
-            for item in &items {
-                validate_endpoint_ids(&evidence, item)
-                    .map_err(|()| failure(LIST.refused(&evidence)))?;
-            }
-            Ok(PagedList {
-                items: LIST.retain(items, &evidence).map_err(failure)?,
-                page: scalar(&fields, "page", LIST, &evidence).map_err(failure)?,
-                page_size: scalar(&fields, "size", LIST, &evidence).map_err(failure)?,
-                total_page: scalar(&fields, "totalPage", LIST, &evidence).map_err(failure)?,
-                total_item: scalar(&fields, "total", LIST, &evidence).map_err(failure)?,
-            })
+                },
+                &mut evidence,
+                |body, evidence| {
+                    let text = go_json(body);
+                    let fields = envelope(LIST, &text, evidence)?;
+                    let items: Vec<Endpoint> = member(&fields, "data", LIST, evidence)?;
+                    for item in &items {
+                        validate_endpoint_ids(evidence, item)
+                            .map_err(|()| LIST.refused(evidence))?;
+                    }
+                    Ok(PagedList {
+                        items: LIST.retain(items, evidence)?,
+                        page: scalar(&fields, "page", LIST, evidence)?,
+                        page_size: scalar(&fields, "size", LIST, evidence)?,
+                        total_page: scalar(&fields, "totalPage", LIST, evidence)?,
+                        total_item: scalar(&fields, "total", LIST, evidence)?,
+                    })
+                },
+            )
+            .await
+            .map_err(|error| failure(recheck(LIST, error, &zone, discovered, &evidence)))
         })
     }
 
@@ -298,7 +299,7 @@ impl Client {
             } else {
                 &[]
             };
-            let body = self
+            let items = self
                 .inventory(
                     ctx,
                     &base,
@@ -313,18 +314,19 @@ impl Client {
                         },
                     },
                     &mut evidence,
+                    |body, evidence| {
+                        let text = go_json(body);
+                        let fields = envelope(TAGS, &text, evidence)?;
+                        let tags: Vec<EndpointTag> = member(&fields, "data", TAGS, evidence)?;
+                        for tag in &tags {
+                            validate_returned_ids(evidence, [&tag.uuid, &tag.resource_uuid])
+                                .map_err(|()| TAGS.refused(evidence))?;
+                        }
+                        TAGS.retain(tags, evidence)
+                    },
                 )
                 .await
                 .map_err(failure)?;
-            let text = go_json(&body);
-            let fields = envelope(TAGS, &text, &evidence).map_err(failure)?;
-            let tags: Vec<EndpointTag> =
-                member(&fields, "data", TAGS, &evidence).map_err(failure)?;
-            for tag in &tags {
-                validate_returned_ids(&evidence, [&tag.uuid, &tag.resource_uuid])
-                    .map_err(|()| failure(TAGS.refused(&evidence)))?;
-            }
-            let items = TAGS.retain(tags, &evidence).map_err(failure)?;
             Ok(List { items })
         })
     }
@@ -365,11 +367,15 @@ impl Client {
     ) -> Result<Vec<VNetworkRegion>, Error> {
         let ctx =
             ctx.child_with_deadline(self.session.clock().monotonic_now() + Duration::from_secs(30));
-        let body = self
-            .inventory(&ctx, base, REGIONS, Selection::path(&[]), evidence)
-            .await?;
-        let text = go_json(&body);
-        decode_regions(&text, evidence, false)
+        self.inventory(
+            &ctx,
+            base,
+            REGIONS,
+            Selection::path(&[]).with_sources(&SourceSet::default()),
+            evidence,
+            |body, evidence| decode_regions(&go_json(body), evidence, false),
+        )
+        .await
     }
 
     async fn resolve_zone(

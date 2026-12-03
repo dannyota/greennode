@@ -71,6 +71,8 @@ pub use security_group_writes::*;
 pub use server_reads::*;
 pub use virtual_ip_writes::*;
 
+#[cfg_attr(not(test), allow(unused_imports))]
+pub(crate) use vpc::read_security_group_exposure_with_sources;
 pub use vpc::*;
 pub(crate) use vpc::{exposure_invalid, read_security_group_exposure};
 

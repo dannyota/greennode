@@ -4,6 +4,8 @@ mod create;
 mod delete;
 mod models;
 #[cfg(test)]
+mod source_tests;
+#[cfg(test)]
 mod tests;
 mod write;
 
@@ -190,23 +192,39 @@ impl Client {
         operation: &Operation,
         query: &[(&str, &str)],
     ) -> Result<T, Failure<O>> {
+        let mut evidence = Evidence::new();
+        self.read_with_evidence(ctx, operation, query, &mut evidence)
+            .await
+    }
+
+    async fn read_with_evidence<T: operation::Output, O>(
+        &self,
+        ctx: &RequestContext,
+        operation: &Operation,
+        query: &[(&str, &str)],
+        evidence: &mut Evidence,
+    ) -> Result<T, Failure<O>> {
         let base = self.base()?;
         let session = &self.session;
         let mut jitter = || session.retry_jitter();
         let runtime = session
             .runtime(ctx, &mut jitter)
             .map_err(|error| read_failure(*error))?;
-        let mut evidence = Evidence::new();
+        let empty = crate::wire::product::guard::SourceSet::default();
+        let options = Options {
+            sources: crate::wire::product::options::Sources::Declared(&empty),
+            ..Options::DEFAULT
+        };
         operation::execute_with_evidence(
             runtime,
             base,
             operation,
-            &Options::DEFAULT,
+            &options,
             &[],
             query,
             session.bearer_source(),
             bytes::Bytes::new(),
-            &mut evidence,
+            evidence,
         )
         .await
         .map(|(_, output)| output)

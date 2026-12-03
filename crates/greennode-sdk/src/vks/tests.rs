@@ -89,6 +89,7 @@ async fn cluster_settlement_refuses_reflected_active_state() {
         .cluster_state(
             &RequestContext::new().0,
             "cluster-1",
+            &crate::wire::product::guard::SourceSet::default(),
             &mut crate::wire::product::evidence::Evidence::new(),
         )
         .await;

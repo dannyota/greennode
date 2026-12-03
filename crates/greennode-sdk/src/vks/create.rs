@@ -6,8 +6,9 @@ use super::{
 };
 use crate::wire::product::{
     evidence::Evidence,
+    guard::{SourceSet, decide_with_sources},
     operation::{self, Operation},
-    options::Options,
+    options::{Options, Sources},
     redirect::{Classification, Retry},
     retry,
 };
@@ -275,11 +276,23 @@ impl Client {
         })
     }
 
-    async fn create_cluster_inner(
+    pub(super) async fn create_cluster_inner(
         &self,
         ctx: &RequestContext,
         input: CreateClusterInput,
         base: &crate::endpoint::Base,
+    ) -> Result<CreateClusterOutput, Failure<CreateClusterOutput>> {
+        let mut evidence = Evidence::for_write();
+        self.create_cluster_with_evidence(ctx, input, base, &mut evidence)
+            .await
+    }
+
+    pub(super) async fn create_cluster_with_evidence(
+        &self,
+        ctx: &RequestContext,
+        input: CreateClusterInput,
+        base: &crate::endpoint::Base,
+        evidence: &mut Evidence,
     ) -> Result<CreateClusterOutput, Failure<CreateClusterOutput>> {
         if let Some((field, rule)) = input.invalid_field() {
             return Err(not_sent(Error::new(ErrorClass::InvalidInput).with_detail(
@@ -288,22 +301,26 @@ impl Client {
         }
         let body = crate::model::sorted_value::to_vec(&input.body())
             .map_err(|_| not_sent(Error::new(ErrorClass::InvalidInput)))?;
-        let mut evidence = Evidence::for_write();
         let mut jitter = || self.session.retry_jitter();
         let runtime = self
             .session
             .runtime(ctx, &mut jitter)
             .map_err(|error| not_sent(*error))?;
+        let empty = SourceSet::default();
+        let create_options = Options {
+            sources: Sources::Declared(&empty),
+            ..Options::DEFAULT
+        };
         let reply = operation::execute_with_evidence::<CreateReply>(
             runtime,
             base,
             &create_operation(),
-            &Options::DEFAULT,
+            &create_options,
             &[],
             QUERY,
             self.session.bearer_source(),
             bytes::Bytes::from(body),
-            &mut evidence,
+            evidence,
         )
         .await;
         let (mut output, acknowledged) = match reply {
@@ -315,7 +332,7 @@ impl Client {
                 return Err(partial_failure(
                     unsettled_send(error),
                     CreateClusterOutput::default(),
-                    &evidence,
+                    evidence,
                 ));
             }
             Ok((
@@ -326,7 +343,7 @@ impl Client {
                 },
             )) => {
                 return Err(Failure::new(
-                    reply::refusal(status, reason, input.resource_ids(), &evidence),
+                    reply::refusal(status, reason, input.resource_ids(), evidence),
                     None,
                     WriteDispatch::MayHaveBeenSent,
                 ));
@@ -340,12 +357,12 @@ impl Client {
             )) => {
                 if acknowledged
                     .as_ref()
-                    .and_then(|id| id.recheck(&evidence).ok())
+                    .and_then(|id| id.recheck(evidence).ok())
                     .is_none()
                 {
                     output.id.clear();
                 }
-                return Err(partial_failure(unsettled(None), output, &evidence));
+                return Err(partial_failure(unsettled(None), output, evidence));
             }
             Ok((
                 _,
@@ -357,7 +374,7 @@ impl Client {
                 return Err(partial_failure(
                     unsettled(None),
                     CreateClusterOutput::default(),
-                    &evidence,
+                    evidence,
                 ));
             }
             Ok((
@@ -371,7 +388,7 @@ impl Client {
                 return Err(partial_failure(
                     unsettled(None),
                     CreateClusterOutput::default(),
-                    &evidence,
+                    evidence,
                 ));
             }
         };
@@ -382,33 +399,45 @@ impl Client {
                 WriteDispatch::MayHaveBeenSent,
             )
         };
-        acknowledged.recheck(&evidence).map_err(receipt_refused)?;
+        acknowledged.recheck(evidence).map_err(receipt_refused)?;
         evidence
             .keep_acknowledgement(&acknowledged)
             .map_err(receipt_refused)?;
         if !input.no_wait {
+            let ack_sources = acknowledged.sources();
+            let mut carried = SourceSet::default();
             let result = wait_cluster(
                 ctx,
                 self.session.clock(),
-                &mut evidence,
+                evidence,
                 async |wait, evidence| {
                     let id = acknowledged.recheck(evidence)?;
-                    let status = self.cluster_state(wait, id, evidence).await?;
-                    observe_status(&mut output, status.into_checked(evidence)?)
+                    let mut sources = ack_sources.clone();
+                    sources.extend(&carried);
+                    let state = self.cluster_state(wait, id, &sources, evidence).await?;
+                    let current = state.sources()?.clone();
+                    sources.extend(&current);
+                    let status = state.into_checked(evidence)?;
+                    let status = decide_with_sources(evidence, &sources, |_| status)?;
+                    let done = observe_status(&mut output, status)?;
+                    if !done {
+                        carried = current;
+                    }
+                    Ok(done)
                 },
             )
             .await;
-            acknowledged.recheck(&evidence).map_err(receipt_refused)?;
+            acknowledged.recheck(evidence).map_err(receipt_refused)?;
             if let Err(error) = result {
                 let error = if error.class() == ErrorClass::Failed {
                     *error
                 } else {
                     unsettled(Some(*error))
                 };
-                return Err(partial_failure(error, output, &evidence));
+                return Err(partial_failure(error, output, evidence));
             }
         }
-        output.redact(&evidence);
+        output.redact(evidence);
         Ok(output)
     }
 }
