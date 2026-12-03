@@ -201,7 +201,19 @@ async fn declared_delete_refuses_acknowledgement_revoked_after_ownership_check()
                         &[StatusCode::CREATED],
                     );
                     let created: CreatedId = creator
-                        .write::<_, ()>(&ctx, Api::Accounts, &create, &[], None, &mut evidence)
+                        .write_with_sources::<_, ()>(
+                            &ctx,
+                            Api::Accounts,
+                            &create,
+                            &[],
+                            (
+                                None,
+                                Sources::Declared(
+                                    &crate::wire::product::guard::SourceSet::default(),
+                                ),
+                            ),
+                            &mut evidence,
+                        )
                         .await
                         .unwrap();
                     let acknowledgement = created.acknowledged.unwrap();
@@ -369,7 +381,17 @@ async fn declared_delete_rechecks_revocation_at_handoff() {
                 &[StatusCode::CREATED],
             );
             let created: CreatedId = creator
-                .write::<_, ()>(&ctx, Api::Accounts, &create, &[], None, &mut evidence)
+                .write_with_sources::<_, ()>(
+                    &ctx,
+                    Api::Accounts,
+                    &create,
+                    &[],
+                    (
+                        None,
+                        Sources::Declared(&crate::wire::product::guard::SourceSet::default()),
+                    ),
+                    &mut evidence,
+                )
                 .await
                 .unwrap();
             let acknowledgement = created.acknowledged.unwrap();

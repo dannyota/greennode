@@ -331,9 +331,9 @@ struct Projection {
                     assert_eq!(relative, Path::new("iam/models.rs"));
                     assert!(source.contains("identifier_role!($($screen)?)"));
                     let fetch = std::fs::read_to_string(root.join("iam/mod.rs")).unwrap();
-                    assert!(fetch.contains(
-                        "keep_decoded_operands(operation.id, &wire::WireOperands(&output))"
-                    ));
+                    assert!(fetch.contains("wire::decode_source(operation, &raw, evidence)"));
+                    let scan = std::fs::read_to_string(root.join("iam/wire.rs")).unwrap();
+                    assert!(scan.contains("self.0.scan_operands(scan, identifier)"));
                     continue;
                 }
                 let body = serde_json::json!({wire: ["pre6A6B6Cpost"]}).to_string();

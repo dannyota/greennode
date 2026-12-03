@@ -4,6 +4,8 @@ use crate::iam::policy_guard::Guard;
 use crate::iam::writes::write_operation;
 use crate::iam::{Client, CreatePolicyInput, CreateUserInput, Statement};
 use crate::wire::product::evidence::Evidence;
+use crate::wire::product::guard::SourceSet;
+use crate::wire::product::options::Sources;
 use crate::wire::product::redirect::Retry;
 use crate::wire::test_server::Server;
 use crate::{
@@ -27,8 +29,8 @@ async fn caller_is_read_once_per_client_and_shared_by_clones() {
     let client = client(&server, "toy-bearer");
     let (ctx, _) = RequestContext::new();
     for c in [&client, &client.clone(), &client] {
-        let caller = c
-            .require_classified_caller::<()>(&ctx, "iam.DeleteGroup", &mut Evidence::new())
+        let (caller, _) = c
+            .classified_caller_source::<()>(&ctx, "iam.DeleteGroup", &mut Evidence::new())
             .await
             .unwrap();
         assert_eq!(caller.user_id, "usr-1");
@@ -42,16 +44,17 @@ async fn cached_caller_reflecting_a_new_credential_is_refused() {
     let client = client(&server, "toy-bearer");
     let (ctx, _) = RequestContext::new();
     client
-        .require_classified_caller::<()>(&ctx, "iam.DeleteGroup", &mut Evidence::new())
+        .classified_caller_source::<()>(&ctx, "iam.DeleteGroup", &mut Evidence::new())
         .await
         .unwrap();
     let mut evidence = Evidence::new();
     evidence.add_secret(&Secret::new("usr-1"));
     let refused = client
-        .require_classified_caller::<()>(&ctx, "iam.DeleteGroup", &mut evidence)
+        .classified_caller_source::<()>(&ctx, "iam.DeleteGroup", &mut evidence)
         .await;
     let text = refused
-        .unwrap_err()
+        .err()
+        .unwrap()
         .error()
         .detail::<crate::RecoveryAdvice>()
         .unwrap()
@@ -69,12 +72,12 @@ async fn write_actions_are_read_once_and_rechecked() {
     let server = Server::start(vec![response("200 OK", CATALOG)]);
     let client = client(&server, "toy-bearer");
     let (ctx, _) = RequestContext::new();
-    let first = client
-        .guard_write_actions::<()>(&ctx, true, &mut Evidence::new())
+    let (first, _) = client
+        .write_action_source::<()>(&ctx, true, &SourceSet::default(), &mut Evidence::new())
         .await
         .unwrap();
-    let second = client
-        .guard_write_actions::<()>(&ctx, true, &mut Evidence::new())
+    let (second, _) = client
+        .write_action_source::<()>(&ctx, true, &SourceSet::default(), &mut Evidence::new())
         .await
         .unwrap();
     assert_eq!(first, second);
@@ -82,9 +85,10 @@ async fn write_actions_are_read_once_and_rechecked() {
     let mut evidence = Evidence::new();
     evidence.add_secret(&Secret::new("iam:createpolicy"));
     let refused = client
-        .guard_write_actions::<()>(&ctx, true, &mut evidence)
+        .write_action_source::<()>(&ctx, true, &SourceSet::default(), &mut evidence)
         .await
-        .unwrap_err();
+        .err()
+        .unwrap();
     let text = refused
         .error()
         .detail::<crate::RecoveryAdvice>()
@@ -131,12 +135,13 @@ async fn concurrent_first_uses_send_one_caller_and_one_actions_read() {
         Evidence::new(),
     );
     let (a, b) = tokio::join!(
-        client.require_classified_caller::<()>(&ctx, "iam.DeleteGroup", &mut e1),
-        client.require_classified_caller::<()>(&ctx, "iam.DeleteGroup", &mut e2),
+        client.classified_caller_source::<()>(&ctx, "iam.DeleteGroup", &mut e1),
+        client.classified_caller_source::<()>(&ctx, "iam.DeleteGroup", &mut e2),
     );
+    let empty = SourceSet::default();
     let (c, d) = tokio::join!(
-        client.guard_write_actions::<()>(&ctx, true, &mut e3),
-        client.guard_write_actions::<()>(&ctx, true, &mut e4),
+        client.write_action_source::<()>(&ctx, true, &empty, &mut e3),
+        client.write_action_source::<()>(&ctx, true, &empty, &mut e4),
     );
     assert!(a.is_ok() && b.is_ok() && c.is_ok() && d.is_ok());
     assert_eq!(server.requests(), 2);
@@ -215,16 +220,23 @@ async fn write_bearer_matching_a_cached_value_is_refused_before_the_write_is_sen
     let client = provider_client(&server, vec!["toy-first", "usr-1"]);
     let (ctx, _) = RequestContext::new();
     client
-        .require_classified_caller::<()>(&ctx, "iam.DeleteGroup", &mut Evidence::new())
+        .classified_caller_source::<()>(&ctx, "iam.DeleteGroup", &mut Evidence::new())
         .await
         .unwrap();
     let mut evidence = Evidence::new();
-    client
-        .require_classified_caller::<()>(&ctx, "iam.DeleteGroup", &mut evidence)
+    let (_, sources) = client
+        .classified_caller_source::<()>(&ctx, "iam.DeleteGroup", &mut evidence)
         .await
         .unwrap();
     let refused = client
-        .write::<bool, ()>(&ctx, Api::Policies, &write_op(), &[], None, &mut evidence)
+        .write_with_sources::<bool, ()>(
+            &ctx,
+            Api::Policies,
+            &write_op(),
+            &[],
+            (None, Sources::Declared(&sources)),
+            &mut evidence,
+        )
         .await
         .unwrap_err();
     assert_eq!(
@@ -244,13 +256,20 @@ async fn write_that_used_no_cached_value_is_not_rechecked() {
     let client = client(&server, "toy-bearer");
     let (ctx, _) = RequestContext::new();
     client
-        .require_classified_caller::<()>(&ctx, "iam.DeleteGroup", &mut Evidence::new())
+        .classified_caller_source::<()>(&ctx, "iam.DeleteGroup", &mut Evidence::new())
         .await
         .unwrap();
     let mut evidence = Evidence::new();
     evidence.add_secret(&Secret::new("usr-1"));
     client
-        .write::<bool, ()>(&ctx, Api::Policies, &write_op(), &[], None, &mut evidence)
+        .write_with_sources::<bool, ()>(
+            &ctx,
+            Api::Policies,
+            &write_op(),
+            &[],
+            (None, Sources::Declared(&SourceSet::default())),
+            &mut evidence,
+        )
         .await
         .unwrap();
     assert_eq!(server.requests(), 2);
@@ -276,7 +295,7 @@ async fn create_user_on_a_warm_client_ignores_the_cache() {
     let client = client(&server, "toy-bearer");
     let (ctx, _) = RequestContext::new();
     client
-        .require_classified_caller::<()>(&ctx, "iam.DeleteGroup", &mut Evidence::new())
+        .classified_caller_source::<()>(&ctx, "iam.DeleteGroup", &mut Evidence::new())
         .await
         .unwrap();
     let mut input = CreateUserInput::new("worker");
@@ -315,7 +334,7 @@ async fn lock_wait_is_bounded_by_the_request_context() {
     let (ctx, cancel) = RequestContext::new();
     let held = client.guard.caller.lock().await;
     let mut evidence = Evidence::new();
-    let wait = client.require_classified_caller::<()>(&ctx, "iam.DeleteGroup", &mut evidence);
+    let wait = client.classified_caller_source::<()>(&ctx, "iam.DeleteGroup", &mut evidence);
     let cancel_after_first_poll = async {
         tokio::task::yield_now().await;
         cancel.cancel();
@@ -326,7 +345,10 @@ async fn lock_wait_is_bounded_by_the_request_context() {
     );
     let waited = waited.expect("lock wait ignored the context");
     drop(held);
-    assert_eq!(waited.unwrap_err().write_dispatch(), WriteDispatch::NotSent);
+    assert_eq!(
+        waited.err().unwrap().write_dispatch(),
+        WriteDispatch::NotSent
+    );
     assert_eq!(server.requests(), 0);
 }
 
@@ -336,16 +358,23 @@ async fn write_bearer_matching_a_cached_action_name_is_refused_before_the_write_
     let client = provider_client(&server, vec!["toy-first", "iam:createpolicy"]);
     let (ctx, _) = RequestContext::new();
     client
-        .guard_write_actions::<()>(&ctx, true, &mut Evidence::new())
+        .write_action_source::<()>(&ctx, true, &SourceSet::default(), &mut Evidence::new())
         .await
         .unwrap();
     let mut evidence = Evidence::new();
-    client
-        .guard_write_actions::<()>(&ctx, true, &mut evidence)
+    let (_, sources) = client
+        .write_action_source::<()>(&ctx, true, &SourceSet::default(), &mut evidence)
         .await
         .unwrap();
     let refused = client
-        .write::<bool, ()>(&ctx, Api::Policies, &write_op(), &[], None, &mut evidence)
+        .write_with_sources::<bool, ()>(
+            &ctx,
+            Api::Policies,
+            &write_op(),
+            &[],
+            (None, Sources::Declared(&sources)),
+            &mut evidence,
+        )
         .await
         .unwrap_err();
     assert_eq!(
@@ -366,16 +395,23 @@ async fn bearer_refreshed_by_401_recovery_is_compared_before_the_resend() {
     let client = provider_client(&server, vec!["toy-first", "toy-second", "usr-1"]);
     let (ctx, _) = RequestContext::new();
     client
-        .require_classified_caller::<()>(&ctx, "iam.DeleteGroup", &mut Evidence::new())
+        .classified_caller_source::<()>(&ctx, "iam.DeleteGroup", &mut Evidence::new())
         .await
         .unwrap();
     let mut evidence = Evidence::new();
-    client
-        .require_classified_caller::<()>(&ctx, "iam.DeleteGroup", &mut evidence)
+    let (_, sources) = client
+        .classified_caller_source::<()>(&ctx, "iam.DeleteGroup", &mut evidence)
         .await
         .unwrap();
     let refused = client
-        .write::<bool, ()>(&ctx, Api::Policies, &write_op(), &[], None, &mut evidence)
+        .write_with_sources::<bool, ()>(
+            &ctx,
+            Api::Policies,
+            &write_op(),
+            &[],
+            (None, Sources::Declared(&sources)),
+            &mut evidence,
+        )
         .await
         .unwrap_err();
     assert_eq!(
@@ -400,9 +436,10 @@ async fn fresh_action_names_that_reflect_use_the_cached_response_text() {
     let mut evidence = Evidence::new();
     evidence.add_secret(&Secret::new("iam:createpolicy"));
     let refused = client
-        .guard_write_actions::<()>(&ctx, true, &mut evidence)
+        .write_action_source::<()>(&ctx, true, &SourceSet::default(), &mut evidence)
         .await
-        .unwrap_err();
+        .err()
+        .unwrap();
     assert_eq!(
         message(&refused),
         "iam: iam.ListActions: unsafe cached guard response"
