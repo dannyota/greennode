@@ -4,7 +4,11 @@ use http::Method;
 use serde::Serialize;
 use serde_json::json;
 
-use crate::wire::product::{evidence::Evidence, options::PathIds};
+use crate::wire::product::{
+    evidence::Evidence,
+    guard::SourceSet,
+    options::{PathIds, Sources},
+};
 use crate::{Error, ErrorClass, Failure, RecoveryAction, RequestContext, WriteDispatch};
 
 use super::quotes::{create_quote, resize_bodies};
@@ -119,6 +123,7 @@ impl Client {
                     &CREATE,
                     &[&project],
                     Some(&body),
+                    Sources::Legacy,
                     &mut evidence,
                 )
                 .await
@@ -171,9 +176,9 @@ impl Client {
             } else {
                 self.settle(
                     ctx,
-                    CREATE.id,
-                    &id,
+                    (CREATE.id, &id),
                     Settlement::Created(&receipt),
+                    &SourceSet::default(),
                     &mut volume,
                     &mut evidence,
                 )
@@ -242,7 +247,7 @@ impl Client {
             )
             .map_err(not_sent)?;
             let mut volume = self
-                .volume(ctx, &input.volume_id, &mut evidence)
+                .volume_legacy(ctx, &input.volume_id, &mut evidence)
                 .await
                 .map_err(not_sent)?;
             screen_state(&evidence, &volume).map_err(not_sent)?;
@@ -277,6 +282,7 @@ impl Client {
                     &RESIZE,
                     &[&project, &input.volume_id],
                     Some(&body),
+                    Sources::Legacy,
                     &mut evidence,
                 )
                 .await
@@ -309,9 +315,9 @@ impl Client {
             } else {
                 self.settle(
                     ctx,
-                    RESIZE.id,
-                    &input.volume_id,
+                    (RESIZE.id, &input.volume_id),
                     Settlement::Resized(size),
+                    &SourceSet::default(),
                     &mut volume,
                     &mut evidence,
                 )
@@ -352,13 +358,16 @@ impl Client {
                 page,
                 size: 0,
             };
-            let result = self.volumes(ctx, &input, evidence).await.map_err(|error| {
-                if error.detail::<super::wire::LocalShapeFailure>().is_some() {
-                    incomplete(evidence)
-                } else {
-                    error
-                }
-            })?;
+            let result = self
+                .volumes_legacy(ctx, &input, evidence)
+                .await
+                .map_err(|error| {
+                    if error.detail::<super::wire::LocalShapeFailure>().is_some() {
+                        incomplete(evidence)
+                    } else {
+                        error
+                    }
+                })?;
             let count = i64::try_from(result.items.len()).map_err(|_| incomplete(evidence))?;
             let totals = (result.total_page, result.total_item, result.page_size);
             if result.page != page

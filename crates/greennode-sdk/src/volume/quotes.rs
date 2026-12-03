@@ -76,7 +76,8 @@ impl Client {
     ) -> Result<GetQuoteOutput, Failure<GetQuoteOutput>> {
         crate::wire::product::exit::finish!("volume.QuoteCreateVolume", async {
             let quote = create_quote("volume.QuoteCreateVolume", &volume).map_err(failure)?;
-            self.request_volume_quote(ctx, quote, &mut Evidence::new())
+            let empty = SourceSet::default();
+            self.request_volume_quote_using(ctx, quote, &mut Evidence::new(), Some(&empty))
                 .await
                 .map_err(failure)
         })
@@ -143,7 +144,7 @@ impl Client {
             .await
     }
 
-    async fn request_volume_quote_using(
+    pub(super) async fn request_volume_quote_using(
         &self,
         ctx: &RequestContext,
         quote: GetQuoteInput,

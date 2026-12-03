@@ -97,6 +97,28 @@ crate::error::debug_record!(ListVolumesByServerInput { server_id });
 /// Volumes attached to the server, including the boot volume.
 pub type ListVolumesByServerOutput = List<Volume>;
 
+#[derive(Serialize)]
+pub(super) struct VolumeDetail {
+    pub(super) volume: Volume,
+    #[serde(skip)]
+    pub(super) attachment_known: bool,
+}
+
+crate::error::debug_record!(VolumeDetail {
+    volume,
+    attachment_known
+});
+
+impl crate::wire::product::output::PublicOutput for VolumeDetail {
+    fn public_reflects(
+        &self,
+        scan: &crate::wire::product::output::FieldScan<'_>,
+        identifier: bool,
+    ) -> bool {
+        self.volume.public_reflects(scan, identifier)
+    }
+}
+
 #[expect(
     clippy::result_large_err,
     reason = "The public API returns Failure by value"
@@ -122,6 +144,25 @@ impl Client {
         let project = self.project(ctx, evidence).await?;
         let (page, size) = page_query(input.page, input.size);
         self.read(
+            ctx,
+            VOLUMES,
+            &[&project],
+            &[("name", &input.name), ("page", &page), ("size", &size)],
+            evidence,
+            volume_page,
+        )
+        .await
+    }
+
+    pub(super) async fn volumes_legacy(
+        &self,
+        ctx: &RequestContext,
+        input: &ListVolumesInput,
+        evidence: &mut Evidence,
+    ) -> Result<ListVolumesOutput, Box<Error>> {
+        let project = self.project(ctx, evidence).await?;
+        let (page, size) = page_query(input.page, input.size);
+        self.read_legacy(
             ctx,
             VOLUMES,
             &[&project],
@@ -211,12 +252,44 @@ impl Client {
         Ok((volume, attachment_known))
     }
 
+    pub(super) async fn volume_legacy(
+        &self,
+        ctx: &RequestContext,
+        id: &str,
+        evidence: &mut Evidence,
+    ) -> Result<Volume, Box<Error>> {
+        path_id(VOLUME.id, "VolumeID", id)?;
+        let project = self.project(ctx, evidence).await?;
+        let (volume, _) = self
+            .read_value_legacy(ctx, VOLUME, &[&project, id], &[], evidence, |raw, names| {
+                decode_volume_detail(raw, names, id)
+            })
+            .await?;
+        require_status(&volume)?;
+        if matches!(evidence.field_names(), FieldNames::Canonical) {
+            evidence.keep_decoded_operands(VOLUME.id, &volume)?;
+        }
+        Ok(volume)
+    }
+
     pub(super) async fn volume_source(
         &self,
         ctx: &RequestContext,
         id: &str,
         evidence: &mut Evidence,
     ) -> Result<Guarded<Volume>, Box<Error>> {
+        self.volume_source_with_sources(ctx, id, evidence, &SourceSet::default())
+            .await
+    }
+
+    pub(super) async fn volume_source_with_sources(
+        &self,
+        ctx: &RequestContext,
+        id: &str,
+        evidence: &mut Evidence,
+        sources: &SourceSet,
+    ) -> Result<Guarded<Volume>, Box<Error>> {
+        path_id(VOLUME.id, "VolumeID", id)?;
         let project = self.project(ctx, evidence).await?;
         let current = self
             .read_source(
@@ -224,11 +297,41 @@ impl Client {
                 VOLUME,
                 (&[&project, id], &[]),
                 evidence,
-                (&SourceSet::default(), ReceiptClass::Ordinary),
+                (sources, ReceiptClass::Ordinary),
                 |raw, names| decode_volume_detail(raw, names, id).map(|(volume, _)| volume),
             )
             .await?;
         require_status(current.recheck(evidence)?)?;
+        Ok(current)
+    }
+
+    pub(super) async fn volume_detail_source(
+        &self,
+        ctx: &RequestContext,
+        id: &str,
+        evidence: &mut Evidence,
+        sources: &SourceSet,
+    ) -> Result<Guarded<VolumeDetail>, Box<Error>> {
+        path_id(VOLUME.id, "VolumeID", id)?;
+        let project = self.project(ctx, evidence).await?;
+        let current = self
+            .read_source(
+                ctx,
+                VOLUME,
+                (&[&project, id], &[]),
+                evidence,
+                (sources, ReceiptClass::Ordinary),
+                |raw, names| {
+                    decode_volume_detail(raw, names, id).map(|(volume, attachment_known)| {
+                        VolumeDetail {
+                            volume,
+                            attachment_known,
+                        }
+                    })
+                },
+            )
+            .await?;
+        require_status(&current.recheck(evidence)?.volume)?;
         Ok(current)
     }
 

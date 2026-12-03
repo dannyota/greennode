@@ -235,12 +235,14 @@ impl Client {
         )
         .await
         .map_err(|failure| Box::new(failure.into_parts().0))?;
-        reply.classify(
-            operation.id,
-            operation.success,
-            (true, operation.sensitive, operation.retry),
-            false,
-        )?;
+        reply
+            .classify(
+                operation.id,
+                operation.success,
+                (true, operation.sensitive, operation.retry),
+                false,
+            )
+            .map_err(|error| Box::new(evidence.screen_error(*error)))?;
         let receipt = reply
             .clean_receipt()
             .ok_or_else(|| Box::new(operation::unsafe_guard_response(read.id)))?;
@@ -266,6 +268,30 @@ impl Client {
     }
 
     async fn read<T: Serialize + crate::wire::product::output::PublicOutput>(
+        &self,
+        ctx: &RequestContext,
+        read: Read,
+        path: &[&str],
+        query: &[(&str, &str)],
+        evidence: &mut Evidence,
+        from_wire: impl FnOnce(&RawValue, FieldNames) -> ShapeResult<T>,
+    ) -> Result<T, Box<Error>> {
+        let empty = SourceSet::default();
+        self.read_output(
+            ctx,
+            read,
+            (path, query),
+            evidence,
+            &Options {
+                sources: Sources::Declared(&empty),
+                ..Options::DEFAULT
+            },
+            from_wire,
+        )
+        .await
+    }
+
+    async fn read_legacy<T: Serialize + crate::wire::product::output::PublicOutput>(
         &self,
         ctx: &RequestContext,
         read: Read,
@@ -305,6 +331,32 @@ impl Client {
     }
 
     async fn read_value<T>(
+        &self,
+        ctx: &RequestContext,
+        read: Read,
+        path: &[&str],
+        query: &[(&str, &str)],
+        evidence: &mut Evidence,
+        from_wire: impl FnOnce(&RawValue, FieldNames) -> ShapeResult<T>,
+    ) -> Result<T, Box<Error>> {
+        let empty = SourceSet::default();
+        let document = self
+            .document(
+                ctx,
+                read,
+                (path, query),
+                evidence,
+                &Options {
+                    sources: Sources::Declared(&empty),
+                    ..Options::DEFAULT
+                },
+            )
+            .await?;
+        let names = evidence.field_names();
+        decode(&document, names, from_wire).map_err(|issue| read.decode_error(issue))
+    }
+
+    async fn read_value_legacy<T>(
         &self,
         ctx: &RequestContext,
         read: Read,
