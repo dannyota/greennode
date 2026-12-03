@@ -444,9 +444,11 @@ fn caller_reflected(caller: &super::GetCallerIdentityOutput, evidence: &Evidence
 }
 
 pub(super) fn unsafe_cached_error(op: &str) -> Error {
-    Error::new(ErrorClass::Api).with_outer_detail(RecoveryAdvice::new(&format!(
-        "iam: {op}: unsafe cached guard response"
-    )))
+    Error::new(ErrorClass::Api)
+        .with_outer_detail(crate::wire::product::operation::RefusedGuard)
+        .with_outer_detail(RecoveryAdvice::new(&format!(
+            "iam: {op}: unsafe cached guard response"
+        )))
 }
 
 pub(super) fn unsafe_cached<O>(op: &str) -> Failure<O> {

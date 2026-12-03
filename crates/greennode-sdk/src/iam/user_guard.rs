@@ -270,13 +270,7 @@ impl Client {
     }
 }
 
-fn pre_send_source_refusal(op: &str, error: &Error) -> bool {
-    if error
-        .detail::<RecoveryAdvice>()
-        .is_some_and(|advice| advice.message().contains("unsafe cached guard response"))
-    {
-        return true;
-    }
+pub(super) fn pre_send_source_refusal(op: &str, error: &Error) -> bool {
     error.detail::<RefusedGuard>().is_some()
         && !error.is_body_too_large()
         && error.detail::<super::DecodeError>().is_none()

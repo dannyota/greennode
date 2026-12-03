@@ -278,7 +278,7 @@ fn request_error(
                         .is_some_and(|api| api.is_for_operation(op))
             })
     {
-        return writes::unsafe_cached_error(op);
+        return evidence.screen_error(writes::unsafe_cached_error(op));
     }
     screen_error(
         wire::private_status_error(operation, error, evidence),

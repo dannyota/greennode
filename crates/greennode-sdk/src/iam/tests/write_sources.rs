@@ -603,3 +603,53 @@ async fn create_user_empty_id_json_ack_rechecks_receipt_on_lookup_and_confirmati
         }
     }
 }
+
+#[tokio::test]
+async fn screened_unsafe_cached_caller_still_classifies_as_pre_send_refusal() {
+    let mut evidence = Evidence::for_write();
+    let password = Secret::new("unsafe cached");
+    evidence.add_operation_password(&password);
+    let screened = evidence.screen_error(crate::iam::writes::unsafe_cached_error(
+        "iam.GetCallerIdentity",
+    ));
+    assert!(
+        screened
+            .detail::<RecoveryAdvice>()
+            .is_none_or(|advice| advice.message().is_empty())
+    );
+    assert!(crate::iam::user_guard::pre_send_source_refusal(
+        "iam.ResetUserPassword",
+        &screened
+    ));
+
+    let caller = json!({
+        "userId": "caller-1",
+        "userType": "iam-user",
+        "username": LATE
+    })
+    .to_string();
+    let server = Server::start(vec![
+        response("200 OK", caller.as_bytes()),
+        response(
+            "200 OK",
+            br#"{"id":"user-1","username":"worker","from":"iam"}"#,
+        ),
+    ]);
+    let sdk = provider_client(&server, vec![EARLY, LATE]);
+    let (ctx, _) = RequestContext::new();
+    let mut input = ResetUserPasswordInput::new("user-1");
+    input.password = Some(password);
+    let err = flow_check_scope("IAM screened cached caller refusal", &[], None, async {
+        sdk.reset_user_password(&ctx, input).await.unwrap_err()
+    })
+    .await;
+    assert_eq!(err.write_dispatch(), WriteDispatch::NotSent);
+    assert_eq!(server.requests(), 1);
+    assert!(
+        err.error()
+            .detail::<RecoveryAdvice>()
+            .is_none_or(|advice| advice.message().is_empty())
+    );
+    assert_eq!(err.error().detail::<WriteError>(), None);
+    assert!(err.error().detail::<RefusedGuard>().is_some());
+}
