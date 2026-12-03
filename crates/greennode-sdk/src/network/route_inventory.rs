@@ -237,15 +237,15 @@ impl Client {
         Ok(project)
     }
 
-    pub(super) async fn read_route_inventory(
+    pub(super) async fn read_route_inventory<T: serde::Serialize>(
         &self,
         ctx: &RequestContext,
         base: &Base,
         read: InventoryRead,
-        path: &[&str],
-        query: &[(&str, &str)],
+        (path, query): (&[&str], &[(&str, &str)]),
         evidence: &mut Evidence,
-    ) -> Result<Vec<u8>, Error> {
+        decode: impl FnOnce(&[u8], &Evidence) -> Result<T, Error>,
+    ) -> Result<T, Error> {
         self.route_inventory_response(
             ctx,
             base,
@@ -258,7 +258,7 @@ impl Client {
             evidence,
         )
         .await?
-        .decode_projection(|body| Ok(body.to_vec()))
+        .decode_accepted_projection(|body| decode(body, evidence).map_err(Box::new))
         .map_err(|error| evidence.screen_error(*error))
     }
 
@@ -392,7 +392,7 @@ impl Client {
             })
     }
 
-    pub(super) async fn inventory_page<T: WireField>(
+    pub(super) async fn inventory_page<T: WireField + serde::Serialize>(
         &self,
         ctx: &RequestContext,
         read: InventoryRead,
@@ -403,10 +403,21 @@ impl Client {
         let (name, page, size) = page_query(input);
         let query = [("name", name), ("page", &page), ("size", &size)];
         let base = self.vserver_inventory_base()?;
-        let raw = self
-            .read_route_inventory(ctx, base, read, &[project], &query, evidence)
+        let mut bytes = 0;
+        let page = self
+            .read_route_inventory(
+                ctx,
+                base,
+                read,
+                (&[project], &query),
+                evidence,
+                |raw, evidence| {
+                    bytes = raw.len();
+                    parse_inventory_page(read, raw, evidence)
+                },
+            )
             .await?;
-        Ok((parse_inventory_page(read, &raw, evidence)?, raw.len()))
+        Ok((page, bytes))
     }
 
     pub(super) async fn inventory_guarded_page<T: WireField + serde::Serialize + PublicOutput>(

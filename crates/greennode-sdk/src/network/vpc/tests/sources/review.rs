@@ -256,3 +256,35 @@ async fn inventory_source_decode_shares_the_response_budget() {
     .await;
     assert_eq!(server.requests(), 2);
 }
+
+#[tokio::test]
+async fn list_all_security_group_rules_ignores_dropped_fields_in_flow_check() {
+    let server = Server::start(vec![
+        reply(
+            "200 OK",
+            r#"{"listData":[{"id":"sg-1"},{"id":"sg-2"}],"page":1,"pageSize":2,"totalPage":1,"totalItem":2}"#,
+        ),
+        reply(
+            "200 OK",
+            r#"{"data":[{"id":"rule-1"}],"projectId":"proj-1"}"#,
+        ),
+        reply("200 OK", r#"{"data":[{"id":"rule-2"}]}"#),
+    ]);
+    let (ctx, _) = RequestContext::new();
+    let output = flow(
+        "list_all_security_group_rules_dropped_project_id",
+        client(&server)
+            .list_all_security_group_rules(&ctx, ListAllSecurityGroupRulesInput::default()),
+    )
+    .await
+    .unwrap();
+    assert_eq!(server.requests(), 3);
+    assert_eq!(
+        output
+            .items
+            .iter()
+            .map(|rule| (rule.security_group_id.as_str(), rule.id.as_str()))
+            .collect::<Vec<_>>(),
+        [("sg-1", "rule-1"), ("sg-2", "rule-2")]
+    );
+}

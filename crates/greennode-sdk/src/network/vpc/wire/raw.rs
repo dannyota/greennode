@@ -83,16 +83,20 @@ impl RawRead<'_> {
         self.screen(read.invalid())
     }
 
-    pub(in crate::network::vpc) async fn request(
+    pub(in crate::network::vpc) async fn request<T: serde::Serialize>(
         &mut self,
         read: Read,
         ids: &[&str],
         query: &[(&str, &str)],
         options: &Options<'_>,
-    ) -> Result<String, Error> {
+        decode: impl FnOnce(&str) -> Result<T, ()>,
+    ) -> Result<T, Error> {
         let reply = self.response(read, ids, query, options).await?;
         reply
-            .decode_projection(|body| text(body, read, self.evidence).map_err(Box::new))
+            .decode_accepted_projection(|body| {
+                let raw = text(body, read, self.evidence).map_err(Box::new)?;
+                decode(&raw).map_err(|()| Box::new(self.invalid(read)))
+            })
             .map_err(|error| self.screen(*error))
     }
 
