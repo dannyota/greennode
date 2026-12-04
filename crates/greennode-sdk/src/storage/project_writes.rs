@@ -45,8 +45,7 @@ impl Client {
             validate_quote_input(CREATE, &input).map_err(|error| not_sent(*error))?;
             let mut evidence = self.write_evidence();
             if input.name.is_empty()
-                || !input.max_price.is_finite()
-                || input.max_price < 0.0
+                || !crate::quote::valid_max_price(input.max_price)
                 || [&input.name, &input.type_name]
                     .into_iter()
                     .any(|name| evidence.text_reflects(name))

@@ -92,6 +92,33 @@ fn assert_value_free_usage(
 }
 
 #[tokio::test]
+async fn quote_create_scheme_error_matches_go() {
+    let server = Server::start(vec![]);
+    let result = invoke(
+        &server,
+        &[
+            "quote-create-load-balancer",
+            "--project-id",
+            "proj-1",
+            "--package-id",
+            "package-1",
+            "--zone-id",
+            "zone-1",
+            "--scheme",
+            "bad-scheme-raw",
+        ],
+        false,
+    )
+    .await;
+    assert_value_free_usage(
+        result,
+        "QuoteCreateLoadBalancer requires Scheme Internet or Internal",
+        &["bad-scheme-raw"],
+    );
+    assert_eq!(server.requests(), 0);
+}
+
+#[tokio::test]
 async fn certificate_block_type_diagnostic_omits_the_type() {
     let server = Server::start(vec![]);
     let result = invoke(

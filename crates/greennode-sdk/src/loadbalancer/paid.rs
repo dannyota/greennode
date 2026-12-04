@@ -595,12 +595,7 @@ fn check_resize_acknowledgement(
 }
 
 fn check_max_price(op: &str, price: f64) -> Result<(), Box<Error>> {
-    if price.is_finite() && price >= 0.0 {
-        return Ok(());
-    }
-    Err(invalid_input(&format!(
-        "{op} requires MaxPrice a non-negative, finite number"
-    )))
+    crate::quote::check_max_price(op, price).map_err(Box::new)
 }
 
 fn price_reflects(price: f64, evidence: &Evidence) -> bool {

@@ -375,6 +375,60 @@ fn without_quote_time(text: &str) -> String {
 }
 
 #[test]
+fn quote_missing_default_region_error_matches_go() {
+    let server = Server::start(vec![]);
+    let (status, stdout, stderr) = run(
+        &[
+            "--region",
+            "sg-1",
+            "storage",
+            "quote-create-project",
+            "--type",
+            "Gold",
+            "--quota-gb",
+            "30",
+        ],
+        &server,
+    );
+    assert_eq!(status, ExitCode::from(2));
+    assert!(stdout.is_empty());
+    let error: serde_json::Value = serde_json::from_slice(&stderr).unwrap();
+    assert_eq!(error["error"]["code"], "InvalidUsage");
+    assert_eq!(
+        error["error"]["message"],
+        "vngcloud: invalid input: storage.QuoteCreateProject requires Region an explicit vStorage region when the config region has no default"
+    );
+    assert_eq!(server.requests(), 0);
+}
+
+#[test]
+fn quote_unknown_region_error_matches_go() {
+    let server = Server::start(vec![response(REGIONS)]);
+    let (status, stdout, stderr) = run(
+        &[
+            "storage",
+            "quote-create-project",
+            "--type",
+            "Gold",
+            "--quota-gb",
+            "30",
+            "--cli-input-json",
+            r#"{"Region":"unknown-region"}"#,
+        ],
+        &server,
+    );
+    assert_eq!(status, ExitCode::from(2));
+    assert!(stdout.is_empty());
+    let error: serde_json::Value = serde_json::from_slice(&stderr).unwrap();
+    assert_eq!(error["error"]["code"], "InvalidUsage");
+    assert_eq!(
+        error["error"]["message"],
+        "vngcloud: invalid input: storage.QuoteCreateProject requires Region a known vStorage region"
+    );
+    assert_eq!(server.requests(), 1);
+}
+
+#[test]
 fn storage_catalog_operations_match_go_renderers() {
     let quote = &["--type", "Gold", "--quota-gb", "30"][..];
     for (op, quotes, flags, goldens) in [

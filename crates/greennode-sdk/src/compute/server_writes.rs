@@ -123,11 +123,7 @@ impl Client {
                 ],
             )
             .map_err(|error| not_sent(*error))?;
-            if !input.max_price.is_finite() || input.max_price < 0.0 {
-                return Err(not_sent(invalid_input(
-                    "compute.CreateServer: MaxPrice must be finite and non-negative",
-                )));
-            }
+            crate::quote::check_max_price(CREATE.id, input.max_price).map_err(not_sent)?;
             let floating_groups = input
                 .attach_floating_ip
                 .then(|| floating::groups(CREATE.id, &input.security_group_ids))

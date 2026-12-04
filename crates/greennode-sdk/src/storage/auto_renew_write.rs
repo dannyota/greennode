@@ -73,8 +73,7 @@ impl Client {
         };
         let enabled = input.enabled.ok_or_else(invalid)?;
         if (!enabled && input.period_months.is_some())
-            || !input.max_price.is_finite()
-            || input.max_price < 0.0
+            || !crate::quote::valid_max_price(input.max_price)
         {
             return Err(invalid());
         }
