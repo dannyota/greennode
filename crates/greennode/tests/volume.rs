@@ -252,6 +252,53 @@ fn quote_output_matches_go() {
 }
 
 #[test]
+fn create_volume_invalid_max_price_matches_go() {
+    let server = Server::start(vec![]);
+    let (exit, stdout, stderr) = invoke_mode(
+        &[
+            "create-volume",
+            "--name",
+            "vol",
+            "--zone-id",
+            "zone-1",
+            "--volume-type-id",
+            "type-1",
+            "--size",
+            "1",
+            "--max-price=-1",
+        ],
+        &server,
+        false,
+    );
+    assert_eq!(exit, ExitCode::from(2));
+    assert!(stdout.is_empty());
+    assert_eq!(stderr, b"{\"error\":{\"code\":\"InvalidUsage\",\"message\":\"vngcloud: invalid input: volume.CreateVolume requires MaxPrice a non-negative, finite number\"}}\n");
+    assert_eq!(server.requests(), 0);
+}
+
+#[test]
+fn resize_volume_invalid_max_price_matches_go() {
+    let server = Server::start(vec![]);
+    let (exit, stdout, stderr) = invoke_mode(
+        &[
+            "resize-volume",
+            "--volume-id",
+            "volume-1",
+            "--size",
+            "2",
+            "--max-price=-1",
+            "--yes",
+        ],
+        &server,
+        false,
+    );
+    assert_eq!(exit, ExitCode::from(2));
+    assert!(stdout.is_empty());
+    assert_eq!(stderr, b"{\"error\":{\"code\":\"InvalidUsage\",\"message\":\"vngcloud: invalid input: volume.ResizeVolume requires MaxPrice a non-negative, finite number\"}}\n");
+    assert_eq!(server.requests(), 0);
+}
+
+#[test]
 fn quote_size_errors_match_go() {
     for (args, replies, message, requests) in [
         (

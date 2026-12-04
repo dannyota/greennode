@@ -441,6 +441,71 @@ async fn quote_create_disk_size_errors_match_go() {
 }
 
 #[tokio::test]
+async fn create_server_invalid_max_price_matches_go() {
+    let server = Server::start(vec![]);
+    let (exit, stdout, stderr) = invoke(
+        &server,
+        &[
+            "create-server",
+            "--project-id",
+            "proj-1",
+            "--name",
+            "example",
+            "--zone-id",
+            "zone-1",
+            "--flavor-id",
+            "flavor-1",
+            "--image-id",
+            "image-1",
+            "--vpc-id",
+            "vpc-1",
+            "--subnet-id",
+            "subnet-1",
+            "--security-group-id",
+            "group-1",
+            "--ssh-key-id",
+            "key-1",
+            "--root-disk-size",
+            "20",
+            "--root-disk-type-id",
+            "disk-1",
+            "--max-price=-1",
+        ],
+        false,
+    )
+    .await;
+    assert_eq!(exit, ExitCode::from(2));
+    assert!(stdout.is_empty());
+    assert_eq!(stderr, b"{\"error\":{\"code\":\"InvalidUsage\",\"message\":\"vngcloud: invalid input: compute.CreateServer requires MaxPrice a non-negative, finite number\"}}\n");
+    assert_eq!(server.requests(), 0);
+}
+
+#[tokio::test]
+async fn resize_server_invalid_max_price_matches_go() {
+    let server = Server::start(vec![]);
+    let (exit, stdout, stderr) = invoke(
+        &server,
+        &[
+            "resize-server",
+            "--project-id",
+            "proj-1",
+            "--server-id",
+            "server-1",
+            "--flavor-id",
+            "flavor-1",
+            "--max-price=-1",
+            "--yes",
+        ],
+        false,
+    )
+    .await;
+    assert_eq!(exit, ExitCode::from(2));
+    assert!(stdout.is_empty());
+    assert_eq!(stderr, b"{\"error\":{\"code\":\"InvalidUsage\",\"message\":\"vngcloud: invalid input: compute.ResizeServer requires MaxPrice a non-negative, finite number\"}}\n");
+    assert_eq!(server.requests(), 0);
+}
+
+#[tokio::test]
 async fn quotes_and_server_orders_match_go_goldens() {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
     let priced = [

@@ -250,7 +250,7 @@ pub(super) fn check_input(
             ));
         }
     }
-    if !input.max_price.is_finite() || input.max_price < 0.0 {
+    if !crate::quote::valid_max_price(input.max_price) {
         return Err(local_error(
             ErrorClass::InvalidInput,
             "requires finite nonnegative MaxPrice",

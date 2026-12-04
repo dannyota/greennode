@@ -18,6 +18,19 @@ macro_rules! golden {
     };
 }
 #[test]
+fn create_log_project_invalid_max_price_matches_go() {
+    let server = Server::start(vec![]);
+    let (exit, stdout, stderr) = invoke(
+        &["create-log-project", "--name", "Logs", "--max-price=-1"],
+        &server,
+    );
+    assert_eq!(exit, ExitCode::from(2));
+    assert!(stdout.is_empty());
+    assert_eq!(stderr, b"{\"error\":{\"code\":\"InvalidUsage\",\"message\":\"vngcloud: invalid input: monitor.CreateLogProject requires MaxPrice a non-negative, finite number\"}}\n");
+    assert_eq!(server.requests(), 0);
+}
+
+#[test]
 fn log_project_order_and_purge_match_go_output() {
     for (op, args, replies, goldens) in [
         (

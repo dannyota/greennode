@@ -362,11 +362,7 @@ impl Client {
             const ADVICE: &str = "call GetServer to check its status";
             let id = &input.server_id;
             let info = resize_info(RESIZE.id, &input).map_err(|error| not_sent(*error))?;
-            if !input.max_price.is_finite() || input.max_price < 0.0 {
-                return Err(not_sent(invalid_input(
-                    "compute.ResizeServer: MaxPrice must be finite and non-negative",
-                )));
-            }
+            crate::quote::check_max_price(RESIZE.id, input.max_price).map_err(not_sent)?;
             let mut evidence = Evidence::for_write();
             let body = json!(info);
             let current = self

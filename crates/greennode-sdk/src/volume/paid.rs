@@ -430,13 +430,7 @@ impl Client {
 }
 
 fn max_price(operation: &Mutation, cap: f64) -> Result<(), Box<Error>> {
-    if !cap.is_finite() || cap < 0.0 {
-        return Err(invalid(format!(
-            "vngcloud: invalid input: {}: MaxPrice must be finite and nonnegative",
-            operation.id
-        )));
-    }
-    Ok(())
+    crate::quote::check_max_price(operation.id, cap).map_err(Box::new)
 }
 
 fn check_price(
