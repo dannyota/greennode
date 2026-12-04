@@ -1,6 +1,79 @@
 use super::super::quotes::{encoded_user_data, encrypted};
 use super::*;
 
+#[expect(
+    clippy::result_large_err,
+    reason = "The public API returns Failure by value"
+)]
+impl Client {
+    pub(super) async fn refuse_server_name(
+        &self,
+        ctx: &RequestContext,
+        name: &str,
+        evidence: &mut Evidence,
+        attempt_check: Option<AttemptCheck<'_>>,
+    ) -> Result<SourceSet, Failure<CreateServerOutput>> {
+        let ctx = self.server_deadline(ctx);
+        let invalid = || {
+            not_sent(invalid_input(
+                "compute.CreateServer: could not confirm no server has the requested name: incomplete inventory",
+            ))
+        };
+        let mut metadata = None;
+        let mut ids = HashSet::<[u8; 32]>::new();
+        let mut sources = SourceSet::default();
+        for page in 1..=50 {
+            let results = self
+                .server_page_source::<()>(&ctx, page, 10_000, evidence, attempt_check, &sources)
+                .await
+                .map_err(|error| not_sent(error.into_parts().0))?;
+            sources.extend(results.sources().map_err(|error| not_sent(*error))?);
+            let results = results
+                .into_checked(evidence)
+                .map_err(|error| not_sent(*error))?;
+            decide_with_sources(evidence, &sources, |_| ()).map_err(|error| not_sent(*error))?;
+            let totals = (results.total_page, results.total_item, results.page_size);
+            let page_count = i64::try_from(results.items.len()).map_err(|_| invalid())?;
+            if results.page != page
+                || results.total_page > 50
+                || page_count > results.page_size
+                || (results.items.is_empty()
+                    && (results.total_item != 0 || page != 1 || results.total_page > 1))
+                || metadata.replace(totals).is_some_and(|old| old != totals)
+            {
+                return Err(invalid());
+            }
+            for server in results.items {
+                if server.name.is_empty()
+                    || server.uuid.is_empty()
+                    || evidence.text_reflects(&server.name)
+                    || evidence.text_reflects(&server.uuid)
+                    || !ids.insert(Sha256::digest(server.uuid.as_bytes()).into())
+                {
+                    return Err(invalid());
+                }
+                if server.name == name {
+                    return Err(not_sent(invalid_input(
+                        "compute.CreateServer: a server with the requested name already exists",
+                    )));
+                }
+            }
+            let count = i64::try_from(ids.len()).map_err(|_| invalid())?;
+            if count > results.total_item || (results.total_page == 0 && count != 0) {
+                return Err(invalid());
+            }
+            if page >= results.total_page {
+                return if count == results.total_item {
+                    Ok(sources)
+                } else {
+                    Err(invalid())
+                };
+            }
+        }
+        Err(invalid())
+    }
+}
+
 pub(super) fn create_body(input: &CreateServerInput) -> Result<Value, Box<Error>> {
     let invalid = |message: &str| Box::new(invalid_input(&format!("{}: {message}", CREATE.id)));
     if input.allow_open_login && !input.attach_floating_ip {

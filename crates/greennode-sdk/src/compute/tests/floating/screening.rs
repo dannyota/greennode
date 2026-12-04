@@ -524,7 +524,10 @@ async fn combined_price_refuses_a_server_receipt_reflecting_the_ip_quote_bearer(
             .unwrap_err();
         assert_eq!(failure.error().api_error().unwrap().code(), expected);
         assert_eq!(failure.write_dispatch(), crate::WriteDispatch::NotSent);
-        assert_eq!(server.heads().len(), 5);
+        assert_eq!(
+            server.heads().len(),
+            if unknown == "late-quote-bearer" { 4 } else { 5 }
+        );
     }
 }
 

@@ -7,6 +7,7 @@ use serde_json::{json, value::RawValue};
 use crate::model::wire::{Field, WireField, go_json};
 use crate::wire::product::{
     evidence::{Evidence, Redactor},
+    guard::{DetachedAcknowledgement, SourceSet},
     options::PathIds,
     redirect::Retry,
 };
@@ -71,7 +72,7 @@ pub struct CreateSshKeyOutput {
     #[serde(rename = "PrivateKey")]
     private_key: Secret,
     #[serde(skip)]
-    ownership: crate::wire::product::guard::AcknowledgedId,
+    ownership: DetachedAcknowledgement,
     #[serde(skip)]
     issuer: Client,
     #[serde(skip)]
@@ -118,13 +119,17 @@ impl CreateSshKeyOutput {
             {
                 return false;
             }
-            let Ok(id) = self.ownership.recheck(&evidence) else {
+            let Ok(acknowledged) = self.ownership.attach(&evidence) else {
                 return false;
             };
-            if evidence.keep_acknowledgement(&self.ownership).is_err() {
+            let Ok(id) = acknowledged.recheck(&evidence) else {
                 return false;
-            }
-            let result = self.issuer.delete_key(&ctx, id, &mut evidence).await;
+            };
+            let sources = acknowledged.sources();
+            let result = self
+                .issuer
+                .delete_key(&ctx, id, &sources, &mut evidence)
+                .await;
             result.is_ok()
                 || result.is_err_and(|failure| {
                     let error = failure.error();
@@ -195,13 +200,14 @@ impl Client {
             let body = json!({"name": input.name});
             self.guard_write(ctx, &body, &mut evidence)
                 .map_err(|error| not_sent(*error))?;
+            let empty = SourceSet::default();
             let reply = self
                 .send_mutation(
                     ctx,
                     &CREATE,
-                    &[],
-                    Some(&body),
+                    (&[], Some(&body)),
                     ReplyPolicy::PrivateKey,
+                    &empty,
                     &mut evidence,
                 )
                 .await
@@ -249,7 +255,11 @@ impl Client {
                 return Err(sent(invalid_mutation_response(&CREATE, &evidence)));
             }
             Ok(CreateSshKeyOutput {
-                ownership: receipt.bind_id(&ssh_key.id).map_err(|error| sent(*error))?,
+                ownership: receipt
+                    .bind_id(&ssh_key.id)
+                    .map_err(|error| sent(*error))?
+                    .detach()
+                    .ok_or_else(|| sent(invalid_mutation_response(&CREATE, &evidence)))?,
                 issuer: self.clone(),
                 ssh_key,
                 private_key,
@@ -288,13 +298,14 @@ impl Client {
             let body = json!({"name": input.name, "pubKey": public_key});
             self.guard_write(ctx, &body, &mut evidence)
                 .map_err(|error| not_sent(*error))?;
+            let empty = SourceSet::default();
             let reply = self
                 .send_mutation(
                     ctx,
                     &IMPORT,
-                    &[],
-                    Some(&body),
+                    (&[], Some(&body)),
                     ReplyPolicy::SshPublic,
+                    &empty,
                     &mut evidence,
                 )
                 .await
@@ -336,7 +347,8 @@ impl Client {
         input: DeleteSshKeyInput,
     ) -> Result<DeleteSshKeyOutput, Failure<DeleteSshKeyOutput>> {
         crate::wire::product::exit::finish!("compute.DeleteSSHKey", async {
-            self.delete_key(ctx, &input.ssh_key_id, &mut Evidence::for_write())
+            let empty = SourceSet::default();
+            self.delete_key(ctx, &input.ssh_key_id, &empty, &mut Evidence::for_write())
                 .await
         })
     }
@@ -345,30 +357,38 @@ impl Client {
         &self,
         ctx: &RequestContext,
         id: &str,
+        sources: &SourceSet,
         evidence: &mut Evidence,
     ) -> Result<DeleteSshKeyOutput, Failure<DeleteSshKeyOutput>> {
         path_id(DELETE.id, "SSHKeyID", id).map_err(|error| not_sent(*error))?;
         self.guard_write(ctx, &json!(id), evidence)
             .map_err(|error| not_sent(*error))?;
-        self.send_mutation::<()>(ctx, &DELETE, &[id], None, ReplyPolicy::SshPublic, evidence)
-            .await
-            .map(drop)
-            .map_err(|failure| {
-                let (error, _, dispatch) = failure.into_parts();
-                let error = if !rejected(&error)
-                    && status(&error).is_some_and(|status| (400..500).contains(&status))
-                {
-                    settlement_error(
-                        DELETE.id,
-                        error,
-                        "read get-ssh-key to confirm the deletion",
-                        evidence,
-                    )
-                } else {
-                    error.classify_bad_request_absence("ssh key", id, evidence)
-                };
-                Failure::new(error, None, dispatch)
-            })?;
+        self.send_mutation::<()>(
+            ctx,
+            &DELETE,
+            (&[id], None),
+            ReplyPolicy::SshPublic,
+            sources,
+            evidence,
+        )
+        .await
+        .map(drop)
+        .map_err(|failure| {
+            let (error, _, dispatch) = failure.into_parts();
+            let error = if !rejected(&error)
+                && status(&error).is_some_and(|status| (400..500).contains(&status))
+            {
+                settlement_error(
+                    DELETE.id,
+                    error,
+                    "read get-ssh-key to confirm the deletion",
+                    evidence,
+                )
+            } else {
+                error.classify_bad_request_absence("ssh key", id, evidence)
+            };
+            Failure::new(error, None, dispatch)
+        })?;
         Ok(DeleteSshKeyOutput {})
     }
 }

@@ -8,8 +8,9 @@ use serde_json::{Value, json};
 use crate::model::wire::WireField;
 use crate::wire::product::{
     evidence::Evidence,
+    guard::{SourceSet, decide_with_sources},
     operation::{self, Operation, RouteAuth},
-    options::{AttemptCheck, Options},
+    options::{AttemptCheck, Options, Sources},
     redirect::{Classification, Retry},
     retry,
 };
@@ -83,9 +84,9 @@ impl Client {
         &self,
         ctx: &RequestContext,
         mutation: &Mutation,
-        ids: &[&str],
-        body: Option<&Value>,
+        (ids, body): (&[&str], Option<&Value>),
         policy: impl Into<ReplyPolicy<'a>>,
+        sources: &SourceSet,
         evidence: &mut Evidence,
     ) -> Result<crate::wire::product::sender::Response, Failure<O>> {
         let policy = policy.into();
@@ -167,6 +168,7 @@ impl Client {
             } else {
                 None
             },
+            sources: Sources::Declared(sources),
             receipt_policy: if matches!(policy, ReplyPolicy::PrivateKey) {
                 crate::wire::product::guard::ReceiptPolicy::Transport
             } else {
@@ -261,22 +263,23 @@ impl Client {
         ctx: &RequestContext,
         id: &str,
         mode: Settlement<'_>,
+        initial_sources: &SourceSet,
         latest: &mut Server,
         evidence: &mut Evidence,
-    ) -> Result<(), Box<Error>> {
-        self.settle_server_with_attempt(ctx, id, mode, latest, evidence, None)
+    ) -> Result<SourceSet, Box<Error>> {
+        self.settle_server_with_attempt(ctx, (id, mode), initial_sources, latest, evidence, None)
             .await
     }
 
     pub(super) async fn settle_server_with_attempt(
         &self,
         ctx: &RequestContext,
-        id: &str,
-        mode: Settlement<'_>,
+        (id, mode): (&str, Settlement<'_>),
+        initial_sources: &SourceSet,
         latest: &mut Server,
         evidence: &mut Evidence,
         attempt_check: Option<AttemptCheck<'_>>,
-    ) -> Result<(), Box<Error>> {
+    ) -> Result<SourceSet, Box<Error>> {
         let clock = self.session.clock();
         let duration = match mode {
             Settlement::Created(_) | Settlement::Resized(_) => Duration::from_secs(15 * 60),
@@ -285,35 +288,45 @@ impl Client {
             Settlement::FloatingAddress(_) => super::floating::ADDRESS_WAIT,
         };
         let wait = ctx.child_with_deadline(clock.monotonic_now() + duration);
+        let stable = match mode {
+            Settlement::Created(receipt) | Settlement::FloatingAddress(receipt) => {
+                receipt.sources()
+            }
+            _ => SourceSet::default(),
+        };
+        let mut carried = initial_sources.clone();
         guarded_poll!(evidence, {
             check(&wait, clock)?;
             if let Settlement::Created(receipt) | Settlement::FloatingAddress(receipt) = mode {
                 receipt.recheck(evidence)?;
             }
+            let mut poll_sources = stable.clone();
+            poll_sources.extend(&carried);
             let result = self
-                .server_guard_with_attempt::<()>(&wait, id, evidence, attempt_check)
+                .server_guard_source::<()>(&wait, id, evidence, attempt_check, &poll_sources)
                 .await;
             check(&wait, clock)?;
             if let Settlement::Created(receipt) | Settlement::FloatingAddress(receipt) = mode {
                 receipt.recheck(evidence)?;
             }
             match result {
-                Err(error)
-                    if matches!(mode, Settlement::Deleted | Settlement::Created(_))
-                        && evidence.use_absence(
-                            error.error(),
-                            super::inventory::GET_SERVER_ABSENCE,
-                            &[id],
-                        )? =>
-                {
+                Err(error) if matches!(mode, Settlement::Deleted | Settlement::Created(_)) => {
+                    let Some(absence) = error
+                        .error()
+                        .absence_sources(super::inventory::GET_SERVER_ABSENCE, &[id])
+                    else {
+                        return Err(Box::new(error.into_parts().0));
+                    };
+                    decide_with_sources(evidence, &absence, |_| ())?;
                     match mode {
-                        Settlement::Deleted => return Ok(()),
-                        Settlement::Created(_) => {}
+                        Settlement::Deleted => return Ok(absence),
+                        Settlement::Created(_) => carried = absence,
                         _ => return Err(Box::new(error.into_parts().0)),
                     }
                 }
                 Err(error) => return Err(Box::new(error.into_parts().0)),
                 Ok(server) => {
+                    let server_sources = server.sources()?.clone();
                     let server = server.into_checked(evidence)?;
                     let invalid = |evidence| {
                         Box::new(api(
@@ -338,8 +351,9 @@ impl Client {
                         || (matches!(mode, Settlement::FloatingAddress(_))
                             && super::floating::address_settled(latest, evidence))
                     {
-                        return Ok(());
+                        return Ok(server_sources);
                     }
+                    carried = server_sources;
                 }
             }
             let tick = wait.child_with_deadline(clock.monotonic_now() + Duration::from_secs(5));

@@ -12,9 +12,7 @@ mod deadlines;
 mod tests;
 
 pub use models::*;
-pub(crate) use policy::{
-    exposure_invalid, read_security_group_exposure, read_security_group_exposure_with_sources,
-};
+pub(crate) use policy::{exposure_invalid, read_security_group_exposure_with_sources};
 
 use crate::{Failure, RequestContext};
 

@@ -1,5 +1,9 @@
 use crate::model::wire::WireField;
-use crate::wire::product::{evidence::Evidence, options::AttemptCheck};
+use crate::wire::product::{
+    evidence::Evidence,
+    guard::{Guarded, ReceiptClass, SourceSet},
+    options::AttemptCheck,
+};
 use crate::{
     DEFAULT_PAGE, DEFAULT_PAGE_SIZE, Error, ErrorClass, Failure, List, PagedList, RequestContext,
     Secret,
@@ -85,48 +89,47 @@ impl Client {
         size: i64,
         evidence: &mut Evidence,
     ) -> Result<PagedList<Server>, Failure<O>> {
-        self.server_page_with_attempt(ctx, page, size, evidence, None, false)
-            .await
+        let ctx = self.server_deadline(ctx);
+        let [page, size] = page_query(page, size);
+        let envelope = self
+            .read(
+                &ctx,
+                &LIST_SERVERS,
+                &[],
+                &[("page", &page), ("size", &size)],
+                evidence,
+            )
+            .await?;
+        parse_page(envelope, &LIST_SERVERS, evidence, true, false)
     }
 
-    pub(super) async fn server_page_with_attempt<O>(
+    pub(super) async fn server_page_source<O>(
         &self,
         ctx: &RequestContext,
         page: i64,
         size: i64,
         evidence: &mut Evidence,
         attempt_check: Option<AttemptCheck<'_>>,
-        reject_reflection: bool,
-    ) -> Result<PagedList<Server>, Failure<O>> {
+        sources: &SourceSet,
+    ) -> Result<Guarded<PagedList<Server>>, Failure<O>> {
         let ctx = self.server_deadline(ctx);
         let [page, size] = page_query(page, size);
-        let read = if reject_reflection {
-            &CREATE_INVENTORY
-        } else {
-            &LIST_SERVERS
-        };
-        let envelope = self
-            .read_with_attempt(
-                &ctx,
-                read,
-                &[],
-                &[("page", &page), ("size", &size)],
-                evidence,
-                attempt_check,
-            )
-            .await
-            .map_err(|error: Failure<O>| {
-                if reject_reflection && error.error().internal_detail::<EnvelopeDecode>().is_some()
-                {
-                    incomplete_server_inventory(evidence)
-                } else {
-                    error
-                }
-            })?;
-        if reject_reflection && envelope.guard_reflects(evidence) {
-            return Err(failure(read.invalid(evidence)));
-        }
-        parse_page(envelope, read, evidence, true, reject_reflection)
+        self.read_guard_source(
+            &ctx,
+            &CREATE_INVENTORY,
+            (&[], &[("page", &page), ("size", &size)]),
+            evidence,
+            (sources, ReceiptClass::Page, attempt_check),
+            |envelope, evidence| parse_page(envelope, &CREATE_INVENTORY, evidence, true, true),
+        )
+        .await
+        .map_err(|error: Failure<O>| {
+            if error.error().internal_detail::<EnvelopeDecode>().is_some() {
+                incomplete_server_inventory(evidence)
+            } else {
+                error
+            }
+        })
     }
 
     /// Reads the server identified by the input.
@@ -152,77 +155,41 @@ impl Client {
         id: &str,
         evidence: &mut Evidence,
     ) -> Result<Server, Failure<O>> {
-        self.server_detail_with_policy(ctx, id, evidence, false)
-            .await
-    }
-
-    pub(super) async fn server_guard<O>(
-        &self,
-        ctx: &RequestContext,
-        id: &str,
-        evidence: &mut Evidence,
-    ) -> Result<crate::wire::product::guard::Guarded<Server>, Failure<O>> {
-        let value = self
-            .server_detail_with_policy(ctx, id, evidence, true)
-            .await?;
-        crate::wire::product::guard::Guarded::latest(value, evidence)
-            .map_err(|error| failure(*error))
-    }
-
-    pub(super) async fn server_guard_with_attempt<O>(
-        &self,
-        ctx: &RequestContext,
-        id: &str,
-        evidence: &mut Evidence,
-        attempt_check: Option<AttemptCheck<'_>>,
-    ) -> Result<crate::wire::product::guard::Guarded<Server>, Failure<O>> {
-        let value = self
-            .server_detail_with_attempt(ctx, id, evidence, true, attempt_check)
-            .await?;
-        crate::wire::product::guard::Guarded::latest(value, evidence)
-            .map_err(|error| failure(*error))
-    }
-
-    async fn server_detail_with_policy<O>(
-        &self,
-        ctx: &RequestContext,
-        id: &str,
-        evidence: &mut Evidence,
-        reject_reflection: bool,
-    ) -> Result<Server, Failure<O>> {
-        self.server_detail_with_attempt(ctx, id, evidence, reject_reflection, None)
-            .await
-    }
-
-    pub(super) async fn server_detail_with_attempt<O>(
-        &self,
-        ctx: &RequestContext,
-        id: &str,
-        evidence: &mut Evidence,
-        reject_reflection: bool,
-        attempt_check: Option<AttemptCheck<'_>>,
-    ) -> Result<Server, Failure<O>> {
         GET_SERVER.path("ServerID", id).map_err(failure)?;
         let ctx = self.server_deadline(ctx);
-        let envelope = if reject_reflection {
-            self.read_guard_with_attempt(
-                &ctx,
-                super::wire::GuardRead(&GET_SERVER),
-                &[id],
-                &[],
-                evidence,
-                attempt_check,
-            )
-            .await?
-        } else {
-            self.read_with_attempt(&ctx, &GET_SERVER, &[id], &[], evidence, attempt_check)
-                .await?
-        };
+        let envelope = self.read(&ctx, &GET_SERVER, &[id], &[], evidence).await?;
         let server: Server = envelope.field("data", &GET_SERVER, evidence)?;
         if server.uuid != id {
             return Err(failure(GET_SERVER.invalid(evidence)));
         }
         Ok(server)
+    }
+
+    pub(super) async fn server_guard_source<O>(
+        &self,
+        ctx: &RequestContext,
+        id: &str,
+        evidence: &mut Evidence,
+        attempt_check: Option<AttemptCheck<'_>>,
+        sources: &SourceSet,
+    ) -> Result<Guarded<Server>, Failure<O>> {
+        GET_SERVER.path("ServerID", id).map_err(failure)?;
+        let ctx = self.server_deadline(ctx);
+        self.read_guard_source(
+            &ctx,
+            &GET_SERVER,
+            (&[id], &[]),
+            evidence,
+            (sources, ReceiptClass::Ordinary, attempt_check),
+            |envelope, evidence| {
+                let server: Server = envelope.field("data", &GET_SERVER, evidence)?;
+                if server.uuid != id {
+                    return Err(failure(GET_SERVER.invalid(evidence)));
+                }
+                Ok(server)
+            },
+        )
+        .await
     }
 
     /// Reads the server console log into a redacted secret value.
@@ -318,16 +285,6 @@ impl Client {
         input: &ListServerGroupsInput,
         evidence: &mut Evidence,
     ) -> Result<PagedList<ServerGroup>, Failure<O>> {
-        self.group_page_checked(ctx, input, evidence, false).await
-    }
-
-    pub(super) async fn group_page_checked<O>(
-        &self,
-        ctx: &RequestContext,
-        input: &ListServerGroupsInput,
-        evidence: &mut Evidence,
-        reject_reflection: bool,
-    ) -> Result<PagedList<ServerGroup>, Failure<O>> {
         let offset = input.offset.max(0).to_string();
         let limit = positive_or(input.limit, DEFAULT_PAGE_SIZE).to_string();
         let envelope = self
@@ -343,10 +300,34 @@ impl Client {
                 evidence,
             )
             .await?;
-        if reject_reflection && envelope.reflects(evidence) {
-            return Err(failure(group_read_error(LIST_GROUPS.id, evidence)));
-        }
         parse_page(envelope, &LIST_GROUPS, evidence, true, false)
+    }
+
+    pub(super) async fn group_page_source<O>(
+        &self,
+        ctx: &RequestContext,
+        input: &ListServerGroupsInput,
+        evidence: &mut Evidence,
+        sources: &SourceSet,
+    ) -> Result<Guarded<PagedList<ServerGroup>>, Failure<O>> {
+        let offset = input.offset.max(0).to_string();
+        let limit = positive_or(input.limit, DEFAULT_PAGE_SIZE).to_string();
+        self.read_guard_source(
+            ctx,
+            &LIST_GROUPS,
+            (
+                &[],
+                &[
+                    ("limit", &limit),
+                    ("name", &input.name),
+                    ("offset", &offset),
+                ],
+            ),
+            evidence,
+            (sources, ReceiptClass::Page, None),
+            |envelope, evidence| parse_page(envelope, &LIST_GROUPS, evidence, true, false),
+        )
+        .await
     }
 
     /// Reads the server group identified by the input.
@@ -372,26 +353,38 @@ impl Client {
         id: &str,
         evidence: &mut Evidence,
     ) -> Result<ServerGroup, Failure<O>> {
-        self.group_detail_checked(ctx, id, evidence, false).await
-    }
-
-    pub(super) async fn group_detail_checked<O>(
-        &self,
-        ctx: &RequestContext,
-        id: &str,
-        evidence: &mut Evidence,
-        reject_reflection: bool,
-    ) -> Result<ServerGroup, Failure<O>> {
         GET_GROUP.path("ServerGroupID", id).map_err(failure)?;
         let envelope = self.read(ctx, &GET_GROUP, &[id], &[], evidence).await?;
-        if reject_reflection && envelope.reflects(evidence) {
-            return Err(failure(group_read_error(GET_GROUP.id, evidence)));
-        }
         let group: ServerGroup = envelope.field("data", &GET_GROUP, evidence)?;
         if group.uuid.is_empty() {
             return Err(failure(not_found(&GET_GROUP, "server group", id, evidence)));
         }
         Ok(group)
+    }
+
+    pub(super) async fn group_detail_source<O>(
+        &self,
+        ctx: &RequestContext,
+        id: &str,
+        evidence: &mut Evidence,
+        sources: &SourceSet,
+    ) -> Result<Guarded<ServerGroup>, Failure<O>> {
+        GET_GROUP.path("ServerGroupID", id).map_err(failure)?;
+        self.read_guard_source(
+            ctx,
+            &GET_GROUP,
+            (&[id], &[]),
+            evidence,
+            (sources, ReceiptClass::Ordinary, None),
+            |envelope, evidence| {
+                let group: ServerGroup = envelope.field("data", &GET_GROUP, evidence)?;
+                if group.uuid.is_empty() {
+                    return Err(failure(not_found(&GET_GROUP, "server group", id, evidence)));
+                }
+                Ok(group)
+            },
+        )
+        .await
     }
 
     /// Lists server-group placement policies and their localized descriptions.

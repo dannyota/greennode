@@ -521,15 +521,17 @@ async fn exposure_rules_recheck_the_group_identity_source() {
         let result = flow(
             "floating_ip_exposure_group_identity",
             RequestContext::with_response_screening(async {
-                crate::network::read_security_group_exposure(
+                crate::network::read_security_group_exposure_with_sources(
                     &client.session,
                     &ctx,
                     "sg-1",
                     &mut crate::wire::product::evidence::Evidence::for_write(),
                     None,
                     1,
+                    &crate::wire::product::guard::SourceSet::default(),
                 )
                 .await
+                .map(|(output, _)| output)
             }),
         )
         .await;

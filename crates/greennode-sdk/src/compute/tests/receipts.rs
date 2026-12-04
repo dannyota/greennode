@@ -336,15 +336,19 @@ async fn delete_preflight_rechecks_volume_inventory_before_delete() {
         ]);
         let client = receipt_client(&server, 2);
         let (ctx, _) = RequestContext::new();
-        let result = client
-            .delete_server(
+        let result = crate::testing::flow_check_scope(
+            "compute delete settlement",
+            &[],
+            None,
+            client.delete_server(
                 &ctx,
                 DeleteServerInput {
                     server_id: "server-1".into(),
                     ..Default::default()
                 },
-            )
-            .await;
+            ),
+        )
+        .await;
         assert_eq!(server.requests(), expected_requests);
         let heads = server.heads();
         assert!(heads[0].starts_with(b"GET /v2/project-1/servers/server-1 "));
@@ -378,15 +382,19 @@ async fn delete_settlement_rechecks_volume_inventory() {
         ]);
         let client = receipt_client(&server, 4);
         let (ctx, _) = RequestContext::new();
-        let result = client
-            .delete_server(
+        let result = crate::testing::flow_check_scope(
+            "compute delete settlement",
+            &[],
+            None,
+            client.delete_server(
                 &ctx,
                 DeleteServerInput {
                     server_id: "server-1".into(),
                     ..Default::default()
                 },
-            )
-            .await;
+            ),
+        )
+        .await;
         assert_eq!(server.requests(), expected_requests);
         let heads = server.heads();
         assert!(heads[2].starts_with(b"DELETE /v2/project-1/servers/server-1 "));

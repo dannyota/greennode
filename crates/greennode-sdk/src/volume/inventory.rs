@@ -321,14 +321,11 @@ impl Client {
             VOLUME,
             &[&project, id],
             evidence,
-            (
-                &Options {
-                    sources: Sources::Declared(sources),
-                    attempt_check: carried.as_ref().map(|_| AttemptCheck(&check)),
-                    ..Options::DEFAULT
-                },
-                false,
-            ),
+            &Options {
+                sources: Sources::Declared(sources),
+                attempt_check: carried.as_ref().map(|_| AttemptCheck(&check)),
+                ..Options::DEFAULT
+            },
             |raw, names| {
                 let (volume, _) = decode_volume_detail(raw, names, id)
                     .map_err(|issue| VOLUME.decode_error(issue))?;
@@ -411,34 +408,19 @@ impl Client {
         ctx: &RequestContext,
         id: &str,
         evidence: &mut Evidence,
+        sources: &SourceSet,
     ) -> Result<Guarded<ListVolumesByServerOutput>, Box<Error>> {
         path_id(BY_SERVER.id, "ServerID", id)?;
         let project = self.project(ctx, evidence).await?;
-        let empty = SourceSet::default();
-        let carried = (evidence.guard_checkpoint() != 0)
-            .then(|| Guarded::from_checkpoint((), evidence, 0))
-            .transpose()?;
-        let check = |credentials: &_| {
-            carried.as_ref().and_then(|proof| {
-                proof
-                    .recheck(&Evidence::from_credentials(credentials))
-                    .err()
-            })
-        };
-        let retain_for_legacy = evidence.guards_reads();
         self.read_inventory_source(
             ctx,
             BY_SERVER,
             &[&project, id],
             evidence,
-            (
-                &Options {
-                    sources: Sources::Declared(&empty),
-                    attempt_check: carried.as_ref().map(|_| AttemptCheck(&check)),
-                    ..Options::DEFAULT
-                },
-                retain_for_legacy,
-            ),
+            &Options {
+                sources: Sources::Declared(sources),
+                ..Options::DEFAULT
+            },
             |raw, names| {
                 decode_volumes_by_server(raw, names).map_err(|issue| BY_SERVER.decode_error(issue))
             },
@@ -452,7 +434,7 @@ impl Client {
         read: Read,
         path: &[&str],
         evidence: &mut Evidence,
-        (options, retain_for_legacy): (&Options<'_>, bool),
+        options: &Options<'_>,
         from_wire: impl FnOnce(&RawValue, FieldNames) -> Result<T, Box<Error>>,
     ) -> Result<Guarded<T>, Box<Error>> {
         let mut jitter = || self.session.retry_jitter();
@@ -495,13 +477,6 @@ impl Client {
             .map_err(|issue| read.decode_error(issue))?
         })?;
         guarded.recheck(evidence)?;
-        if retain_for_legacy {
-            reply
-                .clean_receipt()
-                .ok_or_else(|| Box::new(operation::unsafe_guard_response(read.id)))?
-                .guard(())?
-                .retain(evidence)?;
-        }
         reply.accept_read();
         Ok(guarded)
     }

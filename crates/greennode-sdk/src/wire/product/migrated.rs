@@ -13,9 +13,10 @@ const SERVICES: &[&str] = &[
     "cdn",
     "globalloadbalancer",
     "containerregistry",
+    "volume",
+    "compute",
     "monitor",
     "iam",
-    "volume",
     "loadbalancer",
 ];
 
@@ -71,15 +72,18 @@ mod tests {
         assert!(covers("containerregistry.ListRepositories"));
         assert!(!covers("not-containerregistry.ListRepositories"));
         assert!(!covers("containerregistry"));
+        assert!(covers("volume.GetVolume"));
+        assert!(!covers("volumes.GetVolume"));
+        assert!(!covers("volume"));
+        assert!(covers("compute.GetServer"));
+        assert!(!covers("computes.GetServer"));
+        assert!(!covers("compute"));
         assert!(covers("monitor.GetCheck"));
         assert!(!covers("not-monitor.GetCheck"));
         assert!(!covers("monitor"));
         assert!(covers("iam.GetUser"));
         assert!(!covers("iams.GetUser"));
         assert!(!covers("iam"));
-        assert!(covers("volume.GetVolume"));
-        assert!(!covers("volumes.GetVolume"));
-        assert!(!covers("volume"));
         assert!(covers("loadbalancer.GetLoadBalancer"));
         assert!(!covers("not-loadbalancer.GetLoadBalancer"));
         assert!(!covers("loadbalancer"));
