@@ -118,10 +118,6 @@ impl Proof {
         self.acknowledged_ids.lock().ok()
     }
 
-    pub(in crate::wire::product) fn attach_price(&self, price: DecisionPrice) -> bool {
-        self.price.set(price).is_ok()
-    }
-
     pub(in crate::wire::product) fn with_price(&self, price: DecisionPrice) -> Option<Self> {
         if self.price.get().is_some() {
             return None;

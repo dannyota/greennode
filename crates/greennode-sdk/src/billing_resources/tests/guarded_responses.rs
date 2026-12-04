@@ -120,10 +120,7 @@ async fn get_401_refresh_failure_preserves_the_screened_service_account_detail()
     let runtime = session.runtime(&ctx, &mut jitter).unwrap();
     let source = RejectRefresh(AtomicUsize::new(0));
     let empty = SourceSet::default();
-    let options = Options {
-        sources: Sources::Declared(&empty),
-        ..Options::DEFAULT
-    };
+    let options = Options::with_sources(&empty);
     let failure = refusal(
         operation::execute_raw(
             runtime,
@@ -186,7 +183,8 @@ async fn failed_renewal_dial_preserves_empty_code_and_retry_hint() {
     )
     .unwrap();
     let (ctx, _) = RequestContext::new();
-    let account = AccountId::fixture("123456");
+    let mut evidence = Evidence::new();
+    let account = AccountId::fixture(&evidence, "123456");
     let failure = refusal(
         put(
             config.session(),
@@ -194,7 +192,7 @@ async fn failed_renewal_dial_preserves_empty_code_and_retry_hint() {
             "put-test",
             &account,
             setting(),
-            &mut Evidence::new(),
+            &mut evidence,
         )
         .await,
     );
@@ -271,7 +269,7 @@ async fn rendered_raw_number_matching_a_late_bearer_prevents_put() {
             "put-test",
             &account,
             setting(),
-            Some(resources.sources().unwrap()),
+            resources.sources().unwrap(),
             &mut evidence,
         )
         .await;
@@ -300,14 +298,16 @@ async fn reflected_successful_renewal_acknowledgement_is_not_settled() {
     let server = Server::start(vec![reply("200 OK", body)]);
     let config = static_config(&server);
     let (ctx, _) = RequestContext::new();
+    let mut evidence = Evidence::for_write();
+    let account = AccountId::fixture(&evidence, "123456");
     let failure = refusal(
         put(
             config.session(),
             &ctx,
             "put-test",
-            &AccountId::fixture("123456"),
+            &account,
             setting(),
-            &mut Evidence::for_write(),
+            &mut evidence,
         )
         .await,
     );
@@ -410,7 +410,7 @@ async fn auto_renew_rechecks_account_header_source() {
                 "put-test",
                 &account,
                 setting(),
-                Some(sources),
+                sources,
                 &mut evidence,
             )
             .await

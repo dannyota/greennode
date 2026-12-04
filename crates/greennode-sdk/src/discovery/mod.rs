@@ -95,11 +95,6 @@ impl Discovery {
         Some((id.clone(), proof.clone()))
     }
 
-    pub(crate) fn proof_retained(&self, evidence: &Evidence) -> bool {
-        self.cached_proof()
-            .is_some_and(|(_, proof)| proof.retained_in(evidence))
-    }
-
     pub(crate) fn project_sources(
         &self,
         evidence: &Evidence,
@@ -116,7 +111,7 @@ impl Discovery {
         inputs: &[&[u8]],
         url: &url::Url,
         body: &[u8],
-        (credentials, sources): (&SentCredentials, Option<&SourceSet>),
+        credentials: &SentCredentials,
         budget: &crate::wire::product::response::ScanBudget,
     ) -> Result<Option<(std::sync::Arc<str>, CachedProof)>, Box<Error>> {
         let Some((id, proof)) = self.cached_proof() else {
@@ -159,7 +154,7 @@ impl Discovery {
             if !budget.credit(proof.input_bytes()) {
                 return Err(invalid());
             }
-            proof.recheck_for_attempt(sources, credentials, budget)?;
+            proof.recheck_with(credentials, budget)?;
             return Ok(Some((id, proof)));
         }
         Ok(None)
@@ -265,11 +260,7 @@ impl Discovery {
         let clock = runtime.clock;
         let mut state = self.lock(&ctx, clock).await?;
         if let Some((_, proof)) = self.cached_proof() {
-            if proof.retained_in(evidence) {
-                proof.recheck(evidence)?;
-            } else {
-                proof.retain(evidence)?;
-            }
+            proof.recheck(evidence)?;
         }
         if matches!(read, ProjectRead::Id)
             && let Some(project) = &*state
@@ -280,9 +271,9 @@ impl Discovery {
             limits.reserve()?;
         }
         let declared = matches!(read, ProjectRead::GuardedMetadata);
+        let need_proof = declared || (!self.configured && state.is_none());
         let canonical = declared || evidence.guards_reads();
         let guard_scope = evidence.guard_reads();
-        let checkpoint = evidence.guard_checkpoint();
         let selection = read_projects_with_evidence(
             runtime,
             base,
@@ -290,17 +281,11 @@ impl Discovery {
             region,
             evidence,
             limits,
-            (canonical, declared),
+            (canonical, need_proof),
         )
         .await;
         drop(guard_scope);
-        let (projects, metadata) = match selection {
-            Ok(selection) => selection,
-            Err(error) => {
-                evidence.discard_guards_after(checkpoint);
-                return Err(error);
-            }
-        };
+        let (projects, metadata) = selection?;
         let selected = select(projects, region, state.as_ref())?;
         if evidence.id_reflects(&selected.id) {
             return Err(invalid_response(StatusCode::OK));
@@ -313,8 +298,11 @@ impl Discovery {
             return Err(Box::new(end.into()));
         }
         if !self.configured && state.is_none() {
-            let proof =
-                Guarded::latest_direct((), evidence, LIST_PROJECTS)?.into_cached_legacy()?;
+            let proof = metadata
+                .as_ref()
+                .ok_or_else(|| Box::new(operation::unsafe_guard_response(LIST_PROJECTS)))?
+                .clone()
+                .into_cached_proof()?;
             *self
                 .proof
                 .write()
@@ -329,7 +317,7 @@ impl Discovery {
             .unwrap_or_else(std::sync::PoisonError::into_inner) =
             Some(std::sync::Arc::from(selected.id.as_str()));
         *state = Some(selected.clone());
-        Ok((selected, metadata))
+        Ok((selected, declared.then_some(metadata).flatten()))
     }
 }
 
@@ -365,11 +353,12 @@ async fn read_projects_with_evidence(
     let ctx = runtime.ctx;
     let clock = runtime.clock;
     let pacing = limits.as_deref().map(InventoryLimits::pacing);
+    let empty = SourceSet::default();
     let options = Options {
         pacing,
         project_discovery: true,
         response_guard: pacing.map(|_| guard_estimate_project_response as _),
-        ..Options::DEFAULT
+        ..Options::with_sources(&empty)
     };
     let reply = operation::execute_raw(
         runtime,
@@ -442,24 +431,17 @@ async fn read_projects_with_evidence(
     {
         return Err(invalid_response(StatusCode::OK));
     }
-    let metadata = if declared {
+    let metadata = if declared || evidence.guards_reads() {
         let receipt = reply
             .clean_receipt()
             .ok_or_else(|| invalid_response(status))?;
-        Some(
-            receipt
-                .guard_source(&projects, ReceiptClass::Ordinary, evidence)?
-                .try_map(evidence, |_| Ok(()))?,
-        )
+        let proof = receipt
+            .guard_source(&projects, ReceiptClass::Ordinary, evidence)?
+            .try_map(evidence, |_| Ok(()))?;
+        declared.then_some(proof)
     } else {
-        if evidence.guards_reads() {
-            evidence.keep_decoded_operands(LIST_PROJECTS, &projects)?;
-        }
         None
     };
-    if evidence.guards_reads() {
-        evidence.recheck_read_proofs()?;
-    }
     let rows = projects.len();
     projects.retain_mut(|project| {
         if project.region.is_empty() {

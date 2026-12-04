@@ -250,7 +250,12 @@ async fn empty_declaration_glb_write_is_not_blocked_by_unrelated_dirty_receipt()
     let base = client.session.endpoints().global_load_balancer.as_ref();
     let unrelated = guard_operation("test.unrelatedGlbRead", "v1/global-load-balancers/{}");
     let reply = write
-        .request_on_with_options(&ctx, &unrelated, (base, &[GLB], None), &Options::DEFAULT)
+        .request_on_with_options(
+            &ctx,
+            &unrelated,
+            (base, &[GLB], None),
+            &Options::with_sources(&SourceSet::default()),
+        )
         .await
         .unwrap();
     reply.accept_read();

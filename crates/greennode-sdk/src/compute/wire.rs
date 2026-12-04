@@ -10,7 +10,7 @@ use crate::wire::product::{
     evidence::Evidence,
     guard::{Guarded, ReceiptClass, SourceSet},
     operation::{self, GuardOperation, Operation, RouteAuth},
-    options::{AttemptCheck, Options, PathIds, Sources},
+    options::{AttemptCheck, Options, PathIds},
     output::PublicOutput,
     redirect::{Classification, Retry},
     retry,
@@ -405,9 +405,8 @@ impl Client {
             operation,
             &Options {
                 attempt_check: policy.attempt_check,
-                sources: Sources::Declared(policy.sources),
                 receipt_class: policy.receipt_class,
-                ..Options::DEFAULT
+                ..Options::with_sources(policy.sources)
             },
             &path,
             query,

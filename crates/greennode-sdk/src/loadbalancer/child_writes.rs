@@ -14,7 +14,7 @@ use crate::wire::product::{
     evidence::Evidence,
     guard::{AcknowledgedId, Guarded, SourceSet, decide_with_sources, guarded_poll},
     operation::{self, Operation, RouteAuth},
-    options::{Options, PathIds, Sources},
+    options::{Options, PathIds},
     output::PublicOutput,
     redirect::{Classification, Retry},
     retry,
@@ -523,10 +523,7 @@ impl<'a> ChildWriter<'a> {
             runtime,
             base,
             &op,
-            &Options {
-                sources: Sources::Declared(sources),
-                ..Options::DEFAULT
-            },
+            &Options::with_sources(sources),
             &path,
             &[],
             RouteAuth::Bearer(session.bearer_source()),
@@ -626,7 +623,7 @@ impl<'a> ChildWriter<'a> {
         let acknowledgement = receipt
             .bind_id(&id)
             .and_then(|acknowledgement| {
-                self.evidence.keep_acknowledgement(&acknowledgement)?;
+                acknowledgement.recheck(&self.evidence)?;
                 Ok(acknowledgement)
             })
             .map_err(|error| {

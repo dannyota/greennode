@@ -338,10 +338,12 @@ struct Projection {
                 }
                 let body = serde_json::json!({wire: ["pre6A6B6Cpost"]}).to_string();
                 let mut evidence = Evidence::for_write();
-                assert!(evidence.keep_guard_for_test("guard", body.as_bytes()));
+                let proof = evidence
+                    .retain_test_receipt("guard", body.as_bytes())
+                    .unwrap();
                 evidence.add_bearer(&Secret::new("jkl"));
                 assert!(
-                    evidence.recheck_read_proofs().is_err(),
+                    proof.recheck(&evidence).is_err(),
                     "{} {wire} {output}",
                     relative.display()
                 );

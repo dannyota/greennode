@@ -11,11 +11,7 @@ use super::writes::{
 };
 use super::{Api, Client, Policy, Statement, invalid_input};
 use crate::error::{RecoveryAdvice, SafeText};
-use crate::wire::product::{
-    evidence::Evidence,
-    options::{Options, PathIds, Sources},
-    redirect::Retry,
-};
+use crate::wire::product::{evidence::Evidence, options::PathIds, redirect::Retry};
 use crate::{ApiError, Error, Failure, RequestContext, WriteDispatch};
 
 const POLICIES: &str = "policies-api/v1/policies";
@@ -164,7 +160,7 @@ impl Client {
                     Api::Policies,
                     &operation,
                     &[],
-                    (Some(body), Sources::Declared(&sources)),
+                    (Some(body), &sources),
                     &mut evidence,
                 )
                 .await
@@ -231,7 +227,7 @@ impl Client {
         let refused =
             |error: Box<Error>| Failure::new(*error, None, WriteDispatch::MayHaveBeenSent);
         let id = receipt.recheck(evidence).map_err(refused)?;
-        if !Options::DEFAULT.path_ids.allows(id) {
+        if !crate::wire::product::options::PathIds::Strict.allows(id) {
             return Err(guard_failed(invalid_input(
                 "iam.GetPolicy requires a valid PolicyID".into(),
             )));
@@ -317,7 +313,7 @@ impl Client {
                 Api::Policies,
                 &op,
                 &[id],
-                (Some(body), Sources::Declared(&sources)),
+                (Some(body), &sources),
                 &mut evidence,
             )
             .await
@@ -376,7 +372,7 @@ impl Client {
                 Api::Policies,
                 &op,
                 &[id],
-                (None, Sources::Declared(&sources)),
+                (None, &sources),
                 &mut evidence,
             )
             .await?;

@@ -532,16 +532,16 @@ pub(super) fn safe_output<T: Serialize>(output: &T, evidence: &Evidence) -> bool
 }
 
 #[expect(clippy::result_large_err, reason = "SDK errors are returned by value")]
-pub(super) fn check_quote(
+pub(super) fn check_quote<T>(
     op: &'static str,
     kind: &str,
     price: f64,
     cap: f64,
-    evidence: &mut Evidence,
+    source: &Guarded<T>,
+    evidence: &Evidence,
     amounts: &[f64],
 ) -> Result<(), Error> {
-    evidence.recheck_read_proofs().map_err(|error| *error)?;
-    let (price, cap) = Guarded::price(evidence, price, cap)
+    let (price, cap) = Guarded::price_from(source, evidence, price, cap)
         .and_then(|guarded| guarded.into_checked(evidence))
         .map_err(|error| *error)?;
     let credentials = evidence.credentials();
@@ -589,7 +589,5 @@ pub(super) fn bind_acknowledgement(
     let receipt = reply
         .clean_receipt()
         .ok_or_else(|| mutation.invalid(evidence))?;
-    let id = receipt.bind_id(id).map_err(|error| *error)?;
-    evidence.keep_acknowledgement(&id).map_err(|error| *error)?;
-    Ok(id)
+    receipt.bind_id(id).map_err(|error| *error)
 }

@@ -18,7 +18,7 @@ struct Observed {
 pub(crate) mod flow;
 mod receipts;
 pub(in crate::wire::product) use receipts::{
-    CachedReceipt, ReceiptCharge, ReceiptPool, RetainedReceipt, SourceApproval,
+    CachedReceipt, ReceiptPool, RetainedReceipt, SourceApproval,
 };
 pub(crate) use receipts::{ReceiptClass, SourceSet, check_sources};
 

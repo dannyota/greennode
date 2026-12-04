@@ -231,7 +231,7 @@ async fn inventory_source_decode_shares_the_response_budget() {
                     &ctx,
                     base,
                     read,
-                    Selection::path(&["proj-1"]).with_sources(&SourceSet::default()),
+                    Selection::path(&["proj-1"], &SourceSet::default()),
                     &mut evidence,
                 )
                 .await

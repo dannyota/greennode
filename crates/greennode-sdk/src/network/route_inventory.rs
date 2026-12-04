@@ -8,7 +8,7 @@ use crate::wire::product::{
     evidence::Evidence,
     guard::{ReceiptClass, SourceSet},
     operation::{self, Operation, RouteAuth},
-    options::{Options, PathIds, Sources},
+    options::{Options, PathIds},
     output::PublicOutput,
     redirect::{Classification, Retry},
     retry,
@@ -440,9 +440,8 @@ impl Client {
                     path: &[project],
                     query: &query,
                     options: Options {
-                        sources: Sources::Declared(&sources),
                         receipt_class: ReceiptClass::Page,
-                        ..Options::DEFAULT
+                        ..Options::with_sources(&sources)
                     },
                 },
                 evidence,

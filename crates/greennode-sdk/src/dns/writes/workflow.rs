@@ -17,7 +17,6 @@ use crate::wire::product::{
     evidence::Evidence,
     guard::{AcknowledgedId, Guarded, SourceSet, decide_with_sources, guarded_poll},
     operation::{self, GuardOperation, Operation, Output},
-    options::Options,
     redirect::{Classification, Retry},
 };
 use crate::{Clock, ContextEnd, Error, ErrorClass, Failure, RequestContext, WriteDispatch};
@@ -607,7 +606,7 @@ impl<'a> Workflow<'a> {
 
     fn can_show_id(&self, id: &str) -> bool {
         self.evidence.can_retain_partial()
-            && Options::DEFAULT.path_ids.allows(id)
+            && crate::wire::product::options::PathIds::Strict.allows(id)
             && !self.evidence.credentials().reflects(id.as_bytes())
     }
 }

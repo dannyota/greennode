@@ -17,7 +17,6 @@ pub(in crate::wire::product) struct RouteInputs<'a> {
     pub(in crate::wire::product) dispatch_observer:
         Option<super::super::options::DispatchObservation<'a>>,
     pub(in crate::wire::product) receipt_policy: super::super::guard::ReceiptPolicy,
-    pub(in crate::wire::product) discovery_rechecked: bool,
     pub(in crate::wire::product) sources: Option<&'a guard::SourceSet>,
     pub(in crate::wire::product) catalogue_guard: bool,
     pub(in crate::wire::product) terminal_redirect: bool,
@@ -81,9 +80,6 @@ pub(super) fn validate_discovery(
     credentials: &SentCredentials,
     budget: &crate::wire::product::response::ScanBudget,
 ) -> Result<Option<(std::sync::Arc<str>, guard::CachedProof)>, Error> {
-    if route_inputs.discovery_rechecked {
-        return Ok(None);
-    }
     let Some(discovery) = discovery else {
         return Ok(None);
     };
@@ -101,13 +97,7 @@ pub(super) fn validate_discovery(
         inputs.push(value.as_bytes());
     }
     discovery
-        .project_guard(
-            &inputs,
-            url,
-            &request.body,
-            (credentials, route_inputs.sources),
-            budget,
-        )
+        .project_guard(&inputs, url, &request.body, credentials, budget)
         .map_err(Error::Provider)
 }
 

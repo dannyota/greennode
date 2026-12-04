@@ -16,15 +16,13 @@ use serde_json::{Value, json};
 const EARLY: &str = "toy-early-iam-source-bearer";
 const LATE: &str = "toy-late-iam-source-bearer";
 
-fn dirty_evidence() -> Evidence {
-    let mut evidence = Evidence::for_write();
+fn dirty_evidence() -> (Evidence, Guarded<()>) {
+    let evidence = Evidence::for_write();
     let dirty = format!(r#"{{"note":"{LATE}"}}"#);
-    assert!(evidence.keep_guard_for_test("test.unrelated", dirty.as_bytes()));
-    Guarded::latest((), &evidence)
-        .unwrap()
-        .retain_carried(&mut evidence)
+    let held = evidence
+        .retain_test_receipt("test.unrelated", dirty.as_bytes())
         .unwrap();
-    evidence
+    (evidence, held)
 }
 
 #[tokio::test]
@@ -40,7 +38,7 @@ async fn unrelated_dirty_receipt_does_not_block_independent_iam_requests() {
     let client = provider_client(&server, vec![LATE, LATE, LATE]);
     let (ctx, _) = RequestContext::new();
     exit::scope(async {
-        let mut read_evidence = dirty_evidence();
+        let (mut read_evidence, _held) = dirty_evidence();
         let caller: crate::iam::GetCallerIdentityOutput = client
             .fetch::<_, ()>(
                 &ctx,
@@ -59,14 +57,14 @@ async fn unrelated_dirty_receipt_does_not_block_independent_iam_requests() {
             .unwrap();
         assert_eq!(caller.user_id, "caller-1");
 
-        let mut group_evidence = dirty_evidence();
+        let (mut group_evidence, _held) = dirty_evidence();
         let group = client
             .fetch_group::<()>(&ctx, "group-1", false, &mut group_evidence)
             .await
             .unwrap();
         assert_eq!(group.id, "group-1");
 
-        let mut write_evidence = dirty_evidence();
+        let (mut write_evidence, _held) = dirty_evidence();
         let op = user_write(
             "iam.CreateUser",
             Method::POST,

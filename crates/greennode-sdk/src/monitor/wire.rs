@@ -11,7 +11,7 @@ use crate::wire::product::{
     evidence::Evidence,
     guard::{ReceiptClass, SourceSet},
     operation::{self, Operation, RouteAuth, execute_raw},
-    options::{AttemptCheck, DispatchObservation, Options, Sources},
+    options::{AttemptCheck, DispatchObservation, Options},
     output::PublicOutput,
     redirect::{Classification, Retry},
     retry,
@@ -488,7 +488,6 @@ impl Client {
             base,
             &operation,
             &Options {
-                sources: Sources::Declared(guards.sources.unwrap_or(&empty)),
                 receipt_class: guards.receipt_class,
                 attempt_check: guards.observe.map(|_| AttemptCheck(&eligible)),
                 dispatch_observer: guards.observe.map(|_| DispatchObservation(&observe)),
@@ -498,7 +497,7 @@ impl Client {
                 } else {
                     &[]
                 },
-                ..Options::DEFAULT
+                ..Options::with_sources(guards.sources.unwrap_or(&empty))
             },
             path,
             query,

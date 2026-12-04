@@ -55,7 +55,7 @@ impl Fixture {
             self.runtime(&mut || 0),
             &self.base,
             &GuardOperation::new(producer),
-            &Options::DEFAULT,
+            &Options::with_sources(&SourceSet::default()),
             &["producer"],
             &[],
             RouteAuth::Bearer(&Source(false, "toy-bearer")),
@@ -85,12 +85,11 @@ impl Fixture {
             _ => vec![],
         };
         let options = Options {
-            sources: Sources::Declared(sources),
             headers: match operand {
                 Operand::Header(value) => &[("region", value)],
                 _ => &[],
             },
-            ..Options::DEFAULT
+            ..Options::with_sources(sources)
         };
         let body = match operand {
             Operand::Body(value) => bytes::Bytes::copy_from_slice(value.as_bytes()),
@@ -266,7 +265,7 @@ async fn flow_check_exempts_one_independent_operand() {
                             peer.runtime(&mut || 0),
                             &peer.base,
                             &declaration(),
-                            &Options::DEFAULT,
+                            &Options::with_sources(&SourceSet::default()),
                             &["producer"],
                             &[],
                             &Source(false, "toy-bearer"),
@@ -335,7 +334,7 @@ async fn cache_flow_limits_apply_only_during_scoped_access() {
             .unwrap()
             .guard(())
             .unwrap()
-            .into_cached_legacy()
+            .into_cached_proof()
             .unwrap();
         CachedValue::new("cached", proof)
     })
@@ -363,4 +362,56 @@ async fn cache_flow_limits_apply_only_during_scoped_access() {
         .or_else(|| panic.downcast_ref::<String>().map(String::as_str))
         .unwrap();
     assert!(diagnostic.contains("flow check response operand limit exceeded"));
+}
+
+#[tokio::test]
+async fn missing_sources_are_detected_in_test_build() {
+    let peer = Fixture::new(&[
+        br#"{"id":"derived-zone-1"}"#,
+        br#"{"id":"final"}"#,
+        br#"{"id":"final"}"#,
+    ]);
+    let observed = flow_check_scope(
+        "missing_sources_are_detected_in_test_build",
+        &[],
+        None,
+        async {
+            crate::RequestContext::with_response_screening(async {
+                let mut evidence = Evidence::new();
+                let reply = peer.producer(&mut evidence).await;
+                let proof = producer_proof(&reply, &evidence);
+                let missing = peer
+                    .consumer(
+                        Operand::Path("derived-zone-1"),
+                        &SourceSet::default(),
+                        &mut evidence,
+                    )
+                    .await;
+                let detected = missing.as_ref().err().is_some_and(|failure| {
+                    failure.error().api_error().is_some_and(|api| {
+                        api.operation() == "test.ListDatabaseEngineVersions"
+                            && api.code() == "ResponseSourceCheck"
+                    })
+                });
+                let before_declared = peer.server.requests();
+                let declared = peer
+                    .consumer(
+                        Operand::Path("derived-zone-1"),
+                        proof.sources().unwrap(),
+                        &mut evidence,
+                    )
+                    .await;
+                (
+                    missing.is_err(),
+                    detected,
+                    before_declared,
+                    declared.is_ok(),
+                    peer.server.requests(),
+                )
+            })
+            .await
+        },
+    )
+    .await;
+    assert_eq!(observed, (true, true, 1, true, 2));
 }

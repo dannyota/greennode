@@ -1,5 +1,5 @@
 use super::*;
-use crate::wire::product::{evidence::Evidence, exit, guard::Guarded};
+use crate::wire::product::{evidence::Evidence, exit};
 
 #[tokio::test]
 async fn unrelated_dirty_receipt_does_not_block_pricing_quote() {
@@ -13,24 +13,23 @@ async fn unrelated_dirty_receipt_does_not_block_pricing_quote() {
     let client = client(&server);
     let (ctx, _) = RequestContext::new();
     let dirty = || {
-        let mut evidence = Evidence::new();
-        assert!(evidence.keep_guard_for_test(
-            "unrelated.Read",
-            format!(r#"{{"note":"{CANARY}"}}"#).as_bytes(),
-        ));
-        Guarded::latest((), &evidence)
-            .unwrap()
-            .retain_carried(&mut evidence)
+        let evidence = Evidence::new();
+        let held = evidence
+            .retain_test_receipt(
+                "unrelated.Read",
+                format!(r#"{{"note":"{CANARY}"}}"#).as_bytes(),
+            )
             .unwrap();
-        evidence
+        (evidence, held)
     };
     exit::scope(async {
+        let (mut evidence, _held) = dirty();
         let first = client
-            .quote_with_evidence(&ctx, GetQuoteInput::new(RESOURCE_SERVER), &mut dirty())
+            .quote_with_evidence(&ctx, GetQuoteInput::new(RESOURCE_SERVER), &mut evidence)
             .await
             .unwrap();
         assert_eq!(first.optimum_price, 120_000.0);
-        let mut evidence = dirty();
+        let (mut evidence, _held) = dirty();
         let second = client
             .compute_quote_source(
                 &ctx,
@@ -54,7 +53,7 @@ async fn quote_source_and_price_from_refuse_dirty_quote_and_allow_clean_write() 
     use crate::wire::product::{
         guard::{Guarded, SourceSet},
         operation::{self, Operation, Output, Reflection},
-        options::{Options, Sources},
+        options::Options,
         redirect::{Classification, Retry},
         retry,
     };
@@ -172,10 +171,8 @@ async fn quote_source_and_price_from_refuse_dirty_quote_and_allow_clean_write() 
                 )
                 .await
                 .unwrap();
-            assert!(Guarded::from_checkpoint((), &evidence, 0).is_err());
             let monthly = quote.recheck(&evidence).unwrap().optimum_price;
             let price = Guarded::price_from(&quote, &evidence, monthly, cap).unwrap();
-            assert!(Guarded::from_checkpoint((), &evidence, 0).is_err());
             let price_sources = price.sources().unwrap().clone();
             let (checked_quoted, checked_cap) = price.into_checked(&evidence).unwrap();
             assert_eq!((checked_quoted, checked_cap), (120_000.0, cap));
@@ -186,10 +183,7 @@ async fn quote_source_and_price_from_refuse_dirty_quote_and_allow_clean_write() 
                 runtime,
                 base,
                 &write_op,
-                &Options {
-                    sources: Sources::Declared(&price_sources),
-                    ..Options::DEFAULT
-                },
+                &Options::with_sources(&price_sources),
                 &[],
                 &[],
                 config.session().bearer_source(),
@@ -252,10 +246,7 @@ async fn quote_source_and_price_from_refuse_dirty_quote_and_allow_clean_write() 
                 runtime,
                 base,
                 &write_op,
-                &Options {
-                    sources: Sources::Declared(&sources),
-                    ..Options::DEFAULT
-                },
+                &Options::with_sources(&sources),
                 &[],
                 &[],
                 config.session().bearer_source(),
@@ -312,10 +303,7 @@ async fn quote_source_and_price_from_refuse_dirty_quote_and_allow_clean_write() 
                 runtime,
                 base,
                 &write_op,
-                &Options {
-                    sources: Sources::Declared(&price_sources),
-                    ..Options::DEFAULT
-                },
+                &Options::with_sources(&price_sources),
                 &[],
                 &[],
                 config.session().bearer_source(),

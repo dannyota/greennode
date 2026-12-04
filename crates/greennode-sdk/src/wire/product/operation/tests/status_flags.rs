@@ -306,7 +306,10 @@ fn monitor_catalog_guard_cannot_use_the_post_quote_redirect_policy() {
         template: "billing-api/v2/synthetic/quota-class",
         ..super::declaration()
     };
-    assert_matches_go(&operation, &Options::DEFAULT);
+    assert_matches_go(
+        &operation,
+        &Options::with_sources(&crate::wire::product::guard::SourceSet::default()),
+    );
 }
 
 #[test]

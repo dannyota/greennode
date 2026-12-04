@@ -134,7 +134,7 @@ impl Client {
                     |_| None,
                 )
                 .await?;
-            let Some(acceptance) = run
+            let Some((acceptance, pool_id)) = run
                 .acceptance(&reply, POOLS, |row| {
                     row.glb == glb && PathIds::Strict.allows(&row.id)
                 })
@@ -144,6 +144,28 @@ impl Client {
                     Settlement::Unknown("create response lacks a valid pool"),
                     None,
                 ));
+            };
+            let group_id = acceptance
+                .acknowledged_id(|row| {
+                    let [group] = row.groups.as_slice() else {
+                        return None;
+                    };
+                    (PathIds::Strict.allows(&group.id) && group.members.len() <= 1)
+                        .then_some(group.id.as_str())
+                })
+                .map_err(|error| Failure::new(*error, None, WriteDispatch::MayHaveBeenSent))?;
+            let member_id = if group_id.is_some() {
+                acceptance
+                    .acknowledged_id(|row| {
+                        row.groups
+                            .first()?
+                            .members
+                            .first()
+                            .map(|member| member.id.as_str())
+                    })
+                    .map_err(|error| Failure::new(*error, None, WriteDispatch::MayHaveBeenSent))?
+            } else {
+                None
             };
             let accepted = acceptance.recheck(&run.0.evidence).map_err(|_| {
                 run.0.finish(
@@ -164,46 +186,18 @@ impl Client {
                     &run.0.evidence,
                 )
             };
-            let [group] = accepted.groups.as_slice() else {
+            let Some(group_id) = group_id else {
                 return Err(run.fail(
                     "create response lacks a valid member group",
                     partial(&run, ""),
                 ));
             };
-            if !PathIds::Strict.allows(&group.id) || group.members.len() > 1 {
-                return Err(run.fail(
-                    "create response lacks a valid member group",
-                    partial(&run, ""),
-                ));
-            }
-            let group_id = acceptance
-                .acknowledged_id(|row| row.groups.first().map(|group| group.id.as_str()))
-                .map_err(|error| Failure::new(*error, None, WriteDispatch::MayHaveBeenSent))?
-                .ok_or_else(|| {
-                    run.fail(
-                        "create response lacks a valid member group",
-                        partial(&run, ""),
-                    )
-                })?;
-            let member_id = acceptance
-                .acknowledged_id(|row| {
-                    row.groups
-                        .first()?
-                        .members
-                        .first()
-                        .map(|member| member.id.as_str())
-                })
-                .map_err(|error| Failure::new(*error, None, WriteDispatch::MayHaveBeenSent))?;
             if member_id.as_ref().is_some_and(|id| {
                 !id.recheck(&run.0.evidence)
                     .is_ok_and(|id| PathIds::Strict.allows(id))
             }) {
                 return Err(run.fail("create response has an invalid backend", partial(&run, "")));
             }
-            let pool_id = acceptance
-                .acknowledged_id(|row| Some(&row.id))
-                .map_err(|error| Failure::new(*error, None, WriteDispatch::MayHaveBeenSent))?
-                .ok_or_else(|| run.fail("create response lacks a valid pool", partial(&run, "")))?;
             let mut confirmation = proof;
             confirmation.extend(&pool_id.sources());
             confirmation.extend(&group_id.sources());
@@ -412,7 +406,7 @@ impl Client {
                     |_| None,
                 )
                 .await?;
-            let Some(acceptance) = run
+            let Some((acceptance, listener_id)) = run
                 .acceptance(&reply, LISTENERS, |row| {
                     row.glb == glb && row.pool == pool && PathIds::Strict.allows(&row.id)
                 })
@@ -423,15 +417,6 @@ impl Client {
                     None,
                 ));
             };
-            let listener_id = acceptance
-                .acknowledged_id(|row| Some(&row.id))
-                .map_err(|error| Failure::new(*error, None, WriteDispatch::MayHaveBeenSent))?
-                .ok_or_else(|| {
-                    run.0.finish(
-                        Settlement::Unknown("create response lacks a listener ID"),
-                        None,
-                    )
-                })?;
             confirmation.extend(&listener_id.sources());
             let wait = run.0.wait_context(ctx, CREATE_WAIT);
             let mut continuation = SourceSet::default();

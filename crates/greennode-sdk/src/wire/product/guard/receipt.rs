@@ -201,10 +201,7 @@ impl<'a> CleanReceipt<'a> {
     }
 
     pub(crate) fn guard<T>(self, value: T) -> Result<Guarded<T>, Box<Error>> {
-        Ok(Guarded::legacy(
-            value,
-            vec![self.retain(self.direct_pool()?)?],
-        ))
+        Ok(Guarded::declared(value, self.retain(self.direct_pool()?)?))
     }
 
     pub(in crate::wire::product) fn classified(self) -> Result<Guarded<()>, Box<Error>> {
@@ -246,18 +243,7 @@ impl<T> Guarded<T> {
         evidence: &Evidence,
     ) -> Result<(T, Guarded<()>), Box<Error>> {
         self.recheck(evidence)?;
-        let Self {
-            value,
-            proofs,
-            sources,
-        } = self;
-        Ok((
-            value,
-            Guarded {
-                value: (),
-                proofs,
-                sources,
-            },
-        ))
+        let Self { value, sources } = self;
+        Ok((value, Guarded { value: (), sources }))
     }
 }

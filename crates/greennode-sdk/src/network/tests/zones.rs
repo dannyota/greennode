@@ -122,8 +122,7 @@ async fn warmed_endpoint_cache_requires_source_in_fresh_scope() {
                     &ctx,
                     &base,
                     route,
-                    Selection::path(&[&zone.uuid, "proj-1", "endpoint-1"])
-                        .with_sources(&SourceSet::default()),
+                    Selection::path(&[&zone.uuid, "proj-1", "endpoint-1"], &SourceSet::default()),
                     &mut evidence,
                     |_, _| Ok(()),
                 )

@@ -1,6 +1,6 @@
 use super::*;
 use crate::testing::flow_check_scope;
-use crate::wire::product::{evidence::Evidence, exit, guard::Guarded};
+use crate::wire::product::{evidence::Evidence, exit};
 use crate::wire::test_server::{Response, Server};
 use crate::{ConfigOptions, CredentialsProvider, EndpointOverrides, Secret, Token};
 use std::future::Future;
@@ -84,10 +84,8 @@ async fn unrelated_dirty_receipt_does_not_block_empty_tagging_reads() {
     let dirty = format!(r#"{{"note":"{LATE}"}}"#);
     exit::scope(async {
         let mut evidence = Evidence::new();
-        assert!(evidence.keep_guard_for_test("test.unrelated", dirty.as_bytes()));
-        Guarded::latest((), &evidence)
-            .unwrap()
-            .retain_carried(&mut evidence)
+        let _unrelated = evidence
+            .retain_test_receipt("test.unrelated", dirty.as_bytes())
             .unwrap();
         let list = client
             .list_resource_tags_with_evidence(
@@ -98,10 +96,8 @@ async fn unrelated_dirty_receipt_does_not_block_empty_tagging_reads() {
             .await;
         assert!(list.is_ok());
         let mut write_evidence = Evidence::for_write();
-        assert!(write_evidence.keep_guard_for_test("test.unrelated", dirty.as_bytes()));
-        Guarded::latest((), &write_evidence)
-            .unwrap()
-            .retain_carried(&mut write_evidence)
+        let _unrelated_write = write_evidence
+            .retain_test_receipt("test.unrelated", dirty.as_bytes())
             .unwrap();
         let noop = client
             .replace_tag_with_evidence(&ctx, "res-1", "SERVER", "absent", None, &mut write_evidence)

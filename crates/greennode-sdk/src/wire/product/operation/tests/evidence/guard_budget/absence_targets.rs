@@ -1,5 +1,5 @@
 use super::*;
-use crate::wire::product::absence::AbsenceRoute;
+use crate::wire::product::{absence::AbsenceRoute, guard::decide_with_sources};
 
 #[tokio::test]
 async fn a_body_free_absence_witness_decides_nothing() {
@@ -19,15 +19,10 @@ async fn a_body_free_absence_witness_decides_nothing() {
             op.template
         ));
         assert!(
-            !evidence
-                .use_absence(
-                    &witness,
-                    AbsenceRoute::global(op.id, "GET", op.template),
-                    &["first"]
-                )
-                .unwrap()
+            witness
+                .absence_sources(AbsenceRoute::global(op.id, "GET", op.template), &["first"])
+                .is_none()
         );
-        assert_eq!(evidence.guard_checkpoint(), 0);
     })
     .await;
     assert_eq!(server.requests(), 1);
@@ -46,27 +41,15 @@ async fn an_absence_receipt_decides_only_the_target_it_answered() {
                 .classify(op.id, op.success, (true, false, op.retry), false)
                 .unwrap_err();
             drop(reply);
-            let before = evidence.guard_checkpoint();
             assert!(
-                !evidence
-                    .use_absence(
-                        &error,
-                        AbsenceRoute::global(op.id, "GET", op.template),
-                        &["second"]
-                    )
-                    .unwrap()
+                error
+                    .absence_sources(AbsenceRoute::global(op.id, "GET", op.template), &["second"])
+                    .is_none()
             );
-            assert_eq!(evidence.guard_checkpoint(), before);
-            assert!(
-                evidence
-                    .use_absence(
-                        &error,
-                        AbsenceRoute::global(op.id, "GET", op.template),
-                        &["first"]
-                    )
-                    .unwrap()
-            );
-            assert_eq!(evidence.guard_checkpoint(), before + 1);
+            let sources = error
+                .absence_sources(AbsenceRoute::global(op.id, "GET", op.template), &["first"])
+                .unwrap();
+            assert!(decide_with_sources(&evidence, &sources, |_| ()).is_ok());
         })
         .await;
         assert_eq!(server.requests(), 1);
@@ -84,7 +67,7 @@ async fn record_404_error(
         server,
         evidence,
         &op,
-        &Options::DEFAULT,
+        &Options::with_sources(&SourceSet::default()),
         &["zone-a", "record-1"],
     )
     .await
@@ -106,24 +89,17 @@ async fn an_absence_decision_needs_every_resource_id_of_its_route() {
         let error = record_404_error(&server, &mut evidence, records).await;
         let target = AbsenceRoute::global("test.get", "GET", records);
         assert!(
-            !evidence
-                .use_absence(&error, target, &["zone-b", "record-1"])
-                .unwrap()
+            error
+                .absence_sources(target, &["zone-b", "record-1"])
+                .is_none()
         );
-        assert!(
-            evidence
-                .use_absence(&error, target, &["zone-a", "record-1"])
-                .unwrap()
-        );
+        let sources = error
+            .absence_sources(target, &["zone-a", "record-1"])
+            .unwrap();
+        assert!(decide_with_sources(&evidence, &sources, |_| ()).is_ok());
         let error = record_404_error(&server, &mut evidence, records).await;
-        let before = evidence.guard_checkpoint();
         let unverified = AbsenceRoute::in_project("test.get", "GET", records);
-        assert!(
-            !evidence
-                .use_absence(&error, unverified, &["record-1"])
-                .unwrap()
-        );
-        assert_eq!(evidence.guard_checkpoint(), before);
+        assert!(error.absence_sources(unverified, &["record-1"]).is_none());
     })
     .await;
     assert_eq!(server.requests(), 2);
@@ -136,26 +112,17 @@ async fn partial_record_list(ids: &[&str]) -> bool {
         let records = "zones/{}/records/{}";
         let error = record_404_error(&server, &mut evidence, records).await;
         let target = AbsenceRoute::global("test.get", "GET", records);
-        let decided = evidence.use_absence(&error, target, ids).unwrap();
-        decided || evidence.guard_checkpoint() != 0
+        error.absence_sources(target, ids).is_some()
     })
     .await
 }
 
 #[tokio::test]
-#[cfg_attr(
-    debug_assertions,
-    should_panic(expected = "needs all its resource IDs")
-)]
 async fn a_partial_resource_id_list_cannot_be_passed() {
     assert!(!partial_record_list(&["record-1"]).await);
 }
 
 #[tokio::test]
-#[cfg_attr(
-    debug_assertions,
-    should_panic(expected = "needs all its resource IDs")
-)]
 async fn an_empty_resource_id_list_cannot_be_passed() {
     assert!(!partial_record_list(&[]).await);
 }

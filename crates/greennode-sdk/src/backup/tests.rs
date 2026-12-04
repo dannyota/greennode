@@ -576,8 +576,6 @@ async fn backup_policy_oversized_redirect_is_a_bare_limit_error() {
 
 #[tokio::test]
 async fn unrelated_dirty_receipt_does_not_block_backup_read() {
-    use crate::wire::product::guard::Guarded;
-
     let server = Server::start(vec![response("200 OK", BACKENDS)]);
     let client = client(&server, "han-1");
     let (ctx, _) = RequestContext::new();
@@ -585,13 +583,11 @@ async fn unrelated_dirty_receipt_does_not_block_backup_read() {
         .base::<ListBackendsOutput>("unsupported region")
         .unwrap();
     let mut evidence = Evidence::new();
-    assert!(evidence.keep_guard_for_test(
-        "unrelated.Read",
-        format!(r#"{{"note":"{TOKEN}"}}"#).as_bytes(),
-    ));
-    Guarded::latest((), &evidence)
-        .unwrap()
-        .retain_carried(&mut evidence)
+    let _unrelated = evidence
+        .retain_test_receipt(
+            "unrelated.Read",
+            format!(r#"{{"note":"{TOKEN}"}}"#).as_bytes(),
+        )
         .unwrap();
     let result: Collection<Backend, Option<i64>> = client
         .read_with_evidence::<Collection<Backend, Option<i64>>, ListBackendsOutput>(

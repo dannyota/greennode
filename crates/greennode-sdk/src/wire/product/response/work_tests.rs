@@ -184,15 +184,33 @@ fn body_and_alternate_views_refuse_when_one_unit_short() {
 
 #[test]
 fn guard_proof_and_operand_use_the_last_work_unit() {
+    use crate::wire::product::{
+        absence::{ClassifiedMode, RequestIdentity},
+        guard::{CleanReceipt, ReceiptClass, ReceiptPolicy},
+    };
     let credentials = SentCredentials::for_test(vec![Secret::new("toy-token")]);
-    let mut evidence = Evidence::from_credentials(&credentials);
+    let evidence = Evidence::from_credentials(&credentials);
     let body = br#"{"projectId":"prj-public"}"#;
-    assert!(evidence.keep_guard_for_test("test.guard", body));
     let field = "kept public value";
-    evidence
-        .keep_decoded_operands("test.guard", &field)
-        .unwrap();
-    let proof = evidence.last_guard().unwrap();
+    let target = url::Url::parse("https://example.test/projects").unwrap();
+    let request = RequestIdentity::new(
+        ("test.guard", "projects"),
+        &http::Method::GET,
+        (&target, &[], false),
+        &target,
+        ClassifiedMode::Json,
+    )
+    .direct_identity()
+    .unwrap();
+    let guarded = CleanReceipt::new(
+        body,
+        Screen::Clean.clean().unwrap(),
+        request,
+        ReceiptPolicy::Guard,
+    )
+    .guard_source(field, ReceiptClass::Ordinary, &evidence)
+    .unwrap();
+    let proof = guarded.sources().unwrap().receipts().next().unwrap();
     assert!(credentials.prepare_matcher().is_some());
     boundary(body.len() + field.len(), |budget| {
         let filtered = credentials.guard_credentials();

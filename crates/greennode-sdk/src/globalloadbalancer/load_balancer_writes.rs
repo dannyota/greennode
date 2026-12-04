@@ -4,7 +4,6 @@ use crate::wire::product::{
     guard::{ConfirmationTarget, Guarded, SourceSet, decide_with_sources, guarded_poll},
     identifier,
     operation::Operation,
-    options::Options,
     output::{FieldScan, PublicOutput},
 };
 use std::time::Duration;
@@ -206,7 +205,7 @@ impl Client {
             let id = acknowledged
                 .recheck(&write.evidence)
                 .map_err(|_| invalid(&write))?;
-            if !Options::DEFAULT.path_ids.allows(id) {
+            if !crate::wire::product::options::PathIds::Strict.allows(id) {
                 return Err(write.finish(
                     Settlement::Unknown("create response lacks a valid ID"),
                     None,

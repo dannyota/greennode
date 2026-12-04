@@ -221,8 +221,8 @@ impl Client {
             let acknowledgement = receipt
                 .bind_id(&id)
                 .map_err(|error| Failure::new(*error, None, WriteDispatch::MayHaveBeenSent))?;
-            evidence
-                .keep_acknowledgement(&acknowledgement)
+            acknowledgement
+                .recheck(&evidence)
                 .map_err(|error| Failure::new(*error, None, WriteDispatch::MayHaveBeenSent))?;
             let (load_balancer, error) = if input.no_wait {
                 (fallback, None)

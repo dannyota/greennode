@@ -7,7 +7,7 @@ use crate::model::wire::{Field, WireField, go_json};
 use crate::wire::product::{
     evidence::SentCredentials,
     guard::{ReceiptClass, SourceSet, decide_with_sources},
-    options::{AttemptCheck, Options, PathIds, Sources},
+    options::{AttemptCheck, Options, PathIds},
     output::PublicOutput,
 };
 use crate::{DEFAULT_PAGE, DEFAULT_PAGE_SIZE, Error, ErrorClass, PagedList, RequestContext};
@@ -225,9 +225,8 @@ impl<'a> Write<'a> {
                 read,
                 (ids, &[]),
                 &Options {
-                    sources: Sources::Declared(&sources),
                     attempt_check: Some(AttemptCheck(&attempt)),
-                    ..Options::DEFAULT
+                    ..Options::with_sources(&sources)
                 },
                 |raw, evidence| {
                     let row = parse(raw).map_err(|()| super::wire::invalid(op, evidence))?;
@@ -436,9 +435,8 @@ impl<'a> Write<'a> {
                     path: &[&project, id],
                     query: &[],
                     options: Options {
-                        sources: Sources::Declared(&sources),
                         attempt_check: Some(AttemptCheck(&attempt)),
-                        ..Options::DEFAULT
+                        ..Options::with_sources(&sources)
                     },
                 },
                 evidence,
@@ -561,10 +559,9 @@ impl<'a> Write<'a> {
                         path: &[&project],
                         query: &query,
                         options: Options {
-                            sources: Sources::Declared(&sources),
                             receipt_class: ReceiptClass::Page,
                             attempt_check: Some(AttemptCheck(&attempt)),
-                            ..Options::DEFAULT
+                            ..Options::with_sources(&sources)
                         },
                     },
                     evidence,
@@ -653,10 +650,7 @@ impl<'a> Write<'a> {
 
     pub(super) async fn servers(&mut self, id: &str) -> Result<usize, Error> {
         let sources = self.request_sources();
-        let options = Options {
-            sources: Sources::Declared(&sources),
-            ..Options::DEFAULT
-        };
+        let options = Options::with_sources(&sources);
         let (rows, proof) = self
             .client
             .guard_servers_by_subnet_with_sources(self.ctx, id, options, self.reads.evidence_mut())

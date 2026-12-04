@@ -20,7 +20,7 @@ use crate::model::wire::WireField;
 use crate::wire::product::{
     evidence::Evidence,
     operation::{self, Operation, RouteAuth},
-    options::{Options, PathIds, Sources},
+    options::{Options, PathIds},
     redirect::{Classification, Retry},
     retry,
 };
@@ -500,10 +500,7 @@ impl Client {
             runtime,
             base,
             &operation,
-            &Options {
-                sources: Sources::Declared(sources),
-                ..Options::DEFAULT
-            },
+            &Options::with_sources(sources),
             &path,
             &[],
             RouteAuth::Bearer(session.bearer_source()),

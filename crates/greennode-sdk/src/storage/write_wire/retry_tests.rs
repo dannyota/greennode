@@ -47,7 +47,7 @@ async fn failed_dial_retries_only_repeatable_storage_writes() {
             runtime,
             endpoint,
             &change.operation(),
-            &Options::DEFAULT,
+            &Options::with_sources(&crate::wire::product::guard::SourceSet::default()),
             path,
             &[],
             RouteAuth::Bearer(session.bearer_source()),

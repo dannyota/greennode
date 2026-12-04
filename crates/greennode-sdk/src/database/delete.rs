@@ -7,7 +7,7 @@ use crate::wire::product::{
     evidence::Evidence,
     guard::{Guarded, ReceiptClass, SourceSet, decide_with_sources},
     operation::{self, Operation, Output},
-    options::{Options, PathIds, Sources},
+    options::{Options, PathIds},
     output::{FieldScan, PublicOutput},
     sender::Response,
 };
@@ -101,8 +101,7 @@ impl Client {
             );
             let options = Options {
                 path_ids: PathIds::WithUnderscore,
-                sources: Sources::Declared(&preflight_sources),
-                ..Options::DEFAULT
+                ..Options::with_sources(&preflight_sources)
             };
             let reply = match self
                 .send_write::<DeleteReply>(

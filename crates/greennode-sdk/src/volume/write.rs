@@ -10,7 +10,7 @@ use serde_json::Value;
 use crate::wire::product::{
     evidence::Evidence,
     operation::{self, Operation, Output},
-    options::{Options, Sources},
+    options::Options,
     redirect::{Classification, Retry},
     retry, sender,
 };
@@ -178,10 +178,7 @@ impl Client {
             report_redirect: mutation.once,
             retry_config: retry::Config::default(),
         };
-        let options = Options {
-            sources: Sources::Declared(sources),
-            ..Options::DEFAULT
-        };
+        let options = Options::with_sources(sources);
         operation::execute_with_evidence::<Acknowledgement>(
             runtime,
             base,

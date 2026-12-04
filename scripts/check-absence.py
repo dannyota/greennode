@@ -287,8 +287,8 @@ def boundary_violations(file, code):
             yield ack.start()
 
     ack_registrations = {
-        "loadbalancer/child_writes.rs": ("acknowledged_id", "keep_acknowledgement"),
-        "globalloadbalancer/child/mod.rs": ("acceptance", "register_acknowledgement"),
+        "loadbalancer/child_writes.rs": ("acknowledged_id", "bind_id"),
+        "globalloadbalancer/child/mod.rs": ("acceptance", "acknowledged_id"),
     }
     if registration := ack_registrations.get(file):
         name, call = registration

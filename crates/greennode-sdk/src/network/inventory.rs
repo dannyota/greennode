@@ -9,7 +9,7 @@ use crate::wire::product::{
     evidence::{Evidence, SentCredentials},
     guard::{AcknowledgedId, ReceiptClass, SourceSet, decide_with_sources},
     operation::{self, Operation, RouteAuth},
-    options::{AttemptCheck, Options, PathIds, Sources},
+    options::{AttemptCheck, Options, PathIds},
     output::PublicOutput,
     redirect::{Classification, Retry},
     retry,
@@ -44,11 +44,11 @@ pub(super) struct Selection<'a> {
 }
 
 impl<'a> Selection<'a> {
-    pub(super) fn path(path: &'a [&'a str]) -> Self {
+    pub(super) fn path(path: &'a [&'a str], sources: &'a SourceSet) -> Self {
         Self {
             path,
             query: &[],
-            options: Options::DEFAULT,
+            options: Options::with_sources(sources),
         }
     }
 }
@@ -157,10 +157,7 @@ impl Client {
             Destination {
                 base: self.vserver_inventory_base().map_err(not_sent)?,
                 path: &path,
-                options: Options {
-                    sources: Sources::Declared(sources),
-                    ..Options::DEFAULT
-                },
+                options: Options::with_sources(sources),
             },
             body,
             evidence,
@@ -199,9 +196,8 @@ impl Client {
                 &wait,
                 id,
                 Options {
-                    sources: Sources::Declared(&sources),
                     attempt_check: Some(AttemptCheck(&attempt)),
-                    ..Options::DEFAULT
+                    ..Options::with_sources(&sources)
                 },
                 evidence,
             )
@@ -371,8 +367,5 @@ pub(super) fn acknowledgement_refusal(
 }
 
 pub(super) fn source_options(sources: &SourceSet) -> Options<'_> {
-    Options {
-        sources: Sources::Declared(sources),
-        ..Options::DEFAULT
-    }
+    Options::with_sources(sources)
 }

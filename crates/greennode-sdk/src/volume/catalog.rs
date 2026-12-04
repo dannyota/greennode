@@ -4,7 +4,7 @@ use serde::Serialize;
 use crate::wire::product::{
     evidence::Evidence,
     guard::{ReceiptClass, SourceSet},
-    options::{Options, Sources},
+    options::Options,
 };
 use crate::{Error, ErrorClass, Failure, List, RequestContext};
 
@@ -204,10 +204,7 @@ impl Client {
             let sources = parents.sources()?.clone();
             (parents.into_checked(&evidence)?, sources)
         };
-        let options = Options {
-            sources: Sources::Declared(&sources),
-            ..Options::DEFAULT
-        };
+        let options = Options::with_sources(&sources);
         let mut items = Vec::new();
         for parent in parents {
             if !parent.is_empty() || !input.zone_id.is_empty() {

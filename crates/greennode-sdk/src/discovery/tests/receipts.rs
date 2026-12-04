@@ -54,9 +54,10 @@ async fn refuses_project_in_request(place: &str) {
     let mut op = projects_operation();
     op.template = "other";
     let headers = [("region", "project-1")];
+    let empty = SourceSet::default();
     let options = Options {
         headers: if place == "header" { &headers } else { &[] },
-        ..Options::DEFAULT
+        ..Options::with_sources(&empty)
     };
     let body = if place == "body" {
         bytes::Bytes::from_static(br#"{"scope":"project-1"}"#)
@@ -142,7 +143,7 @@ async fn encoded_redirect_refuses(location: &str) {
         },
         &base,
         &op,
-        &Options::DEFAULT,
+        &Options::with_sources(&SourceSet::default()),
         &[],
         &[],
         operation::RouteAuth::Bearer(&source),
@@ -200,7 +201,7 @@ async fn discovery_proof_checks_decoded_json_body_string() {
         },
         &base,
         &op,
-        &Options::DEFAULT,
+        &Options::with_sources(&SourceSet::default()),
         &[],
         &[],
         operation::RouteAuth::Bearer(&source),
@@ -296,7 +297,7 @@ async fn discovery_proof_is_rechecked_after_unauthorized_refresh() {
         },
         &base,
         &op,
-        &Options::DEFAULT,
+        &Options::with_sources(&SourceSet::default()),
         &["project-1"],
         &[],
         operation::RouteAuth::Bearer(&source),
@@ -344,7 +345,7 @@ async fn discovery_proof_uses_attempt_work_allowance() {
         &op,
         &Options {
             attempt_check: Some(crate::wire::product::options::AttemptCheck(&check)),
-            ..Options::DEFAULT
+            ..Options::with_sources(&SourceSet::default())
         },
         &["project-1"],
         &[],
@@ -359,57 +360,21 @@ async fn discovery_proof_uses_attempt_work_allowance() {
 
 #[tokio::test]
 async fn write_rechecks_retained_discovery_receipt_once() {
-    for recheck in [false, true] {
-        let server = Server::start(vec![
-            response("200 OK", br#"{"projects":[{"projectId":"project-1"}]}"#),
-            response("200 OK", b"{}"),
-        ]);
-        let discovery = Discovery::default();
-        let ctx = RequestContext::new().0;
-        let clients = sender::Clients {
-            pooled: PooledClient::new(HeadLimit::Api, Trust::test(server.root_der.clone()))
-                .unwrap(),
-            one_send: OneSendClient::new(HeadLimit::Api, Trust::test(server.root_der.clone()))
-                .unwrap(),
-        };
-        let base = crate::endpoint::Base::parse(&server.origin).unwrap();
-        let deadline = SystemClock.monotonic_now() + Duration::from_secs(60);
-        let mut evidence = Evidence::for_write();
-        discovery
-            .require_with_evidence(
-                Runtime {
-                    configured_credentials: None,
-                    client: &clients,
-                    ctx: &ctx,
-                    clock: &SystemClock,
-                    deadline,
-                    sleeper: &Sleeper,
-                    discovery: Some(&discovery),
-                    jitter: &mut || 0,
-                },
-                &base,
-                &Source,
-                "han-1",
-                ProjectRead::Id,
-                &mut evidence,
-            )
-            .await
-            .unwrap();
-        let before = discovery
-            .proof
-            .read()
-            .unwrap()
-            .as_ref()
-            .unwrap()
-            .get()
-            .1
-            .checks();
-        let mut op = projects_operation();
-        op.template = "other/{}";
-        op.id = "test.write";
-        op.method = Method::POST;
-        op.class = Classification::Write;
-        let result = operation::execute_raw(
+    let server = Server::start(vec![
+        response("200 OK", br#"{"projects":[{"projectId":"project-1"}]}"#),
+        response("200 OK", b"{}"),
+    ]);
+    let discovery = Discovery::default();
+    let ctx = RequestContext::new().0;
+    let clients = sender::Clients {
+        pooled: PooledClient::new(HeadLimit::Api, Trust::test(server.root_der.clone())).unwrap(),
+        one_send: OneSendClient::new(HeadLimit::Api, Trust::test(server.root_der.clone())).unwrap(),
+    };
+    let base = crate::endpoint::Base::parse(&server.origin).unwrap();
+    let deadline = SystemClock.monotonic_now() + Duration::from_secs(60);
+    let mut evidence = Evidence::for_write();
+    discovery
+        .require_with_evidence(
             Runtime {
                 configured_credentials: None,
                 client: &clients,
@@ -421,37 +386,64 @@ async fn write_rechecks_retained_discovery_receipt_once() {
                 jitter: &mut || 0,
             },
             &base,
-            &op,
-            &Options {
-                recheck_guards: recheck,
-                ..Options::DEFAULT
-            },
-            &["project-1"],
-            &[],
-            operation::RouteAuth::Bearer(&Source),
-            bytes::Bytes::new(),
+            &Source,
+            "han-1",
+            ProjectRead::Id,
             &mut evidence,
         )
-        .await;
-        assert!(result.is_ok());
-        let after = discovery
-            .proof
-            .read()
-            .unwrap()
-            .as_ref()
-            .unwrap()
-            .get()
-            .1
-            .checks();
-        assert_eq!(after - before, 1);
-        assert_eq!(server.requests(), 2);
-    }
+        .await
+        .unwrap();
+    let before = discovery
+        .proof
+        .read()
+        .unwrap()
+        .as_ref()
+        .unwrap()
+        .get()
+        .1
+        .checks();
+    let mut op = projects_operation();
+    op.template = "other/{}";
+    op.id = "test.write";
+    op.method = Method::POST;
+    op.class = Classification::Write;
+    let result = operation::execute_raw(
+        Runtime {
+            configured_credentials: None,
+            client: &clients,
+            ctx: &ctx,
+            clock: &SystemClock,
+            deadline,
+            sleeper: &Sleeper,
+            discovery: Some(&discovery),
+            jitter: &mut || 0,
+        },
+        &base,
+        &op,
+        &Options::with_sources(&SourceSet::default()),
+        &["project-1"],
+        &[],
+        operation::RouteAuth::Bearer(&Source),
+        bytes::Bytes::new(),
+        &mut evidence,
+    )
+    .await;
+    assert!(result.is_ok());
+    let after = discovery
+        .proof
+        .read()
+        .unwrap()
+        .as_ref()
+        .unwrap()
+        .get()
+        .1
+        .checks();
+    assert_eq!(after - before, 1);
+    assert_eq!(server.requests(), 2);
 }
 
 #[tokio::test]
 async fn declared_project_sources_deduplicate_only_the_cached_receipt() {
-    use crate::wire::product::options::Sources;
-
     for duplicate in [true, false] {
         let server = Server::start(vec![
             response("200 OK", br#"{"projects":[{"projectId":"project-1"}]}"#),
@@ -539,10 +531,7 @@ async fn declared_project_sources_deduplicate_only_the_cached_receipt() {
             runtime(&clients, &ctx, &discovery, deadline, &mut || 0),
             &base,
             &op,
-            &Options {
-                sources: Sources::Declared(sources),
-                ..Options::DEFAULT
-            },
+            &Options::with_sources(sources),
             &["project-1"],
             &[],
             RouteAuth::Bearer(&source),
@@ -597,7 +586,7 @@ async fn long_discovered_id_is_shared_during_short_request_admission() {
         },
         &base,
         &op,
-        &Options::DEFAULT,
+        &Options::with_sources(&SourceSet::default()),
         &[],
         &[],
         operation::RouteAuth::Bearer(&Source),

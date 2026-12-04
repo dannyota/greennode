@@ -26,7 +26,7 @@ use crate::wire::product::{
     evidence::Evidence,
     guard::SourceSet,
     operation::{self, Operation, Output},
-    options::{Options, Sources},
+    options::Options,
     redirect::{Classification, Retry},
     retry,
 };
@@ -303,10 +303,7 @@ impl Client {
 }
 
 fn source_options(sources: &SourceSet) -> Options<'_> {
-    Options {
-        sources: Sources::Declared(sources),
-        ..Options::DEFAULT
-    }
+    Options::with_sources(sources)
 }
 
 fn page_value(value: i64, default: i64) -> String {
@@ -326,7 +323,7 @@ fn validate_ids(operation: &str, fields: &[(&str, &str)]) -> Result<(), Box<Erro
         format!("vngcloud: invalid input: {operation} requires {field}")
     } else if let Some((field, _)) = fields
         .iter()
-        .find(|(_, value)| !Options::DEFAULT.path_ids.allows(value))
+        .find(|(_, value)| !crate::wire::product::options::PathIds::Strict.allows(value))
     {
         format!("vngcloud: invalid input: {operation} requires {field} to match ^[A-Za-z0-9-]+$")
     } else {

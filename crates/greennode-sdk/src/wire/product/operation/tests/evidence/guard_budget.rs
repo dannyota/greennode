@@ -6,58 +6,6 @@ mod rereview;
 mod reservation;
 
 use super::*;
-
-#[tokio::test]
-async fn an_attempt_credits_each_guard_once_with_cached_checks_enabled() {
-    const RECEIPT: &[u8] = br#"{"name":"retained fixture"}"#;
-    let server = Server::start(vec![response("200 OK", b"{}"), response("200 OK", b"{}")]);
-    let options = Options {
-        recheck_guards: true,
-        ..Options::DEFAULT
-    };
-    let allowance = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
-    for keep_receipt in [false, true] {
-        let mut evidence = Evidence::new();
-        if keep_receipt {
-            assert!(evidence.keep_guard_for_test("test.guard", RECEIPT));
-        }
-        let allowance = allowance.clone();
-        evidence
-            .keep_cached_check(
-                "test.guard",
-                if keep_receipt { 0 } else { RECEIPT.len() },
-                if keep_receipt { 0 } else { RECEIPT.len() },
-                move || {
-                    move |matcher| {
-                        let budget = matcher.budget();
-                        allowance
-                            .lock()
-                            .unwrap()
-                            .push(budget.spent() + budget.remaining());
-                        None
-                    }
-                },
-            )
-            .unwrap();
-        assert!(
-            call_evidence(
-                &server,
-                &declaration(),
-                &options,
-                "one",
-                "toy-next",
-                &mut evidence
-            )
-            .await
-            .is_ok()
-        );
-    }
-    let allowance = allowance.lock().unwrap();
-    assert_eq!(allowance.len(), 2);
-    assert_eq!(allowance[0], allowance[1]);
-    assert_eq!(server.requests(), 2);
-}
-
 use crate::wire::product::{
     absence, exit,
     guard::{CleanReceipt, Guarded, ReceiptClass, ReceiptPolicy, SourceSet},
@@ -284,13 +232,14 @@ fn receipt_rechecks_finalized_operands_and_forgets_membership_across_scopes() {
 
 #[tokio::test]
 async fn typed_decision_release_requires_current_generation() {
-    use crate::wire::product::guard::decide;
+    use crate::wire::product::guard::decide_with_sources;
 
     exit::scope(async {
-        let mut evidence = Evidence::new();
-        assert!(evidence.keep_guard_for_test("test.guard", b"{}"));
-        assert_eq!(decide(&evidence, |_| 1).ok(), Some(1));
-        let result = decide(&evidence, |_| {
+        let evidence = Evidence::new();
+        let guard = receipt(&evidence, ReceiptClass::Ordinary, b"{}").unwrap();
+        let sources = guard.sources().unwrap();
+        assert_eq!(decide_with_sources(&evidence, sources, |_| 1).ok(), Some(1));
+        let result = decide_with_sources(&evidence, sources, |_| {
             let added = selected(&["late-admission"]);
             assert!(
                 exit::current_index()
@@ -331,7 +280,13 @@ async fn raw_receipt(
     evidence: &mut Evidence,
     op: &Operation,
 ) -> Result<sender::Response, Failure<()>> {
-    raw_receipt_with_options(server, evidence, op, &Options::DEFAULT).await
+    raw_receipt_with_options(
+        server,
+        evidence,
+        op,
+        &Options::with_sources(&SourceSet::default()),
+    )
+    .await
 }
 
 #[allow(clippy::result_large_err)]
@@ -585,29 +540,6 @@ async fn receipt_caps_refuse_before_body_copy_or_operand_capture() {
 }
 
 #[test]
-fn legacy_and_declared_receipts_share_byte_reservations() {
-    let mut evidence = Evidence::new();
-    let body = vec![b' '; 8 << 20];
-    let mut declared: Vec<_> = (0..4)
-        .map(|_| receipt(&evidence, ReceiptClass::Page, &body).unwrap())
-        .collect();
-    for _ in 0..4 {
-        assert!(evidence.keep_guard_for_test("test.guard", &body));
-    }
-    assert!(!evidence.keep_guard_for_test("test.guard", b"{}"));
-    assert!(receipt(&evidence, ReceiptClass::Page, b"{}").is_err());
-    let alias = Guarded::latest((), &evidence).unwrap();
-    evidence.discard_guards_after(0);
-    drop(declared.pop());
-    for _ in 0..4 {
-        declared.push(receipt(&evidence, ReceiptClass::Page, &body).unwrap());
-    }
-    assert!(receipt(&evidence, ReceiptClass::Page, b"{}").is_err());
-    drop(alias);
-    assert!(receipt(&evidence, ReceiptClass::Page, &body).is_ok());
-}
-
-#[test]
 fn legacy_error_witness_drops_the_expanded_target() {
     let identity = request_identity();
     let target = identity.target_owner();
@@ -630,10 +562,7 @@ fn legacy_error_witness_drops_the_expanded_target() {
 
 #[test]
 fn sparse_membership_and_declared_rechecks_meter_setup() {
-    use crate::wire::product::{
-        evidence::SigninManifest, guard::receipt_test_counts::LEGACY_SETUP,
-        response::index::MAX_ROOTS,
-    };
+    use crate::wire::product::{evidence::SigninManifest, response::index::MAX_ROOTS};
 
     let values = selected(&["sparse-canary"]);
     let manifest = SigninManifest::new(&values).unwrap();
@@ -648,7 +577,5 @@ fn sparse_membership_and_declared_rechecks_meter_setup() {
     );
     let evidence = Evidence::from_credentials(&imported);
     let guard = receipt(&evidence, ReceiptClass::Ordinary, b"{}").unwrap();
-    let before = LEGACY_SETUP.with(std::cell::Cell::get);
     assert!(recheck(&guard, &imported));
-    assert_eq!(LEGACY_SETUP.with(std::cell::Cell::get), before);
 }

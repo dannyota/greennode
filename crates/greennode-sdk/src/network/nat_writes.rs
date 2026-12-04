@@ -10,7 +10,7 @@ use crate::model::wire::go_json;
 use crate::wire::product::{
     evidence::Evidence,
     guard::{ReceiptClass, SourceSet, guarded_poll},
-    options::{Options, PathIds, Sources},
+    options::{Options, PathIds},
 };
 use crate::{ApiError, Error, ErrorClass, Failure, RequestContext, WriteDispatch};
 
@@ -127,10 +127,7 @@ impl Client {
             let target = Destination {
                 base: &scope.base,
                 path: &path,
-                options: Options {
-                    sources: Sources::Declared(&scope.sources),
-                    ..Options::DEFAULT
-                },
+                options: Options::with_sources(&scope.sources),
             };
             let sent = self
                 .mutate::<DeleteNatInstanceOutput>(

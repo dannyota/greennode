@@ -6,7 +6,7 @@ pub(crate) use failure::{
 use failure::{FailureText, classify_failure, invalid_response, request_failure};
 
 use super::evidence::Evidence;
-use super::options::{AttemptCheck, Options, PasswordSlot, Sources};
+use super::options::{Options, PasswordSlot};
 use super::{lossy, redirect, retry, sender};
 use crate::wire::send;
 use crate::wire::strict_json::Shape;
@@ -89,30 +89,6 @@ pub(crate) fn unsafe_guard_response(id: &'static str) -> crate::Error {
     .with_detail(RefusedGuard)
 }
 
-#[allow(clippy::result_large_err)]
-pub(crate) async fn execute<T: Output>(
-    runtime: sender::Runtime<'_>,
-    base: &crate::endpoint::Base,
-    operation: &Operation,
-    path: &[&str],
-    query: &[(&str, &str)],
-    source: &dyn sender::BearerSource,
-    body: bytes::Bytes,
-) -> Result<(StatusCode, T), crate::Failure<T>> {
-    execute_with_evidence(
-        runtime,
-        base,
-        operation,
-        &Options::DEFAULT,
-        path,
-        query,
-        source,
-        body,
-        &mut Evidence::new(),
-    )
-    .await
-}
-
 #[allow(clippy::result_large_err, clippy::too_many_arguments)]
 pub(crate) async fn execute_with_evidence<T: Output>(
     runtime: sender::Runtime<'_>,
@@ -125,7 +101,6 @@ pub(crate) async fn execute_with_evidence<T: Output>(
     body: bytes::Bytes,
     evidence: &mut Evidence,
 ) -> Result<(StatusCode, T), crate::Failure<T>> {
-    let checkpoint = evidence.guard_checkpoint();
     let options = Options {
         response_guard: options.response_guard.or(T::RESPONSE_GUARD),
         ..*options
@@ -160,7 +135,6 @@ pub(crate) async fn execute_with_evidence<T: Output>(
     if let Some(error) = T::credential_error(operation, &response.credentials) {
         #[cfg(any(test, feature = "test-support"))]
         response.discard_flow();
-        evidence.discard_guards_after(checkpoint);
         return Err(crate::Failure::new(
             error.screen_diagnostic_fallback(|text| evidence.text_reflects(text)),
             None,
@@ -174,7 +148,6 @@ pub(crate) async fn execute_with_evidence<T: Output>(
         let error = T::reflected_response(operation, &response);
         #[cfg(any(test, feature = "test-support"))]
         response.discard_flow();
-        evidence.discard_guards_after(checkpoint);
         return Err(crate::Failure::new(
             evidence.screen_error(*error),
             None,
@@ -192,7 +165,6 @@ pub(crate) async fn execute_with_evidence<T: Output>(
     {
         #[cfg(any(test, feature = "test-support"))]
         response.discard_flow();
-        evidence.discard_guards_after(checkpoint);
         return Err(crate::Failure::new(
             evidence.screen_error(unsafe_guard_response(operation.id)),
             None,
@@ -208,7 +180,6 @@ pub(crate) async fn execute_with_evidence<T: Output>(
     let output = T::decode_response(operation, &response).map_err(|error| {
         #[cfg(any(test, feature = "test-support"))]
         response.discard_flow();
-        evidence.discard_guards_after(checkpoint);
         let error = response.with_absence(*error);
         crate::Failure::new(evidence.screen_error(error), None, dispatch)
     })?;
@@ -312,17 +283,6 @@ async fn send_route<T>(
     } else {
         crate::WriteDispatch::NotAWrite
     };
-    if dispatch == crate::WriteDispatch::NotSent
-        && matches!(options.sources, Sources::Legacy)
-        && evidence.has_unproved_read()
-    {
-        return Err(crate::Failure::new(
-            crate::Error::new(crate::ErrorClass::InvalidInput)
-                .with_cause(unsafe_guard_response(operation.id)),
-            None,
-            dispatch,
-        ));
-    }
     let invalid = || {
         crate::Failure::new(
             crate::Error::new(crate::ErrorClass::InvalidInput),
@@ -450,23 +410,6 @@ async fn send_route<T>(
         credentials,
         body,
     };
-    let recheck_legacy_reads =
-        options.recheck_guards || matches!(operation.class, redirect::Classification::Write);
-    let legacy_attempt_check = |credentials: &sender::SentCredentials| {
-        evidence
-            .check_attempt_proofs(credentials, recheck_legacy_reads)
-            .or_else(|| {
-                options
-                    .attempt_check
-                    .and_then(|check| (check.0)(credentials))
-            })
-    };
-    #[cfg(any(test, feature = "test-support"))]
-    super::migrated::assert_not_legacy(operation.id, &options.sources);
-    let (attempt_check, sources) = match options.sources {
-        Sources::Legacy => (Some(AttemptCheck(&legacy_attempt_check)), None),
-        Sources::Declared(sources) => (options.attempt_check, Some(sources)),
-    };
     let policy = sender::Operation {
         guard: (operation.reflection == Reflection::Guard).then_some(operation.id),
         pacing: options.pacing,
@@ -478,7 +421,7 @@ async fn send_route<T>(
             }),
         catalogue_stream: options.catalogue_stream,
         response_guard: options.response_guard.map(|guard| (operation.id, guard)),
-        attempt_check,
+        attempt_check: options.attempt_check,
         method: operation.method.clone(),
         class: operation.class,
         retry: operation.retry,
@@ -493,11 +436,6 @@ async fn send_route<T>(
             interval: operation.retry_config.interval,
         },
     };
-    let discovery_rechecked = sources.is_none()
-        && recheck_legacy_reads
-        && runtime
-            .discovery
-            .is_some_and(|discovery| discovery.proof_retained(evidence));
     let response = sender::run(
         runtime,
         &policy,
@@ -522,22 +460,15 @@ async fn send_route<T>(
                 }
                 _ => options.receipt_policy,
             },
-            discovery_rechecked,
-            sources,
+            sources: Some(options.sources),
             catalogue_guard: options.keep_catalogue_receipt,
             terminal_redirect: options.terminal_redirect,
             #[cfg(any(test, feature = "test-support"))]
-            flow_request: super::exit::flow::request(operation.id, sources.is_some()),
+            flow_request: super::exit::flow::request(operation.id, true),
         },
     )
     .await;
     let catalogue_guard = options.keep_catalogue_receipt;
-    if matches!(operation.class, redirect::Classification::Read)
-        && operation.reflection != Reflection::Guard
-        && !catalogue_guard
-    {
-        evidence.note_unproved_read();
-    }
     let mut response = match response {
         Ok(response) => response,
         Err(failure) => {
@@ -589,23 +520,9 @@ async fn send_route<T>(
             response.discard_flow();
             crate::Failure::new(error, None, dispatch)
         };
-        let receipt = response
+        response
             .clean_receipt()
             .ok_or_else(|| refused(unsafe_guard_response(operation.id)))?;
-        if accepted && sources.is_none() {
-            response.pending_read = Some(
-                evidence
-                    .keep_read_receipt(receipt)
-                    .map_err(|error| refused(*error))?,
-            );
-        } else if !accepted && super::absence::is_not_found_status(response.status) {
-            let pool = response
-                .receipt
-                .pool
-                .as_ref()
-                .ok_or_else(|| refused(unsafe_guard_response(operation.id)))?;
-            response.pending_absence = Some(receipt.retain(pool).map_err(|error| refused(*error))?);
-        }
     }
     Ok(response)
 }
@@ -821,7 +738,7 @@ mod tests {
         let clock = TestClock::new(time::OffsetDateTime::UNIX_EPOCH);
         let deadline = clock.monotonic_now() + Duration::from_secs(5);
         let base = crate::endpoint::Base::parse(&server.origin).unwrap();
-        execute(
+        execute_with_evidence(
             sender::Runtime {
                 configured_credentials: None,
                 client: &clients,
@@ -834,10 +751,12 @@ mod tests {
             },
             &base,
             op,
+            &Options::with_sources(&crate::wire::product::guard::SourceSet::default()),
             path,
             query,
             source,
             body,
+            &mut Evidence::new(),
         )
         .await
     }
@@ -845,44 +764,6 @@ mod tests {
     mod evidence;
     mod failures;
     pub(super) mod status_flags;
-
-    #[tokio::test]
-    async fn a_write_cannot_reuse_evidence_from_an_unproved_read() {
-        for guarded in [true, false] {
-            let server = Server::start(vec![response("200 OK", b"{}"), response("200 OK", b"{}")]);
-            let mut ledger = if guarded {
-                Evidence::for_write()
-            } else {
-                Evidence::new()
-            };
-            let options = Options::default();
-            let read = declaration();
-            let write = Operation {
-                class: redirect::Classification::Write,
-                method: Method::POST,
-                ..declaration()
-            };
-            assert!(
-                evidence::call_evidence(&server, &read, &options, "one", "toy-first", &mut ledger)
-                    .await
-                    .is_ok()
-            );
-            let result =
-                evidence::call_evidence(&server, &write, &options, "one", "toy-next", &mut ledger)
-                    .await;
-            assert_eq!(
-                result
-                    .map(|_| ())
-                    .map_err(|failure| failure.write_dispatch()),
-                if guarded {
-                    Ok(())
-                } else {
-                    Err(crate::WriteDispatch::NotSent)
-                }
-            );
-            assert_eq!(server.requests(), if guarded { 2 } else { 1 });
-        }
-    }
 
     #[tokio::test]
     async fn bearer_matching_static_json_headers_sends() {

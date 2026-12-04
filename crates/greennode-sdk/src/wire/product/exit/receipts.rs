@@ -186,14 +186,6 @@ impl RetainedReceipt {
         }
     }
 
-    pub(in crate::wire::product) fn attach_price(&self, price: DecisionPrice) -> bool {
-        self.0
-            .receipt
-            .sealed
-            .lock()
-            .is_ok_and(|sealed| !*sealed && self.0.receipt.proof.attach_price(price))
-    }
-
     pub(in crate::wire::product) fn with_price(
         &self,
         pool: &ReceiptPool,
@@ -363,15 +355,6 @@ impl ReceiptPool {
         }))
     }
 
-    pub(in crate::wire::product) fn capture_bytes<T>(
-        &self,
-        bytes: usize,
-        copy: impl FnOnce() -> T,
-    ) -> Option<(Arc<ReceiptCharge>, T)> {
-        let charge = self.reserve_locked(&mut *self.0.lock().ok()?, None, bytes)?;
-        Some((charge, copy()))
-    }
-
     pub(in crate::wire::product) fn capture(
         &self,
         class: ReceiptClass,
@@ -437,6 +420,12 @@ impl ReceiptPool {
 pub(crate) struct SourceSet {
     receipts: BTreeMap<usize, RetainedReceipt>,
     invalid: bool,
+}
+
+impl std::fmt::Debug for SourceSet {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("SourceSet")
+    }
 }
 
 impl SourceSet {

@@ -96,16 +96,6 @@ impl AbsenceRoute {
             .count()
             .checked_sub(usize::from(self.session_project))
     }
-
-    fn complete(self, ids: &[&str]) -> bool {
-        let complete = self.resource_ids() == Some(ids.len());
-        debug_assert!(
-            complete,
-            "absence target {} needs all its resource IDs",
-            self.route
-        );
-        complete
-    }
 }
 
 impl RequestIdentity {
@@ -265,13 +255,7 @@ impl CleanRequest {
 #[derive(Clone)]
 pub(crate) struct CleanAbsence {
     witness: Arc<RequestDescriptor>,
-    proof: Option<AbsenceReceipt>,
-}
-
-#[derive(Clone)]
-enum AbsenceReceipt {
-    Legacy(super::exit::RetainedReceipt),
-    Classified(ClassifiedSource),
+    proof: Option<ClassifiedSource>,
 }
 
 impl crate::error::ReceiptDetail for CleanAbsence {}
@@ -390,7 +374,7 @@ impl Response {
                 |message| matches_message_id(message, phrase.0, phrase.1, id),
             )
         {
-            return match receipt.guard(()) {
+            return match receipt.classified() {
                 Ok(proof) => error.with_receipt_detail(BadRequestAbsence(proof)),
                 Err(refusal) => refusal.with_cause(error),
             };
@@ -405,13 +389,7 @@ impl Response {
         let Some(witness) = self.clean_request().map(|request| request.0) else {
             return Ok(None);
         };
-        let proof = match &self.pending_absence {
-            Some(pending) => Some(AbsenceReceipt::Legacy(pending.clone())),
-            None => self
-                .not_found_source()
-                .transpose()?
-                .map(AbsenceReceipt::Classified),
-        };
+        let proof = self.not_found_source().transpose()?;
         Ok(Some(CleanAbsence { witness, proof }))
     }
 
@@ -479,12 +457,7 @@ impl Error {
         };
         if self.clean_absence_proof().is_some_and(|earlier| {
             Arc::ptr_eq(&earlier.witness, &absence.witness)
-                && (matches!(earlier.proof, Some(AbsenceReceipt::Classified(_)))
-                    || match &absence.proof {
-                        None => true,
-                        Some(AbsenceReceipt::Legacy(_)) => earlier.proof.is_some(),
-                        Some(AbsenceReceipt::Classified(_)) => false,
-                    })
+                && (earlier.proof.is_some() || absence.proof.is_none())
         }) {
             return self;
         }
@@ -514,7 +487,7 @@ impl Error {
         if is_not_found_status(source.status) {
             self.with_clean_absence(Some(CleanAbsence {
                 witness: source.request.descriptor.clone(),
-                proof: Some(AbsenceReceipt::Classified(source)),
+                proof: Some(source),
             }))
         } else {
             self.with_receipt_detail(ServerStatusProof(source))
@@ -525,10 +498,7 @@ impl Error {
         for error in self.chain() {
             match absence_layer(error) {
                 Some(AbsenceLayer::Receipt(absence)) => {
-                    return match &absence.proof {
-                        Some(AbsenceReceipt::Classified(source)) => Some(source),
-                        _ => None,
-                    };
+                    return absence.proof.as_ref();
                 }
                 Some(AbsenceLayer::Witness(_)) => return None,
                 None => {}
@@ -541,13 +511,34 @@ impl Error {
     }
 
     pub(crate) fn absence_sources(&self, target: AbsenceRoute, ids: &[&str]) -> Option<SourceSet> {
-        match self.absence_receipt(target, ids)? {
-            AbsenceReceipt::Classified(source) => source.proof.sources().ok().cloned(),
-            AbsenceReceipt::Legacy(proof) => Some(SourceSet::one(proof.clone())),
-        }
+        self.absence_receipt(target, ids)?
+            .proof
+            .sources()
+            .ok()
+            .cloned()
     }
 
-    fn absence_receipt(&self, target: AbsenceRoute, ids: &[&str]) -> Option<&AbsenceReceipt> {
+    pub(crate) fn bad_request_absence_sources(
+        &self,
+        target: AbsenceRoute,
+        id: &str,
+    ) -> Option<SourceSet> {
+        if target.resource_ids() != Some(1) {
+            return None;
+        }
+        let proof = self.receipt_detail::<BadRequestAbsence>()?;
+        let sources = proof.0.sources().ok()?;
+        let mut receipts = sources.receipts();
+        let (Some(receipt), None) = (receipts.next(), receipts.next()) else {
+            return None;
+        };
+        receipt
+            .request()
+            .is_some_and(|request| request.decides(target, &[id]))
+            .then(|| sources.clone())
+    }
+
+    fn absence_receipt(&self, target: AbsenceRoute, ids: &[&str]) -> Option<&ClassifiedSource> {
         if target.resource_ids() != Some(ids.len()) {
             return None;
         }
@@ -569,63 +560,6 @@ impl Error {
     pub(crate) fn without_response_sources(mut self) -> Self {
         self.remove_private_details();
         self
-    }
-}
-
-impl AbsenceReceipt {
-    fn decides(&self, target: AbsenceRoute, ids: &[&str]) -> bool {
-        match self {
-            Self::Classified(source) => source.decides(target, ids),
-            Self::Legacy(pending) => pending
-                .request()
-                .is_some_and(|request| request.decides(target, ids)),
-        }
-    }
-}
-
-impl super::evidence::Evidence {
-    pub(crate) fn use_absence(
-        &mut self,
-        error: &Error,
-        target: AbsenceRoute,
-        ids: &[&str],
-    ) -> Result<bool, Box<Error>> {
-        if !target.complete(ids) {
-            return Ok(false);
-        }
-        let Some(proof) = error.absence_receipt(target, ids) else {
-            return Ok(false);
-        };
-        match proof {
-            AbsenceReceipt::Classified(source) => source.proof.retain_classified(self)?,
-            AbsenceReceipt::Legacy(pending) => Guarded::<()>::retain_receipt(pending, self)?,
-        }
-        Ok(true)
-    }
-
-    pub(crate) fn use_bad_request_absence(
-        &mut self,
-        error: &Error,
-        target: AbsenceRoute,
-        id: &str,
-    ) -> Result<bool, Box<Error>> {
-        match error.receipt_detail::<BadRequestAbsence>() {
-            Some(proof) => self.use_answer(&proof.0, target, &[id]),
-            None => Ok(false),
-        }
-    }
-
-    pub(crate) fn use_answer(
-        &mut self,
-        answer: &Guarded<()>,
-        target: AbsenceRoute,
-        ids: &[&str],
-    ) -> Result<bool, Box<Error>> {
-        if !target.complete(ids) || !answer.answers(target, ids) {
-            return Ok(false);
-        }
-        answer.retain_carried(self)?;
-        Ok(true)
     }
 }
 

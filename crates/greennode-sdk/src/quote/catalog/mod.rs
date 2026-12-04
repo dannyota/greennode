@@ -165,7 +165,7 @@ impl<'a> Catalog<'a> {
         sources: &SourceSet,
     ) -> Result<Box<RawValue>, Box<Error>> {
         let operation = req.operation;
-        self.exchange_validated(req, operation, Some(CatalogueGuard::Projected(sources)))
+        self.exchange_validated(req, operation, CatalogueGuard::Projected(sources))
             .await
     }
 
@@ -214,11 +214,7 @@ impl<'a> Catalog<'a> {
             &mut self.evidence,
             req,
             self.budget.pacing(),
-            (
-                validation_op,
-                Some(CatalogueGuard::Declared(sources)),
-                |_| Ok(()),
-            ),
+            (validation_op, CatalogueGuard::Declared(sources), |_| Ok(())),
         )
         .await?;
         let ExchangeDocument::Source(reply) = reply else {
@@ -259,13 +255,12 @@ impl<'a> Catalog<'a> {
         &mut self,
         req: Request<'_>,
         validation_op: &'static str,
-        guard: Option<CatalogueGuard<'_>>,
+        guard: CatalogueGuard<'_>,
     ) -> Result<Box<RawValue>, Box<Error>> {
         self.reserve_exchange(&req)?;
         let ctx = &self.ctx;
         let clock = self.session.clock();
         let budget = &self.budget;
-        let checkpoint = self.evidence.guard_checkpoint();
         let result = request::exchange_validated(
             self.session,
             &self.ctx,
@@ -280,13 +275,7 @@ impl<'a> Catalog<'a> {
             }),
         )
         .await;
-        let (raw, raw_len) = match result.and_then(ExchangeDocument::projection) {
-            Ok(result) => result,
-            Err(error) => {
-                self.evidence.discard_guards_after(checkpoint);
-                return Err(error);
-            }
-        };
+        let (raw, raw_len) = result.and_then(ExchangeDocument::projection)?;
         self.unaccepted_bytes = raw_len;
         Ok(raw)
     }

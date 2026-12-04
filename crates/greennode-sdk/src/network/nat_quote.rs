@@ -222,7 +222,7 @@ impl Client {
                 ctx,
                 &scope.base,
                 read,
-                Selection::path(&[&scope.zone, &scope.project]).with_sources(&scope.sources),
+                Selection::path(&[&scope.zone, &scope.project], &scope.sources),
                 (http::Method::POST, body.into(), Reflection::Redact),
                 evidence,
             )
@@ -235,12 +235,14 @@ impl Client {
             |body, evidence| {
                 decode_quote(&go_json(body), evidence).map_err(|error| screen(error, evidence))
             },
-            |quote, evidence| {
+            |guarded, evidence| {
+                let quote = guarded.recheck(evidence).map_err(|error| *error)?;
                 super::mutations::check_quote(
                     operation,
                     "total",
                     quote.total_price,
                     input.max_price,
+                    guarded,
                     evidence,
                     &[quote.monthly_price],
                 )

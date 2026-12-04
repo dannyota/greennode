@@ -211,10 +211,7 @@ impl Client {
             .runtime(ctx, &mut jitter)
             .map_err(|error| read_failure(*error))?;
         let empty = crate::wire::product::guard::SourceSet::default();
-        let options = Options {
-            sources: crate::wire::product::options::Sources::Declared(&empty),
-            ..Options::DEFAULT
-        };
+        let options = Options::with_sources(&empty);
         operation::execute_with_evidence(
             runtime,
             base,

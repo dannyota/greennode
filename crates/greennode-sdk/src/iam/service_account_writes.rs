@@ -22,7 +22,6 @@ use super::{
 use crate::wire::product::{
     evidence::{Evidence, HeldEvidence, HeldRoles, Redactor},
     guard::{DetachedAcknowledgement, SourceSet},
-    options::{Options, Sources},
     redirect::Retry,
 };
 use crate::wire::strict_json::{Shape, ShapeField};
@@ -283,7 +282,7 @@ impl Client {
                 allow_empty: false,
                 ..secret_operation(CREATE, ACCOUNTS, &[StatusCode::CREATED])
             };
-            let IssuedAccount { acknowledged, secret, .. } = self.write_with_sources(ctx, Api::Accounts, &op, &[], (Some(json!({"name": input.name, "description": input.description})), Sources::Declared(&SourceSet::default())), &mut evidence).await
+            let IssuedAccount { acknowledged, secret, .. } = self.write_with_sources(ctx, Api::Accounts, &op, &[], (Some(json!({"name": input.name, "description": input.description})), &SourceSet::default()), &mut evidence).await
                 .map_err(|failed| uncertain(failed, &evidence, "iam.CreateServiceAccount: create may have already reached the server; check with list-service-accounts and match exactly; a service account found that way has lost its client secret and should have its secret reset"))?;
             let secret = secret.filter(|secret| !evidence.text_reflects(secret.expose_secret()));
             if let Some(secret) = &secret
@@ -413,7 +412,7 @@ impl Client {
                     Api::Accounts,
                     &op,
                     &[id],
-                    (Some(body), Sources::Declared(&sources)),
+                    (Some(body), &sources),
                     &mut evidence,
                 )
                 .await
@@ -495,7 +494,7 @@ impl Client {
                 Api::Accounts,
                 &op,
                 &[id],
-                (None, Sources::Declared(&sources)),
+                (None, &sources),
                 &mut evidence,
             )
             .await?;
@@ -520,7 +519,7 @@ impl Client {
                 "accounts-api/v1/service-accounts/{}/reset-secret",
                 &[StatusCode::OK],
             );
-            let IssuedSecret { secret, field_only } = self.write_with_sources(ctx, Api::Accounts, &op, &[id], (None, Sources::Declared(&sources)), &mut evidence).await
+            let IssuedSecret { secret, field_only } = self.write_with_sources(ctx, Api::Accounts, &op, &[id], (None, &sources), &mut evidence).await
                 .map_err(|failed| uncertain(failed, &evidence, "iam.ResetServiceAccountSecret: reset may have reached the server; no read shows whether the secret changed, so treat the previous secret as revoked"))?;
             let client_secret = secret.and_then(|secret| {
                 let usable = !evidence.text_reflects(secret.expose_secret());
@@ -623,7 +622,7 @@ fn safe_text<'a>(evidence: &impl Redactor, text: &'a str) -> &'a str {
 }
 
 fn usable_account_id(id: &str, evidence: &impl Redactor) -> bool {
-    Options::DEFAULT.path_ids.allows(id) && !evidence.id_reflects(id)
+    crate::wire::product::options::PathIds::Strict.allows(id) && !evidence.id_reflects(id)
 }
 
 fn safe_account_id(id: &str, evidence: &Evidence) -> ServiceAccount {

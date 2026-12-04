@@ -525,8 +525,6 @@ fn nested_portal_maps_serialize_in_sorted_order() {
 
 #[tokio::test]
 async fn unrelated_dirty_receipt_does_not_block_portal_reads() {
-    use crate::wire::product::guard::Guarded;
-
     let server = Server::start(vec![
         response("200 OK", USER),
         response("200 OK", br#"{"quota":{"limit":10}}"#),
@@ -534,13 +532,11 @@ async fn unrelated_dirty_receipt_does_not_block_portal_reads() {
     let client = client(&server);
     let (ctx, _) = RequestContext::new();
     let mut evidence = Evidence::new();
-    assert!(evidence.keep_guard_for_test(
-        "unrelated.Read",
-        format!(r#"{{"note":"{BEARER}"}}"#).as_bytes(),
-    ));
-    Guarded::latest((), &evidence)
-        .unwrap()
-        .retain_carried(&mut evidence)
+    let _unrelated = evidence
+        .retain_test_receipt(
+            "unrelated.Read",
+            format!(r#"{{"note":"{BEARER}"}}"#).as_bytes(),
+        )
         .unwrap();
     let info = client
         .user_info_with_evidence(&ctx, &mut evidence)

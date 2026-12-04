@@ -165,9 +165,6 @@ impl Client {
                 return Err(unusable("create response had an unusable id"));
             }
             let id = id.to_owned();
-            evidence
-                .keep_acknowledgement(&receipt)
-                .map_err(|error| Failure::new(*error, None, WriteDispatch::MayHaveBeenSent))?;
             let mut volume = Volume {
                 uuid: id.clone(),
                 name: input.name,

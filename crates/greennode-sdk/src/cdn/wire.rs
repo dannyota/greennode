@@ -14,7 +14,7 @@ use crate::wire::product::{
     evidence::Evidence,
     guard::{Guarded, SourceSet},
     operation::{GuardOperation, Operation, RouteAuth, execute_raw},
-    options::{Options, Sources},
+    options::Options,
     output::PublicOutput,
     redirect::{Classification, Retry},
     response::{Screen, decision_text, sanitize_error_text},
@@ -547,13 +547,12 @@ pub(super) async fn raw(
         base,
         operation,
         &Options {
-            sources: Sources::Declared(sources),
             receipt_policy: if matches!(operation.class, Classification::Write) {
                 crate::wire::product::guard::ReceiptPolicy::Transport
             } else {
                 crate::wire::product::guard::ReceiptPolicy::All
             },
-            ..Options::DEFAULT
+            ..Options::with_sources(sources)
         },
         path,
         &[],

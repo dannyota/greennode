@@ -7,7 +7,7 @@ use crate::wire::product::{
     evidence::Evidence,
     guard::SourceSet,
     operation::{self, Operation, Output, RouteAuth},
-    options::{AttemptCheck, Options, Pacing, Sources},
+    options::{AttemptCheck, Options, Pacing},
     redirect::{Classification, Retry},
     retry, sender,
 };
@@ -59,8 +59,6 @@ struct Document {
     raw: Option<Box<RawValue>>,
     #[serde(skip)]
     raw_len: usize,
-    #[serde(skip)]
-    guard: Option<crate::wire::product::guard::Guarded<()>>,
 }
 
 pub(super) enum ExchangeDocument {
@@ -131,18 +129,9 @@ impl Output for Document {
             {
                 return Err(invalid(op.id, status));
             }
-            let guard = if op.reflection == operation::Reflection::Guard {
-                let receipt = response
-                    .clean_receipt()
-                    .ok_or_else(|| Box::new(operation::unsafe_guard_response(op.id)))?;
-                Some(receipt.guard(())?)
-            } else {
-                None
-            };
             Ok(Self {
                 raw: Some(raw),
                 raw_len: body.trim_ascii().len(),
-                guard,
             })
         })
     }
@@ -208,11 +197,7 @@ pub(crate) async fn exchange_with_sources_and_attempt(
         evidence,
         req,
         None,
-        (
-            operation,
-            |_| Ok(()),
-            Some(CatalogueGuard::Projected(sources)),
-        ),
+        (operation, |_| Ok(()), CatalogueGuard::Projected(sources)),
         attempt_check,
     )
     .await
@@ -253,14 +238,13 @@ pub(crate) async fn exchange_direct_response_with_sources(
     let headers = region.map(|id| [("region", id), ("region_id", id)]);
     let options = Options {
         response_guard: Some(guard_discovery),
-        sources: Sources::Declared(sources),
         identifier_paths: if matches!(req.product, Product::Storage(_)) && req.body.is_some() {
             super::input::STORAGE_IDENTIFIERS
         } else {
             &[]
         },
         headers: headers.as_ref().map_or(&[], |headers| headers.as_slice()),
-        ..Options::DEFAULT
+        ..Options::with_sources(sources)
     };
     let operation = Operation {
         id: req.operation,
@@ -323,7 +307,7 @@ pub(super) async fn exchange_validated(
     pacing: &Pacing,
     (validation_op, guard, check_budget): (
         &'static str,
-        Option<CatalogueGuard<'_>>,
+        CatalogueGuard<'_>,
         impl FnOnce(usize) -> Result<(), Box<Error>>,
     ),
 ) -> Result<ExchangeDocument, Box<Error>> {
@@ -354,14 +338,14 @@ async fn exchange_validated_with_attempt(
     (validation_op, check_budget, guard): (
         &'static str,
         impl FnOnce(usize) -> Result<(), Box<Error>>,
-        Option<CatalogueGuard<'_>>,
+        CatalogueGuard<'_>,
     ),
     attempt_check: Option<AttemptCheck<'_>>,
 ) -> Result<ExchangeDocument, Box<Error>> {
     let direct = pacing.is_none();
     let monitor_log =
         matches!(req.product, Product::Monitor { .. }) && monitor::is_log_price(req.operation);
-    let bound_catalogue = matches!(guard, Some(CatalogueGuard::Declared(_)));
+    let bound_catalogue = matches!(guard, CatalogueGuard::Declared(_));
     if bound_catalogue && (direct || matches!(req.product, Product::Monitor { .. })) {
         return Err(Box::new(Error::new(ErrorClass::InvalidInput)));
     }
@@ -385,26 +369,22 @@ async fn exchange_validated_with_attempt(
         _ => None,
     };
     let headers = region.map(|id| [("region", id), ("region_id", id)]);
+    let sources = match guard {
+        CatalogueGuard::Declared(sources) | CatalogueGuard::Projected(sources) => sources,
+    };
     let options = Options {
         pacing,
         attempt_check,
         response_guard: (!direct).then_some(guard_catalogue),
         catalogue_stream: !direct,
-        recheck_guards: !direct,
         keep_catalogue_receipt: bound_catalogue,
-        sources: match guard {
-            Some(CatalogueGuard::Declared(sources) | CatalogueGuard::Projected(sources)) => {
-                Sources::Declared(sources)
-            }
-            _ => Sources::Legacy,
-        },
         identifier_paths: if matches!(req.product, Product::Storage(_)) && req.body.is_some() {
             super::input::STORAGE_IDENTIFIERS
         } else {
             &[]
         },
         headers: headers.as_ref().map_or(&[], |headers| headers.as_slice()),
-        ..Options::DEFAULT
+        ..Options::with_sources(sources)
     };
     let operation = Operation {
         id: req.operation,
@@ -492,12 +472,6 @@ async fn exchange_validated_with_attempt(
         )
         .await
         .map_err(|failure| Box::new(failure.into_parts().0))?;
-        if evidence.guards_reads()
-            && guard.is_some()
-            && let Some(receipt) = document.guard
-        {
-            receipt.retain(evidence)?;
-        }
         (status, document.raw, document.raw_len)
     } else {
         let (status, document) = operation::execute_with_evidence::<DiscoveryDocument>(
@@ -880,7 +854,7 @@ mod tests {
     #[tokio::test]
     async fn unrelated_dirty_receipt_does_not_block_paced_catalog_exchange() {
         use crate::quote::catalog::Catalog;
-        use crate::wire::product::{exit, guard::Guarded};
+        use crate::wire::product::exit;
 
         let server = Server::start(vec![reply("200 OK", r#"{"optimumPrice":1000}"#)]);
         let config = Config::new(with_product_loopback(
@@ -895,14 +869,9 @@ mod tests {
         let body = crate::quote::input::public_ip("public");
         exit::scope(async {
             let mut catalog = Catalog::new(config.session(), &context, 2);
-            assert!(
-                catalog
-                    .evidence
-                    .keep_guard_for_test("unrelated.Read", br#"{"note":"toy-paced-token"}"#,)
-            );
-            Guarded::latest((), &catalog.evidence)
-                .unwrap()
-                .retain_carried(&mut catalog.evidence)
+            let _unrelated = catalog
+                .evidence
+                .retain_test_receipt("unrelated.Read", br#"{"note":"toy-paced-token"}"#)
                 .unwrap();
             let raw = catalog
                 .exchange(Request {

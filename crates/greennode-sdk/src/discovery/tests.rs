@@ -309,7 +309,9 @@ async fn discovery_receipt_survives_selection_and_cache() {
             .await
             .unwrap();
         evidence.add_bearer(&Secret::new("later-bearer"));
-        let error = evidence.recheck_read_proofs().unwrap_err();
+        let sources = discovery.project_sources(&evidence).unwrap().unwrap();
+        let error = crate::wire::product::guard::decide_with_sources(&evidence, &sources, |_| ())
+            .unwrap_err();
         assert!(!format!("{error:?} {error}").contains("later-bearer"));
     }
     assert_eq!(server.requests(), 1);

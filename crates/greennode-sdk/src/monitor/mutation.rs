@@ -10,7 +10,7 @@ use crate::wire::product::{
     evidence::Evidence,
     guard::{AcknowledgedId, ReceiptClass, SourceSet},
     operation::{Operation, Reflection, RouteAuth, execute_raw},
-    options::{DispatchObservation, DispatchObserver, Options, Sources},
+    options::{DispatchObservation, DispatchObserver, Options},
     redirect::{Classification, Retry},
     retry,
     sender::Response,
@@ -272,13 +272,12 @@ impl Client {
             base,
             &operation,
             &Options {
-                sources: Sources::Declared(guard.sources.unwrap_or(&empty)),
                 subordinate_write: mutation.route == super::channel_writes::VALIDATE_ROUTE,
                 dispatch_observer: guard.dispatch.map(DispatchObservation),
                 identifier_values: identifiers,
                 identifier_paths: identifier_paths(mutation),
                 receipt_policy: crate::wire::product::guard::ReceiptPolicy::Transport,
-                ..Options::DEFAULT
+                ..Options::with_sources(guard.sources.unwrap_or(&empty))
             },
             path,
             &[],
@@ -567,9 +566,9 @@ mod receipt_tests {
         let (ctx, _) = RequestContext::new();
         exit::scope(async {
             let mut evidence = Evidence::new();
-            for _ in 0..512 {
-                assert!(evidence.keep_guard_for_test("test.guard", b"{}"));
-            }
+            let _held: Vec<_> = (0..512)
+                .map(|_| evidence.retain_test_receipt("test.guard", b"{}").unwrap())
+                .collect();
             let op = Mutation {
                 retry: Retry::NonIdempotent,
                 ..Mutation::standard("monitor.TestReceipt", "fixture", &Method::POST)
@@ -610,7 +609,9 @@ mod receipt_tests {
         let (ctx, _) = RequestContext::new();
         exit::scope(async {
             let mut evidence = Evidence::for_write();
-            assert!(evidence.keep_guard_for_test("monitor.unrelated", LATE.as_bytes()));
+            let _held = evidence
+                .retain_test_receipt("monitor.unrelated", LATE.as_bytes())
+                .unwrap();
             let read = Read {
                 id: "monitor.GetCheck",
                 route: "vmonitor-uptime-manager/v1/uptimes/{}",

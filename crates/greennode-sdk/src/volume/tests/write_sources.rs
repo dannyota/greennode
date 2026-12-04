@@ -115,15 +115,13 @@ fn server_body(status: &str, extra: &str) -> Response {
     }))
 }
 
-fn dirty_evidence() -> Evidence {
+fn dirty_evidence() -> (Evidence, Guarded<()>) {
     let dirty = format!(r#"{{"ignored":"{LATE}"}}"#);
-    let mut evidence = Evidence::new();
-    assert!(evidence.keep_guard_for_test("test.unrelated", dirty.as_bytes()));
-    Guarded::latest((), &evidence)
-        .unwrap()
-        .retain_carried(&mut evidence)
+    let evidence = Evidence::new();
+    let held = evidence
+        .retain_test_receipt("test.unrelated", dirty.as_bytes())
         .unwrap();
-    evidence
+    (evidence, held)
 }
 
 #[tokio::test]
@@ -139,7 +137,7 @@ async fn unrelated_dirty_receipt_does_not_block_empty_volume_reads() {
     let client = sequenced_client(&server, vec![LATE; 6]);
     let (ctx, _) = RequestContext::new();
     exit::scope(async {
-        let mut evidence = dirty_evidence();
+        let (mut evidence, _held) = dirty_evidence();
         assert!(
             client
                 .volumes(&ctx, &ListVolumesInput::default(), &mut evidence)
@@ -147,7 +145,7 @@ async fn unrelated_dirty_receipt_does_not_block_empty_volume_reads() {
                 .is_ok()
         );
 
-        let mut evidence = dirty_evidence();
+        let (mut evidence, _held) = dirty_evidence();
         assert!(
             client
                 .get_volume_with_evidence(&ctx, "volume-1", &mut evidence)
@@ -155,7 +153,7 @@ async fn unrelated_dirty_receipt_does_not_block_empty_volume_reads() {
                 .is_ok()
         );
 
-        let mut evidence = dirty_evidence();
+        let (mut evidence, _held) = dirty_evidence();
         assert!(
             client
                 .list_volumes_by_server_with_evidence(&ctx, "server-1", &mut evidence)
@@ -163,7 +161,7 @@ async fn unrelated_dirty_receipt_does_not_block_empty_volume_reads() {
                 .is_ok()
         );
 
-        let mut evidence = dirty_evidence();
+        let (mut evidence, _held) = dirty_evidence();
         let read = Read::vserver(
             "volume.ListVolumeTypeZones",
             "v1/{}/volume_type_zones",
@@ -186,7 +184,7 @@ async fn unrelated_dirty_receipt_does_not_block_empty_volume_reads() {
             .unwrap();
         assert!(zones.items.is_empty());
 
-        let mut evidence = dirty_evidence();
+        let (mut evidence, _held) = dirty_evidence();
         let read = Read::vserver(
             "volume.GetVolumeType",
             "v1/{}/volume_types/{}",
@@ -205,7 +203,7 @@ async fn unrelated_dirty_receipt_does_not_block_empty_volume_reads() {
             .unwrap();
         assert_eq!(rows.len(), 1);
 
-        let mut evidence = dirty_evidence();
+        let (mut evidence, _held) = dirty_evidence();
         let quote = super::quotes::create_quote(
             "volume.QuoteCreateVolume",
             &CreateVolumeInput {

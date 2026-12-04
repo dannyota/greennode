@@ -7,7 +7,7 @@ use crate::wire::product::{
     evidence::Evidence,
     guard::{CleanReceipt, Guarded, ReceiptClass, SourceSet},
     operation::{self, Operation, RouteAuth},
-    options::{Options, Sources},
+    options::Options,
     redirect::{Classification, Retry},
     response, retry,
     sender::Response,
@@ -86,13 +86,12 @@ impl Client {
             base,
             &op,
             &Options {
-                sources: Sources::Declared(sources),
                 receipt_policy: if request.sensitive {
                     crate::wire::product::guard::ReceiptPolicy::Transport
                 } else {
                     crate::wire::product::guard::ReceiptPolicy::All
                 },
-                ..Options::DEFAULT
+                ..Options::with_sources(sources)
             },
             &path,
             &[],

@@ -5,16 +5,21 @@ async fn receipt_regression_guard_and_decoder_share_the_last_slot() {
     let server = Server::start(vec![response("200 OK", b"{}")]);
     exit::scope(async {
         let mut evidence = Evidence::new();
-        for _ in 0..511 {
-            assert!(evidence.keep_guard_for_test("test.guard", b"{}"));
-        }
+        let _held: Vec<_> = (0..511)
+            .map(|_| evidence.retain_test_receipt("test.guard", b"{}").unwrap())
+            .collect();
         let mut op = declaration();
         op.reflection = Reflection::Guard;
         let reply = raw_receipt(&server, &mut evidence, &op).await.unwrap();
         let decoded = reply.clean_receipt().unwrap().guard(()).unwrap();
-        decoded.retain(&mut evidence).unwrap();
-        assert_eq!(evidence.guard_checkpoint(), 512);
+        let second = reply
+            .clean_receipt()
+            .unwrap()
+            .guard_source((), ReceiptClass::Ordinary, &evidence)
+            .unwrap();
         assert!(receipt(&evidence, ReceiptClass::Ordinary, b"{}").is_err());
+        drop((decoded, second, reply));
+        assert!(receipt(&evidence, ReceiptClass::Ordinary, b"{}").is_ok());
     })
     .await;
     assert_eq!(server.requests(), 1);
@@ -26,14 +31,14 @@ async fn receipt_regression_typed_http_error_releases_its_slot() {
     let mut op = declaration();
     op.reflection = Reflection::Guard;
     let mut evidence = Evidence::new();
-    for _ in 0..511 {
-        assert!(evidence.keep_guard_for_test("test.guard", b"{}"));
-    }
+    let _held: Vec<_> = (0..511)
+        .map(|_| evidence.retain_test_receipt("test.guard", b"{}").unwrap())
+        .collect();
     assert!(
         call_evidence(
             &server,
             &op,
-            &Options::DEFAULT,
+            &Options::with_sources(&SourceSet::default()),
             "first",
             "fixture-bearer",
             &mut evidence
@@ -41,18 +46,17 @@ async fn receipt_regression_typed_http_error_releases_its_slot() {
         .await
         .is_err()
     );
-    assert_eq!(evidence.guard_checkpoint(), 511);
     assert!(receipt(&evidence, ReceiptClass::Ordinary, b"{}").is_ok());
     assert_eq!(server.requests(), 1);
 }
 
 #[test]
 fn receipt_regression_acknowledgement_id_shares_the_receipt_cap() {
-    let mut evidence = Evidence::new();
+    let evidence = Evidence::new();
     let body = vec![b' '; 8 << 20];
-    for _ in 0..7 {
-        assert!(evidence.keep_guard_for_test("test.guard", &body));
-    }
+    let _held: Vec<_> = (0..7)
+        .map(|_| evidence.retain_test_receipt("test.guard", &body).unwrap())
+        .collect();
     let result = CleanReceipt::new(
         &body,
         Screen::Clean.clean().unwrap(),
@@ -71,11 +75,11 @@ fn receipt_regression_acknowledgement_id_shares_the_receipt_cap() {
 #[test]
 fn receipt_regression_operand_overflow_precedes_body_copy() {
     use crate::wire::product::guard::receipt_test_counts::COPY;
-    let mut evidence = Evidence::new();
+    let evidence = Evidence::new();
     let body = vec![b' '; 8 << 20];
-    for _ in 0..7 {
-        assert!(evidence.keep_guard_for_test("test.guard", &body));
-    }
+    let _held: Vec<_> = (0..7)
+        .map(|_| evidence.retain_test_receipt("test.guard", &body).unwrap())
+        .collect();
     let before = COPY.with(std::cell::Cell::get);
     let result = CleanReceipt::new(
         &body,
@@ -204,9 +208,8 @@ fn receipt_regression_empty_cache_import_refuses() {
 
 #[test]
 fn receipt_control_empty_bodies_have_distinct_identities() {
-    let mut evidence = Evidence::new();
-    assert!(evidence.keep_guard_for_test("test.guard", b""));
-    let checkpoint = evidence.guard_checkpoint();
+    let evidence = Evidence::new();
+    let first = evidence.retain_test_receipt("test.guard", b"").unwrap();
     let next = CleanReceipt::new(
         b"",
         Screen::Clean.clean().unwrap(),
@@ -216,8 +219,9 @@ fn receipt_control_empty_bodies_have_distinct_identities() {
     .with_pool(evidence.receipt_pool())
     .guard(())
     .unwrap();
-    next.retain(&mut evidence).unwrap();
-    assert_eq!(evidence.guard_checkpoint(), checkpoint + 1);
+    let mut combined = first.sources().unwrap().clone();
+    combined.extend(next.sources().unwrap());
+    assert_eq!(combined.len(), 2);
 }
 
 #[tokio::test]

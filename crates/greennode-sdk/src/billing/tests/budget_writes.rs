@@ -335,7 +335,6 @@ async fn create_budget_refusal_screens_the_operation_at_the_sdk_exit() {
 async fn unrelated_dirty_receipt_does_not_block_budget_writes() {
     use crate::billing::budget_writes::write_operation;
     use crate::wire::product::evidence::Evidence;
-    use crate::wire::product::guard::Guarded;
     use http::Method;
 
     let server = Server::start(vec![
@@ -346,13 +345,11 @@ async fn unrelated_dirty_receipt_does_not_block_budget_writes() {
     let (ctx, _) = RequestContext::new();
     let client = client(&server, BEARER);
     let mut evidence = Evidence::new();
-    assert!(evidence.keep_guard_for_test(
-        "unrelated.Read",
-        format!(r#"{{"note":"{BEARER}"}}"#).as_bytes(),
-    ));
-    Guarded::latest((), &evidence)
-        .unwrap()
-        .retain_carried(&mut evidence)
+    let _unrelated = evidence
+        .retain_test_receipt(
+            "unrelated.Read",
+            format!(r#"{{"note":"{BEARER}"}}"#).as_bytes(),
+        )
         .unwrap();
 
     let created: Budget = client

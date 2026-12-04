@@ -9,7 +9,7 @@ use crate::wire::product::{
     guard::{Guarded, SourceSet},
     lossy,
     operation::{Operation, Reflection, RouteAuth, execute_raw},
-    options::{Options, Sources},
+    options::Options,
     output::PublicOutput,
     redirect::{Classification, Retry},
     retry,
@@ -274,9 +274,8 @@ impl Read {
             } else {
                 &[]
             },
-            sources: Sources::Declared(sources),
             terminal_redirect: target.probe_empty,
-            ..Options::DEFAULT
+            ..Options::with_sources(sources)
         };
         let answer = execute_raw(
             runtime,

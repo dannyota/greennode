@@ -10,7 +10,7 @@ use crate::wire::product::{
     evidence::Evidence,
     guard::{SourceSet, decide_with_sources},
     operation::{self, Operation, RouteAuth},
-    options::{AttemptCheck, Options, Sources},
+    options::{AttemptCheck, Options},
     redirect::{Classification, Retry},
     retry,
 };
@@ -168,13 +168,12 @@ impl Client {
             } else {
                 None
             },
-            sources: Sources::Declared(sources),
             receipt_policy: if matches!(policy, ReplyPolicy::PrivateKey) {
                 crate::wire::product::guard::ReceiptPolicy::Transport
             } else {
                 crate::wire::product::guard::ReceiptPolicy::All
             },
-            ..Options::DEFAULT
+            ..Options::with_sources(sources)
         };
         let reply = operation::execute_raw(
             runtime,

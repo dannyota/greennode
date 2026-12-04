@@ -129,19 +129,17 @@ fn create_input(no_wait: bool) -> CreateClusterInput {
     input
 }
 
-fn dirty_evidence(for_write: bool) -> Evidence {
+fn dirty_evidence(for_write: bool) -> (Evidence, Guarded<()>) {
     let dirty = format!(r#"{{"note":"{LATE}"}}"#);
-    let mut evidence = if for_write {
+    let evidence = if for_write {
         Evidence::for_write()
     } else {
         Evidence::new()
     };
-    assert!(evidence.keep_guard_for_test("test.unrelated", dirty.as_bytes()));
-    Guarded::latest((), &evidence)
-        .unwrap()
-        .retain_carried(&mut evidence)
+    let held = evidence
+        .retain_test_receipt("test.unrelated", dirty.as_bytes())
         .unwrap();
-    evidence
+    (evidence, held)
 }
 
 #[tokio::test]
@@ -160,13 +158,13 @@ async fn unrelated_dirty_receipt_does_not_block_empty_vks_operations() {
     let base = crate::endpoint::Base::parse(&format!("{}/vks-api/", server.origin)).unwrap();
     let (ctx, _) = RequestContext::new();
     exit::scope(async {
-        let mut evidence = dirty_evidence(false);
+        let (mut evidence, _held) = dirty_evidence(false);
         let quota: Result<QuotaResponse, Failure<GetQuotaOutput>> = client
             .read_with_evidence(&ctx, &read_operation(QUOTA, "v1/quota"), &[], &mut evidence)
             .await;
         assert!(quota.is_ok());
 
-        let mut evidence = dirty_evidence(false);
+        let (mut evidence, _held) = dirty_evidence(false);
         let versions: Result<Versions, Failure<ListClusterVersionsOutput>> = client
             .read_with_evidence(
                 &ctx,
@@ -177,7 +175,7 @@ async fn unrelated_dirty_receipt_does_not_block_empty_vks_operations() {
             .await;
         assert!(versions.is_ok());
 
-        let mut evidence = dirty_evidence(false);
+        let (mut evidence, _held) = dirty_evidence(false);
         let clusters: Result<ClusterPage, Failure<ListClustersOutput>> = client
             .read_with_evidence(
                 &ctx,
@@ -188,13 +186,13 @@ async fn unrelated_dirty_receipt_does_not_block_empty_vks_operations() {
             .await;
         assert!(clusters.is_ok());
 
-        let mut evidence = dirty_evidence(true);
+        let (mut evidence, _held) = dirty_evidence(true);
         let created = client
             .create_cluster_with_evidence(&ctx, create_input(true), &base, &mut evidence)
             .await;
         assert!(created.is_ok());
 
-        let mut evidence = dirty_evidence(true);
+        let (mut evidence, _held) = dirty_evidence(true);
         let state = client
             .cluster_state(
                 &ctx,

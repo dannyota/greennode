@@ -14,10 +14,10 @@ fn acknowledgement(evidence: &Evidence) -> crate::wire::product::guard::Acknowle
 
 #[test]
 fn a_kept_order_acknowledgement_releases_its_receipt_slot() {
-    let mut evidence = Evidence::new();
-    for _ in 0..511 {
-        assert!(evidence.keep_guard_for_test("test.guard", b"{}"));
-    }
+    let evidence = Evidence::new();
+    let _held: Vec<_> = (0..511)
+        .map(|_| evidence.retain_test_receipt("test.guard", b"{}").unwrap())
+        .collect();
     let acknowledged = acknowledgement(&evidence);
     assert!(receipt(&evidence, ReceiptClass::Ordinary, b"{}").is_err());
     let kept = acknowledged.detach().unwrap();
@@ -39,12 +39,15 @@ fn a_detached_acknowledgement_keeps_its_revocation() {
 
 #[test]
 fn a_recheck_without_a_receipt_slot_revokes_every_copy() {
-    let mut evidence = Evidence::new();
+    let evidence = Evidence::new();
     let kept = acknowledgement(&evidence).detach().unwrap();
     let copy = kept.clone();
-    while evidence.keep_guard_for_test("test.guard", b"{}") {}
+    let mut held = Vec::new();
+    while let Some(receipt) = evidence.retain_test_receipt("test.guard", b"{}") {
+        held.push(receipt);
+    }
     assert!(kept.recheck(&evidence).is_err());
-    evidence.discard_guards_after(0);
+    held.clear();
     assert!(receipt(&evidence, ReceiptClass::Ordinary, b"{}").is_ok());
     assert!(copy.recheck(&evidence).is_err());
 }

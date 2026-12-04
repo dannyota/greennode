@@ -485,10 +485,10 @@ async fn receipt_regression_busy_delete_keeps_the_cap_refusal_and_dispatch() {
     let client = client(&server, CANARY);
     let (ctx, _) = RequestContext::new();
     exit::scope(async {
-        let mut retained = Evidence::new();
-        for _ in 0..510 {
-            assert!(retained.keep_guard_for_test("test.guard", b"{}"));
-        }
+        let retained = Evidence::new();
+        let _kept: Vec<_> = (0..510)
+            .map(|_| retained.retain_test_receipt("test.guard", b"{}").unwrap())
+            .collect();
         let failure = client
             .delete_listener(&ctx, listener_input(true))
             .await

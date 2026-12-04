@@ -153,7 +153,7 @@ impl EndpointQuote<'_> {
                 self.ctx,
                 &self.base,
                 price,
-                Selection::path(&[&self.zone, &self.project]).with_sources(&self.sources),
+                Selection::path(&[&self.zone, &self.project], &self.sources),
                 (http::Method::POST, raw.into(), Reflection::Redact),
                 self.evidence,
             )
@@ -164,13 +164,15 @@ impl EndpointQuote<'_> {
             self.evidence,
             |evidence| price.invalid(evidence),
             |body, evidence| decode_price(price, offer, &go_json(body), evidence),
-            |quote, evidence| {
+            |guarded, evidence| {
+                let quote = guarded.recheck(evidence).map_err(|error| *error)?;
                 if quote.monthly_price != 0.0 {
                     super::mutations::check_quote(
                         price.id,
                         "quote",
                         quote.monthly_price,
                         input.max_price,
+                        guarded,
                         evidence,
                         &[quote.monthly_price],
                     )?;

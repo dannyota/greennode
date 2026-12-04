@@ -13,7 +13,7 @@ use crate::wire::product::{
     evidence::Evidence,
     guard::SourceSet,
     operation::{self, GuardOperation, Operation, RouteAuth},
-    options::{Options, Sources},
+    options::Options,
     redirect::{Classification, Retry},
     response,
     sender::{BearerSource, BearerToken, Response, SentCredentials},
@@ -89,10 +89,7 @@ impl Write<'_> {
             .endpoints()
             .global_load_balancer
             .as_ref();
-        let options = Options {
-            sources: Sources::Declared(sources),
-            ..Options::DEFAULT
-        };
+        let options = Options::with_sources(sources);
         self.request_on_with_options(ctx, op, (base, path, body), &options)
             .await
     }
@@ -106,9 +103,8 @@ impl Write<'_> {
         sources: &SourceSet,
     ) -> Result<Response, Failure<()>> {
         let options = Options {
-            sources: Sources::Declared(sources),
             terminal_redirect: true,
-            ..Options::DEFAULT
+            ..Options::with_sources(sources)
         };
         self.request_on_with_options(ctx, op, (base, path, None), &options)
             .await

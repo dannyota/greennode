@@ -7,7 +7,7 @@ use crate::wire::product::{
     evidence::Evidence,
     guard::{Guarded, SourceSet},
     operation::{self, Operation, RouteAuth},
-    options::{Options, PathIds, Sources},
+    options::{Options, PathIds},
     redirect::{Classification, Retry},
     retry,
     sender::{Response, SentCredentials},
@@ -18,13 +18,6 @@ pub(super) use super::wire_fields::{
     Fields, SelectedId, bind_source, check_sources, use_selected_id,
 };
 use super::{Client, inventory::Selection};
-
-impl<'a> Selection<'a> {
-    pub(super) fn with_sources(mut self, sources: &'a SourceSet) -> Self {
-        self.options.sources = Sources::Declared(sources);
-        self
-    }
-}
 
 const CAP: usize = 4 << 20;
 const NAT_MESSAGE: &str = "NAT response withheld";
@@ -621,7 +614,7 @@ impl Client {
                 ctx,
                 base,
                 read,
-                Selection::path(&[]).with_sources(&SourceSet::default()),
+                Selection::path(&[], &SourceSet::default()),
                 evidence,
             )
             .await?;

@@ -10,7 +10,7 @@ use crate::wire::product::{
     evidence::Evidence,
     guard::{Guarded, SourceSet},
     operation::{self, Operation, Output},
-    options::{Options, PathIds, Sources},
+    options::{Options, PathIds},
     sender::Response,
 };
 use crate::wire::strict_json::Shape;
@@ -138,14 +138,14 @@ impl Client {
                 &[StatusCode::OK],
                 false,
             );
+            let sources = plan.sources().map_err(|error| not_sent(*error))?;
             let options = Options {
-                sources: Sources::Declared(plan.sources().map_err(|error| not_sent(*error))?),
                 headers: &[("user-type", "IAM_USER")],
                 identifier_paths: <CreateBody<'_> as crate::wire::product::request_roles::RequestModel>::IDENTIFIER_PATHS,
                 password_slot: Some(crate::wire::product::options::PasswordSlot::DatabaseUser(
                     &input.password,
                 )),
-                ..Options::DEFAULT
+                ..Options::with_sources(sources)
             };
             let reply = match self
                 .send_write::<crate::wire::product::guard::Acknowledgement<CreateReply>>(
@@ -185,7 +185,6 @@ impl Client {
                 ));
             };
             let id = acknowledged.recheck(&evidence).map_err(|_| create_unsettled("vngcloud: write outcome not confirmed: create response lacks a valid instance ID", &evidence))?;
-            evidence.keep_acknowledgement(&acknowledged).map_err(|_| create_unsettled("vngcloud: write outcome not confirmed: create response lacks a valid instance ID", &evidence))?;
             let result = self.poll_instance(ctx, crate::wire::product::guard::ConfirmationTarget::Acknowledged(&acknowledged), SourceSet::default(), &mut evidence, INTERRUPTED, |instance| {
                 match instance {
                     None => Poll::Pending,

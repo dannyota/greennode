@@ -7,7 +7,7 @@ use crate::model::wire::{Field, WireField, decode_guarded, guarded_decoding};
 use crate::wire::product::{
     evidence::Evidence,
     guard::{ReceiptClass, SourceSet},
-    options::{AttemptCheck, Options, PathIds, Sources},
+    options::{AttemptCheck, Options, PathIds},
     output::PublicOutput,
 };
 use crate::wire::strict_json::field_matches;
@@ -399,10 +399,9 @@ impl<'a> Reads<'a> {
             read,
             (&[], &[("name", ""), ("page", &page), ("size", &size)]),
             &Options {
-                sources: Sources::Declared(sources),
                 receipt_class: ReceiptClass::Page,
                 attempt_check,
-                ..Options::DEFAULT
+                ..Options::with_sources(sources)
             },
             |raw, evidence| {
                 validate(raw)

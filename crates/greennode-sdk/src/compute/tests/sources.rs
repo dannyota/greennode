@@ -14,7 +14,7 @@ use std::{
 use serde_json::{Value, json};
 
 use super::*;
-use crate::wire::product::{evidence::Evidence, exit, guard::Guarded};
+use crate::wire::product::{evidence::Evidence, exit};
 use crate::{CredentialsProvider, Error, ErrorClass, Token, WriteDispatch};
 
 const EARLY: &str = "synthetic-early-compute-source";
@@ -144,42 +144,40 @@ async fn unrelated_dirty_receipt_does_not_block_empty_compute_reads_and_writes()
     let client = sequenced_client(&server, "hcm-3", vec![LATE; 5]);
     let (ctx, _) = RequestContext::new();
     let dirty_evidence = || {
-        let mut evidence = Evidence::for_write();
-        assert!(evidence.keep_guard_for_test(
-            "unrelated.Read",
-            format!(r#"{{"note":"{LATE}"}}"#).as_bytes(),
-        ));
-        Guarded::latest((), &evidence)
-            .unwrap()
-            .retain_carried(&mut evidence)
+        let evidence = Evidence::for_write();
+        let held = evidence
+            .retain_test_receipt(
+                "unrelated.Read",
+                format!(r#"{{"note":"{LATE}"}}"#).as_bytes(),
+            )
             .unwrap();
-        evidence
+        (evidence, held)
     };
     exit::scope(async {
+        let (mut evidence, _held) = dirty_evidence();
         let srv = client
-            .server_detail::<()>(&ctx, "server-1", &mut dirty_evidence())
+            .server_detail::<()>(&ctx, "server-1", &mut evidence)
             .await
             .unwrap();
         assert_eq!(srv.uuid, "server-1");
 
+        let (mut evidence, _held) = dirty_evidence();
         let page = client
-            .server_page::<()>(&ctx, 1, 10000, &mut dirty_evidence())
+            .server_page::<()>(&ctx, 1, 10000, &mut evidence)
             .await
             .unwrap();
         assert_eq!(page.total_item, 0);
 
+        let (mut evidence, _held) = dirty_evidence();
         let group = client
-            .group_detail::<()>(&ctx, "group-1", &mut dirty_evidence())
+            .group_detail::<()>(&ctx, "group-1", &mut evidence)
             .await
             .unwrap();
         assert_eq!(group.uuid, "group-1");
 
+        let (mut evidence, _held) = dirty_evidence();
         let groups = client
-            .group_page::<()>(
-                &ctx,
-                &ListServerGroupsInput::default(),
-                &mut dirty_evidence(),
-            )
+            .group_page::<()>(&ctx, &ListServerGroupsInput::default(), &mut evidence)
             .await
             .unwrap();
         assert_eq!(groups.total_item, 0);
@@ -193,6 +191,7 @@ async fn unrelated_dirty_receipt_does_not_block_empty_compute_reads_and_writes()
             overflow_overrides_status: false,
         };
         let empty = crate::wire::product::guard::SourceSet::default();
+        let (mut evidence, _held) = dirty_evidence();
         let _ = client
             .send_mutation::<()>(
                 &ctx,
@@ -200,7 +199,7 @@ async fn unrelated_dirty_receipt_does_not_block_empty_compute_reads_and_writes()
                 (&["key-1"], None),
                 false,
                 &empty,
-                &mut dirty_evidence(),
+                &mut evidence,
             )
             .await
             .unwrap();

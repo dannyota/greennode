@@ -22,7 +22,7 @@ use crate::wire::product::{
     absence::AbsenceRoute,
     evidence::Evidence,
     operation::{self, Operation, RouteAuth},
-    options::{Options, PathIds, Sources},
+    options::{Options, PathIds},
     redirect::{Classification, Retry},
     response, retry,
 };
@@ -465,10 +465,7 @@ impl Client {
             runtime,
             base,
             &op,
-            &Options {
-                sources: Sources::Declared(sources),
-                ..Options::DEFAULT
-            },
+            &Options::with_sources(sources),
             &path,
             &[],
             RouteAuth::Bearer(session.bearer_source()),

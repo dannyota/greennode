@@ -20,7 +20,7 @@ use crate::wire::product::{
     operation::{
         Operation, Reflection, RefusedGuard, RouteAuth, execute_raw, unsafe_guard_response,
     },
-    options::{Options, PathIds, Sources},
+    options::{Options, PathIds},
     redirect::{Classification, Retry},
     response::{active_budget, sanitize_error_text},
     retry,
@@ -186,8 +186,7 @@ impl Change {
             } else {
                 &[]
             },
-            sources: Sources::Declared(target.sources),
-            ..Options::DEFAULT
+            ..Options::with_sources(target.sources)
         };
         let reply = execute_raw(
             runtime,

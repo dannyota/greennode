@@ -327,7 +327,7 @@ impl Client {
             ctx,
             &base,
             read,
-            Selection::path(&[&zone, &project, id]).with_sources(&sources),
+            Selection::path(&[&zone, &project, id], &sources),
             &mut evidence,
             |raw, evidence| decode(&go_json(raw), evidence).map_err(|()| read.invalid(evidence)),
         )
@@ -364,7 +364,7 @@ impl Client {
                 ctx,
                 base,
                 read,
-                Selection::path(&[]).with_sources(&SourceSet::default()),
+                Selection::path(&[], &SourceSet::default()),
                 evidence,
             )
             .await?;

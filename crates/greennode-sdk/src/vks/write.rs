@@ -4,7 +4,7 @@ use crate::wire::product::guard::{Guarded, SourceSet, guarded_poll};
 use crate::wire::product::{
     evidence::Evidence,
     operation::{self, Operation, Output},
-    options::{Options, Sources},
+    options::Options,
     output::{FieldScan, PublicOutput},
     sender::Response,
 };
@@ -87,10 +87,7 @@ impl Client {
         op.no_redirect = true;
         op.report_redirect = true;
         let op = operation::GuardOperation::new(op);
-        let options = Options {
-            sources: Sources::Declared(sources),
-            ..Options::DEFAULT
-        };
+        let options = Options::with_sources(sources);
         let (_, state) = operation::execute_with_evidence::<ClusterStateReply>(
             runtime,
             base,
@@ -219,14 +216,16 @@ mod tests {
         let mut body = br#"{"id":"cluster-1","status":"CREATING"}"#.to_vec();
         body.resize(1 << 20, b' ');
         let completed = std::cell::Cell::new(0);
+        let carried = std::cell::RefCell::new(None);
         let result = tokio::task::unconstrained(wait_cluster(
             &ctx,
             &clock,
             &mut evidence,
             async |_, evidence| {
-                if !evidence.keep_guard_for_test("vks.GetCluster", &body) {
+                let Some(receipt) = evidence.retain_test_receipt("vks.GetCluster", &body) else {
                     return Err(Box::new(Error::new(ErrorClass::Api)));
-                }
+                };
+                *carried.borrow_mut() = Some(receipt);
                 completed.set(completed.get() + 1);
                 Ok(false)
             },

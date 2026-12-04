@@ -7,7 +7,7 @@ use crate::model::wire::{Field, go_json};
 use crate::wire::product::{
     evidence::Evidence,
     guard::SourceSet,
-    options::{Options, PathIds, Sources},
+    options::{Options, PathIds},
 };
 use crate::{Error, ErrorClass, Failure, List, PagedList, RequestContext};
 
@@ -177,7 +177,7 @@ impl Client {
                     ctx,
                     &base,
                     DETAIL,
-                    Selection::path(&[&zone, &project, &input.endpoint_id]).with_sources(&sources),
+                    Selection::path(&[&zone, &project, &input.endpoint_id], &sources),
                     &mut evidence,
                     |body, evidence| {
                         let text = go_json(body);
@@ -242,8 +242,7 @@ impl Client {
                     query: &[("params", &encoded)],
                     options: Options {
                         identifier_values: &identifiers,
-                        sources: Sources::Declared(&sources),
-                        ..Options::DEFAULT
+                        ..Options::with_sources(&sources)
                     },
                 },
                 &mut evidence,
@@ -309,8 +308,7 @@ impl Client {
                         query: &[("resourceUuid", &input.endpoint_id)],
                         options: Options {
                             headers,
-                            sources: Sources::Declared(sources),
-                            ..Options::DEFAULT
+                            ..Options::with_sources(sources)
                         },
                     },
                     &mut evidence,
@@ -371,7 +369,7 @@ impl Client {
             &ctx,
             base,
             REGIONS,
-            Selection::path(&[]).with_sources(&SourceSet::default()),
+            Selection::path(&[], &SourceSet::default()),
             evidence,
             |body, evidence| decode_regions(&go_json(body), evidence, false),
         )
@@ -405,7 +403,7 @@ impl Client {
                 &ctx,
                 base,
                 REGIONS,
-                Selection::path(&[]).with_sources(&SourceSet::default()),
+                Selection::path(&[], &SourceSet::default()),
                 evidence,
             )
             .await;

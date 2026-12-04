@@ -189,26 +189,18 @@ pub(super) fn bind_price_source<T: Serialize + PublicOutput>(
     evidence: &mut Evidence,
     invalid: impl Fn(&Evidence) -> Error,
     decode: impl FnOnce(&[u8], &Evidence) -> Result<T, Error>,
-    authorize: impl FnOnce(&T, &mut Evidence) -> Result<(), Error>,
+    authorize: impl FnOnce(&Guarded<T>, &Evidence) -> Result<(), Error>,
 ) -> Result<Guarded<T>, Error> {
     require_clean_receipt(reply, || invalid(evidence))?;
     let value = decode_accepted(reply, evidence, decode)?;
-    let receipt = reply.clean_receipt().ok_or_else(|| invalid(evidence))?;
-    if evidence.guards_reads() {
-        let checkpoint = evidence.guard_checkpoint();
-        receipt
-            .guard(())
-            .and_then(|proof| proof.retain(evidence))
-            .map_err(|error| *error)?;
-        let result = authorize(&value, evidence);
-        evidence.discard_guards_after(checkpoint);
-        result?;
-    }
     let guarded = reply
         .clean_receipt()
         .ok_or_else(|| invalid(evidence))?
         .guard_source(value, ReceiptClass::Ordinary, evidence)
         .map_err(|error| *error)?;
     guarded.recheck(evidence).map_err(|error| *error)?;
+    if evidence.guards_reads() {
+        authorize(&guarded, evidence)?;
+    }
     Ok(guarded)
 }

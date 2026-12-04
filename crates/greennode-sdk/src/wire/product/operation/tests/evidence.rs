@@ -1,7 +1,7 @@
 mod unicode_suffix;
 
 use super::*;
-use crate::wire::product::options::PathIds;
+use crate::wire::product::{guard::SourceSet, options::PathIds};
 use crate::{ErrorClass, Failure, Secret, WriteDispatch};
 use serde_json::{Value, json};
 
@@ -35,44 +35,16 @@ impl Output for Json {
 }
 
 #[tokio::test]
-async fn the_live_guard_receipt_limit_fails_closed_and_retirement_frees_space() {
-    let server = Server::start(vec![response("200 OK", b"{}"), response("200 OK", b"{}")]);
-    let mut evidence = Evidence::new();
-    assert!(evidence.keep_guard_for_test("test", b"{}"));
-    let checkpoint = evidence.guard_checkpoint();
-    for _ in checkpoint..512 {
-        assert!(evidence.keep_guard_for_test("test", b"{}"));
-    }
-    let mut op = declaration();
-    op.reflection = Reflection::Guard;
-    let options = Options::default();
-    let refused = call_evidence(&server, &op, &options, "one", "toy-first", &mut evidence)
-        .await
-        .unwrap_err();
-    assert!(refused.error().detail::<RefusedGuard>().is_some());
-    assert_eq!(evidence.guard_checkpoint(), 512);
-    evidence.discard_guards_after(checkpoint);
-    assert_eq!(evidence.guard_checkpoint(), checkpoint);
-    assert!(evidence.credentials().text_reflects("toy-first"));
-    assert!(
-        call_evidence(&server, &op, &options, "one", "toy-next", &mut evidence)
-            .await
-            .is_ok()
-    );
-    assert_eq!(evidence.guard_checkpoint(), checkpoint + 1);
-    assert_eq!(server.requests(), 2);
-}
-
-#[tokio::test]
 async fn ordinary_operation_refuses_reflected_wire_before_decode() {
     let server = Server::start(vec![response(
         "200 OK",
         br#"{"projectId":"pre6A6B6Cpost"}"#,
     )]);
+    let empty = SourceSet::default();
     let result = call_evidence(
         &server,
         &declaration(),
-        &Options::default(),
+        &Options::with_sources(&empty),
         "one",
         "jkl",
         &mut Evidence::new(),
@@ -85,10 +57,11 @@ async fn ordinary_operation_refuses_reflected_wire_before_decode() {
 #[tokio::test]
 async fn fallback_api_code_cannot_reflect_the_bearer() {
     let server = Server::start(vec![response("403 Forbidden", br#"{"message":"denied"}"#)]);
+    let empty = SourceSet::default();
     let failure = call_evidence(
         &server,
         &declaration(),
-        &Options::default(),
+        &Options::with_sources(&empty),
         "one",
         "Forbidden",
         &mut Evidence::new(),
@@ -108,7 +81,8 @@ async fn body_screens_bearer_spanning_key_and_delimiter() {
     ]);
     let mut op = declaration();
     op.reflection = crate::wire::product::operation::Reflection::Refuse;
-    let options = Options::default();
+    let empty = SourceSet::default();
+    let options = Options::with_sources(&empty);
     let mut evidence = Evidence::new();
     let token = "tail\":";
     let reflected = call_evidence(&server, &op, &options, "one", token, &mut evidence).await;
@@ -127,7 +101,8 @@ async fn body_screens_bearer_in_raw_escape_spelling() {
     ]);
     let mut op = declaration();
     op.reflection = crate::wire::product::operation::Reflection::Refuse;
-    let options = Options::default();
+    let empty = SourceSet::default();
+    let options = Options::with_sources(&empty);
     let mut evidence = Evidence::new();
     let reflected = call_evidence(&server, &op, &options, "one", "u005a", &mut evidence).await;
     let clean = call_evidence(&server, &op, &options, "one", "u005a", &mut evidence).await;
@@ -148,7 +123,8 @@ async fn body_screens_short_encodings_under_identifier_keys() {
     let server = Server::start(bodies.map(|body| response("200 OK", body)).into());
     let mut op = declaration();
     op.reflection = crate::wire::product::operation::Reflection::Refuse;
-    let options = Options::default();
+    let empty = SourceSet::default();
+    let options = Options::with_sources(&empty);
     let mut evidence = Evidence::new();
     let mut refused = Vec::new();
     for _ in bodies {
@@ -169,7 +145,8 @@ async fn body_does_not_render_ignored_numbers() {
     let mut op = declaration();
     op.reflection = crate::wire::product::operation::Reflection::Refuse;
     op.no_output = true;
-    let options = Options::default();
+    let empty = SourceSet::default();
+    let options = Options::with_sources(&empty);
     let mut outcomes = Vec::new();
     for token in ["e+06", "1000000"] {
         outcomes.push(
@@ -193,7 +170,8 @@ async fn retained_identifier_is_rescreened_after_later_bearer() {
     ]);
     let mut op = declaration();
     op.reflection = Reflection::Redact;
-    let options = Options::default();
+    let empty = SourceSet::default();
+    let options = Options::with_sources(&empty);
     let mut evidence = Evidence::new();
     let (_, retained) = call_evidence(&server, &op, &options, "one", "toy-first", &mut evidence)
         .await
@@ -310,7 +288,8 @@ async fn evidence_accumulates_across_success_and_send_failure() {
     ]);
     let mut evidence = Evidence::new();
     let op = declaration();
-    let options = Options::default();
+    let empty = SourceSet::default();
+    let options = Options::with_sources(&empty);
     assert!(
         call_evidence(&server, &op, &options, "one", "toy-first", &mut evidence)
             .await
@@ -335,7 +314,8 @@ async fn later_call_rejects_a_reflected_service_secret() {
     let server = Server::start(vec![response("200 OK", body), response("200 OK", body)]);
     let mut op = declaration();
     op.reflection = crate::wire::product::operation::Reflection::Refuse;
-    let options = Options::default();
+    let empty = SourceSet::default();
+    let options = Options::with_sources(&empty);
     let mut evidence = Evidence::new();
     let (_, output) = call_evidence(&server, &op, &options, "one", "toy-first", &mut evidence)
         .await
@@ -362,7 +342,8 @@ async fn settlement_failure_preserves_sanitized_decoded_output_and_dispatch() {
         class: redirect::Classification::Write,
         ..declaration()
     };
-    let options = Options::default();
+    let empty = SourceSet::default();
+    let options = Options::with_sources(&empty);
     let mut evidence = Evidence::new();
     let (_, output) = call_evidence(&server, &write, &options, "one", "toy-first", &mut evidence)
         .await
@@ -401,13 +382,14 @@ async fn fixed_header_is_sent_and_invalid_declarations_are_refused() {
     let server = Server::start(vec![response("200 OK", br#"{"id":"one"}"#)]);
     let mut evidence = Evidence::new();
     let op = declaration();
+    let empty = SourceSet::default();
     let options = Options {
         headers: &[
             ("user-type", "IAM_USER"),
             ("region", "r-1"),
             ("region_id", "r-1"),
         ],
-        ..Options::default()
+        ..Options::with_sources(&empty)
     };
     assert!(
         call_evidence(&server, &op, &options, "one", "toy-token", &mut evidence)
@@ -432,7 +414,7 @@ async fn fixed_header_is_sent_and_invalid_declarations_are_refused() {
     for headers in INVALID {
         let options = Options {
             headers,
-            ..Options::default()
+            ..Options::with_sources(&empty)
         };
         let failure = call_evidence(&server, &op, &options, "one", "toy-token", &mut evidence)
             .await
@@ -448,6 +430,7 @@ async fn fixed_header_cannot_echo_any_known_secret() {
     let mut evidence = Evidence::new();
     evidence.add_secret(&Secret::new("toy-issued"));
     let op = declaration();
+    let empty = SourceSet::default();
     const REFLECTED: &[&[(&str, &str)]] = &[
         &[("user-type", "toy-token")],
         &[("user-type", "toy-signin")],
@@ -457,7 +440,7 @@ async fn fixed_header_cannot_echo_any_known_secret() {
     for headers in REFLECTED {
         let options = Options {
             headers,
-            ..Options::default()
+            ..Options::with_sources(&empty)
         };
         assert!(
             call_evidence(&server, &op, &options, "one", "toy-token", &mut evidence)
@@ -473,7 +456,8 @@ async fn underscore_path_rule_is_opt_in_and_accepts_only_database_id_characters(
     let server = Server::start(vec![response("200 OK", br#"{"id":"one"}"#)]);
     let mut evidence = Evidence::new();
     let op = declaration();
-    let mut options = Options::default();
+    let empty = SourceSet::default();
+    let mut options = Options::with_sources(&empty);
     let failure = call_evidence(&server, &op, &options, "db_1-x", "toy-token", &mut evidence)
         .await
         .unwrap_err();
@@ -506,7 +490,8 @@ async fn failed_signin_withholds_partial_even_after_later_success() {
         ..declaration()
     };
     let read = declaration();
-    let options = Options::default();
+    let empty = SourceSet::default();
+    let options = Options::with_sources(&empty);
     let mut evidence = Evidence::new();
     let (_, output) = call_evidence(&server, &write, &options, "one", "toy-first", &mut evidence)
         .await
@@ -545,7 +530,8 @@ async fn route_inputs_cannot_reflect_prior_bearers_or_service_secrets() {
         response("200 OK", br#"{"id":"four"}"#),
     ]);
     let op = declaration();
-    let options = Options::default();
+    let empty = SourceSet::default();
+    let options = Options::with_sources(&empty);
     let mut evidence = Evidence::new();
     assert!(
         call_evidence(&server, &op, &options, "one", "toy-first", &mut evidence)
@@ -666,7 +652,7 @@ async fn raw_route(
         },
         &base,
         &op,
-        &Options::DEFAULT,
+        &Options::with_sources(&SourceSet::default()),
         &[],
         &[],
         auth,
@@ -681,7 +667,8 @@ async fn product_sender_records_bearer_before_a_dropped_exchange() {
     let (sent, received) = tokio::sync::oneshot::channel();
     let server = Server::start(vec![Response::StallBeforeHead(sent)]);
     let op = declaration();
-    let options = Options::default();
+    let empty = SourceSet::default();
+    let options = Options::with_sources(&empty);
     let mut evidence = Evidence::new();
     crate::RequestContext::with_response_screening(async {
         tokio::select! {
@@ -702,7 +689,7 @@ mod sources {
     use crate::wire::product::{
         exit,
         guard::{Guarded, ReceiptClass, SourceSet, receipt_test_counts::DECLARED_ATTEMPTS},
-        options::{AttemptCheck, DispatchObservation, Sources},
+        options::{AttemptCheck, DispatchObservation},
     };
     use std::sync::{
         Mutex,
@@ -803,7 +790,7 @@ mod sources {
             let reply = self
                 .raw(
                     &GuardOperation::new(declaration()),
-                    &Options::DEFAULT,
+                    &Options::with_sources(&SourceSet::default()),
                     "source",
                     &EvidenceSource::Token("toy-first"),
                     evidence,
@@ -891,10 +878,9 @@ mod sources {
                     .raw(
                         &op,
                         &Options {
-                            sources: Sources::Declared(sources),
                             attempt_check: Some(AttemptCheck(&check)),
                             dispatch_observer: Some(DispatchObservation(&observe)),
-                            ..Options::DEFAULT
+                            ..Options::with_sources(sources)
                         },
                         "selected",
                         &EvidenceSource::Token("toy-late"),
@@ -936,10 +922,9 @@ mod sources {
                 .raw(
                     &op,
                     &Options {
-                        sources: Sources::Declared(used.sources().unwrap()),
                         attempt_check: Some(AttemptCheck(&check)),
                         dispatch_observer: Some(DispatchObservation(&observe)),
-                        ..Options::DEFAULT
+                        ..Options::with_sources(used.sources().unwrap())
                     },
                     "selected",
                     &source,
@@ -989,10 +974,9 @@ mod sources {
             .raw(
                 &dependent(true),
                 &Options {
-                    sources: Sources::Declared(used.sources().unwrap()),
                     attempt_check: Some(AttemptCheck(&check)),
                     dispatch_observer: Some(DispatchObservation(&observe)),
-                    ..Options::DEFAULT
+                    ..Options::with_sources(used.sources().unwrap())
                 },
                 "selected",
                 &EvidenceSource::Token("toy-first"),
@@ -1017,9 +1001,9 @@ mod sources {
             let evidence = &mut Evidence::for_write();
             let op = declaration();
             let token = EvidenceSource::Token("toy-first");
-            let raw = peer
-                .raw(&op, &Options::DEFAULT, "one", &token, evidence)
-                .await;
+            let empty = SourceSet::default();
+            let options = Options::with_sources(&empty);
+            let raw = peer.raw(&op, &options, "one", &token, evidence).await;
             let raw_accepted = raw.is_ok_and(|reply| {
                 reply
                     .decode_projection(|body| {
@@ -1032,7 +1016,7 @@ mod sources {
                 peer.runtime(&mut || 0),
                 &peer.base,
                 &op,
-                &Options::DEFAULT,
+                &options,
                 &["one"],
                 &[],
                 &token,
@@ -1043,7 +1027,69 @@ mod sources {
             assert_eq!(raw_accepted, accepted);
             assert_eq!(typed.is_ok(), accepted);
             assert_eq!(peer.server.requests(), 2);
-            assert_eq!(evidence.guard_checkpoint(), 2 * usize::from(accepted));
+        }
+    }
+
+    #[tokio::test]
+    async fn unrelated_receipts_do_not_block_dispatch() {
+        for write in [false, true] {
+            let op = dependent(write);
+            let before = if write {
+                WriteDispatch::NotSent
+            } else {
+                WriteDispatch::NotAWrite
+            };
+            let peer = Peer::new(vec![
+                response("200 OK", br#"{"id":"used-clean"}"#),
+                response("200 OK", br#"{"id":"unrelated","note":"toy-late"}"#),
+                response("200 OK", b"{}"),
+                response("200 OK", b"{}"),
+            ]);
+            let mut evidence = if write {
+                Evidence::for_write()
+            } else {
+                Evidence::new()
+            };
+            let clean = peer.proof(&mut evidence).await;
+            let unrelated_dirty = peer.proof(&mut evidence).await;
+            let empty = SourceSet::default();
+
+            let refused = peer
+                .raw(
+                    &op,
+                    &Options::with_sources(unrelated_dirty.sources().unwrap()),
+                    "used",
+                    &EvidenceSource::Token("toy-late"),
+                    &mut evidence,
+                )
+                .await;
+            assert_eq!(outcome(refused), (true, Some(before)));
+            assert_eq!(peer.server.requests(), 2);
+
+            let with_clean = peer
+                .raw(
+                    &op,
+                    &Options::with_sources(clean.sources().unwrap()),
+                    "used",
+                    &EvidenceSource::Token("toy-late"),
+                    &mut evidence,
+                )
+                .await;
+            assert_eq!(outcome(with_clean), (true, None));
+            assert_eq!(peer.server.requests(), 3);
+
+            let with_empty = peer
+                .raw(
+                    &op,
+                    &Options::with_sources(&empty),
+                    "used",
+                    &EvidenceSource::Token("toy-late"),
+                    &mut evidence,
+                )
+                .await;
+            assert_eq!(outcome(with_empty), (true, None));
+            assert_eq!(peer.server.requests(), 4);
+            drop(unrelated_dirty);
         }
     }
 }

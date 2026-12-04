@@ -84,8 +84,6 @@ impl Response {
             receipt_screen,
             receipt_policy,
             receipt: guard::ReceiptSlot::default(),
-            pending_read: None,
-            pending_absence: None,
             project_output: inputs.project_output
                 && (inputs.redact_output || reflection.is_clean()),
             write_response: matches!(op.class, redirect::Classification::Write),
@@ -171,9 +169,6 @@ impl Response {
         #[cfg(any(test, feature = "test-support"))]
         if !self.flow.typed {
             self.record_flow(&crate::wire::strict_json::Shape::Any);
-        }
-        if let Some(read) = &self.pending_read {
-            read.accept();
         }
     }
 

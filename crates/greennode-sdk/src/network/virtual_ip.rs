@@ -177,8 +177,9 @@ impl Client {
             self.vserver_inventory_base()?,
             VIRTUAL_IP,
             Selection {
+                path: &[&project, id],
+                query: &[],
                 options,
-                ..Selection::path(&[&project, id])
             },
             evidence,
         )
@@ -364,7 +365,7 @@ impl Client {
             ctx,
             self.vserver_inventory_base()?,
             read,
-            Selection::path(&[project, id]).with_sources(sources),
+            Selection::path(&[project, id], sources),
             evidence,
         )
         .await
