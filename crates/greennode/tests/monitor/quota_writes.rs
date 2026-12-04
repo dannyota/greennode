@@ -29,8 +29,23 @@ const FREE: &str = r#"{"optimumPrice":0}"#;
 const WARNING: &str =
     include_str!("../fixtures/monitor/set-synthetic-quota-auto-renew.stderr.golden");
 
-#[tokio::test]
-async fn exhausted_pending_notification_order_prints_reconcile_guidance() {
+#[test]
+fn exhausted_pending_notification_order_prints_reconcile_guidance() {
+    std::thread::Builder::new()
+        .stack_size(1 << 20)
+        .spawn(|| {
+            tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap()
+                .block_on(exhausted_pending_notification_order());
+        })
+        .unwrap()
+        .join()
+        .unwrap();
+}
+
+async fn exhausted_pending_notification_order() {
     use greennode::cli::{Invocation, run_invocation};
     use greennode_sdk::testing::{Product, credential_limit_fixture, with_write_loopback};
     use greennode_sdk::{

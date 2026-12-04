@@ -44,7 +44,7 @@ pub(crate) fn current_index() -> Option<super::evidence::SharedIndex> {
 }
 
 pub(crate) async fn scope<T>(future: impl Future<Output = T>) -> T {
-    scope_with(super::evidence::SharedIndex::default(), future).await
+    scope_with(super::evidence::SharedIndex::default(), Box::pin(future)).await
 }
 
 pub(crate) async fn isolated_scope<T>(future: impl Future<Output = T>) -> T {
@@ -122,6 +122,7 @@ pub async fn matcher_fixture_scope<T>(future: impl Future<Output = T>) -> T {
 #[cfg(any(test, feature = "test-support"))]
 #[allow(missing_docs)]
 pub async fn credential_limit_fixture<T>(remaining: usize, future: impl Future<Output = T>) -> T {
+    let future = Box::pin(future);
     scope(async move {
         let mut credentials = SentCredentials::default();
         for index in 0..256 - remaining {
@@ -363,7 +364,7 @@ macro_rules! finish {
     ($operation:literal, $future:expr; monitor) => {
         $crate::wire::product::exit::finish!(
             $operation,
-            $crate::wire::product::response::monitor_projection($future)
+            $crate::wire::product::response::monitor_projection(Box::pin($future))
         )
     };
     ($operation:literal, $future:expr) => {
