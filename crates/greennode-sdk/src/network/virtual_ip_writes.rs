@@ -163,7 +163,7 @@ impl Client {
             if !input.ip_address.is_empty() && input.ip_address.parse::<Ipv4Addr>().is_err() {
                 return Err(not_sent(input_error(
                     CREATE.id,
-                    ": IPAddress must be an IPv4 address such as 10.20.0.10",
+                    " requires IPAddress an IPv4 address",
                 )));
             }
             let raw = self

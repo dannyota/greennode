@@ -243,6 +243,76 @@ async fn vpc_create_uses_a_path_id_only_when_it_will_poll() {
 }
 
 #[tokio::test]
+async fn network_validation_errors_match_value_free_baseline_messages() {
+    let server = Server::start(vec![]);
+    let client = client(&server);
+    let ctx = RequestContext::new().0;
+    let failure = client
+        .create_vpc(&ctx, CreateVpcInput::new("name", "192.0.2.1/24"))
+        .await
+        .unwrap_err();
+    assert_eq!(
+        failure.error().api_error().unwrap().message(),
+        "vngcloud: invalid input: network.CreateVPC requires CIDR an IPv4 CIDR prefix with no host bits set"
+    );
+    let failure = client
+        .add_network_acl_rule(
+            &ctx,
+            AddNetworkAclRuleInput::new("acl-1", "ingress", 2000, "tcp", "192.0.2.0/24", "allow"),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(
+        failure.error().api_error().unwrap().message(),
+        "vngcloud: invalid input: network.AddNetworkACLRule requires Priority 1 to 1999"
+    );
+    for (cidr, expected) in [
+        ("not-a-prefix", "an IPv4 CIDR prefix"),
+        ("2001:db8::1/64", "an IPv4 CIDR prefix"),
+    ] {
+        let failure = client
+            .create_vpc(&ctx, CreateVpcInput::new("name", cidr))
+            .await
+            .unwrap_err();
+        assert_eq!(
+            failure.error().api_error().unwrap().message(),
+            format!("vngcloud: invalid input: network.CreateVPC requires CIDR {expected}")
+        );
+    }
+    for (target, expected) in [
+        ("bad-address", "an IP address"),
+        ("fe80::1%en0", "an IP address without a zone"),
+    ] {
+        let failure = client
+            .add_route(&ctx, AddRouteInput::new("rt-1", "192.0.2.0/24", target))
+            .await
+            .unwrap_err();
+        assert_eq!(
+            failure.error().api_error().unwrap().message(),
+            format!("vngcloud: invalid input: network.AddRoute requires Target {expected}")
+        );
+    }
+    assert_eq!(server.requests(), 0);
+}
+
+#[tokio::test]
+async fn dhcp_validation_uses_value_free_baseline_message() {
+    let server = Server::start(vec![]);
+    let failure = client(&server)
+        .create_dhcp_options(
+            &RequestContext::new().0,
+            CreateDhcpOptionsInput::new("name", vec!["not-an-address".into()]),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(
+        failure.error().api_error().unwrap().message(),
+        "vngcloud: invalid input: network.CreateDHCPOptions requires DNSServers IPv4 addresses"
+    );
+    assert_eq!(server.requests(), 0);
+}
+
+#[tokio::test]
 async fn subnet_delete_checks_servers_before_other_guards() {
     let server = Server::start(vec![
         reply(

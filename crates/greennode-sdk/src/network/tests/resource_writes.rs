@@ -13,6 +13,76 @@ fn session(replies: Vec<Response>) -> (Server, Client, RequestContext) {
 }
 
 #[tokio::test]
+async fn security_group_rule_validation_uses_value_free_baseline_message() {
+    let (server, client, ctx) = session(vec![]);
+    let input = CreateSecurityGroupRuleInput::new("sg-1", "invalid", "tcp", "192.0.2.0/24");
+    let failure = client
+        .create_security_group_rule(&ctx, input)
+        .await
+        .unwrap_err();
+    assert_eq!(
+        failure.error().api_error().unwrap().message(),
+        "vngcloud: invalid input: network.CreateSecurityGroupRule requires Direction ingress or egress"
+    );
+    for (cidr, ether, min, max, expected) in [
+        ("bad-cidr", "", 0, 0, "RemoteIPPrefix a CIDR prefix"),
+        (
+            "192.0.2.0/24",
+            "IPv6",
+            0,
+            0,
+            "EtherType the RemoteIPPrefix address family",
+        ),
+        ("192.0.2.0/24", "", -1, 0, "PortRangeMin 0 to 65535"),
+        ("192.0.2.0/24", "", 1, 65536, "PortRangeMax 0 to 65535"),
+        (
+            "192.0.2.0/24",
+            "",
+            2,
+            1,
+            "PortRangeMin at most PortRangeMax",
+        ),
+        (
+            "192.0.2.0/24",
+            "",
+            0,
+            0,
+            "PortRangeMin at least 1 for TCP or UDP",
+        ),
+    ] {
+        let mut input = CreateSecurityGroupRuleInput::new("sg-1", "ingress", "tcp", cidr);
+        input.ether_type = ether.into();
+        input.port_range_min = min;
+        input.port_range_max = max;
+        let failure = client
+            .create_security_group_rule(&ctx, input)
+            .await
+            .unwrap_err();
+        assert_eq!(
+            failure.error().api_error().unwrap().message(),
+            format!("vngcloud: invalid input: network.CreateSecurityGroupRule requires {expected}")
+        );
+    }
+    assert_eq!(server.requests(), 0);
+}
+
+#[tokio::test]
+async fn virtual_ip_validation_uses_value_free_baseline_message() {
+    let (server, client, ctx) = session(vec![]);
+    let mut input = CreateVirtualIpAddressInput::new("subnet-1", "name", "Active/Standby");
+    input.ip_address = "invalid-address".into();
+    let failure = client
+        .create_virtual_ip_address(&ctx, input)
+        .await
+        .unwrap_err();
+    assert_eq!(
+        failure.error().api_error().unwrap().message(),
+        "vngcloud: invalid input: network.CreateVirtualIPAddress requires IPAddress an IPv4 address"
+    );
+    assert_eq!(server.requests(), 0);
+}
+
+#[tokio::test]
 async fn group_delete_refuses_case_variant_inventory() {
     let (server, client, ctx) = session(vec![
         response("200 OK", r#"{"data":{"id":"sg-1","system":false}}"#),
