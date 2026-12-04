@@ -228,7 +228,7 @@ impl Client {
             )
             .await?;
         check_sources(evidence, &scope.sources)?;
-        let quote = bind_price_source(
+        let (quote, quote_sources) = bind_price_source(
             &reply,
             evidence,
             |evidence| catalog_invalid(read, evidence),
@@ -246,11 +246,10 @@ impl Client {
                     evidence,
                     &[quote.monthly_price],
                 )
+                .map(Some)
             },
         )?;
-        scope
-            .sources
-            .extend(quote.sources().map_err(|error| *error)?);
+        scope.sources.extend(&quote_sources);
         quote.into_checked(evidence).map_err(|error| *error)
     }
 

@@ -10,7 +10,7 @@ use crate::error::SafeText;
 use crate::model::wire::{Field, WireField, go_json};
 use crate::wire::product::{
     evidence::{Evidence, SentCredentials},
-    guard::{AcknowledgedId, Guarded},
+    guard::{AcknowledgedId, Guarded, SourceSet},
     operation::{self, Operation, Reflection, RouteAuth},
     options::{AttemptCheck, Options, PathIds},
     redirect::{Classification, Retry},
@@ -540,10 +540,10 @@ pub(super) fn check_quote<T>(
     source: &Guarded<T>,
     evidence: &Evidence,
     amounts: &[f64],
-) -> Result<(), Error> {
-    let (price, cap) = Guarded::price_from(source, evidence, price, cap)
-        .and_then(|guarded| guarded.into_checked(evidence))
-        .map_err(|error| *error)?;
+) -> Result<SourceSet, Error> {
+    let priced = Guarded::price_from(source, evidence, price, cap).map_err(|error| *error)?;
+    let price_sources = priced.sources().map_err(|error| *error)?.clone();
+    let (price, cap) = priced.into_checked(evidence).map_err(|error| *error)?;
     let credentials = evidence.credentials();
     if !evidence.can_retain_partial()
         || evidence.text_reflects("VND")
@@ -571,7 +571,7 @@ pub(super) fn check_quote<T>(
             evidence,
         ));
     }
-    Ok(())
+    Ok(price_sources)
 }
 
 #[expect(clippy::result_large_err, reason = "SDK errors are returned by value")]

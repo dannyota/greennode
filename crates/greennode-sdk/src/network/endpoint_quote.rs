@@ -159,7 +159,7 @@ impl EndpointQuote<'_> {
             )
             .await
             .map_err(|error| endpoint_error(price, error, self.evidence))?;
-        let quote = bind_price_source(
+        let (quote, quote_sources) = bind_price_source(
             &reply,
             self.evidence,
             |evidence| price.invalid(evidence),
@@ -167,7 +167,7 @@ impl EndpointQuote<'_> {
             |guarded, evidence| {
                 let quote = guarded.recheck(evidence).map_err(|error| *error)?;
                 if quote.monthly_price != 0.0 {
-                    super::mutations::check_quote(
+                    return super::mutations::check_quote(
                         price.id,
                         "quote",
                         quote.monthly_price,
@@ -175,13 +175,13 @@ impl EndpointQuote<'_> {
                         guarded,
                         evidence,
                         &[quote.monthly_price],
-                    )?;
+                    )
+                    .map(Some);
                 }
-                Ok(())
+                Ok(None)
             },
         )?;
-        self.sources
-            .extend(quote.sources().map_err(|error| *error)?);
+        self.sources.extend(&quote_sources);
         decide_with_sources(self.evidence, &self.sources, |_| ()).map_err(|error| *error)?;
         let quote = quote.into_checked(self.evidence).map_err(|error| *error)?;
         if quote.monthly_price == 0.0 {

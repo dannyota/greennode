@@ -48,7 +48,7 @@ pub(super) fn rotated_options(rotate_at: usize) -> ConfigOptions {
     rotating_options(rotate_at, LATER)
 }
 
-fn rotating_options(rotate_at: usize, replacement: &'static str) -> ConfigOptions {
+pub(super) fn rotating_options(rotate_at: usize, replacement: &'static str) -> ConfigOptions {
     ConfigOptions::default()
         .with_region("hcm-3".into())
         .with_credentials_provider(Arc::new(Rotating {
