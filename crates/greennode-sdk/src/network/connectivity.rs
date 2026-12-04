@@ -54,6 +54,7 @@ impl Client {
         input: ListWanIpsInput,
     ) -> Result<ListWanIpsOutput, Failure<ListWanIpsOutput>> {
         crate::wire::product::exit::finish!("network.ListWANIPs", async {
+            crate::wire::product::exit::record_origins!(self.session, input, ListWanIpsInput; name, page, size);
             self.list_route_inventory(ctx, WAN_IPS, (&input.name, input.page, input.size))
                 .await
                 .map_err(failure)
@@ -67,6 +68,7 @@ impl Client {
         input: ListNetworkInterfacesInput,
     ) -> Result<ListNetworkInterfacesOutput, Failure<ListNetworkInterfacesOutput>> {
         crate::wire::product::exit::finish!("network.ListNetworkInterfaces", async {
+            crate::wire::product::exit::record_origins!(self.session, input, ListNetworkInterfacesInput; name, page, size);
             self.list_route_inventory(ctx, INTERFACES, (&input.name, input.page, input.size))
                 .await
                 .map_err(failure)
@@ -80,6 +82,7 @@ impl Client {
         input: ListPeeringsInput,
     ) -> Result<ListPeeringsOutput, Failure<ListPeeringsOutput>> {
         crate::wire::product::exit::finish!("network.ListPeerings", async {
+            crate::wire::product::exit::record_origins!(self.session, input, ListPeeringsInput; name, page, size);
             self.list_route_inventory(ctx, PEERINGS, (&input.name, input.page, input.size))
                 .await
                 .map_err(failure)
@@ -93,6 +96,7 @@ impl Client {
         input: ListInterconnectsInput,
     ) -> Result<ListInterconnectsOutput, Failure<ListInterconnectsOutput>> {
         crate::wire::product::exit::finish!("network.ListInterconnects", async {
+            crate::wire::product::exit::record_origins!(self.session, input, ListInterconnectsInput; name, page, size);
             self.list_route_inventory(ctx, INTERCONNECTS, (&input.name, input.page, input.size))
                 .await
                 .map_err(failure)

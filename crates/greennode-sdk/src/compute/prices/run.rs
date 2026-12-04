@@ -44,6 +44,7 @@ impl Client {
         input: ListFlavorPricesInput,
     ) -> Result<ListFlavorPricesOutput, Failure<ListFlavorPricesOutput>> {
         crate::wire::product::exit::finish!("compute.ListFlavorPrices", async {
+            crate::wire::product::exit::record_origins!(self.session, input, ListFlavorPricesInput; zone_id, root_disk_type_id, family, platform, name, min_ram, max_ram, include_non_public, available_only, max_requests, allow_partial);
             validate(&input).map_err(|error| failure(*error))?;
             let mut run = Run {
                 catalog: Catalog::new(&self.session, ctx, input.max_requests),

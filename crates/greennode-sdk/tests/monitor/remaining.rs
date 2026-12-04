@@ -15,6 +15,48 @@ fn history_input() -> ListCheckAlarmHistoryInput {
 }
 
 #[tokio::test]
+async fn history_read_ignores_dropped_fields_in_flow_check() {
+    use greennode_sdk::monitor::GetCheckInput;
+    use greennode_sdk::testing::flow_check_scope;
+    let mut history: serde_json::Value = serde_json::from_str(HISTORY).unwrap();
+    history["ignored"] = serde_json::json!("independent-check");
+    let server = Server::start(vec![
+        response("200 OK", SNAPSHOT),
+        response("200 OK", DEFINITION),
+        response("200 OK", &history.to_string()),
+        response("200 OK", r#"{"id":"independent-check"}"#),
+        response("200 OK", r#"{"id":"transition-1"}"#),
+    ]);
+    let ctx = RequestContext::new().0;
+    let client = client(&server);
+    let (independent, known) = flow_check_scope(
+        "monitor history projection",
+        &[],
+        None,
+        RequestContext::with_response_screening(async {
+            client
+                .list_check_alarm_history(&ctx, history_input())
+                .await
+                .unwrap();
+            let independent = client
+                .get_check(&ctx, GetCheckInput::new("independent-check"))
+                .await;
+            let known = client
+                .get_check(&ctx, GetCheckInput::new("transition-1"))
+                .await;
+            (independent, known)
+        }),
+    )
+    .await;
+    assert_eq!(server.requests(), 4);
+    assert!(independent.is_ok());
+    assert_eq!(
+        known.unwrap_err().error().api_error().unwrap().code(),
+        "ResponseSourceCheck"
+    );
+}
+
+#[tokio::test]
 async fn check_output_exit_refuses_assembled_credential() {
     use greennode_sdk::monitor::GetCheckInput;
     let server = Server::start(vec![response("200 OK", r#"{"id":"chk-1","name":"probe"}"#)]);

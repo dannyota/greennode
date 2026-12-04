@@ -95,6 +95,7 @@ impl Client {
         input: QuoteCreateEndpointInput,
     ) -> Result<QuoteCreateEndpointOutput, Failure<QuoteCreateEndpointOutput>> {
         crate::wire::product::exit::finish!("network.QuoteCreateEndpoint", async {
+            crate::wire::product::exit::record_origins_unset!(self.session, input; name, vpc_id, subnet_id, availability_zone_id, category_id, service_id, package_id, max_price);
             let mut evidence = self.request_evidence(ctx).map_err(failure)?;
             check_input(&input, &evidence).map_err(|error| failure(screen(error, &evidence)))?;
             let mut quote = EndpointQuote::new(self, ctx, &mut evidence, OP)

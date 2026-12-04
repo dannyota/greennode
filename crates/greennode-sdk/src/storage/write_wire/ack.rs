@@ -44,6 +44,9 @@ pub(in crate::storage) struct Ack {
     pub(in crate::storage) raw_code: Option<Box<RawValue>>,
     pub(in crate::storage) error_msg: Option<String>,
     pub(in crate::storage) data: Option<Box<RawValue>>,
+    pub(in crate::storage) key_metadata: Option<Result<Option<super::super::S3Key>, ()>>,
+    pub(in crate::storage) principal:
+        Option<Result<super::super::EnsureServiceAccountPrincipalOutput, Error>>,
 }
 
 #[derive(Deserialize)]

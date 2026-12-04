@@ -11,6 +11,7 @@ use super::{Client, failure};
 
 /// Parameters for pricing a new regional load balancer.
 #[derive(Clone, Default)]
+#[cfg_attr(any(test, feature = "test-support"), derive(serde::Serialize))]
 pub struct CreateLoadBalancerInput {
     /// Display name, which does not affect the quote.
     pub name: String,
@@ -43,6 +44,7 @@ crate::error::debug_record!(CreateLoadBalancerInput {
 
 /// Parameters for pricing a new package for an existing regional load balancer.
 #[derive(Clone, Default)]
+#[cfg_attr(any(test, feature = "test-support"), derive(serde::Serialize))]
 pub struct ResizeLoadBalancerInput {
     /// ID of the load balancer to price.
     pub load_balancer_id: String,
@@ -73,6 +75,9 @@ impl Client {
         input: CreateLoadBalancerInput,
     ) -> Result<GetQuoteOutput, Failure<GetQuoteOutput>> {
         crate::wire::product::exit::finish!("loadbalancer.QuoteCreateLoadBalancer", async {
+            #[cfg(any(test, feature = "test-support"))]
+            self.session
+                .record_origin_input(&input, Some(&CreateLoadBalancerInput::default()));
             const OP: &str = "loadbalancer.QuoteCreateLoadBalancer";
             let mut evidence = self.quote_evidence(ctx, Evidence::new()).map_err(failure)?;
             screen_input(&evidence, [&*input.package_id, &input.zone_id]).map_err(failure)?;
@@ -110,6 +115,9 @@ impl Client {
         input: ResizeLoadBalancerInput,
     ) -> Result<GetQuoteOutput, Failure<GetQuoteOutput>> {
         crate::wire::product::exit::finish!("loadbalancer.QuoteResizeLoadBalancer", async {
+            #[cfg(any(test, feature = "test-support"))]
+            self.session
+                .record_origin_input(&input, Some(&ResizeLoadBalancerInput::default()));
             const OP: &str = "loadbalancer.QuoteResizeLoadBalancer";
             let mut evidence = self.quote_evidence(ctx, Evidence::new()).map_err(failure)?;
             screen_input(&evidence, [&*input.load_balancer_id, &input.package_id])

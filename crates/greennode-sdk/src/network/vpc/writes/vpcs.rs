@@ -53,6 +53,7 @@ impl Client {
         input: CreateVpcInput,
     ) -> Result<CreateVpcOutput, Failure<CreateVpcOutput>> {
         crate::wire::product::exit::finish!("network.CreateVPC", async {
+            crate::wire::product::exit::record_origins_unset!(self.session, input; name, cidr, no_wait);
             let mut write = Write::new(
                 self,
                 ctx,
@@ -110,6 +111,7 @@ impl Client {
         input: UpdateVpcInput,
     ) -> Result<UpdateVpcOutput, Failure<UpdateVpcOutput>> {
         crate::wire::product::exit::finish!("network.UpdateVPC", async {
+            crate::wire::product::exit::record_origins_unset!(self.session, input; vpc_id, name);
             let mut write = Write::new(
                 self,
                 ctx,
@@ -143,6 +145,7 @@ impl Client {
         input: DeleteVpcInput,
     ) -> Result<DeleteVpcOutput, Failure<DeleteVpcOutput>> {
         crate::wire::product::exit::finish!("network.DeleteVPC", async {
+            crate::wire::product::exit::record_origins_unset!(self.session, input; vpc_id, no_wait);
             let mut write = Write::new(
                 self,
                 ctx,
@@ -198,6 +201,7 @@ impl Client {
         input: EnableVpcPrivateDnsInput,
     ) -> Result<EnableVpcPrivateDnsOutput, Failure<EnableVpcPrivateDnsOutput>> {
         crate::wire::product::exit::finish!("network.EnableVPCPrivateDNS", async {
+            crate::wire::product::exit::record_origins_unset!(self.session, input; vpc_id, no_wait);
             let mut write = Write::new(
                 self,
                 ctx,

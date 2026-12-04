@@ -1,3 +1,6 @@
+mod projections;
+mod quota_projections;
+
 use crate::testing::Server;
 use crate::{Config, ConfigOptions, EndpointOverrides, RequestContext, Secret};
 
@@ -240,9 +243,8 @@ mod remaining {
             let mut evidence = Evidence::from_credentials(&credentials);
             let result: Result<(), Failure<()>> = exit::finish!("", async {
                 client
-                    .read(&ctx, &read, &[], &[], &mut evidence)
+                    .read_projected(&ctx, &read, &[], &[], &mut evidence, |_, _| Ok(()))
                     .await
-                    .map(|_| ())
                     .map_err(failure)
             });
             (
@@ -394,16 +396,16 @@ async fn resumed_monitor_read_must_declare_the_attached_cached_sources() {
                 let empty = SourceSet::default();
                 let sources = if declared { &attached } else { &empty };
                 client
-                    .read_status_guarded(
+                    .read_status_projected(
                         &ctx,
                         &consumer,
-                        &[id],
-                        &[],
+                        (&[id], &[]),
                         &mut evidence,
                         ReadGuards {
                             sources: Some(sources),
                             ..ReadGuards::default()
                         },
+                        |_, _| Ok(()),
                     )
                     .await
             }),

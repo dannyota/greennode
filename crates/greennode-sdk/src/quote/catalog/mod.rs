@@ -155,7 +155,10 @@ impl<'a> Catalog<'a> {
             .await
     }
 
-    pub(crate) async fn exchange(&mut self, req: Request<'_>) -> Result<Box<RawValue>, Box<Error>> {
+    pub(crate) async fn exchange(
+        &mut self,
+        req: Request<'_>,
+    ) -> Result<request::Projection, Box<Error>> {
         self.exchange_with_sources(req, &SourceSet::default()).await
     }
 
@@ -163,7 +166,7 @@ impl<'a> Catalog<'a> {
         &mut self,
         req: Request<'_>,
         sources: &SourceSet,
-    ) -> Result<Box<RawValue>, Box<Error>> {
+    ) -> Result<request::Projection, Box<Error>> {
         let operation = req.operation;
         self.exchange_validated(req, operation, CatalogueGuard::Projected(sources))
             .await
@@ -256,7 +259,7 @@ impl<'a> Catalog<'a> {
         req: Request<'_>,
         validation_op: &'static str,
         guard: CatalogueGuard<'_>,
-    ) -> Result<Box<RawValue>, Box<Error>> {
+    ) -> Result<request::Projection, Box<Error>> {
         self.reserve_exchange(&req)?;
         let ctx = &self.ctx;
         let clock = self.session.clock();

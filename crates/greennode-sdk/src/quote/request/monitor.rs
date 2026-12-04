@@ -65,8 +65,15 @@ pub(crate) fn is_log_price(operation: &str) -> bool {
 pub(crate) const LOG_QUOTE: &str = "monitor.QuoteCreateLogProject";
 
 #[derive(Default, serde::Deserialize)]
-#[serde(transparent)]
-struct MonitorDocument(Option<Box<RawValue>>);
+#[cfg_attr(any(test, feature = "test-support"), derive(serde::Serialize))]
+pub(crate) struct MonitorDocument {
+    #[serde(skip_deserializing)]
+    #[cfg_attr(any(test, feature = "test-support"), serde(skip_serializing))]
+    raw: Option<Box<RawValue>>,
+    #[cfg(any(test, feature = "test-support"))]
+    #[serde(skip_deserializing)]
+    price: f64,
+}
 
 impl Output for MonitorDocument {
     const SCHEMA: Shape<'static> = Shape::Object(&[ShapeField {
@@ -77,7 +84,11 @@ impl Output for MonitorDocument {
     fn decode_response(op: &Operation, response: &sender::Response) -> Result<Self, Box<Error>> {
         check_response(op, response)?;
         response.decode_projection(|body| {
-            document(op, response.status, body).map(|(raw, _)| Self(Some(raw)))
+            document(op, response.status, body).map(|(raw, _price)| Self {
+                raw: Some(raw),
+                #[cfg(any(test, feature = "test-support"))]
+                price: _price,
+            })
         })
     }
 }
@@ -168,7 +179,7 @@ pub(super) async fn exchange(
     )
     .await;
     match result {
-        Ok((_, output)) => output.0.ok_or_else(|| Box::new(invalid(operation.id))),
+        Ok((_, output)) => output.raw.ok_or_else(|| Box::new(invalid(operation.id))),
         Err(failure) => Err(Box::new(failure_error(
             operation.id,
             failure.into_parts().0,

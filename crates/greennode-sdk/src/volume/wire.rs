@@ -1,15 +1,10 @@
 use std::collections::BTreeMap;
 
-use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Number, Value, value::RawValue};
 
-use crate::wire::product::{
-    evidence::Evidence,
-    operation::{Operation, Output},
-    sender::Response,
-};
-use crate::wire::strict_json::{self, FieldNames, Shape};
+use crate::wire::product::evidence::Evidence;
+use crate::wire::strict_json::{self, FieldNames};
 use crate::{Error, ErrorClass, Failure, WriteDispatch};
 
 pub(super) const CAP: usize = 8 << 20;
@@ -20,34 +15,7 @@ pub(super) const DETAIL_SHAPE: &str =
 pub(super) const SNAPSHOT_SHAPE: &str = "invalid response shape; body withheld";
 const WITHHELD: &str = "volume response withheld";
 
-#[derive(Default, Deserialize)]
-#[serde(transparent)]
 pub(super) struct Document(pub(super) Option<Box<RawValue>>);
-
-impl Output for Document {
-    const SCHEMA: Shape<'static> = Shape::Any;
-
-    fn decode_response(operation: &Operation, reply: &Response) -> Result<Self, Box<Error>> {
-        reply.classify(
-            operation.id,
-            operation.success,
-            (true, operation.sensitive, operation.retry),
-            false,
-        )?;
-        reply.decode_projection(|body| {
-            let body = crate::model::wire::go_json(body);
-            let value = serde_json::from_str(&body).map_err(|_| {
-                Box::new(api(
-                    operation.id,
-                    None,
-                    "",
-                    "response failed to decode; body withheld",
-                ))
-            })?;
-            Ok(Self(Some(value)))
-        })
-    }
-}
 
 #[derive(Debug)]
 pub(super) enum ShapeIssue {

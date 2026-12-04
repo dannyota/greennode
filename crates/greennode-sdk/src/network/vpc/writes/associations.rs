@@ -37,6 +37,7 @@ impl Client {
         input: AssociateNetworkAclSubnetInput,
     ) -> Result<AssociateNetworkAclSubnetOutput, Failure<AssociateNetworkAclSubnetOutput>> {
         crate::wire::product::exit::finish!("network.AssociateNetworkACLSubnet", async {
+            crate::wire::product::exit::record_origins_unset!(self.session, input; network_acl_id, subnet_id, no_wait);
             let mut write = Write::new(
                 self,
                 ctx,
@@ -91,6 +92,7 @@ impl Client {
     ) -> Result<DisassociateNetworkAclSubnetOutput, Failure<DisassociateNetworkAclSubnetOutput>>
     {
         crate::wire::product::exit::finish!("network.DisassociateNetworkACLSubnet", async {
+            crate::wire::product::exit::record_origins_unset!(self.session, input; network_acl_id, subnet_id, no_wait);
             let mut write = Write::new(
                 self,
                 ctx,

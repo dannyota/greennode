@@ -69,11 +69,63 @@ pub(super) fn active(attrs: &[syn::Attribute], config: Config) -> Result<bool, S
                 let lint = ["allow", "expect", "warn", "deny"]
                     .iter()
                     .any(|name| attached.path().is_ident(name));
-                if !lint {
-                    return Err("a cfg_attr attaching a non-lint attribute".to_owned());
+                let flow_serde = match attached {
+                    syn::Meta::List(list) if list.path.is_ident("derive") => list
+                        .parse_args_with(
+                            syn::punctuated::Punctuated::<syn::Path, syn::Token![,]>::parse_terminated,
+                        )
+                        .is_ok_and(|paths| {
+                            paths.len() == 1 && paths[0].is_ident("Serialize")
+                                || paths.len() == 1
+                                    && paths[0].segments.len() == 2
+                                    && paths[0].segments[0].ident == "serde"
+                                    && paths[0].segments[1].ident == "Serialize"
+                        }),
+                    syn::Meta::List(list) if list.path.is_ident("serde") => list
+                        .parse_args_with(
+                            syn::punctuated::Punctuated::<syn::Meta, syn::Token![,]>::parse_terminated,
+                        )
+                        .is_ok_and(|attributes| {
+                            !attributes.is_empty()
+                                && attributes.iter().all(|attribute| match attribute {
+                                    syn::Meta::Path(path) => path.is_ident("skip") || path.is_ident("skip_serializing") || path.is_ident("untagged") || path.is_ident("transparent"),
+                                    syn::Meta::NameValue(value) => match &value.value {
+                                        syn::Expr::Lit(syn::ExprLit { lit: syn::Lit::Str(text), .. }) => {
+                                            value.path.is_ident("rename") && !text.value().is_empty()
+                                                || value.path.is_ident("remote") && text.value() == "Self"
+                                        }
+                                        _ => false,
+                                    },
+                                    _ => false,
+                                })
+                        }),
+                    _ => false,
+                };
+                if !lint && !flow_serde {
+                    return Err("a cfg_attr attaching an unsupported attribute".to_owned());
                 }
             }
         }
     }
     Ok(active)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn conditional_serde_attributes_allow_only_supported_forms() {
+        let config = Config {
+            platform: "unix",
+            test_support: true,
+            debug: false,
+        };
+        let safe: syn::ItemStruct = syn::parse_str(r#"#[cfg_attr(any(test, feature = "test-support"), serde(remote = "Self"))] struct Safe;"#).unwrap();
+        let unsafe_remote: syn::ItemStruct = syn::parse_str(r#"#[cfg_attr(any(test, feature = "test-support"), serde(remote = "Other"))] struct UnsafeRemote;"#).unwrap();
+        let unsafe_serde: syn::ItemStruct = syn::parse_str(r#"#[cfg_attr(any(test, feature = "test-support"), serde(flatten))] struct UnsafeSerde;"#).unwrap();
+        assert!(active(&safe.attrs, config).is_ok());
+        assert!(active(&unsafe_remote.attrs, config).is_err());
+        assert!(active(&unsafe_serde.attrs, config).is_err());
+    }
 }

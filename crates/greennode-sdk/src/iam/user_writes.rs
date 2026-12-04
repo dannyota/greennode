@@ -1,8 +1,7 @@
-use std::collections::HashSet;
-
 use http::{Method, StatusCode};
 use serde::Serialize;
 use serde_json::Value;
+use std::collections::HashSet;
 
 use super::user_guard::{CreateAck, USER, valid_username};
 use super::user_password::validate_password;
@@ -216,6 +215,7 @@ impl Client {
         input: CreateUserInput,
     ) -> Result<CreateUserOutput, Failure<CreateUserOutput>> {
         crate::wire::product::exit::finish!("iam.CreateUser", async {
+            crate::wire::product::exit::record_origins_unset!(self.session, input; password_length);
             if input.username.is_empty() {
                 return Err(guard_failed(invalid_input(format!(
                     "{CREATE} requires Username"
@@ -350,6 +350,8 @@ impl Client {
         input: DeleteUserInput,
     ) -> Result<DeleteUserOutput, Failure<DeleteUserOutput>> {
         crate::wire::product::exit::finish!("iam.DeleteUser", async {
+            #[cfg(any(test, feature = "test-support"))]
+            self.session.record_origin_input(&input, None);
             let id = input.user_id.as_str();
             let mut evidence = self.write_evidence(ctx, DELETE, &[("UserID", id)], &[])?;
             let (_, sources) = self
@@ -382,6 +384,7 @@ impl Client {
         input: ResetUserPasswordInput,
     ) -> Result<ResetUserPasswordOutput, Failure<ResetUserPasswordOutput>> {
         crate::wire::product::exit::finish!("iam.ResetUserPassword", async {
+            crate::wire::product::exit::record_origins_unset!(self.session, input; user_id, password_length);
             let id = input.user_id.as_str();
             let length = validate_password(RESET, input.password.as_ref(), input.password_length)?;
             let supplied = input.password.as_ref().map_or("", Secret::expose_secret);

@@ -115,6 +115,7 @@ impl Client {
         input: CreateEndpointInput,
     ) -> Result<CreateEndpointOutput, Failure<CreateEndpointOutput>> {
         crate::wire::product::exit::finish!("network.CreateEndpoint", async {
+            crate::wire::product::exit::record_origins_unset!(self.session, input; name, vpc_id, subnet_id, availability_zone_id, category_id, service_id, package_id, max_price);
             let mut evidence = self
                 .request_evidence_from(ctx, Evidence::for_write())
                 .map_err(not_sent)?;
@@ -252,6 +253,7 @@ impl Client {
         input: DeleteEndpointInput,
     ) -> Result<DeleteEndpointOutput, Failure<DeleteEndpointOutput>> {
         crate::wire::product::exit::finish!("network.DeleteEndpoint", async {
+            crate::wire::product::exit::record_origins_unset!(self.session, input; endpoint_id, vpc_id);
             for (field, id, prefix) in [
                 ("EndpointID", &input.endpoint_id, "enp-"),
                 ("VPCID", &input.vpc_id, "net-"),
@@ -451,7 +453,7 @@ async fn endpoint_rows(
     scope: &mut EndpointQuote<'_>,
     create: bool,
 ) -> Result<(Vec<EndpointRow>, crate::wire::product::guard::SourceSet), Error> {
-    let (rows, sources) = scope.endpoint_inventory().await?;
+    let (rows, sources) = scope.endpoint_inventory(create).await?;
     let rows = rows
         .iter()
         .map(|raw| {

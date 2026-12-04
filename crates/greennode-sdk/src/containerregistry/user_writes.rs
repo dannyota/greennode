@@ -18,6 +18,7 @@ const MAX_USER_LIST_PAGES: i64 = 100;
 
 /// Selects a repository and the service-defined actions to grant on it.
 #[derive(Clone)]
+#[cfg_attr(any(test, feature = "test-support"), derive(serde::Serialize))]
 pub struct UserPermission {
     /// Repository identifier using ASCII letters, digits, and hyphens.
     pub repository_id: String,
@@ -135,8 +136,10 @@ crate::wire::product::output::public_fields!(DeleteUserOutput {});
 
 #[derive(Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
+#[cfg_attr(any(test, feature = "test-support"), derive(serde::Serialize))]
 struct IssuedSecret {
     #[serde(default, deserialize_with = "null_default")]
+    #[cfg_attr(any(test, feature = "test-support"), serde(skip_serializing))]
     secret_key: String,
     #[serde(skip)]
     acknowledgement: Option<Result<SourceSet, Box<Error>>>,
@@ -188,6 +191,7 @@ impl Client {
         input: CreateUserInput,
     ) -> Result<CreateUserOutput, Failure<CreateUserOutput>> {
         crate::wire::product::exit::finish!("containerregistry.CreateUser", async {
+            crate::wire::product::exit::record_origins_unset!(self.session, input; name, description, duration_days, permissions);
             validate_create(&input)?;
             let mut evidence = Evidence::for_write();
             let no_sources = SourceSet::default();
@@ -320,6 +324,7 @@ impl Client {
         input: DeleteUserInput,
     ) -> Result<DeleteUserOutput, Failure<DeleteUserOutput>> {
         crate::wire::product::exit::finish!("containerregistry.DeleteUser", async {
+            crate::wire::product::exit::record_origins_unset!(self.session, input; user_id);
             let id = &input.user_id;
             if !valid_id(id) {
                 return Err(invalid_input(

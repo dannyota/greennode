@@ -267,6 +267,8 @@ impl Client {
         _input: ListPermissionsInput,
     ) -> Result<ListPermissionsOutput, Failure<ListPermissionsOutput>> {
         crate::wire::product::exit::finish!("containerregistry.ListPermissions", async {
+            #[cfg(any(test, feature = "test-support"))]
+            self.session.record_origin_input(&(), Some(&()));
             let items: Permissions = self
                 .read(
                     ctx,
@@ -285,6 +287,7 @@ impl Client {
         input: ListRepositoriesInput,
     ) -> Result<ListRepositoriesOutput, Failure<ListRepositoriesOutput>> {
         crate::wire::product::exit::finish!("containerregistry.ListRepositories", async {
+            crate::wire::product::exit::record_origins!(self.session, input, ListRepositoriesInput; access_level, name);
             let access = if input.access_level.is_empty() {
                 "ALL"
             } else {
@@ -472,6 +475,7 @@ impl Client {
 
 #[derive(Default, Deserialize)]
 #[serde(transparent)]
+#[cfg_attr(any(test, feature = "test-support"), derive(serde::Serialize))]
 struct RegistryResponse<T>(T);
 
 impl<T: Output> Output for RegistryResponse<T> {

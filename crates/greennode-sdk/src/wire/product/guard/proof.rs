@@ -100,7 +100,7 @@ impl Proof {
     #[cfg(any(test, feature = "test-support"))]
     pub(super) fn record_cached_flow(&self) {
         if let Some(request) = &self.request {
-            request.record_cached_flow(&self.body);
+            request.record_cached_flow();
         }
     }
 

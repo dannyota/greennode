@@ -234,6 +234,7 @@ impl Client {
         input: GetNatInstanceInput,
     ) -> Result<GetNatInstanceOutput, Failure<GetNatInstanceOutput>> {
         crate::wire::product::exit::finish!("network.GetNATInstance", async {
+            crate::wire::product::exit::record_origins_unset!(self.session, input; nat_id, zone_id);
             let nat = self
                 .nat_read(
                     ctx,
@@ -255,6 +256,7 @@ impl Client {
         input: ListNatInboundRulesInput,
     ) -> Result<ListNatInboundRulesOutput, Failure<ListNatInboundRulesOutput>> {
         crate::wire::product::exit::finish!("network.ListNATInboundRules", async {
+            crate::wire::product::exit::record_origins_unset!(self.session, input; nat_id, zone_id);
             let items = self
                 .nat_read(ctx, RULES, &input.nat_id, input.zone_id, decode_rules)
                 .await

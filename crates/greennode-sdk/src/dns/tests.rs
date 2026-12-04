@@ -104,6 +104,45 @@ async fn dns_uses_the_global_endpoint_and_baseline_routes() {
 }
 
 #[tokio::test]
+async fn null_precheck_does_not_register_dropped_fields() {
+    let mut first: serde_json::Value = serde_json::from_str(ZONE).unwrap();
+    first["data"]["domainName"] = serde_json::json!("derived-zone");
+    first["data"]["ignored"] = serde_json::json!("independent-zone");
+    let server = Server::start(vec![
+        response("200 OK", &first.to_string()),
+        response("200 OK", ZONE),
+        response("200 OK", ZONE),
+    ]);
+    let client = client(&server, BEARER);
+    let ctx = RequestContext::new().0;
+    let (independent, known) = crate::testing::flow_check_scope(
+        "dns null precheck projection",
+        &[],
+        None,
+        RequestContext::with_response_screening(async {
+            client
+                .get_hosted_zone(&ctx, GetHostedZoneInput::new("zone-1"))
+                .await
+                .unwrap();
+            let independent = client
+                .get_hosted_zone(&ctx, GetHostedZoneInput::new("independent-zone"))
+                .await;
+            let known = client
+                .get_hosted_zone(&ctx, GetHostedZoneInput::new("derived-zone"))
+                .await;
+            (independent, known)
+        }),
+    )
+    .await;
+    assert_eq!(server.requests(), 2);
+    assert!(independent.is_ok());
+    assert_eq!(
+        known.unwrap_err().error().api_error().unwrap().code(),
+        "ResponseSourceCheck"
+    );
+}
+
+#[tokio::test]
 async fn incomplete_record_list_keeps_redacted_sdk_partial_without_following_pages() {
     let bearer = "730019";
     for (total_page, total_item) in [(2, 1), (1, 730019)] {

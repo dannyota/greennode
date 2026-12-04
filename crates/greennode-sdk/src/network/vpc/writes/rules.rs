@@ -168,6 +168,7 @@ impl Client {
         settings: AddNetworkAclRuleInput,
     ) -> Result<AddNetworkAclRuleOutput, Failure<AddNetworkAclRuleOutput>> {
         crate::wire::product::exit::finish!("network.AddNetworkACLRule", async {
+            crate::wire::product::exit::record_origins_unset!(self.session, settings; network_acl_id, direction, priority, protocol, cidr, action, port_range_min, port_range_max, no_wait);
             let mut write = Write::new(
                 self,
                 ctx,
@@ -226,6 +227,7 @@ impl Client {
         settings: RemoveNetworkAclRuleInput,
     ) -> Result<RemoveNetworkAclRuleOutput, Failure<RemoveNetworkAclRuleOutput>> {
         crate::wire::product::exit::finish!("network.RemoveNetworkACLRule", async {
+            crate::wire::product::exit::record_origins_unset!(self.session, settings; network_acl_id, direction, priority, no_wait);
             let mut write = Write::new(
                 self,
                 ctx,

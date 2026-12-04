@@ -369,3 +369,30 @@ pub(super) const PURGE: Operation = write!(
     ],
     "greennode cdn purge-paths --cdn-domain <cdn-domain> --cli-input-json '{\"Paths\":[\"/<path>\"]}'"
 );
+
+#[cfg(test)]
+mod origin_tests {
+    use super::*;
+    use clap::{Arg, Command};
+
+    #[tokio::test]
+    async fn purge_json_excludes_secret_capable_paths() {
+        let secret = "/asset?token=toy-token";
+        let document =
+            serde_json::json!({"CDNDomain": "public-cdn-domain", "Paths": [secret]}).to_string();
+        let matches = Command::new("test")
+            .arg(Arg::new(CDN_DOMAIN.name).long(CDN_DOMAIN.name))
+            .try_get_matches_from(["test"])
+            .unwrap();
+        greennode_sdk::testing::flow_check_composite_scope("purge path origin", &[], None, async {
+            assert!(
+                crate::cli::input::parse(&PURGE_INPUT, &matches, Some(&document), None).is_ok()
+            );
+            assert!(greennode_sdk::testing::flow_origin_contains(
+                "public-cdn-domain"
+            ));
+            assert!(!greennode_sdk::testing::flow_origin_contains(secret));
+        })
+        .await;
+    }
+}

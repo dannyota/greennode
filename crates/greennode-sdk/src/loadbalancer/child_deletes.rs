@@ -49,6 +49,7 @@ use super::write::BusyRefusal;
 
 /// Identifies a pool to delete and controls confirmation.
 #[derive(Clone, Default)]
+#[cfg_attr(any(test, feature = "test-support"), derive(Serialize))]
 pub struct DeletePoolInput {
     /// Parent load balancer identifier.
     pub load_balancer_id: String,
@@ -72,6 +73,7 @@ crate::wire::product::output::public_fields!(DeletePoolOutput {});
 
 /// Identifies a listener to delete and controls confirmation.
 #[derive(Clone, Default)]
+#[cfg_attr(any(test, feature = "test-support"), derive(Serialize))]
 pub struct DeleteListenerInput {
     /// Parent load balancer identifier.
     pub load_balancer_id: String,
@@ -95,6 +97,7 @@ crate::wire::product::output::public_fields!(DeleteListenerOutput {});
 
 /// Identifies a policy to delete and controls confirmation.
 #[derive(Clone, Default)]
+#[cfg_attr(any(test, feature = "test-support"), derive(Serialize))]
 pub struct DeletePolicyInput {
     /// Parent load balancer identifier.
     pub load_balancer_id: String,
@@ -142,6 +145,9 @@ impl Client {
         input: DeletePoolInput,
     ) -> ChildFailure<DeletePoolOutput> {
         crate::wire::product::exit::finish!("loadbalancer.DeletePool", async {
+            #[cfg(any(test, feature = "test-support"))]
+            self.session
+                .record_origin_input(&input, Some(&DeletePoolInput::default()));
             self.delete_child(
                 ctx,
                 Child {
@@ -171,6 +177,9 @@ impl Client {
         input: DeleteListenerInput,
     ) -> ChildFailure<DeleteListenerOutput> {
         crate::wire::product::exit::finish!("loadbalancer.DeleteListener", async {
+            #[cfg(any(test, feature = "test-support"))]
+            self.session
+                .record_origin_input(&input, Some(&DeleteListenerInput::default()));
             self.delete_child(
                 ctx,
                 Child {
@@ -200,6 +209,9 @@ impl Client {
         input: DeletePolicyInput,
     ) -> ChildFailure<DeletePolicyOutput> {
         crate::wire::product::exit::finish!("loadbalancer.DeletePolicy", async {
+            #[cfg(any(test, feature = "test-support"))]
+            self.session
+                .record_origin_input(&input, Some(&DeletePolicyInput::default()));
             self.delete_child(
                 ctx,
                 Child {

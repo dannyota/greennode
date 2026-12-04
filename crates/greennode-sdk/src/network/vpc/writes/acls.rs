@@ -49,6 +49,7 @@ impl Client {
         input: CreateNetworkAclInput,
     ) -> Result<CreateNetworkAclOutput, Failure<CreateNetworkAclOutput>> {
         crate::wire::product::exit::finish!("network.CreateNetworkACL", async {
+            crate::wire::product::exit::record_origins_unset!(self.session, input; vpc_id, name);
             let mut write = Write::new(
                 self,
                 ctx,
@@ -83,6 +84,7 @@ impl Client {
         input: DeleteNetworkAclInput,
     ) -> Result<DeleteNetworkAclOutput, Failure<DeleteNetworkAclOutput>> {
         crate::wire::product::exit::finish!("network.DeleteNetworkACL", async {
+            crate::wire::product::exit::record_origins_unset!(self.session, input; network_acl_id);
             let mut write = Write::new(
                 self,
                 ctx,

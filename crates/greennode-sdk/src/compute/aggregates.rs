@@ -26,6 +26,8 @@ impl Client {
         _: ListServerSecurityGroupsInput,
     ) -> Result<ListServerSecurityGroupsOutput, Failure<ListServerSecurityGroupsOutput>> {
         crate::wire::product::exit::finish!("compute.ListServerSecurityGroups", async {
+            #[cfg(any(test, feature = "test-support"))]
+            self.session.record_origin_input(&(), Some(&()));
             let mut evidence = Evidence::new();
             let mut walk = Inventory::default();
             let mut items = Vec::new();
@@ -79,6 +81,8 @@ impl Client {
         _: ListServerGroupMembersInput,
     ) -> Result<ListServerGroupMembersOutput, Failure<ListServerGroupMembersOutput>> {
         crate::wire::product::exit::finish!("compute.ListServerGroupMembers", async {
+            #[cfg(any(test, feature = "test-support"))]
+            self.session.record_origin_input(&(), Some(&()));
             let mut evidence = Evidence::new();
             let mut walk = Inventory::default();
             let mut items = Vec::new();

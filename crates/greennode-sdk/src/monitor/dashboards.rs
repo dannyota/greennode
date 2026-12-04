@@ -185,6 +185,7 @@ impl Client {
         input: ListDashboardsInput,
     ) -> Result<ListDashboardsOutput, Failure<ListDashboardsOutput>> {
         crate::wire::product::exit::finish!("monitor.ListDashboards", async {
+            crate::wire::product::exit::record_origins!(self.session, input, ListDashboardsInput; page, size, system);
             if input.page < 0 || !(0..=100).contains(&input.size) {
                 return Err(failure(input_error(format!(
                     "vngcloud: invalid input: {}: invalid page or size",
@@ -206,11 +207,9 @@ impl Client {
                 ("size", &size.to_string()),
             ];
             let mut evidence = Evidence::new();
-            let raw = self
-                .read(ctx, &LIST, &[], &query, &mut evidence)
-                .await
-                .map_err(failure)?;
-            page_output(&raw, input.system, page, size, &evidence).map_err(failure)
+            self.read_projected(ctx, &LIST, &[], &query, &mut evidence, |raw, evidence| {
+                page_output(&raw, input.system, page, size, evidence)
+            }).await.map_err(failure)
         }; monitor)
     }
 
@@ -221,21 +220,19 @@ impl Client {
         input: GetDashboardInput,
     ) -> Result<GetDashboardOutput, Failure<GetDashboardOutput>> {
         crate::wire::product::exit::finish!("monitor.GetDashboard", async {
+            crate::wire::product::exit::record_origins_unset!(self.session, input; dashboard_id);
             super::credit_inputs(&[&input.dashboard_id]);
             if !PathIds::Strict.allows(&input.dashboard_id) {
                 return Err(path_id_failure(GET.id, "DashboardID"));
             }
             let mut evidence = Evidence::new();
-            let raw = self
-                .read(ctx, &GET, &[&input.dashboard_id], &[], &mut evidence)
-                .await
-                .map_err(failure)?;
-            let mut dashboard: Dashboard =
-                decode_projected(&raw, &DASHBOARD, &GET, &evidence).map_err(failure)?;
-            if dashboard.id != input.dashboard_id || !dashboard.redact(&evidence) {
-                return Err(failure(GET.invalid(&evidence)));
-            }
-            Ok(GetDashboardOutput { dashboard })
+            self.read_projected(ctx, &GET, &[&input.dashboard_id], &[], &mut evidence, |raw, evidence| {
+                let mut dashboard: Dashboard = decode_projected(&raw, &DASHBOARD, &GET, evidence)?;
+                if dashboard.id != input.dashboard_id || !dashboard.redact(evidence) {
+                    return Err(GET.invalid(evidence));
+                }
+                Ok(GetDashboardOutput { dashboard })
+            }).await.map_err(failure)
         }; monitor)
     }
 }

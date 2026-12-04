@@ -45,6 +45,43 @@ fn client_with_docs_path(server: &Server, key: Option<&str>, docs_path: &str) ->
 }
 
 #[tokio::test]
+async fn ip_ranges_register_decoded_values_for_later_requests() {
+    use greennode_sdk::testing::flow_check_scope;
+    let server = Server::start(vec![
+        response(include_str!("fixtures/cdn/faq-vcdn.html"), "text/html"),
+        response(
+            include_str!("fixtures/cdn/purge-success.json"),
+            "application/json",
+        ),
+    ]);
+    let ctx = RequestContext::new().0;
+    let client = client(&server, Some(CDN_KEY));
+    let result = flow_check_scope(
+        "cdn decoded IP ranges",
+        &[],
+        None,
+        RequestContext::with_response_screening(async {
+            let ranges = client
+                .list_ip_ranges(&ctx, ListIpRangesInput)
+                .await
+                .unwrap();
+            client
+                .purge_paths(
+                    &ctx,
+                    PurgePathsInput::new(ranges.items[0].clone(), vec!["/a".into()]),
+                )
+                .await
+        }),
+    )
+    .await;
+    assert_eq!(server.requests(), 1);
+    assert_eq!(
+        result.unwrap_err().error().api_error().unwrap().code(),
+        "ResponseSourceCheck"
+    );
+}
+
+#[tokio::test]
 async fn toggle_confirmation_redirect_stops_before_the_next_poll() {
     let reply = |body| response(body, "application/json");
     let server = Server::start(vec![

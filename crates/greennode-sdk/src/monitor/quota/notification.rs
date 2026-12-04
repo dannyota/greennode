@@ -90,13 +90,14 @@ impl Client {
         input: GetNotificationQuotaInput,
     ) -> Result<GetNotificationQuotaOutput, Failure<GetNotificationQuotaOutput>> {
         crate::wire::product::exit::finish!("monitor.GetNotificationQuota", async {
+            crate::wire::product::exit::record_origins_unset!(self.session, input; kind);
             const OP: &str = "monitor.GetNotificationQuota";
             let kind = notification_kind(OP, &input.kind).map_err(failure)?;
             let mut reader = notification_reader(self, ctx, OP);
             let route = kind.quota_route();
-            let raw = reader.get(route, &[]).await.map_err(failure)?;
             let quota = reader
-                .decode(decode_quota(&raw))
+                .get_projected(route, &[], decode_quota)
+                .await
                 .map_err(failure)?
                 .into_model();
             if [&quota.id, &quota.package_id]
@@ -120,16 +121,13 @@ impl Client {
         input: GetNotificationQuotaUsageInput,
     ) -> Result<GetNotificationQuotaUsageOutput, Failure<GetNotificationQuotaUsageOutput>> {
         crate::wire::product::exit::finish!("monitor.GetNotificationQuotaUsage", async {
+            crate::wire::product::exit::record_origins_unset!(self.session, input; kind);
             const OP: &str = "monitor.GetNotificationQuotaUsage";
             if notification_kind(OP, &input.kind).map_err(failure)? == NotificationKind::Sms {
                 return Err(failure(usage(OP, "SMS usage read is unsupported")));
             }
             let mut reader = notification_reader(self, ctx, OP);
-            let raw = reader
-                .get("billing-api/v1/email/quota/usages", &[])
-                .await
-                .map_err(failure)?;
-            let usage = reader.decode(notification_usage(&raw)).map_err(failure)?;
+            let usage = reader.get_projected("billing-api/v1/email/quota/usages", &[], notification_usage).await.map_err(failure)?;
             let mut output = GetNotificationQuotaUsageOutput { usage };
             if !output.screen(&reader.evidence) {
                 return Err(failure(reader.invalid()));

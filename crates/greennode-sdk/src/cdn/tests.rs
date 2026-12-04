@@ -1,3 +1,5 @@
+mod projections;
+
 use super::*;
 use crate::testing::{Product, Response, Server, flow_check_scope, with_product_loopback};
 use crate::wire::product::{evidence::Evidence, guard::SourceSet, operation::RefusedGuard};
@@ -255,9 +257,9 @@ async fn mutations_recheck_preflight_before_dispatch() {
         .map(|name| (name, 1, Err((WriteDispatch::NotSent, true))))
     );
 
-    let server = Server::start(vec![reply(ACTIVE), reply(BUSY_UPDATE)]);
+    let server = Server::start(vec![reply(ACTIVE), reply(UPDATED), reply(DEPLOYING)]);
     let client = cdn_client(&server);
-    let failure = flow_check_scope(
+    let output = flow_check_scope(
         "cdn update merges preflight under flow check",
         &[],
         None,
@@ -271,7 +273,43 @@ async fn mutations_recheck_preflight_before_dispatch() {
         ),
     )
     .await
-    .unwrap_err();
+    .unwrap();
+    assert_eq!(server.requests(), 3);
+    assert_eq!(output.web_accelerator.status, Field::Value(3));
+
+    let preflight = envelope_field(ACTIVE, "message", json!(LATE));
+    let server = Server::start(vec![reply(&preflight), reply(UPDATED), reply(DEPLOYING)]);
+    let client = cdn_client(&server);
+    let result = with_rotating_key(
+        INITIAL_KEY,
+        LATE,
+        2,
+        client.update_web_accelerator(
+            &RequestContext::new().0,
+            UpdateWebAcceleratorInput {
+                origin_host_header: Some("new.example.test".into()),
+                no_wait: true,
+                ..UpdateWebAcceleratorInput::new("cdn-1")
+            },
+        ),
+    )
+    .await;
+    assert_eq!(server.requests(), 2);
+    check_refusal(&result, WriteDispatch::MayHaveBeenSent);
+
+    let server = Server::start(vec![reply(ACTIVE), reply(BUSY_UPDATE)]);
+    let client = cdn_client(&server);
+    let failure = client
+        .update_web_accelerator(
+            &RequestContext::new().0,
+            UpdateWebAcceleratorInput {
+                origin_host_header: Some("new.example.test".into()),
+                no_wait: true,
+                ..UpdateWebAcceleratorInput::new("cdn-1")
+            },
+        )
+        .await
+        .unwrap_err();
     assert_eq!(server.requests(), 2);
     assert_eq!(
         failure.error().detail::<ErrorDetail>(),
@@ -550,30 +588,6 @@ async fn empty_declared_requests_ignore_unrelated_dirty_receipts() {
         .await;
     assert!(result.is_ok());
     assert_eq!(server.requests(), 1);
-
-    let server = Server::start(vec![
-        reply(&envelope_field(ACTIVE, "message", json!(LATE))),
-        reply(UPDATED),
-        reply(DEPLOYING),
-    ]);
-    let client = cdn_client(&server);
-    let output = with_rotating_key(
-        INITIAL_KEY,
-        LATE,
-        2,
-        client.update_web_accelerator(
-            &ctx,
-            UpdateWebAcceleratorInput {
-                origin_host_header: Some("new.example.test".into()),
-                no_wait: true,
-                ..UpdateWebAcceleratorInput::new("cdn-1")
-            },
-        ),
-    )
-    .await
-    .unwrap();
-    assert_eq!(server.requests(), 3);
-    assert_eq!(output.web_accelerator.status, Field::Value(3));
 
     let server = Server::start(vec![
         reply(&data_field(DISABLED, "domainName", json!(LATE))),

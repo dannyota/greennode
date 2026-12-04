@@ -190,12 +190,10 @@ impl Client {
         _: GetQuotaUsageInput,
     ) -> Result<GetQuotaUsageOutput, Failure<GetQuotaUsageOutput>> {
         crate::wire::product::exit::finish!("monitor.GetQuotaUsage", async {
+            #[cfg(any(test, feature = "test-support"))]
+            self.session.record_origin_input(&(), Some(&()));
             let mut reader = redirecting(self, ctx, "monitor.GetQuotaUsage");
-            let raw = reader
-                .get("billing-api/v1/quotas/usages", &[])
-                .await
-                .map_err(failure)?;
-            let usage = reader.decode(aggregate(&raw)).map_err(failure)?;
+            let usage = reader.get_projected("billing-api/v1/quotas/usages", &[], aggregate).await.map_err(failure)?;
             screened(GetQuotaUsageOutput { usage }, &reader).map_err(failure)
         }; monitor)
     }
@@ -206,6 +204,8 @@ impl Client {
         _: GetSyntheticQuotaInput,
     ) -> Result<GetSyntheticQuotaOutput, Failure<GetSyntheticQuotaOutput>> {
         crate::wire::product::exit::finish!("monitor.GetSyntheticQuota", async {
+            #[cfg(any(test, feature = "test-support"))]
+            self.session.record_origin_input(&(), Some(&()));
             let mut reader = redirecting(self, ctx, "monitor.GetSyntheticQuota");
             let quota = reader.source("billing-api/v1/synthetic/quota", &[], decode_quota).await.map_err(failure)?;
             let detail = read_synthetic_detail(&quota, &mut reader, DetailRead::Output)
@@ -226,12 +226,10 @@ impl Client {
         _: GetSyntheticQuotaUsageInput,
     ) -> Result<GetSyntheticQuotaUsageOutput, Failure<GetSyntheticQuotaUsageOutput>> {
         crate::wire::product::exit::finish!("monitor.GetSyntheticQuotaUsage", async {
+            #[cfg(any(test, feature = "test-support"))]
+            self.session.record_origin_input(&(), Some(&()));
             let mut reader = redirecting(self, ctx, "monitor.GetSyntheticQuotaUsage");
-            let raw = reader
-                .get("billing-api/v1/synthetic/quota/usages", &[])
-                .await
-                .map_err(failure)?;
-            let usage = reader.decode(synthetic_usage(&raw)).map_err(failure)?;
+            let usage = reader.get_projected("billing-api/v1/synthetic/quota/usages", &[], synthetic_usage).await.map_err(failure)?;
             screened(GetSyntheticQuotaUsageOutput { usage }, &reader).map_err(failure)
         }; monitor)
     }
@@ -242,6 +240,7 @@ impl Client {
         input: ListNotificationPackagesInput,
     ) -> Result<ListNotificationPackagesOutput, Failure<ListNotificationPackagesOutput>> {
         crate::wire::product::exit::finish!("monitor.ListNotificationPackages", async {
+            crate::wire::product::exit::record_origins_unset!(self.session, input; kind);
             const OP: &str = "monitor.ListNotificationPackages";
             let kind = notification_kind(OP, &input.kind).map_err(failure)?;
             let mut reader = notification_reader(self, ctx, OP);
@@ -249,10 +248,7 @@ impl Client {
                 NotificationKind::Email => "billing-api/v1/email/packages",
                 NotificationKind::Sms => "billing-api/v1/sms/packages",
             };
-            let raw = reader.get(route, &[]).await.map_err(failure)?;
-            let values = reader
-                .decode(notification_packages(&raw))
-                .map_err(failure)?;
+            let values = reader.get_projected(route, &[], notification_packages).await.map_err(failure)?;
             let mut items: Vec<_> = values
                 .into_iter()
                 .map(|package| NotificationPackage {

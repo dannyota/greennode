@@ -116,6 +116,7 @@ impl Client {
         input: CreateGroupInput,
     ) -> Result<CreateGroupOutput, Failure<CreateGroupOutput>> {
         crate::wire::product::exit::finish!("iam.CreateGroup", async {
+            crate::wire::product::exit::record_origins_unset!(self.session, input; name, description);
             if input.name.is_empty() {
                 return Err(guard_failed(invalid_input(format!(
                     "{CREATE} requires Name"
@@ -213,6 +214,7 @@ impl Client {
         input: UpdateGroupInput,
     ) -> Result<UpdateGroupOutput, Failure<UpdateGroupOutput>> {
         crate::wire::product::exit::finish!("iam.UpdateGroup", async {
+            crate::wire::product::exit::record_origins_unset!(self.session, input; group_id, name, description);
             let id = input.group_id.as_str();
             let mut evidence = self.write_evidence(
                 ctx,
@@ -286,6 +288,8 @@ impl Client {
         input: DeleteGroupInput,
     ) -> Result<DeleteGroupOutput, Failure<DeleteGroupOutput>> {
         crate::wire::product::exit::finish!("iam.DeleteGroup", async {
+            #[cfg(any(test, feature = "test-support"))]
+            self.session.record_origin_input(&input, None);
             let id = input.group_id.as_str();
             let ids = &[("GroupID", id)];
             let mut evidence = self.write_evidence(ctx, DELETE, ids, &[])?;
@@ -434,6 +438,7 @@ fn create_failed<O>(failed: Failure<O>, evidence: &Evidence) -> Failure<O> {
 }
 
 #[derive(Default)]
+#[cfg_attr(any(test, feature = "test-support"), derive(serde::Serialize))]
 pub(super) struct CreatedId {
     pub(super) acknowledged: Option<crate::wire::product::guard::AcknowledgedId>,
 }

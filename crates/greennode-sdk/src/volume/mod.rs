@@ -180,30 +180,62 @@ impl Client {
         Ok((runtime, base))
     }
 
-    async fn document(
+    async fn document_projected<T: Serialize>(
         &self,
         ctx: &RequestContext,
         read: Read,
         target: Target<'_>,
         evidence: &mut Evidence,
         options: &Options<'_>,
-    ) -> Result<Document, Box<Error>> {
+        from_wire: impl FnOnce(&RawValue, FieldNames) -> ShapeResult<T>,
+    ) -> Result<T, Box<Error>> {
         let mut jitter = || self.session.retry_jitter();
         let (runtime, base) = self.prepare_read(ctx, read, target, evidence, &mut jitter)?;
-        operation::execute_with_evidence::<Document>(
+        let operation = read.operation(Reflection::Redact);
+        let reply = operation::execute_raw(
             runtime,
             base,
-            &read.operation(Reflection::Redact),
+            &operation,
             options,
             target.0,
             target.1,
-            self.session.bearer_source(),
+            RouteAuth::Bearer(self.session.bearer_source()),
             bytes::Bytes::new(),
             evidence,
         )
         .await
-        .map(|(_, body)| body)
-        .map_err(|failure| Box::new(failure.into_parts().0))
+        .map_err(|failure| {
+            Box::new(
+                failure
+                    .into_parts()
+                    .0
+                    .screen_diagnostic_fallback(|text| evidence.text_reflects(text)),
+            )
+        })?;
+        reply
+            .classify(
+                operation.id,
+                operation.success,
+                (true, operation.sensitive, operation.retry),
+                false,
+            )
+            .map_err(|error| Box::new(evidence.screen_error(reply.with_absence(*error))))?;
+        let names = evidence.field_names();
+        reply
+            .decode_accepted_projection(|body| {
+                let text = crate::model::wire::go_json(body);
+                let raw = serde_json::from_str(&text).map_err(|_| {
+                    Box::new(evidence.screen_error(api(
+                        read.id,
+                        None,
+                        "",
+                        "response failed to decode; body withheld",
+                    )))
+                })?;
+                decode(&Document(Some(raw)), names, from_wire)
+                    .map_err(|issue| read.decode_error(issue))
+            })
+            .map_err(|error| Box::new(reply.with_absence(*error)))
     }
 
     async fn read_source<T: Serialize + crate::wire::product::output::PublicOutput>(
@@ -296,14 +328,13 @@ impl Client {
         options: &Options<'_>,
         from_wire: impl FnOnce(&RawValue, FieldNames) -> ShapeResult<T>,
     ) -> Result<T, Box<Error>> {
-        let document = self.document(ctx, read, target, evidence, options).await?;
-        let names = evidence.field_names();
-        let value =
-            decode(&document, names, from_wire).map_err(|issue| read.decode_error(issue))?;
+        let value = self
+            .document_projected(ctx, read, target, evidence, options, from_wire)
+            .await?;
         screen(evidence, value, read.id)
     }
 
-    async fn read_value<T>(
+    async fn read_value<T: Serialize>(
         &self,
         ctx: &RequestContext,
         read: Read,
@@ -313,17 +344,15 @@ impl Client {
         from_wire: impl FnOnce(&RawValue, FieldNames) -> ShapeResult<T>,
     ) -> Result<T, Box<Error>> {
         let empty = SourceSet::default();
-        let document = self
-            .document(
-                ctx,
-                read,
-                (path, query),
-                evidence,
-                &Options::with_sources(&empty),
-            )
-            .await?;
-        let names = evidence.field_names();
-        decode(&document, names, from_wire).map_err(|issue| read.decode_error(issue))
+        self.document_projected(
+            ctx,
+            read,
+            (path, query),
+            evidence,
+            &Options::with_sources(&empty),
+            from_wire,
+        )
+        .await
     }
 }
 

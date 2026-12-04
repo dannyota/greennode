@@ -125,6 +125,7 @@ impl Client {
         input: ListVolumeTypeZonesInput,
     ) -> Result<ListVolumeTypeZonesOutput, Failure<ListVolumeTypeZonesOutput>> {
         crate::wire::product::exit::finish!("volume.ListVolumeTypeZones", async {
+            crate::wire::product::exit::record_origins!(self.session, input, ListVolumeTypeZonesInput; zone_id);
             output(
                 self.type_zones(ctx, &input.zone_id, &mut Evidence::new())
                     .await,
@@ -156,6 +157,7 @@ impl Client {
         input: ListVolumeTypesInput,
     ) -> Result<ListVolumeTypesOutput, Failure<ListVolumeTypesOutput>> {
         crate::wire::product::exit::finish!("volume.ListVolumeTypes", async {
+            crate::wire::product::exit::record_origins!(self.session, input, ListVolumeTypesInput; volume_type_zone_id, zone_id, iops);
             output(self.types(ctx, &input).await)
         })
     }
@@ -250,6 +252,7 @@ impl Client {
         input: GetVolumeTypeInput,
     ) -> Result<GetVolumeTypeOutput, Failure<GetVolumeTypeOutput>> {
         crate::wire::product::exit::finish!("volume.GetVolumeType", async {
+            crate::wire::product::exit::record_origins!(self.session, input, GetVolumeTypeInput; volume_type_id);
             output(
                 async {
                     path_id(TYPE.id, "VolumeTypeID", &input.volume_type_id)?;
@@ -286,6 +289,7 @@ impl Client {
         input: GetDefaultVolumeTypeInput,
     ) -> Result<GetDefaultVolumeTypeOutput, Failure<GetDefaultVolumeTypeOutput>> {
         crate::wire::product::exit::finish!("volume.GetDefaultVolumeType", async {
+            crate::wire::product::exit::record_origins!(self.session, input, GetDefaultVolumeTypeInput; zone_id);
             output(async {
                 if !super::inventory::response_id(&input.zone_id) {
                     return Err(invalid("vngcloud: invalid input: volume.GetDefaultVolumeType requires ZoneID to match ^[A-Za-z0-9_-]+$"));
@@ -316,6 +320,8 @@ impl Client {
         _input: ListEncryptionTypesInput,
     ) -> Result<ListEncryptionTypesOutput, Failure<ListEncryptionTypesOutput>> {
         crate::wire::product::exit::finish!("volume.ListEncryptionTypes", async {
+            #[cfg(any(test, feature = "test-support"))]
+            self.session.record_origin_input(&(), Some(&()));
             output(
                 async {
                     let mut evidence = Evidence::new();

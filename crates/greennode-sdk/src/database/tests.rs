@@ -300,9 +300,9 @@ async fn unrelated_dirty_receipt_does_not_block_database_reads() {
                 .flavors(
                     &ctx,
                     ListDatabaseFlavorsInput {
-                        engine: "mysql".into(),
-                        engine_version: "8".into(),
-                        zone_id: "zone-1".into(),
+                        engine: "postgres".into(),
+                        engine_version: "10".into(),
+                        zone_id: "zone-2".into(),
                     },
                     &mut dirty().0,
                 )
@@ -314,7 +314,7 @@ async fn unrelated_dirty_receipt_does_not_block_database_reads() {
                 .storage_types(
                     &ctx,
                     ListDatabaseStorageTypesInput {
-                        zone_id: "zone-1".into(),
+                        zone_id: "zone-independent".into(),
                     },
                     &mut dirty().0,
                 )
@@ -326,7 +326,7 @@ async fn unrelated_dirty_receipt_does_not_block_database_reads() {
                 .networks(
                     &ctx,
                     ListDatabaseNetworksInput {
-                        zone_id: "zone-1".into(),
+                        zone_id: "zone-independent".into(),
                     },
                     &mut dirty().0,
                 )
@@ -335,7 +335,14 @@ async fn unrelated_dirty_receipt_does_not_block_database_reads() {
         );
         assert!(
             client
-                .instances(&ctx, ListDatabaseInstancesInput::default(), &mut dirty().0)
+                .instances(
+                    &ctx,
+                    ListDatabaseInstancesInput {
+                        page_number: 17,
+                        page_size: 123
+                    },
+                    &mut dirty().0
+                )
                 .await
                 .is_ok()
         );

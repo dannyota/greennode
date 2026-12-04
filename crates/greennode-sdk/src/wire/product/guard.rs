@@ -133,6 +133,13 @@ pub(crate) struct Guarded<T> {
     sources: SourceSet,
 }
 
+#[cfg(any(test, feature = "test-support"))]
+impl<T: serde::Serialize> serde::Serialize for Guarded<T> {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        self.value.serialize(serializer)
+    }
+}
+
 impl Clone for Guarded<()> {
     fn clone(&self) -> Self {
         Self {
@@ -146,18 +153,48 @@ impl Clone for Guarded<()> {
 pub(crate) struct AcknowledgedId {
     id: std::sync::Arc<BoundId>,
     proof: RetainedReceipt,
+    #[cfg(any(test, feature = "test-support"))]
+    secret: bool,
+}
+
+#[cfg(any(test, feature = "test-support"))]
+impl serde::Serialize for AcknowledgedId {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::SerializeStruct;
+        if self.secret {
+            return serializer.serialize_unit();
+        }
+        let mut output = serializer.serialize_struct("AcknowledgedId", 1)?;
+        output.serialize_field("id", self.id.value.as_str())?;
+        output.end()
+    }
 }
 
 crate::error::debug_record!(AcknowledgedId unit);
 
 impl AcknowledgedId {
     fn new(id: &str, proof: RetainedReceipt) -> Result<Self, Box<Error>> {
+        Self::new_inner(id, proof, false)
+    }
+
+    fn new_secret(id: &str, proof: RetainedReceipt) -> Result<Self, Box<Error>> {
+        Self::new_inner(id, proof, true)
+    }
+
+    fn new_inner(id: &str, proof: RetainedReceipt, _secret: bool) -> Result<Self, Box<Error>> {
         let id = proof
             .keep_acknowledged_id(id)
             .ok_or_else(|| proof.refusal())?;
         #[cfg(any(test, feature = "test-support"))]
-        super::exit::flow::record_acknowledgement(proof.request(), &id.value);
-        Ok(Self { id, proof })
+        if !_secret {
+            super::exit::flow::record_acknowledgement(proof.request(), &id.value);
+        }
+        Ok(Self {
+            id,
+            proof,
+            #[cfg(any(test, feature = "test-support"))]
+            secret: _secret,
+        })
     }
 
     pub(crate) fn recheck<'a>(&'a self, evidence: &Evidence) -> Result<&'a str, Box<Error>> {
@@ -223,8 +260,9 @@ impl<'a> ConfirmationTarget<'a> {
 }
 
 #[derive(Default, serde::Deserialize)]
+#[cfg_attr(any(test, feature = "test-support"), derive(serde::Serialize))]
 pub(crate) struct Acknowledgement<T> {
-    #[serde(skip)]
+    #[serde(skip_deserializing)]
     received: Option<Guarded<T>>,
 }
 
@@ -704,9 +742,24 @@ fn third() {}
             (
                 "wire/product/operation.rs",
                 "execute_with_evidence",
+                "execute_deferred_with_evidence",
+            ),
+            (
+                "wire/product/operation.rs",
+                "execute_deferred_with_evidence",
                 "has_case_variant",
             ),
-            ("volume/mod.rs", "read_value", "decode(&document, names,"),
+            ("volume/mod.rs", "read_value", "document_projected"),
+            (
+                "volume/mod.rs",
+                "document_projected",
+                "evidence.field_names()",
+            ),
+            (
+                "volume/mod.rs",
+                "document_projected",
+                "decode(&Document(Some(raw)), names,",
+            ),
             ("volume/wire.rs", "entry", ".check(name, key)"),
             ("volume/wire.rs", "optional", "T::from_wire(raw, self.1)"),
             (
@@ -1064,7 +1117,9 @@ fn third() {}
                 let end = format!("\n{}}}", &entry[1]);
                 let body = text[from..].split_once(&end).unwrap().0;
                 if &entry[2] == "$method" && relative == Path::new("loadbalancer/mod.rs") {
-                    assert!(body.contains("let read = Read") && body.contains("self.read("));
+                    assert!(
+                        body.contains("let read = Read") && body.contains("self.read_projected(")
+                    );
                     continue;
                 }
                 let preflight = uses_write_evidence(&root, &owners, relative, body, 8);

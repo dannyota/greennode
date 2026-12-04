@@ -55,6 +55,7 @@ impl Client {
         input: GetProjectAutoRenewInput,
     ) -> Result<GetProjectAutoRenewOutput, Failure<GetProjectAutoRenewOutput>> {
         crate::wire::product::exit::finish!("storage.GetProjectAutoRenew", async {
+            crate::wire::product::exit::record_origins_unset!(self.session, input; project_id, region, period_months);
             let mut evidence = Evidence::new();
             evidence.absorb(self.session.configured_credentials());
             validate_period(GET, &input.project_id, input.period_months, &evidence)

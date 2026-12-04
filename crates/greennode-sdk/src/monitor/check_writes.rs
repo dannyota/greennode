@@ -58,20 +58,25 @@ const DELETE: Mutation = Mutation {
 
 /// Input for configuring a new synthetic check.
 #[derive(Clone)]
+#[cfg_attr(any(test, feature = "test-support"), derive(serde::Serialize))]
 pub struct CreateCheckInput {
     /// Check name.
     pub name: String,
     /// Probe destination.
+    #[cfg_attr(any(test, feature = "test-support"), serde(skip_serializing))]
     pub url: String,
     /// Locations where the check runs.
     pub locations: Vec<String>,
     /// HTTP method. An empty value selects GET.
     pub method: String,
     /// Probe headers.
+    #[cfg_attr(any(test, feature = "test-support"), serde(skip_serializing))]
     pub headers: BTreeMap<String, String>,
     /// Probe query parameters.
+    #[cfg_attr(any(test, feature = "test-support"), serde(skip_serializing))]
     pub query: BTreeMap<String, String>,
     /// Probe request body.
+    #[cfg_attr(any(test, feature = "test-support"), serde(skip_serializing))]
     pub body: String,
     /// Timeout in seconds. Zero selects 10.
     pub timeout: i64,
@@ -82,6 +87,7 @@ pub struct CreateCheckInput {
     /// Number of failing locations that cause an alarm. Zero selects all.
     pub failed_locations: i64,
     /// Response assertions. An empty list selects the default status-code rule.
+    #[cfg_attr(any(test, feature = "test-support"), serde(skip_serializing))]
     pub assertions: Vec<Assertion>,
     /// Notification destinations for each alarm transition.
     pub notifications: CheckNotifications,
@@ -109,20 +115,25 @@ impl CreateCheckInput {
 
 /// Replacement fields for an existing synthetic check.
 #[derive(Clone)]
+#[cfg_attr(any(test, feature = "test-support"), derive(serde::Serialize))]
 pub struct UpdateCheckInput {
     /// Check identifier.
     pub check_id: String,
     /// Replacement check name.
     pub name: Option<String>,
     /// Replacement probe URL.
+    #[cfg_attr(any(test, feature = "test-support"), serde(skip_serializing))]
     pub url: Option<String>,
     /// Replacement probe method.
     pub method: Option<String>,
     /// Replacement probe headers.
+    #[cfg_attr(any(test, feature = "test-support"), serde(skip_serializing))]
     pub headers: Option<BTreeMap<String, String>>,
     /// Replacement probe query parameters.
+    #[cfg_attr(any(test, feature = "test-support"), serde(skip_serializing))]
     pub query: Option<BTreeMap<String, String>>,
     /// Replacement probe body.
+    #[cfg_attr(any(test, feature = "test-support"), serde(skip_serializing))]
     pub body: Option<String>,
     /// Replacement timeout in seconds.
     pub timeout: Option<i64>,
@@ -135,6 +146,7 @@ pub struct UpdateCheckInput {
     /// Replacement locations.
     pub locations: Option<Vec<String>>,
     /// Replacement response assertions.
+    #[cfg_attr(any(test, feature = "test-support"), serde(skip_serializing))]
     pub assertions: Option<Vec<Assertion>>,
     /// Replacement notification lists.
     pub notifications: Option<CheckNotifications>,
@@ -237,6 +249,8 @@ impl Client {
         input: CreateCheckInput,
     ) -> Result<CreateCheckOutput, Failure<CreateCheckOutput>> {
         crate::wire::product::exit::finish!("monitor.CreateCheck", async {
+            #[cfg(any(test, feature = "test-support"))]
+            self.session.record_origin_input(&(&input, input.assertions.iter().map(|assertion| (&assertion.r#type, &assertion.operator)).collect::<Vec<_>>()), None);
             if input.name.is_empty() {
                 return Err(before_write(requires_failure(CREATE.id, "Name")));
             }
@@ -301,6 +315,8 @@ impl Client {
         input: UpdateCheckInput,
     ) -> Result<UpdateCheckOutput, Failure<UpdateCheckOutput>> {
         crate::wire::product::exit::finish!("monitor.UpdateCheck", async {
+            #[cfg(any(test, feature = "test-support"))]
+            self.session.record_origin_input(&(&input, input.assertions.as_ref().map(|assertions| assertions.iter().map(|assertion| (&assertion.r#type, &assertion.operator)).collect::<Vec<_>>())), None);
             check_path_id(UPDATE.id, "CheckID", &input.check_id).map_err(before_write)?;
             if !input.changes_any() {
                 return Err(not_sent(invalid(
@@ -424,6 +440,8 @@ impl Client {
         input: DeleteCheckInput,
     ) -> Result<DeleteCheckOutput, Failure<DeleteCheckOutput>> {
         crate::wire::product::exit::finish!("monitor.DeleteCheck", async {
+            #[cfg(any(test, feature = "test-support"))]
+            self.session.record_origin_input(&input, None);
             check_path_id(DELETE.id, "CheckID", &input.check_id).map_err(before_write)?;
             let mut evidence = self
                 .write_evidence(ctx, &[&input.check_id])

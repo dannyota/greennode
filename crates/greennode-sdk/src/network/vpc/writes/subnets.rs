@@ -46,6 +46,7 @@ impl Client {
         input: CreateSubnetInput,
     ) -> Result<CreateSubnetOutput, Failure<CreateSubnetOutput>> {
         crate::wire::product::exit::finish!("network.CreateSubnet", async {
+            crate::wire::product::exit::record_origins_unset!(self.session, input; vpc_id, zone_id, name, cidr, no_wait);
             let mut write = Write::new(
                 self,
                 ctx,
@@ -109,6 +110,7 @@ impl Client {
         input: UpdateSubnetInput,
     ) -> Result<UpdateSubnetOutput, Failure<UpdateSubnetOutput>> {
         crate::wire::product::exit::finish!("network.UpdateSubnet", async {
+            crate::wire::product::exit::record_origins_unset!(self.session, input; vpc_id, subnet_id, name);
             let mut write = Write::new(
                 self,
                 ctx,
@@ -148,6 +150,7 @@ impl Client {
         input: DeleteSubnetInput,
     ) -> Result<DeleteSubnetOutput, Failure<DeleteSubnetOutput>> {
         crate::wire::product::exit::finish!("network.DeleteSubnet", async {
+            crate::wire::product::exit::record_origins_unset!(self.session, input; vpc_id, subnet_id, no_wait);
             let mut write = Write::new(
                 self,
                 ctx,

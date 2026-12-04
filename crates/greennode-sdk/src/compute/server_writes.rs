@@ -104,6 +104,9 @@ impl Client {
         input: CreateServerInput,
     ) -> Result<CreateServerOutput, Failure<CreateServerOutput>> {
         crate::wire::product::exit::finish!("compute.CreateServer", async {
+            #[cfg(any(test, feature = "test-support"))]
+            self.session
+                .record_origin_input(&input, Some(&CreateServerInput::default()));
             let mut evidence = Evidence::for_write();
             required(
                 CREATE.id,
@@ -344,6 +347,7 @@ impl Client {
         input: DeleteServerInput,
     ) -> Result<DeleteServerOutput, Failure<DeleteServerOutput>> {
         crate::wire::product::exit::finish!("compute.DeleteServer", async {
+            crate::wire::product::exit::record_origins!(self.session, input, DeleteServerInput; server_id, delete_volumes, no_wait);
             let id = &input.server_id;
             path_id(DELETE.id, "ServerID", id).map_err(|error| not_sent(*error))?;
             let mut evidence = Evidence::for_write();

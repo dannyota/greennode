@@ -210,6 +210,35 @@ mod tests {
     use greennode_sdk::TestClock;
     use tokio::time::Instant;
 
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn password_file_does_not_register_an_origin() {
+        use std::os::unix::fs::PermissionsExt;
+        let directory = std::env::temp_dir().join(format!(
+            "greennode-password-origin-{}-{}",
+            std::process::id(),
+            getrandom::u64().unwrap()
+        ));
+        std::fs::create_dir(&directory).unwrap();
+        let path = directory.join("password");
+        let secret = "toy-password-file";
+        std::fs::write(&path, secret.as_bytes()).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+        greennode_sdk::testing::flow_check_composite_scope("password origin", &[], None, async {
+            let ctx = RequestContext::new().0;
+            let clock = greennode_sdk::SystemClock;
+            assert!(
+                read(&ctx, &clock, &path, &mut std::io::empty(), false)
+                    .await
+                    .is_ok()
+            );
+            assert!(!greennode_sdk::testing::flow_origin_contains(secret));
+        })
+        .await;
+        std::fs::remove_file(path).unwrap();
+        std::fs::remove_dir(directory).unwrap();
+    }
+
     #[test]
     fn certificate_mode_preserves_newlines_and_password_mode_remains_single_line() {
         let mode = FileInput::Certificate {

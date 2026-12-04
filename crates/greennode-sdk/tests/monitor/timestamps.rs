@@ -89,6 +89,36 @@ fn timing_input() -> ListCheckResponseTimesInput {
 }
 
 #[tokio::test]
+async fn response_times_ignore_dropped_fields_in_flow_check() {
+    use greennode_sdk::testing::flow_check_scope;
+    let groups = json!([{"name":"syntt.http.response_time","dimensions":{"location_id":"loc-1"},"statistics":[{"key":"2000-01-04T01:00:00Z","value":"1"}],"ignored":"independent-check"}]);
+    let server = Server::start(vec![
+        response("200 OK", TIMING_SNAPSHOT),
+        response("200 OK", &groups.to_string()),
+        response("200 OK", r#"{"id":"independent-check"}"#),
+    ]);
+    let ctx = RequestContext::new().0;
+    let client = client(&server);
+    let result = flow_check_scope(
+        "monitor response times projection",
+        &[],
+        None,
+        RequestContext::with_response_screening(async {
+            client
+                .list_check_response_times(&ctx, timing_input())
+                .await
+                .unwrap();
+            client
+                .get_check(&ctx, GetCheckInput::new("independent-check"))
+                .await
+        }),
+    )
+    .await;
+    assert_eq!(server.requests(), 3);
+    assert!(result.is_ok());
+}
+
+#[tokio::test]
 async fn synthetic_quota_rejects_space_in_each_timestamp_before_detail_request() {
     let (ctx, _) = RequestContext::new();
     for (wire, _) in QUOTA_FIELDS {

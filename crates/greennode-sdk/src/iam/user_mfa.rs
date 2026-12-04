@@ -81,6 +81,7 @@ impl Client {
         input: EnableUserMfaInput,
     ) -> Result<EnableUserMfaOutput, Failure<EnableUserMfaOutput>> {
         crate::wire::product::exit::finish!("iam.EnableUserMFA", async {
+            crate::wire::product::exit::record_origins_unset!(self.session, input; user_id, method);
             self.change_user_mfa(ctx, ENABLE, &input.user_id, &input.method, true)
                 .await
         })
@@ -93,6 +94,7 @@ impl Client {
         input: DisableUserMfaInput,
     ) -> Result<DisableUserMfaOutput, Failure<DisableUserMfaOutput>> {
         crate::wire::product::exit::finish!("iam.DisableUserMFA", async {
+            crate::wire::product::exit::record_origins_unset!(self.session, input; user_id, method);
             self.change_user_mfa(ctx, DISABLE, &input.user_id, &input.method, false)
                 .await
         })

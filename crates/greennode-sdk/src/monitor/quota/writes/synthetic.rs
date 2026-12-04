@@ -42,6 +42,7 @@ impl Client {
         input: CreateSyntheticQuotaInput,
     ) -> Result<CreateSyntheticQuotaOutput, Failure<CreateSyntheticQuotaOutput>> {
         crate::wire::product::exit::finish!("monitor.CreateSyntheticQuota", async {
+            crate::wire::product::exit::record_origins_unset!(self.session, input; class_id, package_id, quantity, max_price, no_wait);
             self.run_synthetic(
                 ctx,
                 Spec {
@@ -67,6 +68,7 @@ impl Client {
         input: RenewSyntheticQuotaInput,
     ) -> Result<RenewSyntheticQuotaOutput, Failure<RenewSyntheticQuotaOutput>> {
         crate::wire::product::exit::finish!("monitor.RenewSyntheticQuota", async {
+            crate::wire::product::exit::record_origins_unset!(self.session, input; expected_end_time, max_price, max_days_left, no_wait);
             self.run_synthetic(
                 ctx,
                 Spec {
@@ -90,6 +92,7 @@ impl Client {
         input: RecoverSyntheticQuotaInput,
     ) -> Result<RecoverSyntheticQuotaOutput, Failure<RecoverSyntheticQuotaOutput>> {
         crate::wire::product::exit::finish!("monitor.RecoverSyntheticQuota", async {
+            crate::wire::product::exit::record_origins_unset!(self.session, input; expected_quota_id, max_price, no_wait);
             self.run_synthetic(
                 ctx,
                 Spec {
@@ -113,6 +116,7 @@ impl Client {
         input: EnsureSyntheticQuotaInput,
     ) -> Result<EnsureSyntheticQuotaOutput, Failure<EnsureSyntheticQuotaOutput>> {
         crate::wire::product::exit::finish!("monitor.EnsureSyntheticQuota", async {
+            crate::wire::product::exit::record_origins!(self.session, input, EnsureSyntheticQuotaInput; expected_quota_id, max_price, max_days_left, no_wait);
             self.run_synthetic(
                 ctx,
                 Spec {

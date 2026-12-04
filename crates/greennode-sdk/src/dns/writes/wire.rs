@@ -13,6 +13,7 @@ use crate::wire::strict_json::{Shape, ShapeField};
 
 #[derive(Default, Deserialize)]
 #[serde(default, bound(deserialize = "T: DeserializeOwned + Default"))]
+#[cfg_attr(any(test, feature = "test-support"), derive(serde::Serialize))]
 pub(super) struct Detail<T> {
     pub(super) data: T,
 }
@@ -32,8 +33,9 @@ impl<T: DeserializeOwned + Resource + Serialize> Output for Detail<Option<T>> {
 }
 
 #[derive(Default, Deserialize)]
+#[cfg_attr(any(test, feature = "test-support"), derive(serde::Serialize))]
 pub(super) struct SourceDetail<T> {
-    #[serde(skip)]
+    #[serde(skip_deserializing)]
     proof: Option<Guarded<Option<T>>>,
 }
 
@@ -111,6 +113,7 @@ impl Output for Detail<Option<ZoneSnapshot>> {
 }
 
 #[derive(Default, Deserialize)]
+#[cfg_attr(any(test, feature = "test-support"), derive(serde::Serialize))]
 pub(super) struct Acknowledgement;
 
 impl Output for Acknowledgement {

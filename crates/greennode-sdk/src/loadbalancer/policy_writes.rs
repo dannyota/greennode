@@ -280,6 +280,42 @@ impl Client {
         input: CreatePolicyInput,
     ) -> WriteResult<CreatePolicyOutput> {
         crate::wire::product::exit::finish!("loadbalancer.CreatePolicy", async {
+            #[cfg(any(test, feature = "test-support"))]
+            {
+                let default = CreatePolicyInput::default();
+                self.session.record_origin_input(
+                    &(
+                        (
+                            &input.load_balancer_id,
+                            &input.listener_id,
+                            &input.name,
+                            &input.action,
+                            &input.redirect_pool_id,
+                            &input.redirect_http_code,
+                            &input.keep_query_string,
+                            &input.no_wait,
+                        ),
+                        input
+                            .rules
+                            .iter()
+                            .map(|rule| (rule.r#type.clone(), rule.compare_type.clone()))
+                            .collect::<Vec<_>>(),
+                    ),
+                    Some(&(
+                        (
+                            &default.load_balancer_id,
+                            &default.listener_id,
+                            &default.name,
+                            &default.action,
+                            &default.redirect_pool_id,
+                            &default.redirect_http_code,
+                            &default.keep_query_string,
+                            &default.no_wait,
+                        ),
+                        Vec::<(String, String)>::new(),
+                    )),
+                );
+            }
             let ids = [
                 ("LoadBalancerID", input.load_balancer_id.as_str()),
                 ("ListenerID", input.listener_id.as_str()),
@@ -359,6 +395,43 @@ impl Client {
         input: UpdatePolicyInput,
     ) -> WriteResult<UpdatePolicyOutput> {
         crate::wire::product::exit::finish!("loadbalancer.UpdatePolicy", async {
+            #[cfg(any(test, feature = "test-support"))]
+            {
+                let default = UpdatePolicyInput::default();
+                self.session.record_origin_input(
+                    &(
+                        (
+                            &input.load_balancer_id,
+                            &input.listener_id,
+                            &input.policy_id,
+                            &input.action,
+                            &input.redirect_pool_id,
+                            &input.redirect_http_code,
+                            &input.keep_query_string,
+                            &input.no_wait,
+                        ),
+                        input.rules.as_ref().map(|rules| {
+                            rules
+                                .iter()
+                                .map(|rule| (rule.r#type.clone(), rule.compare_type.clone()))
+                                .collect::<Vec<_>>()
+                        }),
+                    ),
+                    Some(&(
+                        (
+                            &default.load_balancer_id,
+                            &default.listener_id,
+                            &default.policy_id,
+                            &default.action,
+                            &default.redirect_pool_id,
+                            &default.redirect_http_code,
+                            &default.keep_query_string,
+                            &default.no_wait,
+                        ),
+                        None::<Vec<(String, String)>>,
+                    )),
+                );
+            }
             let ids = [
                 ("LoadBalancerID", input.load_balancer_id.as_str()),
                 ("ListenerID", input.listener_id.as_str()),

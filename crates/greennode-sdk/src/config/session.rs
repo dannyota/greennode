@@ -156,6 +156,15 @@ impl Session {
         self.configured_project_id.as_deref()
     }
 
+    #[cfg(any(test, feature = "test-support"))]
+    pub(crate) fn record_origin_input<T: serde::Serialize>(&self, input: &T, default: Option<&T>) {
+        crate::wire::product::exit::flow::origin_text(&self.region);
+        if let Some(project) = self.configured_project_id() {
+            crate::wire::product::exit::flow::origin_text(project);
+        }
+        crate::wire::product::exit::flow::origin::input(input, default);
+    }
+
     pub(crate) async fn project_id_context(
         &self,
         ctx: &RequestContext,

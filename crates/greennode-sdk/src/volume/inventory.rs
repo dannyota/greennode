@@ -131,6 +131,7 @@ impl Client {
         input: ListVolumesInput,
     ) -> Result<ListVolumesOutput, Failure<ListVolumesOutput>> {
         crate::wire::product::exit::finish!("volume.ListVolumes", async {
+            crate::wire::product::exit::record_origins!(self.session, input, ListVolumesInput; name, page, size);
             output(self.volumes(ctx, &input, &mut Evidence::new()).await)
         })
     }
@@ -185,6 +186,7 @@ impl Client {
         input: GetVolumeInput,
     ) -> Result<GetVolumeOutput, Failure<GetVolumeOutput>> {
         crate::wire::product::exit::finish!("volume.GetVolume", async {
+            crate::wire::product::exit::record_origins!(self.session, input, GetVolumeInput; volume_id);
             output(
                 self.get_volume_with_evidence(ctx, &input.volume_id, &mut Evidence::new())
                     .await,
@@ -326,6 +328,7 @@ impl Client {
         input: GetUnderlyingVolumeInput,
     ) -> Result<GetUnderlyingVolumeOutput, Failure<GetUnderlyingVolumeOutput>> {
         crate::wire::product::exit::finish!("volume.GetUnderlyingVolume", async {
+            crate::wire::product::exit::record_origins!(self.session, input, GetUnderlyingVolumeInput; volume_id);
             output(
                 async {
                     path_id(UNDERLYING.id, "VolumeID", &input.volume_id)?;
@@ -356,6 +359,7 @@ impl Client {
         input: ListVolumesByServerInput,
     ) -> Result<ListVolumesByServerOutput, Failure<ListVolumesByServerOutput>> {
         crate::wire::product::exit::finish!("volume.ListVolumesByServer", async {
+            crate::wire::product::exit::record_origins!(self.session, input, ListVolumesByServerInput; server_id);
             output(
                 self.list_volumes_by_server_with_evidence(
                     ctx,
@@ -457,7 +461,6 @@ impl Client {
             .map_err(|issue| read.decode_error(issue))?
         })?;
         guarded.recheck(evidence)?;
-        reply.accept_read();
         Ok(guarded)
     }
 }

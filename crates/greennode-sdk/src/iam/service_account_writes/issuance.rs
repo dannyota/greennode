@@ -1,8 +1,10 @@
 use super::*;
 
 #[derive(Default)]
+#[cfg_attr(any(test, feature = "test-support"), derive(serde::Serialize))]
 pub(super) struct IssuedAccount {
     pub(super) acknowledged: Option<crate::wire::product::guard::AcknowledgedId>,
+    #[cfg_attr(any(test, feature = "test-support"), serde(skip))]
     pub(super) secret: Option<Secret>,
 }
 
@@ -44,7 +46,9 @@ impl Wire for IssuedAccount {
 }
 
 #[derive(Default)]
+#[cfg_attr(any(test, feature = "test-support"), derive(serde::Serialize))]
 pub(super) struct IssuedSecret {
+    #[cfg_attr(any(test, feature = "test-support"), serde(skip))]
     pub(super) secret: Option<Secret>,
     pub(super) field_only: bool,
 }

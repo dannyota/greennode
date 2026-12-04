@@ -20,6 +20,7 @@ const INVALID_BODY: &str = "unrecognized Backup Center response; body withheld";
     rename_all = "camelCase",
     bound(deserialize = "T: Deserialize<'de> + Default, P: Deserialize<'de>")
 )]
+#[cfg_attr(any(test, feature = "test-support"), derive(serde::Serialize))]
 pub(super) struct Collection<T, P> {
     #[serde(deserialize_with = "rows")]
     pub(super) items: Vec<T>,
@@ -40,7 +41,9 @@ where
     Ok(items.into_iter().map(Option::unwrap_or_default).collect())
 }
 
-pub(super) trait Row: DeserializeOwned + Default {
+pub(super) trait Row:
+    DeserializeOwned + Default + crate::wire::product::operation::FlowOutput
+{
     const SHAPE: Shape<'static>;
 
     fn reflects(&self, credentials: &SentCredentials) -> bool;
@@ -63,7 +66,15 @@ impl Row for Policy {
     }
 }
 
-impl<T: Row, P: DeserializeOwned + Default + Copy + Into<Option<i64>>> Output for Collection<T, P> {
+impl<
+    T: Row,
+    P: DeserializeOwned
+        + Default
+        + Copy
+        + Into<Option<i64>>
+        + crate::wire::product::operation::FlowOutput,
+> Output for Collection<T, P>
+{
     const SCHEMA: Shape<'static> = Shape::Object(&[
         field("items", Shape::Array(&T::SHAPE)),
         field("page", Shape::Any),
@@ -90,6 +101,7 @@ impl<T: Row, P: DeserializeOwned + Default + Copy + Into<Option<i64>>> Output fo
 
 #[derive(Default, Deserialize)]
 #[serde(transparent)]
+#[cfg_attr(any(test, feature = "test-support"), derive(serde::Serialize))]
 pub(super) struct Detail {
     pub(super) policy: Policy,
     #[serde(skip)]

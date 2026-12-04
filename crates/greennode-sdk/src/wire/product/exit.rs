@@ -335,6 +335,30 @@ pub(crate) fn private_safe(secret: &crate::Secret) -> bool {
         .unwrap_or(true)
 }
 
+macro_rules! record_origins {
+    ($session:expr, $input:ident, $kind:ty; $($field:ident),+ $(,)?) => {{
+        #[cfg(any(test, feature = "test-support"))]
+        {
+            let default: $kind = Default::default();
+            $session.record_origin_input(
+                &($(&$input.$field,)+),
+                Some(&($(&default.$field,)+)),
+            );
+        }
+    }};
+}
+
+pub(crate) use record_origins;
+
+macro_rules! record_origins_unset {
+    ($session:expr, $input:ident; $($field:ident),+ $(,)?) => {{
+        #[cfg(any(test, feature = "test-support"))]
+        $session.record_origin_input(&($(&$input.$field,)+), None);
+    }};
+}
+
+pub(crate) use record_origins_unset;
+
 macro_rules! finish {
     ($operation:literal, $future:expr; monitor) => {
         $crate::wire::product::exit::finish!(

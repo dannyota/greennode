@@ -21,8 +21,9 @@ impl PublicOutput for Repositories {
 }
 
 #[derive(Default, Deserialize)]
+#[cfg_attr(any(test, feature = "test-support"), derive(serde::Serialize))]
 pub(super) struct SourceResponse<T> {
-    #[serde(skip)]
+    #[serde(skip_deserializing)]
     proof: Option<Guarded<T>>,
 }
 

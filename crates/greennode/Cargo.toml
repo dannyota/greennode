@@ -11,6 +11,9 @@ keywords = ["greennode", "vngcloud", "cloud", "cli"]
 categories = ["command-line-utilities"]
 exclude = ["tests/"]
 
+[features]
+test-support = ["greennode-sdk/test-support"]
+
 [dependencies]
 greennode-sdk = { path = "../greennode-sdk", version = "=0.4.0" }
 tokio = { version = "1.54", features = ["fs", "io-util", "rt-multi-thread", "signal", "time"] }
@@ -34,5 +37,6 @@ winapi-util = "0.1.11"
 windows-sys = { version = "0.61.2", features = ["Win32_Storage_FileSystem"] }
 
 [dev-dependencies]
+greennode = { path = ".", features = ["test-support"] }
 greennode-sdk = { path = "../greennode-sdk", version = "=0.4.0", features = ["test-support"] }
 serde = { version = "1.0.229", features = ["derive"] }

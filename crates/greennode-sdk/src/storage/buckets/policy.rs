@@ -161,3 +161,72 @@ fn parse_members(raw: &str) -> Result<HashMap<String, &RawValue>, Cow<'static, s
     }
     Ok(members)
 }
+
+#[cfg(any(test, feature = "test-support"))]
+pub(super) fn origin_values(policy: &str) -> Vec<String> {
+    fn strings(value: &serde_json::Value, output: &mut Vec<String>) {
+        match value {
+            serde_json::Value::String(value) => output.push(value.clone()),
+            serde_json::Value::Array(values) => {
+                for value in values {
+                    if let Some(value) = value.as_str() {
+                        output.push(value.to_owned());
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    let text = crate::model::wire::go_json(policy.as_bytes());
+    let Ok(document) = serde_json::from_str::<serde_json::Value>(&text) else {
+        return Vec::new();
+    };
+    let mut values = Vec::new();
+    if let Some(version) = document.get("Version") {
+        strings(version, &mut values);
+    }
+    if let Some(statements) = document
+        .get("Statement")
+        .and_then(serde_json::Value::as_array)
+    {
+        for statement in statements {
+            for key in [
+                "Sid",
+                "Effect",
+                "Action",
+                "NotAction",
+                "Resource",
+                "NotResource",
+            ] {
+                if let Some(value) = statement.get(key) {
+                    strings(value, &mut values);
+                }
+            }
+            for key in ["Principal", "NotPrincipal"] {
+                if let Some(value) = statement.get(key) {
+                    if let Some(aws) = value.get("AWS") {
+                        strings(aws, &mut values);
+                    } else {
+                        strings(value, &mut values);
+                    }
+                }
+            }
+        }
+    }
+    values
+}
+
+#[cfg(test)]
+mod origin_tests {
+    #[test]
+    fn policy_origins_include_public_fields_and_skip_condition_values() {
+        let values = super::origin_values(
+            r#"{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Principal":{"AWS":"principal-id"},"Action":["s3:GetObject"],"Resource":"bucket-resource","Condition":{"token":"toy-condition-secret"}}]}"#,
+        );
+        assert!(values.iter().any(|value| value == "principal-id"));
+        assert!(values.iter().any(|value| value == "s3:GetObject"));
+        assert!(values.iter().any(|value| value == "bucket-resource"));
+        let secret = "toy-condition-secret";
+        assert!(!values.iter().any(|value| value == secret));
+    }
+}

@@ -19,6 +19,7 @@ fn nullable_rows<'de, D: serde::Deserializer<'de>, T: Deserialize<'de> + Default
 
 /// Setup to price using independent monthly unit quotes.
 #[derive(Clone, Default, PartialEq, Deserialize)]
+#[cfg_attr(any(test, feature = "test-support"), derive(serde::Serialize))]
 #[serde(default, deny_unknown_fields)]
 pub struct EstimateInput {
     #[serde(deserialize_with = "nullable_rows")]
@@ -58,6 +59,7 @@ crate::error::debug_record!(EstimateInput {
 
 /// Identical server units with root and optional bundled data disks.
 #[derive(Clone, Default, PartialEq, Deserialize)]
+#[cfg_attr(any(test, feature = "test-support"), derive(serde::Serialize))]
 #[serde(default, deny_unknown_fields)]
 pub struct EstimateServer {
     #[serde(deserialize_with = "nullable")]
@@ -122,6 +124,7 @@ crate::error::debug_record!(EstimateServer {
 
 /// Identical additional disks, counted separately from servers.
 #[derive(Clone, Default, PartialEq, Deserialize)]
+#[cfg_attr(any(test, feature = "test-support"), derive(serde::Serialize))]
 #[serde(default, deny_unknown_fields)]
 pub struct EstimateVolume {
     #[serde(deserialize_with = "nullable")]
@@ -166,6 +169,7 @@ crate::error::debug_record!(EstimateVolume {
 
 /// Independent public IP products.
 #[derive(Clone, Default, PartialEq, Deserialize)]
+#[cfg_attr(any(test, feature = "test-support"), derive(serde::Serialize))]
 #[serde(default, deny_unknown_fields)]
 pub struct EstimatePublicIp {
     #[serde(deserialize_with = "nullable")]
@@ -195,6 +199,7 @@ crate::error::debug_record!(EstimatePublicIp {
 
 /// Independent monthly storage packages.
 #[derive(Clone, Default, PartialEq, Deserialize)]
+#[cfg_attr(any(test, feature = "test-support"), derive(serde::Serialize))]
 #[serde(default, deny_unknown_fields)]
 pub struct EstimateStorage {
     #[serde(deserialize_with = "nullable")]

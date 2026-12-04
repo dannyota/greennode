@@ -194,6 +194,7 @@ impl Client {
         input: StartServerInput,
     ) -> Result<StartServerOutput, Failure<StartServerOutput>> {
         crate::wire::product::exit::finish!("compute.StartServer", async {
+            crate::wire::product::exit::record_origins!(self.session, input, StartServerInput; server_id, no_wait);
             self.toggle(
                 ctx,
                 &START,
@@ -213,6 +214,7 @@ impl Client {
         input: StopServerInput,
     ) -> Result<StopServerOutput, Failure<StopServerOutput>> {
         crate::wire::product::exit::finish!("compute.StopServer", async {
+            crate::wire::product::exit::record_origins!(self.session, input, StopServerInput; server_id, no_wait);
             self.toggle(
                 ctx,
                 &STOP,
@@ -232,6 +234,7 @@ impl Client {
         input: RebootServerInput,
     ) -> Result<RebootServerOutput, Failure<RebootServerOutput>> {
         crate::wire::product::exit::finish!("compute.RebootServer", async {
+            crate::wire::product::exit::record_origins!(self.session, input, RebootServerInput; server_id, no_wait);
             const ADVICE: &str = "read get-server and inspect the console before repeating reboot";
             let mut evidence = Evidence::for_write();
             let id = &input.server_id;
@@ -296,6 +299,7 @@ impl Client {
         input: RenameServerInput,
     ) -> Result<RenameServerOutput, Failure<RenameServerOutput>> {
         crate::wire::product::exit::finish!("compute.RenameServer", async {
+            crate::wire::product::exit::record_origins!(self.session, input, RenameServerInput; server_id, name);
             let id = &input.server_id;
             required(
                 RENAME.id,
@@ -354,6 +358,7 @@ impl Client {
         input: ResizeServerInput,
     ) -> Result<ResizeServerOutput, Failure<ResizeServerOutput>> {
         crate::wire::product::exit::finish!("compute.ResizeServer", async {
+            crate::wire::product::exit::record_origins!(self.session, input, ResizeServerInput; server_id, flavor_id, max_price, no_wait);
             const ADVICE: &str = "call GetServer to check its status";
             let id = &input.server_id;
             let info = resize_info(RESIZE.id, &input).map_err(|error| not_sent(*error))?;

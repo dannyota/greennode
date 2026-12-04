@@ -113,6 +113,7 @@ impl Client {
         input: ListNatInstancesInput,
     ) -> Result<ListNatInstancesOutput, Failure<ListNatInstancesOutput>> {
         crate::wire::product::exit::finish!("network.ListNATInstances", async {
+            crate::wire::product::exit::record_origins!(self.session, input, ListNatInstancesInput; zone_id, page, size);
             let mut evidence = self.request_evidence(ctx).map_err(failure)?;
             INSTANCES
                 .nat_catalog_zone(&input.zone_id, &evidence)
@@ -150,6 +151,7 @@ impl Client {
         input: ListNatZonesInput,
     ) -> Result<ListNatZonesOutput, Failure<ListNatZonesOutput>> {
         crate::wire::product::exit::finish!("network.ListNATZones", async {
+            crate::wire::product::exit::record_origins!(self.session, input, ListNatZonesInput; zone_id);
             let mut evidence = self.request_evidence(ctx).map_err(failure)?;
             ZONES
                 .nat_catalog_zone(&input.zone_id, &evidence)
@@ -176,6 +178,7 @@ impl Client {
         input: ListNatPackagesInput,
     ) -> Result<ListNatPackagesOutput, Failure<ListNatPackagesOutput>> {
         crate::wire::product::exit::finish!("network.ListNATPackages", async {
+            crate::wire::product::exit::record_origins_unset!(self.session, input; zone_id, availability_zone_id);
             let mut evidence = self.request_evidence(ctx).map_err(failure)?;
             if input.availability_zone_id.is_empty() {
                 return Err(failure(

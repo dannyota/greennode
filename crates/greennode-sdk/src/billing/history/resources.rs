@@ -33,6 +33,8 @@ impl Client {
         _input: ListResourcesInput,
     ) -> Result<ListResourcesOutput, Failure<ListResourcesOutput>> {
         crate::wire::product::exit::finish!("billing.ListResources", async {
+            #[cfg(any(test, feature = "test-support"))]
+            self.session.record_origin_input(&(), Some(&()));
             self.list_resources_with_evidence(ctx, &mut Evidence::new())
                 .await
         })

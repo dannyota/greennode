@@ -43,6 +43,7 @@ impl Client {
         input: CreateRouteTableInput,
     ) -> Result<CreateRouteTableOutput, Failure<CreateRouteTableOutput>> {
         crate::wire::product::exit::finish!("network.CreateRouteTable", async {
+            crate::wire::product::exit::record_origins_unset!(self.session, input; vpc_id, name, no_wait);
             let mut write = Write::new(
                 self,
                 ctx,
@@ -105,6 +106,7 @@ impl Client {
         input: DeleteRouteTableInput,
     ) -> Result<DeleteRouteTableOutput, Failure<DeleteRouteTableOutput>> {
         crate::wire::product::exit::finish!("network.DeleteRouteTable", async {
+            crate::wire::product::exit::record_origins_unset!(self.session, input; route_table_id, no_wait);
             let mut write = Write::new(
                 self,
                 ctx,

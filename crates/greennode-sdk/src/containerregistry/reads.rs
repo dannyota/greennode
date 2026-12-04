@@ -319,6 +319,7 @@ impl Client {
         input: ListUsersInput,
     ) -> Result<ListUsersOutput, Failure<ListUsersOutput>> {
         crate::wire::product::exit::finish!("containerregistry.ListUsers", async {
+            crate::wire::product::exit::record_origins!(self.session, input, ListUsersInput; name, page, size);
             self.users(
                 ctx,
                 "containerregistry.ListUsers",
@@ -337,6 +338,7 @@ impl Client {
         input: ListRepositoryUsersInput,
     ) -> Result<ListRepositoryUsersOutput, Failure<ListRepositoryUsersOutput>> {
         crate::wire::product::exit::finish!("containerregistry.ListRepositoryUsers", async {
+            crate::wire::product::exit::record_origins!(self.session, input, ListRepositoryUsersInput; repository_id, name, page, size);
             if !valid_id(&input.repository_id) {
                 return Err(failure(Error::new(ErrorClass::InvalidInput).with_detail("vngcloud: invalid input: containerregistry.ListRepositoryUsers requires RepositoryID to match ^[A-Za-z0-9-]+$")));
             }
@@ -381,6 +383,7 @@ impl Client {
         input: GetRepositoryInput,
     ) -> Result<GetRepositoryOutput, Failure<GetRepositoryOutput>> {
         crate::wire::product::exit::finish!("containerregistry.GetRepository", async {
+            crate::wire::product::exit::record_origins_unset!(self.session, input; repository_id);
             let no_sources = SourceSet::default();
             let result: RepositoryRead = self
                 .repository_detail(ctx, &input.repository_id, &no_sources, &mut Evidence::new())

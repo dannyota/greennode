@@ -11,7 +11,7 @@ keywords = ["greennode", "vngcloud", "cloud", "api", "sdk"]
 categories = ["api-bindings"]
 
 [features]
-test-support = ["dep:rcgen", "dep:tokio-rustls", "tokio/rt", "tokio/macros", "tokio/net", "tokio/io-util"]
+test-support = ["serde/rc", "dep:rcgen", "dep:tokio-rustls", "tokio/rt", "tokio/macros", "tokio/net", "tokio/io-util"]
 
 [dependencies]
 bytes = "1.12.2"
@@ -50,6 +50,7 @@ winapi-util = "0.1.11"
 windows-sys = { version = "0.61.2", features = ["Win32_Storage_FileSystem"] }
 
 [dev-dependencies]
+serde = { version = "1.0.229", features = ["rc"] }
 proc-macro2 = { version = "1.0.107", default-features = false }
 syn = { version = "3.0.10", default-features = false, features = ["full", "parsing", "visit"] }
 dhat = "0.3.3"

@@ -80,6 +80,8 @@ impl Client {
         input: PauseCheckInput,
     ) -> Result<PauseCheckOutput, Failure<PauseCheckOutput>> {
         crate::wire::product::exit::finish!("monitor.PauseCheck", async {
+            #[cfg(any(test, feature = "test-support"))]
+            self.session.record_origin_input(&input, None);
             let (check, changed) = self
                 .toggle_check(ctx, &PAUSE, &input.check_id, DISABLED)
                 .await?;
@@ -93,6 +95,8 @@ impl Client {
         input: ResumeCheckInput,
     ) -> Result<ResumeCheckOutput, Failure<ResumeCheckOutput>> {
         crate::wire::product::exit::finish!("monitor.ResumeCheck", async {
+            #[cfg(any(test, feature = "test-support"))]
+            self.session.record_origin_input(&input, None);
             let (check, changed) = self
                 .toggle_check(ctx, &RESUME, &input.check_id, ENABLED)
                 .await?;

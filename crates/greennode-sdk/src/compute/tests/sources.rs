@@ -125,7 +125,7 @@ async fn unrelated_dirty_receipt_does_not_block_empty_compute_reads_and_writes()
         reply(json!({
             "listData": [],
             "page": 1,
-            "pageSize": 10000,
+            "pageSize": 9999,
             "totalPage": 0,
             "totalItem": 0,
         })),
@@ -154,6 +154,7 @@ async fn unrelated_dirty_receipt_does_not_block_empty_compute_reads_and_writes()
         (evidence, held)
     };
     exit::scope(async {
+        crate::testing::flow_origin_text("project-1");
         let (mut evidence, _held) = dirty_evidence();
         let srv = client
             .server_detail::<()>(&ctx, "server-1", &mut evidence)
@@ -177,7 +178,15 @@ async fn unrelated_dirty_receipt_does_not_block_empty_compute_reads_and_writes()
 
         let (mut evidence, _held) = dirty_evidence();
         let groups = client
-            .group_page::<()>(&ctx, &ListServerGroupsInput::default(), &mut evidence)
+            .group_page::<()>(
+                &ctx,
+                &ListServerGroupsInput {
+                    name: "independent-filter".into(),
+                    offset: 17,
+                    limit: 12345,
+                },
+                &mut evidence,
+            )
             .await
             .unwrap();
         assert_eq!(groups.total_item, 0);

@@ -21,6 +21,7 @@ impl Client {
         input: CreatePoolInput,
     ) -> Result<CreatePoolOutput, Failure<CreatePoolOutput>> {
         crate::wire::product::exit::finish!("globalloadbalancer.CreatePool", async {
+            crate::wire::product::exit::record_origins_unset!(self.session, input; load_balancer_id, name, member_name, backend_project_id, backend_server_id, backend_vpc_id, backend_subnet_id, backend_port);
             let glb = input.load_balancer_id.as_str();
             required(
                 CREATE_POOL,
@@ -291,6 +292,7 @@ impl Client {
         input: CreateListenerInput,
     ) -> Result<CreateListenerOutput, Failure<CreateListenerOutput>> {
         crate::wire::product::exit::finish!("globalloadbalancer.CreateListener", async {
+            crate::wire::product::exit::record_origins_unset!(self.session, input; load_balancer_id, name, pool_id, port, allowed_cidrs, backend_project_id, backend_server_id);
             let glb = input.load_balancer_id.as_str();
             let pool = input.pool_id.as_str();
             required(

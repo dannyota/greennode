@@ -18,6 +18,7 @@ impl Client {
         input: DeleteListenerInput,
     ) -> Result<DeleteListenerOutput, Failure<DeleteListenerOutput>> {
         crate::wire::product::exit::finish!("globalloadbalancer.DeleteListener", async {
+            crate::wire::product::exit::record_origins_unset!(self.session, input; load_balancer_id, listener_id);
             let (glb, id) = (input.load_balancer_id.as_str(), input.listener_id.as_str());
             ids(
                 DELETE_LISTENER,
@@ -94,6 +95,7 @@ impl Client {
         input: DeletePoolInput,
     ) -> Result<DeletePoolOutput, Failure<DeletePoolOutput>> {
         crate::wire::product::exit::finish!("globalloadbalancer.DeletePool", async {
+            crate::wire::product::exit::record_origins_unset!(self.session, input; load_balancer_id, pool_id);
             let (glb, id) = (input.load_balancer_id.as_str(), input.pool_id.as_str());
             ids(DELETE_POOL, &[("LoadBalancerID", glb), ("PoolID", id)]).map_err(preflight)?;
             let mut run = self.start_child(DELETE_POOL)?;

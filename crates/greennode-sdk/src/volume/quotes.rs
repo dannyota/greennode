@@ -79,6 +79,7 @@ impl Client {
         volume: CreateVolumeInput,
     ) -> Result<GetQuoteOutput, Failure<GetQuoteOutput>> {
         crate::wire::product::exit::finish!("volume.QuoteCreateVolume", async {
+            crate::wire::product::exit::record_origins!(self.session, volume, CreateVolumeInput; name, zone_id, size, volume_type_id, encryption_type_id, auto_renew, max_price, no_wait);
             let quote = create_quote("volume.QuoteCreateVolume", &volume).map_err(failure)?;
             let empty = SourceSet::default();
             self.request_volume_quote_using(ctx, quote, &mut Evidence::new(), &empty)
@@ -94,6 +95,7 @@ impl Client {
         input: ResizeVolumeInput,
     ) -> Result<GetQuoteOutput, Failure<GetQuoteOutput>> {
         crate::wire::product::exit::finish!("volume.QuoteResizeVolume", async {
+            crate::wire::product::exit::record_origins!(self.session, input, ResizeVolumeInput; volume_id, size, max_price, no_wait);
             const OP: &str = "volume.QuoteResizeVolume";
             if input.size == 0 {
                 return Err(failure(invalid(

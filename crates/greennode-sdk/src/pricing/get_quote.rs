@@ -105,6 +105,27 @@ impl Client {
         input: GetQuoteInput,
     ) -> Result<GetQuoteOutput, Failure<GetQuoteOutput>> {
         crate::wire::product::exit::finish!("pricing.GetQuote", async {
+            #[cfg(any(test, feature = "test-support"))]
+            self.session.record_origin_input(
+                &(
+                    &input.resource_type,
+                    &input.action,
+                    input
+                        .resource_info
+                        .iter()
+                        .flat_map(|info| info.iter())
+                        .filter(|(key, value)| {
+                            crate::quote::input::origin_resource_field(key)
+                                && matches!(
+                                    value,
+                                    Value::String(_) | Value::Number(_) | Value::Bool(_)
+                                )
+                        })
+                        .map(|(_, value)| value)
+                        .collect::<Vec<_>>(),
+                ),
+                None,
+            );
             self.quote_with_evidence(ctx, input, &mut Evidence::new())
                 .await
         })
@@ -292,17 +313,21 @@ impl Client {
                     Err(failure(*error))
                 }
             }
-            Ok(_) if numeric => Err(failure(decode::invalid_quote(OP, Some(200)))),
-            Ok(raw) => {
-                let output = crate::quote::catalog::value(OP, &raw)
-                    .ok()
-                    .and_then(|value| project(&value, action, require_totals).ok());
-                let output = output.filter(|result| {
-                    serde_json::to_value(result)
-                        .is_ok_and(|value| !evidence.output_reflects(&value))
-                });
-                output.ok_or_else(|| failure(decode::invalid_quote(OP, Some(200))))
-            }
+            Ok(raw) => raw
+                .decode(|raw| {
+                    if numeric {
+                        return Err(Box::new(decode::invalid_quote(OP, Some(200))));
+                    }
+                    let output = crate::quote::catalog::value(OP, raw)
+                        .ok()
+                        .and_then(|value| project(&value, action, require_totals).ok());
+                    let output = output.filter(|result| {
+                        serde_json::to_value(result)
+                            .is_ok_and(|value| !evidence.output_reflects(&value))
+                    });
+                    output.ok_or_else(|| Box::new(decode::invalid_quote(OP, Some(200))))
+                })
+                .map_err(|error| failure(*error)),
         };
         result.map_err(|failed| {
             let (error, partial, dispatch) = failed.into_parts();

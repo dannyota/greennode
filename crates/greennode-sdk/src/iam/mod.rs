@@ -417,6 +417,7 @@ macro_rules! id_input {
     ($(#[$meta:meta])* $name:ident, $(#[$field_meta:meta])* $field:ident) => {
         $(#[$meta])*
         #[derive(Clone, PartialEq, Eq)]
+        #[cfg_attr(any(test, feature = "test-support"), derive(serde::Serialize))]
         pub struct $name {
             $(#[$field_meta])*
             pub $field: String,
@@ -437,6 +438,7 @@ macro_rules! page_input {
     ($(#[$meta:meta])* $name:ident, $(#[$field_meta:meta])* $field:ident, filtered) => {
         $(#[$meta])*
         #[derive(Clone, Default, PartialEq, Eq)]
+        #[cfg_attr(any(test, feature = "test-support"), derive(serde::Serialize))]
         pub struct $name {
             $(#[$field_meta])*
             pub $field: String,
@@ -451,6 +453,7 @@ macro_rules! page_input {
     ($(#[$meta:meta])* $name:ident, $(#[$field_meta:meta])* $field:ident, required) => {
         $(#[$meta])*
         #[derive(Clone, PartialEq, Eq)]
+        #[cfg_attr(any(test, feature = "test-support"), derive(serde::Serialize))]
         pub struct $name {
             $(#[$field_meta])*
             pub $field: String,

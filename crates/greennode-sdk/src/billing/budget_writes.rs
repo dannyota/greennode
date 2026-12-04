@@ -149,6 +149,7 @@ impl Client {
         input: CreateBudgetInput,
     ) -> Result<CreateBudgetOutput, Failure<CreateBudgetOutput>> {
         crate::wire::product::exit::finish!("billing.CreateBudget", async {
+            crate::wire::product::exit::record_origins_unset!(self.session, input; name, period_type, r#type, limit_amount, status);
             if input.name.is_empty()
                 || input.period_type.is_empty()
                 || input.r#type.is_empty()
@@ -192,6 +193,7 @@ impl Client {
         input: UpdateBudgetInput,
     ) -> Result<UpdateBudgetOutput, Failure<UpdateBudgetOutput>> {
         crate::wire::product::exit::finish!("billing.UpdateBudget", async {
+            crate::wire::product::exit::record_origins_unset!(self.session, input; budget_uuid, name, period_type, r#type, limit_amount, status);
             let body: Map<_, _> = [
                 ("name", input.name.map(Value::from)),
                 ("periodType", input.period_type.map(Value::from)),
@@ -230,6 +232,7 @@ impl Client {
         input: DeleteBudgetInput,
     ) -> Result<DeleteBudgetOutput, Failure<DeleteBudgetOutput>> {
         crate::wire::product::exit::finish!("billing.DeleteBudget", async {
+            crate::wire::product::exit::record_origins_unset!(self.session, input; budget_uuid);
             self.write::<(), _>(
                 ctx,
                 &write_operation(

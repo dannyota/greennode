@@ -14,11 +14,14 @@ use serde::{Deserialize, de::DeserializeOwned};
 use serde_json::value::RawValue;
 
 #[derive(Default, Deserialize)]
+#[cfg_attr(any(test, feature = "test-support"), derive(serde::Serialize))]
 pub(super) struct Envelope<T> {
     pub(super) data: T,
 }
 
-pub(super) trait BudgetData: DeserializeOwned + Default {
+pub(super) trait BudgetData:
+    DeserializeOwned + Default + crate::wire::product::operation::FlowOutput
+{
     const SCHEMA: Shape<'static>;
 
     fn valid(&self, credentials: &SentCredentials) -> bool;

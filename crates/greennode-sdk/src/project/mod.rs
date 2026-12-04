@@ -49,6 +49,7 @@ impl Client {
         input: ListProjectsInput,
     ) -> Result<ListProjectsOutput, Failure<ListProjectsOutput>> {
         crate::wire::product::exit::finish!("project.ListProjects", async {
+            crate::wire::product::exit::record_origins!(self.session, input, ListProjectsInput; region);
             let failure = |error| Failure::new(error, None, WriteDispatch::NotAWrite);
             let base = self
                 .session

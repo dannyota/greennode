@@ -9,6 +9,10 @@ use serde_json::{Value, value::RawValue};
 use super::op::Field;
 use super::render::decode_string;
 
+pub(crate) mod file;
+#[cfg(any(test, feature = "test-support"))]
+pub(crate) mod origin;
+
 pub type FlagSetter<T> = fn(&mut T, &ArgMatches) -> Result<(), ()>;
 pub type ProjectSetter<T> = fn(&mut T, &str);
 pub type InputGuard<T> = fn(&T, &ArgMatches) -> Result<(), InputError>;
@@ -208,6 +212,8 @@ pub(crate) fn merge_checked<T>(
                     field.set_json.set(&mut value, raw)?;
                 }
                 if !is_null {
+                    #[cfg(any(test, feature = "test-support"))]
+                    origin::json(field, raw);
                     present.insert(field.json_name);
                 }
             }
@@ -219,6 +225,8 @@ pub(crate) fn merge_checked<T>(
         {
             let setter = field.set_flag.ok_or(InputError("invalid flag binding"))?;
             setter(&mut value, matches).map_err(|_| InputError("invalid flag value"))?;
+            #[cfg(any(test, feature = "test-support"))]
+            origin::flag(field, matches, flag.name);
             if !field.json_name.is_empty() {
                 present.insert(field.json_name);
             }

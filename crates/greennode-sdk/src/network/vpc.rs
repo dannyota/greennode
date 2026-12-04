@@ -38,6 +38,8 @@ impl Client {
         input: GetDhcpOptionsInput,
     ) -> Result<GetDhcpOptionsOutput, Failure<GetDhcpOptionsOutput>> {
         crate::wire::product::exit::finish!("network.GetDHCPOptions", async {
+            #[cfg(any(test, feature = "test-support"))]
+            self.session.record_origin_input(&input, None);
             GET_DHCP
                 .path("DHCPOptionsID", &input.dhcp_options_id)
                 .map_err(failure)?;
@@ -58,6 +60,9 @@ impl Client {
         input: ListDhcpOptionsInput,
     ) -> Result<ListDhcpOptionsOutput, Failure<ListDhcpOptionsOutput>> {
         crate::wire::product::exit::finish!("network.ListDHCPOptions", async {
+            #[cfg(any(test, feature = "test-support"))]
+            self.session
+                .record_origin_input(&input, Some(&ListDhcpOptionsInput::default()));
             let mut reads = Reads::new(self, ctx).map_err(failure)?;
             let page = reads
                 .page(LIST_DHCP, &input.name, input.page, input.size)

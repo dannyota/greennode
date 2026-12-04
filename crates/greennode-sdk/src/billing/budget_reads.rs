@@ -244,6 +244,8 @@ impl Client {
         _input: GetCurrentPeriodCostInput,
     ) -> Result<GetCurrentPeriodCostOutput, Failure<GetCurrentPeriodCostOutput>> {
         crate::wire::product::exit::finish!("billing.GetCurrentPeriodCost", async {
+            #[cfg(any(test, feature = "test-support"))]
+            self.session.record_origin_input(&(), Some(&()));
             let period_cost = self
                 .read(
                     ctx,
@@ -266,6 +268,7 @@ impl Client {
         input: ListBudgetThresholdsInput,
     ) -> Result<ListBudgetThresholdsOutput, Failure<ListBudgetThresholdsOutput>> {
         crate::wire::product::exit::finish!("billing.ListBudgetThresholds", async {
+            crate::wire::product::exit::record_origins_unset!(self.session, input; budget_uuid);
             let items = self
                 .read(
                     ctx,
@@ -288,6 +291,7 @@ impl Client {
         input: ListBudgetAlertsInput,
     ) -> Result<ListBudgetAlertsOutput, Failure<ListBudgetAlertsOutput>> {
         crate::wire::product::exit::finish!("billing.ListBudgetAlerts", async {
+            crate::wire::product::exit::record_origins_unset!(self.session, input; budget_uuid, period_key);
             let query = [("periodKey", input.period_key.as_str())];
             let query: &[_] = if input.period_key.is_empty() {
                 &[]

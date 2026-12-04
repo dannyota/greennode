@@ -317,6 +317,17 @@ pub struct FlowExemption<'a> {
     pub value: &'a str,
 }
 
+#[doc(hidden)]
+pub async fn flow_check_composite_scope<T>(
+    fixture: &'static str,
+    declared_empty: &'static [&'static str],
+    exemption: Option<FlowExemption<'_>>,
+    future: impl std::future::Future<Output = T>,
+) -> T {
+    crate::wire::product::exit::flow::composite_scope(fixture, declared_empty, exemption, future)
+        .await
+}
+
 pub async fn flow_check_scope<T>(
     fixture: &'static str,
     declared_empty: &'static [&'static str],
@@ -325,4 +336,39 @@ pub async fn flow_check_scope<T>(
 ) -> T {
     crate::wire::product::exit::flow::fixture_scope(fixture, declared_empty, exemption, future)
         .await
+}
+
+#[doc(hidden)]
+pub fn flow_sensitive_origin_field(name: &str) -> bool {
+    crate::wire::product::exit::flow::origin::sensitive_field(name)
+}
+
+#[doc(hidden)]
+pub fn flow_safe_quote_resource_field(name: &str) -> bool {
+    crate::quote::input::origin_resource_field(name)
+}
+
+#[doc(hidden)]
+pub fn flow_origin_contains_boolean(value: bool) -> bool {
+    crate::wire::product::exit::flow::contains_boolean_origin(value)
+}
+
+#[doc(hidden)]
+pub fn flow_origin_contains(value: &str) -> bool {
+    crate::wire::product::exit::flow::contains_origin(value)
+}
+
+#[doc(hidden)]
+pub fn flow_origin_text(value: &str) {
+    crate::wire::product::exit::flow::origin_text(value);
+}
+
+#[doc(hidden)]
+pub fn flow_origin_json(value: &[u8]) {
+    crate::wire::product::exit::flow::origin_json(value);
+}
+
+#[doc(hidden)]
+pub fn flow_origin_input<T: serde::Serialize>(value: &T, default: Option<&T>) {
+    crate::wire::product::exit::flow::origin::input(value, default);
 }

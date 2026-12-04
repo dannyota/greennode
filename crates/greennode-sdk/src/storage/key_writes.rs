@@ -60,6 +60,7 @@ impl Client {
         input: CreateS3KeyInput,
     ) -> Result<CreateS3KeyOutput, Failure<CreateS3KeyOutput>> {
         crate::wire::product::exit::finish!("storage.CreateS3Key", async {
+            crate::wire::product::exit::record_origins_unset!(self.session, input; region, project_id);
             let mut evidence = self.write_evidence();
             field_id(CREATE, "ProjectID", &input.project_id, &evidence)
                 .map_err(|error| not_sent(*error))?;
@@ -76,7 +77,7 @@ impl Client {
                 sensitive: true,
             };
             let body = json!({ "projectId": input.project_id });
-            let answer = operation
+            let mut answer = operation
                 .send(
                     self,
                     ctx,
@@ -86,7 +87,7 @@ impl Client {
                 )
                 .await
                 .map_err(|failure| change_error(failure, operation, KEY_UNKNOWN, &evidence))?;
-            let metadata = answer.data.as_deref().map(decode_created).transpose();
+            let metadata = answer.key_metadata.take().unwrap_or(Ok(None));
             let Ok(key) = metadata else {
                 let issued = answer.issued.filter(|_| answer.success == Some(true));
                 return Err(unconfirmed_key(issued, &evidence));
@@ -159,6 +160,7 @@ impl Client {
         input: DeleteS3KeyInput,
     ) -> Result<DeleteS3KeyOutput, Failure<DeleteS3KeyOutput>> {
         crate::wire::product::exit::finish!("storage.DeleteS3Key", async {
+            crate::wire::product::exit::record_origins_unset!(self.session, input; region, project_id, user_key_id);
             self.change_key(
                 ctx,
                 DELETE_KEY,
@@ -180,6 +182,7 @@ impl Client {
         input: AttachS3KeyInput,
     ) -> Result<AttachS3KeyOutput, Failure<AttachS3KeyOutput>> {
         crate::wire::product::exit::finish!("storage.AttachS3Key", async {
+            crate::wire::product::exit::record_origins_unset!(self.session, input; region, project_id, user_key_id, service_account_id);
             self.change_key(
                 ctx,
                 ATTACH_KEY,
@@ -201,6 +204,7 @@ impl Client {
         input: DetachS3KeyInput,
     ) -> Result<DetachS3KeyOutput, Failure<DetachS3KeyOutput>> {
         crate::wire::product::exit::finish!("storage.DetachS3Key", async {
+            crate::wire::product::exit::record_origins_unset!(self.session, input; region, project_id, user_key_id);
             let change = Change {
                 op: DETACH,
                 route: "internal/v1/users/s3_keys/{}/detach",
@@ -231,6 +235,7 @@ impl Client {
     ) -> Result<EnsureServiceAccountPrincipalOutput, Failure<EnsureServiceAccountPrincipalOutput>>
     {
         crate::wire::product::exit::finish!("storage.EnsureServiceAccountPrincipal", async {
+            crate::wire::product::exit::record_origins_unset!(self.session, input; region, project_id, service_account_id);
             let mut evidence = self.write_evidence();
             field_id(PRINCIPAL, "ProjectID", &input.project_id, &evidence)
                 .map_err(|error| not_sent(*error))?;
@@ -264,11 +269,10 @@ impl Client {
             answer
                 .accepted(PRINCIPAL, &evidence, None)
                 .map_err(convert)?;
-            decode_principal(
-                answer.data.as_deref().map(serde_json::value::RawValue::get),
-                &evidence,
-            )
-            .map_err(sent)
+            answer
+                .principal
+                .unwrap_or_else(|| decode_principal(None, &evidence))
+                .map_err(sent)
         })
     }
 
@@ -330,7 +334,7 @@ pub fn issued_s3_key_secret(failure: &Failure<CreateS3KeyOutput>) -> Option<&Sec
     failure.private_delivery()
 }
 
-fn decode_created(raw: &serde_json::value::RawValue) -> Result<S3Key, ()> {
+pub(super) fn decode_created(raw: &serde_json::value::RawValue) -> Result<S3Key, ()> {
     #[derive(Deserialize)]
     struct Issued<'a> {
         #[serde(borrow, rename = "secretKey")]
@@ -390,7 +394,7 @@ fn decode_created(raw: &serde_json::value::RawValue) -> Result<S3Key, ()> {
     clippy::result_large_err,
     reason = "The operation passes a typed SDK error into its failure"
 )]
-fn decode_principal(
+pub(super) fn decode_principal(
     raw: Option<&str>,
     evidence: &Evidence,
 ) -> Result<EnsureServiceAccountPrincipalOutput, Error> {

@@ -5,8 +5,9 @@ use serde_json::{Value, json};
 use time::{Date, Month, OffsetDateTime};
 
 use super::models::{Field, Timestamp, nullable, redact_text};
-use super::wire::{Call, convert, empty_data, read_failure};
+use super::wire::{Call, convert, empty_data};
 use super::{Client, invalid};
+use crate::wire::product::{evidence::Evidence, guard::SourceSet};
 use crate::{Failure, List, RequestContext};
 
 const TRAFFIC: Call = Call::post("cdn.GetTraffic", "v1/analytic/traffic-consuming");
@@ -207,6 +208,7 @@ impl Client {
         input: GetTrafficInput,
     ) -> Result<GetTrafficOutput, Failure<GetTrafficOutput>> {
         crate::wire::product::exit::finish!("cdn.GetTraffic", async {
+            crate::wire::product::exit::record_origins_unset!(self.session, input; cdn_domains, period, from, to);
             let points = self.series(ctx, &TRAFFIC, input).await.map_err(convert)?;
             Ok(GetTrafficOutput { points })
         })
@@ -234,6 +236,7 @@ impl Client {
         input: GetRequestRateInput,
     ) -> Result<GetRequestRateOutput, Failure<GetRequestRateOutput>> {
         crate::wire::product::exit::finish!("cdn.GetRequestRate", async {
+            crate::wire::product::exit::record_origins_unset!(self.session, input; cdn_domains, period, from, to);
             let points = self
                 .series(ctx, &REQUEST_RATE, input)
                 .await
@@ -264,6 +267,7 @@ impl Client {
         input: GetCacheStatusInput,
     ) -> Result<GetCacheStatusOutput, Failure<GetCacheStatusOutput>> {
         crate::wire::product::exit::finish!("cdn.GetCacheStatus", async {
+            crate::wire::product::exit::record_origins_unset!(self.session, input; cdn_domains, period, from, to);
             let counts = self
                 .counts(ctx, &CACHE_STATUS, input)
                 .await
@@ -294,6 +298,7 @@ impl Client {
         input: GetHttpCodesInput,
     ) -> Result<GetHttpCodesOutput, Failure<GetHttpCodesOutput>> {
         crate::wire::product::exit::finish!("cdn.GetHTTPCodes", async {
+            crate::wire::product::exit::record_origins_unset!(self.session, input; cdn_domains, period, from, to);
             let counts = self
                 .counts(ctx, &HTTP_CODES, input)
                 .await
@@ -311,6 +316,7 @@ impl Client {
         input: GetTrafficReportInput,
     ) -> Result<GetTrafficReportOutput, Failure<GetTrafficReportOutput>> {
         crate::wire::product::exit::finish!("cdn.GetTrafficReport", async {
+            crate::wire::product::exit::record_origins_unset!(self.session, input; cdn_domains, from, to);
             let range = Range {
                 cdn_domains: input.cdn_domains,
                 from: input.from,
@@ -319,50 +325,64 @@ impl Client {
             };
             let body = range.body().ok_or_else(invalid)?;
             let body = crate::model::sorted_value::to_vec(&body).map_err(|_| invalid())?;
-            let answer = self
-                .call(ctx, &REPORT, &[], body.into())
-                .await
-                .map_err(convert)?;
-            if empty_data(answer.data.as_deref()) {
-                return Ok(List { items: Vec::new() });
-            }
-            let malformed = || read_failure(REPORT.unexpected(200));
-            let text = answer.data.as_deref().ok_or_else(malformed)?.get();
-            let rows: Vec<ReportWire> = crate::wire::product::lossy::from_slice(text.as_bytes())
-                .map_err(|_| malformed())?;
-            let evidence = &answer.evidence;
-            let mut items = Vec::with_capacity(rows.len());
-            for mut row in rows {
-                let series = sorted(row.data).ok_or_else(malformed)?;
-                let points = series
-                    .into_iter()
-                    .map(|(time, value)| {
-                        let mut point = Sample {
-                            time: Field::Value(time),
-                            value: Field::Value(value),
-                        };
-                        point.time.redact(evidence);
-                        point.value.redact(evidence);
-                        point
-                    })
-                    .collect();
-                for value in [
-                    &mut row.domain_name,
-                    &mut row.cdn_domain,
-                    &mut row.traffic_type,
-                    &mut row.group_type,
-                ] {
-                    redact_text(value, evidence);
-                }
-                items.push(DomainTraffic {
-                    domain_name: row.domain_name,
-                    cdn_domain: row.cdn_domain,
-                    traffic_type: row.traffic_type,
-                    group_type: row.group_type,
-                    points,
-                });
-            }
-            Ok(List { items })
+            let mut evidence = Evidence::new();
+            self.call_with_policy(
+                ctx,
+                &REPORT,
+                (&[], body.into()),
+                &SourceSet::default(),
+                &mut evidence,
+                |data, evidence, _reply| {
+                    if empty_data(data.as_deref()) {
+                        let output = List::<DomainTraffic> { items: Vec::new() };
+                        #[cfg(any(test, feature = "test-support"))]
+                        _reply.record_projection(&output);
+                        return Ok(output);
+                    }
+                    let malformed = || Box::new(REPORT.unexpected(200));
+                    let text = data.as_deref().ok_or_else(malformed)?.get();
+                    let rows: Vec<ReportWire> =
+                        crate::wire::product::lossy::from_slice(text.as_bytes())
+                            .map_err(|_| malformed())?;
+                    let mut items = Vec::with_capacity(rows.len());
+                    for mut row in rows {
+                        let series = sorted(row.data).ok_or_else(malformed)?;
+                        let points = series
+                            .into_iter()
+                            .map(|(time, value)| {
+                                let mut point = Sample {
+                                    time: Field::Value(time),
+                                    value: Field::Value(value),
+                                };
+                                point.time.redact(evidence);
+                                point.value.redact(evidence);
+                                point
+                            })
+                            .collect();
+                        for value in [
+                            &mut row.domain_name,
+                            &mut row.cdn_domain,
+                            &mut row.traffic_type,
+                            &mut row.group_type,
+                        ] {
+                            redact_text(value, evidence);
+                        }
+                        items.push(DomainTraffic {
+                            domain_name: row.domain_name,
+                            cdn_domain: row.cdn_domain,
+                            traffic_type: row.traffic_type,
+                            group_type: row.group_type,
+                            points,
+                        });
+                    }
+                    let output = List { items };
+                    #[cfg(any(test, feature = "test-support"))]
+                    _reply.record_projection(&output);
+                    Ok(output)
+                },
+            )
+            .await
+            .map_err(convert)
         })
     }
 
@@ -374,29 +394,46 @@ impl Client {
     ) -> Result<Vec<CacheSample>, Failure<()>> {
         let body = input.body().ok_or_else(invalid)?;
         let body = crate::model::sorted_value::to_vec(&body).map_err(|_| invalid())?;
-        let answer = self.call(ctx, call, &[], body.into()).await?;
-        if empty_data(answer.data.as_deref()) {
-            return Ok(Vec::new());
-        }
-        let malformed = || read_failure(call.unexpected(200));
-        let text = answer.data.as_deref().ok_or_else(malformed)?.get();
-        let rows: BTreeMap<String, CacheWire> =
-            crate::wire::product::lossy::from_slice(text.as_bytes()).map_err(|_| malformed())?;
-        let rows = sorted(rows).ok_or_else(malformed)?;
-        Ok(rows
-            .into_iter()
-            .map(|(time, row)| {
-                let mut point = CacheSample {
-                    time: Field::Value(time),
-                    cached: Field::Value(row.cached),
-                    uncached: Field::Value(row.uncached),
-                };
-                point.time.redact(&answer.evidence);
-                point.cached.redact(&answer.evidence);
-                point.uncached.redact(&answer.evidence);
-                point
-            })
-            .collect())
+        let mut evidence = Evidence::new();
+        self.call_with_policy(
+            ctx,
+            call,
+            (&[], body.into()),
+            &SourceSet::default(),
+            &mut evidence,
+            |data, evidence, _reply| {
+                if empty_data(data.as_deref()) {
+                    let output: Vec<CacheSample> = Vec::new();
+                    #[cfg(any(test, feature = "test-support"))]
+                    _reply.record_projection(&output);
+                    return Ok(output);
+                }
+                let malformed = || Box::new(call.unexpected(200));
+                let text = data.as_deref().ok_or_else(malformed)?.get();
+                let rows: BTreeMap<String, CacheWire> =
+                    crate::wire::product::lossy::from_slice(text.as_bytes())
+                        .map_err(|_| malformed())?;
+                let rows = sorted(rows).ok_or_else(malformed)?;
+                let output: Vec<_> = rows
+                    .into_iter()
+                    .map(|(time, row)| {
+                        let mut point = CacheSample {
+                            time: Field::Value(time),
+                            cached: Field::Value(row.cached),
+                            uncached: Field::Value(row.uncached),
+                        };
+                        point.time.redact(evidence);
+                        point.cached.redact(evidence);
+                        point.uncached.redact(evidence);
+                        point
+                    })
+                    .collect();
+                #[cfg(any(test, feature = "test-support"))]
+                _reply.record_projection(&output);
+                Ok(output)
+            },
+        )
+        .await
     }
 
     async fn counts(
@@ -407,23 +444,39 @@ impl Client {
     ) -> Result<Option<BTreeMap<String, Field<f64>>>, Failure<()>> {
         let body = input.body().ok_or_else(invalid)?;
         let body = crate::model::sorted_value::to_vec(&body).map_err(|_| invalid())?;
-        let answer = self.call(ctx, call, &[], body.into()).await?;
-        let malformed = || read_failure(call.unexpected(200));
-        let text = answer.data.as_deref().ok_or_else(malformed)?.get();
-        let decoded: String =
-            crate::wire::product::lossy::from_slice(text.as_bytes()).map_err(|_| malformed())?;
-        if decoded.trim() == "[]" {
-            return Ok(Some(BTreeMap::new()));
-        }
-        let mut counts: Option<BTreeMap<String, Field<f64>>> =
-            crate::wire::product::lossy::from_slice(decoded.as_bytes()).map_err(|_| malformed())?;
-        if let Some(counts) = &mut counts {
-            counts.retain(|key, value| {
-                value.redact(&answer.evidence);
-                !answer.evidence.text_reflects(key)
-            });
-        }
-        Ok(counts)
+        let mut evidence = Evidence::new();
+        self.call_with_policy(
+            ctx,
+            call,
+            (&[], body.into()),
+            &SourceSet::default(),
+            &mut evidence,
+            |data, evidence, _reply| {
+                let malformed = || Box::new(call.unexpected(200));
+                let text = data.as_deref().ok_or_else(malformed)?.get();
+                let decoded: String = crate::wire::product::lossy::from_slice(text.as_bytes())
+                    .map_err(|_| malformed())?;
+                if decoded.trim() == "[]" {
+                    let counts: Option<BTreeMap<String, Field<f64>>> = Some(BTreeMap::new());
+                    #[cfg(any(test, feature = "test-support"))]
+                    _reply.record_projection(&counts);
+                    return Ok(counts);
+                }
+                let mut counts: Option<BTreeMap<String, Field<f64>>> =
+                    crate::wire::product::lossy::from_slice(decoded.as_bytes())
+                        .map_err(|_| malformed())?;
+                if let Some(counts) = &mut counts {
+                    counts.retain(|key, value| {
+                        value.redact(evidence);
+                        !evidence.text_reflects(key)
+                    });
+                }
+                #[cfg(any(test, feature = "test-support"))]
+                _reply.record_projection(&counts);
+                Ok(counts)
+            },
+        )
+        .await
     }
 }
 

@@ -81,6 +81,20 @@ pub(super) fn object(raw: &RawValue) -> BTreeMap<Key, &RawValue> {
     serde_json::from_str(raw.get()).unwrap_or_else(|_| panic!("invalid flow check object"))
 }
 
+pub(super) fn secret_channel_address(operation: &str, entries: &BTreeMap<Key, &RawValue>) -> bool {
+    use crate::wire::strict_json::field_matches;
+    operation.starts_with("monitor.")
+        && entries
+            .keys()
+            .any(|name| field_matches("MetricMappingID", &name.0))
+        && entries.keys().any(|name| field_matches("Address", &name.0))
+        && !entries.iter().any(|(name, value)| {
+            field_matches("Type", &name.0)
+                && serde_json::from_str::<&str>(value.get())
+                    .is_ok_and(|kind| matches!(kind, "Email" | "SMS" | "Telegram"))
+        })
+}
+
 pub(super) fn array(raw: &RawValue) -> Vec<&RawValue> {
     serde_json::from_str(raw.get()).unwrap_or_else(|_| panic!("invalid flow check array"))
 }

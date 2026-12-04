@@ -172,7 +172,12 @@ async fn list_with_options(
             ResourceReceipt::Declared(receipt),
         )
     } else {
-        let (projection, renew_periods) = reply.decode_projection(decode)?;
+        let mut renew_periods = Vec::new();
+        let projection = reply.decode_accepted_projection(|body| {
+            let (projection, periods) = decode(body)?;
+            renew_periods = periods;
+            Ok(projection)
+        })?;
         let receipt = receipt.guard(())?.into_cached_proof()?;
         (
             projection,
@@ -320,7 +325,7 @@ pub(crate) async fn put_with_sources(
         )
     };
     let rejection_count = reply
-        .decode_projection(|body| {
+        .decode_accepted_projection(|body| {
             lossy::with_normalized(body, |text| {
                 let data = decode_data(&op, text, evidence)?;
                 decode::renewal(data).map_err(|()| invalid(&op, evidence))

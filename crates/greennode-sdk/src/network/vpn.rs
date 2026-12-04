@@ -39,6 +39,7 @@ impl Client {
         input: ListVpnConnectionsInput,
     ) -> Result<ListVpnConnectionsOutput, Failure<ListVpnConnectionsOutput>> {
         crate::wire::product::exit::finish!("network.ListVPNConnections", async {
+            crate::wire::product::exit::record_origins!(self.session, input, ListVpnConnectionsInput; page, size);
             let mut evidence = self.request_evidence(ctx).map_err(failure)?;
             if input.page < 0 || input.size < 0 {
                 return Err(failure(

@@ -79,6 +79,7 @@ impl Client {
         input: ListServersBySecurityGroupInput,
     ) -> Result<ListServersBySecurityGroupOutput, Failure<ListServersBySecurityGroupOutput>> {
         crate::wire::product::exit::finish!("network.ListServersBySecurityGroup", async {
+            crate::wire::product::exit::record_origins_unset!(self.session, input; security_group_id);
             BY_GROUP
                 .check_path("SecurityGroupID", &input.security_group_id)
                 .map_err(failure)?;
@@ -126,6 +127,7 @@ impl Client {
         input: ListServersBySubnetInput,
     ) -> Result<ListServersBySubnetOutput, Failure<ListServersBySubnetOutput>> {
         crate::wire::product::exit::finish!("network.ListServersBySubnet", async {
+            crate::wire::product::exit::record_origins_unset!(self.session, input; subnet_id);
             BY_SUBNET
                 .check_path("SubnetID", &input.subnet_id)
                 .map_err(failure)?;

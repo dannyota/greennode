@@ -383,84 +383,95 @@ async fn read_projects_with_evidence(
     let status = reply.status;
     let document = DiscoveryDocument::decode_response(&op, &reply)
         .map_err(|error| Box::new(evidence.screen_error(*error)))?;
-    if let Some(limits) = limits.as_deref() {
-        if let Some(end) = ctx.check(clock) {
-            return Err(Box::new(end.into()));
+    let result = (|| {
+        if let Some(limits) = limits.as_deref() {
+            if let Some(end) = ctx.check(clock) {
+                return Err(Box::new(end.into()));
+            }
+            limits.check_bytes(document.raw_len)?;
         }
-        limits.check_bytes(document.raw_len)?;
-    }
-    let raw = document.raw.ok_or_else(|| invalid_response(status))?;
-    if canonical
-        && crate::wire::strict_json::FieldNames::Canonical
-            .has_case_variant(raw.get().as_bytes(), &Inventory::SCHEMA)
-    {
-        return Err(Box::new(
-            operation::unsafe_guard_response(LIST_PROJECTS).with_http_status(status),
-        ));
-    }
-    crate::wire::strict_json::validate_shape(
-        raw.get().as_bytes(),
-        &Inventory::SCHEMA,
-        raw.get().len(),
-    )
-    .map_err(|_| invalid_response(status))?;
-    let inventory: Inventory =
-        serde_json::from_str(raw.get()).map_err(|_| invalid_response(status))?;
-    let mut ids = HashSet::new();
-    let mut projects = inventory
-        .projects
-        .ok_or_else(|| invalid_response(StatusCode::OK))?;
-    if inventory.extra.keys().any(|key| {
-        matches!(
-            key.as_str(),
-            "page"
-                | "pageSize"
-                | "paging"
-                | "pagination"
-                | "totalPage"
-                | "totalPages"
-                | "next"
-                | "nextPage"
-                | "isNext"
-                | "hasMore"
-                | "continuationToken"
+        let raw = document.raw.ok_or_else(|| invalid_response(status))?;
+        if canonical
+            && crate::wire::strict_json::FieldNames::Canonical
+                .has_case_variant(raw.get().as_bytes(), &Inventory::SCHEMA)
+        {
+            return Err(Box::new(
+                operation::unsafe_guard_response(LIST_PROJECTS).with_http_status(status),
+            ));
+        }
+        crate::wire::strict_json::validate_shape(
+            raw.get().as_bytes(),
+            &Inventory::SCHEMA,
+            raw.get().len(),
         )
-    }) || projects
-        .iter()
-        .any(|project| project.id.is_empty() || !ids.insert(&project.id))
-    {
-        return Err(invalid_response(StatusCode::OK));
-    }
-    let metadata = if declared || evidence.guards_reads() {
-        let receipt = reply
-            .clean_receipt()
-            .ok_or_else(|| invalid_response(status))?;
-        let proof = receipt
-            .guard_source(&projects, ReceiptClass::Ordinary, evidence)?
-            .try_map(evidence, |_| Ok(()))?;
-        declared.then_some(proof)
-    } else {
-        None
-    };
-    let rows = projects.len();
-    projects.retain_mut(|project| {
-        if project.region.is_empty() {
-            project.region = region.to_owned();
-        }
-        project.region == region
-    });
-    let credentials = &document.credentials;
-    if (!projects.is_empty() && credentials.reflects(region.as_bytes()))
-        || projects
+        .map_err(|_| invalid_response(status))?;
+        let inventory: Inventory =
+            serde_json::from_str(raw.get()).map_err(|_| invalid_response(status))?;
+        let mut ids = HashSet::new();
+        let mut projects = inventory
+            .projects
+            .ok_or_else(|| invalid_response(StatusCode::OK))?;
+        if inventory.extra.keys().any(|key| {
+            matches!(
+                key.as_str(),
+                "page"
+                    | "pageSize"
+                    | "paging"
+                    | "pagination"
+                    | "totalPage"
+                    | "totalPages"
+                    | "next"
+                    | "nextPage"
+                    | "isNext"
+                    | "hasMore"
+                    | "continuationToken"
+            )
+        }) || projects
             .iter()
-            .any(|project| credentials.integer_output_reflects(project.user_id))
-    {
-        return Err(invalid_response(StatusCode::OK));
+            .any(|project| project.id.is_empty() || !ids.insert(&project.id))
+        {
+            return Err(invalid_response(StatusCode::OK));
+        }
+        #[cfg(any(test, feature = "test-support"))]
+        let projection = projects.clone();
+        let metadata = if declared || evidence.guards_reads() {
+            let receipt = reply
+                .clean_receipt()
+                .ok_or_else(|| invalid_response(status))?;
+            let proof = receipt
+                .guard_source(&projects, ReceiptClass::Ordinary, evidence)?
+                .try_map(evidence, |_| Ok(()))?;
+            declared.then_some(proof)
+        } else {
+            None
+        };
+        let rows = projects.len();
+        projects.retain_mut(|project| {
+            if project.region.is_empty() {
+                project.region = region.to_owned();
+            }
+            project.region == region
+        });
+        let credentials = &document.credentials;
+        if (!projects.is_empty() && credentials.reflects(region.as_bytes()))
+            || projects
+                .iter()
+                .any(|project| credentials.integer_output_reflects(project.user_id))
+        {
+            return Err(invalid_response(StatusCode::OK));
+        }
+        if let Some(limits) = limits {
+            limits.account(rows, document.raw_len)?;
+        }
+        #[cfg(any(test, feature = "test-support"))]
+        reply.record_projection(&projection);
+        Ok((projects, metadata))
+    })();
+    #[cfg(any(test, feature = "test-support"))]
+    if result.is_err() {
+        reply.discard_flow();
     }
-    if let Some(limits) = limits {
-        limits.account(rows, document.raw_len)?;
-    }
-    Ok((projects, metadata))
+    result
 }
 
 fn decoded_url_contains(

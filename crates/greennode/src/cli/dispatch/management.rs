@@ -130,18 +130,14 @@ impl<T: Send + 'static> ParsedInput for ManagementInput<'_, T> {
                 .flatten();
             let project = string(matches, "project-id");
             let merged = if let Some(json) = json.filter(|json| json.starts_with("file://")) {
-                let (matches, json) = (matches.clone(), json.clone());
-                tokio::task::spawn_blocking(move || {
-                    input::merge_checked(
-                        descriptor,
-                        &matches,
-                        Some(&json),
-                        project.as_deref(),
-                        check_json,
-                    )
-                })
+                input::file::merge_file(
+                    descriptor,
+                    matches.clone(),
+                    json.clone(),
+                    project,
+                    check_json,
+                )
                 .await
-                .map_err(|_| LocalError::usage("--cli-input-json: cannot read file"))?
             } else {
                 input::merge_checked(
                     descriptor,
@@ -151,6 +147,8 @@ impl<T: Send + 'static> ParsedInput for ManagementInput<'_, T> {
                     check_json,
                 )
             };
+            #[cfg(any(test, feature = "test-support"))]
+            input::origin::global_flags(matches);
             let mut merged = merged.map_err(|error| LocalError::usage(error.0))?;
             if let Some(guard) = self.merged_guard {
                 let matches = matches.clone();

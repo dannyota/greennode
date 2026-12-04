@@ -132,6 +132,7 @@ impl Client {
         input: CreateServerGroupInput,
     ) -> Result<CreateServerGroupOutput, Failure<CreateServerGroupOutput>> {
         crate::wire::product::exit::finish!("compute.CreateServerGroup", async {
+            crate::wire::product::exit::record_origins!(self.session, input, CreateServerGroupInput; name, policy_id, description);
             required(
                 CREATE.id,
                 &[
@@ -224,6 +225,7 @@ impl Client {
         input: UpdateServerGroupInput,
     ) -> Result<UpdateServerGroupOutput, Failure<UpdateServerGroupOutput>> {
         crate::wire::product::exit::finish!("compute.UpdateServerGroup", async {
+            crate::wire::product::exit::record_origins!(self.session, input, UpdateServerGroupInput; server_group_id, name, description);
             let id = &input.server_group_id;
             path_id(UPDATE.id, "ServerGroupID", id).map_err(|error| not_sent(*error))?;
             if input.name.is_none() && input.description.is_none() {
@@ -334,6 +336,7 @@ impl Client {
         input: DeleteServerGroupInput,
     ) -> Result<DeleteServerGroupOutput, Failure<DeleteServerGroupOutput>> {
         crate::wire::product::exit::finish!("compute.DeleteServerGroup", async {
+            crate::wire::product::exit::record_origins!(self.session, input, DeleteServerGroupInput; server_group_id);
             let id = &input.server_group_id;
             path_id(DELETE.id, "ServerGroupID", id).map_err(|error| not_sent(*error))?;
             let mut evidence = Evidence::for_write();

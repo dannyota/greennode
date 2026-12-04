@@ -83,7 +83,7 @@ impl Mutation {
     }
 
     #[expect(clippy::result_large_err, reason = "SDK errors are returned by value")]
-    pub(super) fn decode<T: WireField + serde::Serialize>(
+    pub(super) fn decode<T: WireField + crate::wire::product::operation::FlowOutput>(
         &self,
         response: &Response,
         evidence: &Evidence,

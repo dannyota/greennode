@@ -200,6 +200,7 @@ impl Client {
         input: ListCheckResponseTimesInput,
     ) -> Result<ListCheckResponseTimesOutput, Failure<ListCheckResponseTimesOutput>> {
         crate::wire::product::exit::finish!("monitor.ListCheckResponseTimes", async {
+            crate::wire::product::exit::record_origins_unset!(self.session, input; check_id, start, end);
             super::credit_inputs(&[&input.check_id, &input.start, &input.end]);
             check_path_id(CHECK.id, "CheckID", &input.check_id)?;
             let mut evidence = Evidence::new();
@@ -256,20 +257,20 @@ impl Client {
                 ("start_time", &milliseconds(window.start).to_string()),
                 ("statistics", "avg"),
             ];
-            let (_, raw, _, _) = self
-                .read_status_guarded(ctx, &STATISTICS, &[], &query, &mut evidence, ReadGuards { sources: Some(&sources), ..ReadGuards::default() })
+            let (_, items, _, _) = self
+                .read_status_projected(ctx, &STATISTICS, (&[], &query), &mut evidence, ReadGuards { sources: Some(&sources), ..ReadGuards::default() }, |raw, evidence| {
+                    if snapshot.decision_reflects(evidence)
+                        || !safe_time(window.start, evidence)
+                        || !safe_time(window.end, evidence)
+                    {
+                        return Err(CHECK.invalid(evidence));
+                    }
+                    check_limits(&raw, evidence)?;
+                    let groups = decode_projected(&raw, &Shape::Array(&GROUP), &STATISTICS, evidence)?;
+                    series(groups, locations, &window, evidence)
+                })
                 .await
                 .map_err(failure)?;
-            if snapshot.decision_reflects(&evidence)
-                || !safe_time(window.start, &evidence)
-                || !safe_time(window.end, &evidence)
-            {
-                return Err(failure(CHECK.invalid(&evidence)));
-            }
-            check_limits(&raw, &evidence).map_err(failure)?;
-            let groups =
-                decode_projected(&raw, &Shape::Array(&GROUP), &STATISTICS, &evidence).map_err(failure)?;
-            let items = series(groups, locations, &window, &evidence).map_err(failure)?;
             crate::wire::product::guard::decide_with_sources(&evidence, &sources, |_| ListCheckResponseTimesOutput {
                 items,
                 start: window.start,

@@ -59,6 +59,7 @@ impl Client {
         input: GetRouteTableInput,
     ) -> Result<GetRouteTableOutput, Failure<GetRouteTableOutput>> {
         crate::wire::product::exit::finish!("network.GetRouteTable", async {
+            crate::wire::product::exit::record_origins_unset!(self.session, input; route_table_id);
             let id = &input.route_table_id;
             let mut evidence = self.request_evidence(ctx).map_err(failure)?;
             ROUTE_TABLE
@@ -124,6 +125,7 @@ impl Client {
         input: ListRouteTablesInput,
     ) -> Result<ListRouteTablesOutput, Failure<ListRouteTablesOutput>> {
         crate::wire::product::exit::finish!("network.ListRouteTables", async {
+            crate::wire::product::exit::record_origins!(self.session, input, ListRouteTablesInput; name, page, size);
             self.list_route_inventory(ctx, ROUTE_TABLES, (&input.name, input.page, input.size))
                 .await
                 .map_err(failure)
@@ -137,6 +139,8 @@ impl Client {
         _input: ListRouteTableRoutesInput,
     ) -> Result<ListRouteTableRoutesOutput, Failure<ListRouteTableRoutesOutput>> {
         crate::wire::product::exit::finish!("network.ListRouteTableRoutes", async {
+            #[cfg(any(test, feature = "test-support"))]
+            self.session.record_origin_input(&(), Some(&()));
             let mut evidence = self.request_evidence(ctx).map_err(failure)?;
             let project = self
                 .inventory_project(ctx, &[], &mut evidence)
