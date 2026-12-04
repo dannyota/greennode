@@ -4,12 +4,13 @@ use serde_json::value::RawValue;
 use crate::wire::product::{
     evidence::Evidence,
     guard::{Guarded, ReceiptClass, SourceSet},
-    operation,
     output::{FieldScan, PublicOutput},
     sender::Response,
 };
 
-use super::{ACCOUNT, ListResourcesOutput};
+#[cfg(test)]
+use super::ACCOUNT;
+use super::ListResourcesOutput;
 use crate::{Error, Secret};
 
 pub(super) fn resources_reflect(output: &ListResourcesOutput, evidence: &Evidence) -> bool {
@@ -92,22 +93,19 @@ impl<T: AsRef<str>> PublicOutput for AccountOperand<T> {
 #[allow(dead_code, reason = "Used by the storage and NAT auto-renew ports")]
 pub(crate) struct AccountId {
     pub(super) id: Secret,
-    pub(super) receipt: Option<Guarded<()>>,
+    pub(super) receipt: Guarded<()>,
 }
 
 impl AccountId {
     pub(crate) fn sources(&self) -> Result<&SourceSet, Box<Error>> {
-        self.receipt
-            .as_ref()
-            .ok_or_else(|| Box::new(operation::unsafe_guard_response(ACCOUNT)))?
-            .sources()
+        self.receipt.sources()
     }
 
     #[cfg(test)]
-    pub(super) fn fixture(id: &str) -> Self {
+    pub(super) fn fixture(evidence: &Evidence, id: &str) -> Self {
         Self {
             id: Secret::new(id),
-            receipt: None,
+            receipt: evidence.retain_test_receipt(ACCOUNT, b"{}").unwrap(),
         }
     }
 }

@@ -6,7 +6,7 @@ use crate::wire::product::{
     evidence::Evidence,
     guard::{Guarded, ReceiptClass, SourceSet},
     operation::{self, Reflection, RouteAuth},
-    options::{AttemptCheck, Options, PathIds, Sources},
+    options::{Options, PathIds},
 };
 use crate::{Error, Failure, List, PagedList, RequestContext};
 
@@ -228,9 +228,6 @@ impl Client {
             })
             .await?;
         require_status(&volume)?;
-        if matches!(evidence.field_names(), FieldNames::Canonical) {
-            evidence.keep_decoded_operands(VOLUME.id, &volume)?;
-        }
         Ok((volume, attachment_known))
     }
 
@@ -306,26 +303,12 @@ impl Client {
     ) -> Result<Guarded<Volume>, Box<Error>> {
         path_id(VOLUME.id, "VolumeID", id)?;
         let project = self.project(ctx, evidence).await?;
-        let carried = (evidence.guard_checkpoint() != 0)
-            .then(|| Guarded::from_checkpoint((), evidence, 0))
-            .transpose()?;
-        let check = |credentials: &_| {
-            carried.as_ref().and_then(|proof| {
-                proof
-                    .recheck(&Evidence::from_credentials(credentials))
-                    .err()
-            })
-        };
         self.read_inventory_source(
             ctx,
             VOLUME,
             &[&project, id],
             evidence,
-            &Options {
-                sources: Sources::Declared(sources),
-                attempt_check: carried.as_ref().map(|_| AttemptCheck(&check)),
-                ..Options::DEFAULT
-            },
+            &Options::with_sources(sources),
             |raw, names| {
                 let (volume, _) = decode_volume_detail(raw, names, id)
                     .map_err(|issue| VOLUME.decode_error(issue))?;
@@ -417,10 +400,7 @@ impl Client {
             BY_SERVER,
             &[&project, id],
             evidence,
-            &Options {
-                sources: Sources::Declared(sources),
-                ..Options::DEFAULT
-            },
+            &Options::with_sources(sources),
             |raw, names| {
                 decode_volumes_by_server(raw, names).map_err(|issue| BY_SERVER.decode_error(issue))
             },

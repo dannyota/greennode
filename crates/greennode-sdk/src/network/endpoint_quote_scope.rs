@@ -421,7 +421,7 @@ async fn read_scope_id(
             ctx,
             base,
             read,
-            Selection::path(&[]).with_sources(&SourceSet::default()),
+            Selection::path(&[], &SourceSet::default()),
             evidence,
         )
         .await?;

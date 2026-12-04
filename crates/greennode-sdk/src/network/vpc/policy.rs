@@ -218,10 +218,7 @@ impl Client {
         evidence: &mut Evidence,
     ) -> Result<(Vec<SecurityGroupRule>, SourceSet), Error> {
         let mut reads = Reads::with_evidence(self, ctx, std::mem::take(evidence));
-        let options = Options {
-            sources: crate::wire::product::options::Sources::Declared(sources),
-            ..Options::DEFAULT
-        };
+        let options = Options::with_sources(sources);
         let result = reads
             .guard_in(ctx, LIST_RULES, (&[id], &[]), &options, |raw, evidence| {
                 let parsed = || {

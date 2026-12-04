@@ -286,17 +286,15 @@ async fn unrelated_dirty_receipt_does_not_block_database_reads() {
     let client = client(&server);
     let (ctx, _) = RequestContext::new();
     let dirty = || {
-        let mut evidence = Evidence::new();
-        assert!(evidence.keep_guard_for_test("unrelated.Read", br#"{"note":"synthetic-bearer"}"#));
-        Guarded::latest((), &evidence)
-            .unwrap()
-            .retain_carried(&mut evidence)
+        let evidence = Evidence::new();
+        let unrelated = evidence
+            .retain_test_receipt("unrelated.Read", br#"{"note":"synthetic-bearer"}"#)
             .unwrap();
-        evidence
+        (evidence, unrelated)
     };
     crate::wire::product::exit::scope(async {
-        assert!(client.engine_versions(&ctx, &mut dirty()).await.is_ok());
-        assert!(client.zones(&ctx, &mut dirty()).await.is_ok());
+        assert!(client.engine_versions(&ctx, &mut dirty().0).await.is_ok());
+        assert!(client.zones(&ctx, &mut dirty().0).await.is_ok());
         assert!(
             client
                 .flavors(
@@ -306,7 +304,7 @@ async fn unrelated_dirty_receipt_does_not_block_database_reads() {
                         engine_version: "8".into(),
                         zone_id: "zone-1".into(),
                     },
-                    &mut dirty(),
+                    &mut dirty().0,
                 )
                 .await
                 .is_ok()
@@ -318,7 +316,7 @@ async fn unrelated_dirty_receipt_does_not_block_database_reads() {
                     ListDatabaseStorageTypesInput {
                         zone_id: "zone-1".into(),
                     },
-                    &mut dirty(),
+                    &mut dirty().0,
                 )
                 .await
                 .is_ok()
@@ -330,44 +328,24 @@ async fn unrelated_dirty_receipt_does_not_block_database_reads() {
                     ListDatabaseNetworksInput {
                         zone_id: "zone-1".into(),
                     },
-                    &mut dirty(),
+                    &mut dirty().0,
                 )
                 .await
                 .is_ok()
         );
         assert!(
             client
-                .instances(&ctx, ListDatabaseInstancesInput::default(), &mut dirty())
+                .instances(&ctx, ListDatabaseInstancesInput::default(), &mut dirty().0)
                 .await
                 .is_ok()
         );
         assert!(
             client
-                .get_instance::<()>(&ctx, "db_one", &mut dirty())
+                .get_instance::<()>(&ctx, "db_one", &mut dirty().0)
                 .await
                 .is_ok()
         );
     })
     .await;
     assert_eq!(server.requests(), 7);
-}
-
-#[tokio::test]
-#[should_panic(expected = "legacy dispatch for a migrated operation")]
-async fn database_read_with_legacy_sources_trips_migrated_guard() {
-    let server = Server::start(vec![response("200 OK", br#"{"code":200,"data":[]}"#)]);
-    let client = client(&server);
-    let (ctx, _) = RequestContext::new();
-    let mut evidence = Evidence::new();
-    let _ = client
-        .read_envelope::<Envelope<Vec<EngineVersion>>, ()>(
-            &ctx,
-            &read_operation(ENGINE_VERSIONS.0, ENGINE_VERSIONS.1),
-            &[],
-            &[],
-            ReceiptClass::Ordinary,
-            &mut evidence,
-            Sources::Legacy,
-        )
-        .await;
 }

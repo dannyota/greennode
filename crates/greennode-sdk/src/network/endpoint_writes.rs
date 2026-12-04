@@ -158,10 +158,7 @@ impl Client {
             let target = Destination {
                 base: &scope.base,
                 path: &path,
-                options: Options {
-                    sources: crate::wire::product::options::Sources::Declared(&scope.sources),
-                    ..Options::DEFAULT
-                },
+                options: Options::with_sources(&scope.sources),
             };
             let result = self
                 .mutate(ctx, &CREATE, target, Some(&body), scope.evidence)
@@ -314,10 +311,7 @@ impl Client {
             let target = Destination {
                 base: &scope.base,
                 path: &path,
-                options: Options {
-                    sources: crate::wire::product::options::Sources::Declared(&scope.sources),
-                    ..Options::DEFAULT
-                },
+                options: Options::with_sources(&scope.sources),
             };
             let result = self
                 .mutate(ctx, &DELETE, target, Some(&body), scope.evidence)

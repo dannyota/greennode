@@ -362,9 +362,9 @@ async fn full_receipt_pool_refuses_null_and_empty_order_acknowledgements() {
                 .mutate::<()>(&ctx, &op, &[], Some(&body), &mut evidence)
                 .await
                 .unwrap();
-            for _ in 0..512 {
-                assert!(evidence.keep_guard_for_test("test.guard", b"{}"));
-            }
+            let _held: Vec<_> = (0..512)
+                .map(|_| evidence.retain_test_receipt("test.guard", b"{}").unwrap())
+                .collect();
             let error = decode_order(&reply, &op, &evidence, NOTIFICATION_REDIRECT, true)
                 .err()
                 .expect("full receipt pool must refuse empty and null order acknowledgements");

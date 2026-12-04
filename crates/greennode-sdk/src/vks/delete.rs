@@ -7,7 +7,7 @@ use crate::wire::product::{
     evidence::Evidence,
     guard::{SourceSet, decide_with_sources},
     operation::{self, Operation, Output},
-    options::{Options, Sources},
+    options::Options,
     redirect::{Classification, Retry},
     retry,
 };
@@ -109,10 +109,7 @@ impl Client {
             .session
             .runtime(ctx, &mut jitter)
             .map_err(|error| not_sent(*error))?;
-        let delete_options = Options {
-            sources: Sources::Declared(&preflight_sources),
-            ..Options::DEFAULT
-        };
+        let delete_options = Options::with_sources(&preflight_sources);
         if let Err(failure) = operation::execute_with_evidence::<Acknowledgement>(
             runtime,
             base,

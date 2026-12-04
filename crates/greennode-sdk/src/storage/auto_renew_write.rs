@@ -171,7 +171,7 @@ impl Client {
                     period: 43200 * months,
                 },
             },
-            Some(&last.sources),
+            &last.sources,
             &mut evidence,
         )
         .await;

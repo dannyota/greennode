@@ -10,7 +10,7 @@ use crate::wire::product::{
     evidence::Evidence,
     guard::SourceSet,
     operation::{self, Operation, Output, Reflection, RouteAuth},
-    options::{Options, Sources},
+    options::Options,
     sender::{self, BearerSource, BearerToken},
 };
 use crate::wire::strict_json::{Shape, ShapeField, validate_canonical_shape};
@@ -139,7 +139,7 @@ pub(super) async fn exchange(
     req: Request<'_>,
     body: bytes::Bytes,
     evidence: &mut Evidence,
-    auth: (&dyn BearerSource, &[&str], Sources<'_>),
+    auth: (&dyn BearerSource, &[&str], &SourceSet),
 ) -> Result<Box<RawValue>, Box<Error>> {
     let (source, identifiers, sources) = auth;
     if let Some(configured) = runtime.configured_credentials {
@@ -159,10 +159,7 @@ pub(super) async fn exchange(
         runtime,
         base,
         operation,
-        &Options {
-            sources,
-            ..Options::DEFAULT
-        },
+        &Options::with_sources(sources),
         req.path,
         req.query,
         &source,
@@ -247,10 +244,7 @@ pub(crate) async fn exchange_order_price(
         runtime,
         base,
         &operation,
-        &Options {
-            sources: Sources::Declared(sources),
-            ..Options::DEFAULT
-        },
+        &Options::with_sources(sources),
         req.path,
         req.query,
         RouteAuth::Bearer(&source),

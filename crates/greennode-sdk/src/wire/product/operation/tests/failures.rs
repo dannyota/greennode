@@ -227,7 +227,7 @@ async fn run(
         },
         base,
         op,
-        &Options::DEFAULT,
+        &Options::with_sources(&crate::wire::product::guard::SourceSet::default()),
         &["one"],
         &[],
         auth,

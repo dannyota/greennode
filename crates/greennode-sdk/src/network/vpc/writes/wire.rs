@@ -12,7 +12,7 @@ use crate::wire::product::{
     evidence::{Evidence, SentCredentials},
     guard::AcknowledgedId,
     operation::{self, Operation, Reflection, RouteAuth},
-    options::{AttemptCheck, Options, PathIds, Sources},
+    options::{AttemptCheck, Options, PathIds},
     redirect::{Classification, Retry},
     response, retry,
     sender::Response,
@@ -265,10 +265,9 @@ impl<'a> Write<'a> {
             })
         };
         let options = Options {
-            sources: Sources::Declared(&sources),
             attempt_check: Some(AttemptCheck(&attempt)),
             identifier_paths: identifiers,
-            ..Options::DEFAULT
+            ..Options::with_sources(&sources)
         };
         let base = self.client.vserver_inventory_base().map_err(not_sent)?;
         let result = operation::execute_raw(
@@ -408,9 +407,8 @@ impl<'a> Write<'a> {
         }
         self.safe(request.id, &out)
             .map_err(|error| sent(error, None))?;
-        self.reads
-            .evidence_mut()
-            .keep_acknowledgement(&acknowledged)
+        acknowledged
+            .recheck(self.evidence())
             .map_err(|error| sent(*error, None))?;
         self.acknowledged = Some(acknowledged);
         Ok(out)

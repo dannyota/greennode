@@ -9,7 +9,6 @@ use crate::error::SafeText;
 use crate::wire::product::{
     evidence::Evidence,
     guard::{SourceSet, decide_with_sources},
-    options::Sources,
     redirect::Retry,
 };
 use crate::{ApiError, Error, Failure, RequestContext};
@@ -154,7 +153,7 @@ impl Client {
                 Api::Accounts,
                 &operation,
                 &[id],
-                (None, Sources::Declared(&sources)),
+                (None, &sources),
                 &mut evidence,
             )
             .await

@@ -10,7 +10,7 @@ use crate::error::SafeText;
 use crate::model::wire::{Field, WireField, go_json};
 use crate::wire::product::{
     evidence::{Evidence, SentCredentials},
-    guard::{AcknowledgedId, Guarded},
+    guard::{AcknowledgedId, Guarded, SourceSet},
     operation::{self, Operation, Reflection, RouteAuth},
     options::{AttemptCheck, Options, PathIds},
     redirect::{Classification, Retry},
@@ -532,18 +532,18 @@ pub(super) fn safe_output<T: Serialize>(output: &T, evidence: &Evidence) -> bool
 }
 
 #[expect(clippy::result_large_err, reason = "SDK errors are returned by value")]
-pub(super) fn check_quote(
+pub(super) fn check_quote<T>(
     op: &'static str,
     kind: &str,
     price: f64,
     cap: f64,
-    evidence: &mut Evidence,
+    source: &Guarded<T>,
+    evidence: &Evidence,
     amounts: &[f64],
-) -> Result<(), Error> {
-    evidence.recheck_read_proofs().map_err(|error| *error)?;
-    let (price, cap) = Guarded::price(evidence, price, cap)
-        .and_then(|guarded| guarded.into_checked(evidence))
-        .map_err(|error| *error)?;
+) -> Result<SourceSet, Error> {
+    let priced = Guarded::price_from(source, evidence, price, cap).map_err(|error| *error)?;
+    let price_sources = priced.sources().map_err(|error| *error)?.clone();
+    let (price, cap) = priced.into_checked(evidence).map_err(|error| *error)?;
     let credentials = evidence.credentials();
     if !evidence.can_retain_partial()
         || evidence.text_reflects("VND")
@@ -571,7 +571,7 @@ pub(super) fn check_quote(
             evidence,
         ));
     }
-    Ok(())
+    Ok(price_sources)
 }
 
 #[expect(clippy::result_large_err, reason = "SDK errors are returned by value")]
@@ -589,7 +589,5 @@ pub(super) fn bind_acknowledgement(
     let receipt = reply
         .clean_receipt()
         .ok_or_else(|| mutation.invalid(evidence))?;
-    let id = receipt.bind_id(id).map_err(|error| *error)?;
-    evidence.keep_acknowledgement(&id).map_err(|error| *error)?;
-    Ok(id)
+    receipt.bind_id(id).map_err(|error| *error)
 }

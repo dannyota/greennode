@@ -17,7 +17,7 @@ use super::{
 use crate::wire::product::{
     evidence::{Evidence, HeldEvidence, Redactor},
     guard::{AcknowledgedId, Guarded, SourceSet},
-    options::{PathIds, Sources},
+    options::PathIds,
     redirect::Retry,
 };
 use crate::{Error, ErrorClass, Failure, RecoveryAdvice, RequestContext, Secret, WriteDispatch};
@@ -367,7 +367,7 @@ impl Client {
                 Api::Accounts,
                 &op,
                 &[id],
-                (None, Sources::Declared(&sources)),
+                (None, &sources),
                 &mut evidence,
             )
             .await?;

@@ -62,10 +62,14 @@ async fn cold_endpoint_quote_scope_refuses_receipt_exhaustion() {
     let (ctx, _) = RequestContext::new();
     RequestContext::with_response_screening(async {
         let mut evidence = client.request_evidence(&ctx).unwrap();
-        for _ in 0..512 {
-            assert!(evidence.keep_guard_for_test("test.occupied", b"{}"));
-        }
-        assert!(!evidence.keep_guard_for_test("test.full", b"{}"));
+        let _held: Vec<_> = (0..512)
+            .map(|_| {
+                evidence
+                    .retain_test_receipt("test.occupied", b"{}")
+                    .unwrap()
+            })
+            .collect();
+        assert!(evidence.retain_test_receipt("test.full", b"{}").is_none());
         let result = EndpointQuote::new(&client, &ctx, &mut evidence, OP).await;
         assert_eq!(
             (result.is_ok(), vserver.requests(), vnetwork.requests()),

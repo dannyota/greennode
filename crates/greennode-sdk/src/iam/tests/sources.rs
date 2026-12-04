@@ -170,8 +170,7 @@ async fn declared_delete_refuses_acknowledgement_revoked_after_ownership_check()
     use crate::Secret;
     use crate::iam::{Api, groups::CreatedId, writes::write_operation};
     use crate::wire::product::{
-        evidence::Evidence, exit::isolated_scope, guard::decide_with_sources, options::Sources,
-        redirect::Retry,
+        evidence::Evidence, exit::isolated_scope, guard::decide_with_sources, redirect::Retry,
     };
     use http::{Method, StatusCode};
 
@@ -206,12 +205,7 @@ async fn declared_delete_refuses_acknowledgement_revoked_after_ownership_check()
                             Api::Accounts,
                             &create,
                             &[],
-                            (
-                                None,
-                                Sources::Declared(
-                                    &crate::wire::product::guard::SourceSet::default(),
-                                ),
-                            ),
+                            (None, &crate::wire::product::guard::SourceSet::default()),
                             &mut evidence,
                         )
                         .await
@@ -244,7 +238,7 @@ async fn declared_delete_refuses_acknowledgement_revoked_after_ownership_check()
                             Api::Accounts,
                             &delete,
                             &[id],
-                            (None, Sources::Declared(&sources)),
+                            (None, &sources),
                             &mut evidence,
                         )
                         .await;
@@ -359,7 +353,7 @@ async fn declared_delete_rechecks_revocation_at_handoff() {
     use crate::wire::product::{
         evidence::{Evidence, SentCredentials},
         operation,
-        options::{AttemptCheck, Options, Sources},
+        options::{AttemptCheck, Options},
         redirect::Retry,
     };
     use http::{Method, StatusCode};
@@ -386,10 +380,7 @@ async fn declared_delete_rechecks_revocation_at_handoff() {
                     Api::Accounts,
                     &create,
                     &[],
-                    (
-                        None,
-                        Sources::Declared(&crate::wire::product::guard::SourceSet::default()),
-                    ),
+                    (None, &crate::wire::product::guard::SourceSet::default()),
                     &mut evidence,
                 )
                 .await
@@ -428,9 +419,8 @@ async fn declared_delete_rechecks_revocation_at_handoff() {
                 cleaner.session.endpoints().dashboard.as_ref().unwrap(),
                 &delete,
                 &Options {
-                    sources: Sources::Declared(&sources),
                     attempt_check: Some(AttemptCheck(&check)),
-                    ..Options::DEFAULT
+                    ..Options::with_sources(&sources)
                 },
                 &[id],
                 &[],

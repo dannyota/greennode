@@ -217,7 +217,7 @@ async fn second(op: Operation) {
     def test_guarded_acknowledgement_must_register_before_a_later_request(self):
         path = "greennode-sdk/src/globalloadbalancer/child/mod.rs"
         bad = "fn acceptance() { let row = reply.guard(value); Some(row) }"
-        good = "fn acceptance() { let row = reply.guard(value); row.register_acknowledgement(evidence, select)?; Some(row) }"
+        good = "fn acceptance() { let row = reply.guard(value); let id = row.acknowledged_id(select)?; Some((row, id)) }"
         self.assertEqual(GATE["violations"](path, bad), [1])
         self.assertEqual(GATE["violations"](path, good), [])
 

@@ -5,7 +5,6 @@ use crate::iam::writes::write_operation;
 use crate::iam::{Client, CreatePolicyInput, CreateUserInput, Statement};
 use crate::wire::product::evidence::Evidence;
 use crate::wire::product::guard::SourceSet;
-use crate::wire::product::options::Sources;
 use crate::wire::product::redirect::Retry;
 use crate::wire::test_server::Server;
 use crate::{
@@ -234,7 +233,7 @@ async fn write_bearer_matching_a_cached_value_is_refused_before_the_write_is_sen
             Api::Policies,
             &write_op(),
             &[],
-            (None, Sources::Declared(&sources)),
+            (None, &sources),
             &mut evidence,
         )
         .await
@@ -267,7 +266,7 @@ async fn write_that_used_no_cached_value_is_not_rechecked() {
             Api::Policies,
             &write_op(),
             &[],
-            (None, Sources::Declared(&SourceSet::default())),
+            (None, &SourceSet::default()),
             &mut evidence,
         )
         .await
@@ -372,7 +371,7 @@ async fn write_bearer_matching_a_cached_action_name_is_refused_before_the_write_
             Api::Policies,
             &write_op(),
             &[],
-            (None, Sources::Declared(&sources)),
+            (None, &sources),
             &mut evidence,
         )
         .await
@@ -409,7 +408,7 @@ async fn bearer_refreshed_by_401_recovery_is_compared_before_the_resend() {
             Api::Policies,
             &write_op(),
             &[],
-            (None, Sources::Declared(&sources)),
+            (None, &sources),
             &mut evidence,
         )
         .await

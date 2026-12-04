@@ -9,7 +9,7 @@ use crate::billing_resources::{self, AutoRenewInfo, RenewPeriod, RenewalRejectio
 use crate::wire::product::{
     evidence::Evidence,
     guard::{SourceSet, guarded_poll},
-    options::{Options, Sources},
+    options::Options,
 };
 use crate::{Error, ErrorClass, Failure, RequestContext, WriteDispatch};
 
@@ -128,10 +128,7 @@ impl Client {
                     Destination {
                         base: &scope.base,
                         path: &[&scope.zone, &scope.project],
-                        options: Options {
-                            sources: Sources::Declared(&scope.sources),
-                            ..Options::DEFAULT
-                        },
+                        options: Options::with_sources(&scope.sources),
                     },
                     Some(&body),
                     &mut evidence,
@@ -160,7 +157,6 @@ impl Client {
             let wait = ctx.child_with_deadline(clock.monotonic_now() + ORDER_WAIT);
             let mut first_poll_sources = purchase.scope.sources.clone();
             if order_error.as_ref().is_some_and(definite_refusal) {
-                let checkpoint = evidence.guard_checkpoint();
                 let observed = self
                     .nat_write_inventory(
                         &wait,
@@ -178,7 +174,6 @@ impl Client {
                         });
                         Ok((found, sources))
                     });
-                evidence.discard_guards_after(checkpoint);
                 match observed {
                     Ok((false, _)) => {
                         if let Some(error) = order_error {
@@ -429,7 +424,7 @@ impl Client {
                     period: 43200,
                 },
             },
-            Some(sources),
+            sources,
             evidence,
         )
         .await;
@@ -601,10 +596,10 @@ mod renewal_source_tests {
         let (ctx, _) = RequestContext::new();
         let mut auto_renew = None;
         let result = crate::wire::product::exit::scope(async {
-            let mut filler = Evidence::new();
-            for _ in 0..511 {
-                assert!(filler.keep_guard_for_test("test.occupy", b"{}"));
-            }
+            let filler = Evidence::new();
+            let _held: Vec<_> = (0..511)
+                .map(|_| filler.retain_test_receipt("test.occupy", b"{}").unwrap())
+                .collect();
             client
                 .disable_nat_renewal(
                     &ctx,

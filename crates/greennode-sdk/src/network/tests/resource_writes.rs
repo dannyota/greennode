@@ -528,7 +528,9 @@ async fn group_rule_create_ignores_an_unrelated_dirty_receipt() {
     let result = RequestContext::with_response_screening(async {
         let mut evidence = Evidence::for_write();
         let unrelated = serde_json::json!({"ignored": LATER}).to_string();
-        assert!(evidence.keep_guard_for_test("network.UnrelatedFixture", unrelated.as_bytes()));
+        let _held = evidence
+            .retain_test_receipt("network.UnrelatedFixture", unrelated.as_bytes())
+            .unwrap();
         let body = serde_json::json!({"securityGroupId":"sg-1"});
         client
             .mutate_vserver::<()>(&ctx, &CREATE_RULE, &["sg-1"], Some(&body), &mut evidence)

@@ -15,7 +15,7 @@ use crate::wire::product::{
     evidence::Evidence,
     guard::{Guarded, SourceSet},
     operation::{self, Operation, Output},
-    options::{Options, Sources},
+    options::Options,
     output::{FieldScan, PublicOutput},
     redirect::{Classification, Retry},
     retry,

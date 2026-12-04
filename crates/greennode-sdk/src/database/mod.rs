@@ -18,7 +18,7 @@ use crate::wire::product::{
     evidence::Evidence,
     guard::{Guarded, ReceiptClass, SourceSet},
     operation::{self, Operation, Output},
-    options::{Options, PathIds, Sources},
+    options::{Options, PathIds},
     output::PublicOutput,
     redirect::{Classification, Retry},
     retry,
@@ -508,7 +508,7 @@ impl Client {
             query,
             ReceiptClass::Ordinary,
             evidence,
-            Sources::Declared(&empty),
+            &empty,
         )
         .await
         .map(|envelope| envelope.data)
@@ -555,7 +555,7 @@ impl Client {
             query,
             receipt_class,
             evidence,
-            Sources::Declared(sources),
+            sources,
         )
         .await?
         .guarded
@@ -574,10 +574,8 @@ impl Client {
         query: &[(&str, &str)],
         receipt_class: ReceiptClass,
         evidence: &mut Evidence,
-        sources: Sources<'_>,
+        sources: &SourceSet,
     ) -> Result<T, Failure<O>> {
-        #[cfg(any(test, feature = "test-support"))]
-        crate::wire::product::assert_not_legacy(operation.full_id, &sources);
         let base = self
             .session
             .endpoints()
@@ -597,8 +595,7 @@ impl Client {
             &Options {
                 path_ids: PathIds::WithUnderscore,
                 receipt_class,
-                sources,
-                ..Options::DEFAULT
+                ..Options::with_sources(sources)
             },
             path,
             query,
@@ -654,8 +651,6 @@ fn failure<T>(error: Error) -> Failure<T> {
     Failure::new(error, None, WriteDispatch::NotAWrite)
 }
 struct ReadOperation {
-    #[cfg(any(test, feature = "test-support"))]
-    full_id: &'static str,
     operation: Operation,
 }
 
@@ -669,8 +664,6 @@ impl std::ops::Deref for ReadOperation {
 
 fn read_operation(id: &'static str, template: &'static str) -> ReadOperation {
     ReadOperation {
-        #[cfg(any(test, feature = "test-support"))]
-        full_id: id,
         operation: Operation {
             id: id.strip_prefix("database.").unwrap_or(id),
             template,

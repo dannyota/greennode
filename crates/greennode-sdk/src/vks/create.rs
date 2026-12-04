@@ -8,7 +8,7 @@ use crate::wire::product::{
     evidence::Evidence,
     guard::{SourceSet, decide_with_sources},
     operation::{self, Operation},
-    options::{Options, Sources},
+    options::Options,
     redirect::{Classification, Retry},
     retry,
 };
@@ -307,10 +307,7 @@ impl Client {
             .runtime(ctx, &mut jitter)
             .map_err(|error| not_sent(*error))?;
         let empty = SourceSet::default();
-        let create_options = Options {
-            sources: Sources::Declared(&empty),
-            ..Options::DEFAULT
-        };
+        let create_options = Options::with_sources(&empty);
         let reply = operation::execute_with_evidence::<CreateReply>(
             runtime,
             base,
@@ -400,9 +397,6 @@ impl Client {
             )
         };
         acknowledged.recheck(evidence).map_err(receipt_refused)?;
-        evidence
-            .keep_acknowledgement(&acknowledged)
-            .map_err(receipt_refused)?;
         if !input.no_wait {
             let ack_sources = acknowledged.sources();
             let mut carried = SourceSet::default();

@@ -92,7 +92,7 @@ impl Client {
                     ctx,
                     &base,
                     PACKAGES,
-                    Selection::path(&[&project]).with_sources(&sources),
+                    Selection::path(&[&project], &sources),
                     &mut evidence,
                     |raw, evidence| {
                         decode_packages(&go_json(raw), evidence)

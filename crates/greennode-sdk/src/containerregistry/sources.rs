@@ -116,8 +116,5 @@ pub(super) fn classify_fallback(op: &Operation, response: &Response) -> Option<B
 }
 
 pub(super) fn source_options(sources: &SourceSet) -> Options<'_> {
-    Options {
-        sources: Sources::Declared(sources),
-        ..Options::DEFAULT
-    }
+    Options::with_sources(sources)
 }

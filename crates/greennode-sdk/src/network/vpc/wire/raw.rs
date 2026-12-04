@@ -161,15 +161,6 @@ impl RawRead<'_> {
             report_redirect: protected,
             retry_config: retry::Config::default(),
         };
-        #[cfg(any(test, feature = "test-support"))]
-        assert!(
-            matches!(
-                options.sources,
-                crate::wire::product::options::Sources::Declared(_)
-            ),
-            "legacy dispatch for network raw read {}",
-            read.id
-        );
         let reply = operation::execute_raw(
             runtime,
             base,

@@ -525,12 +525,11 @@ mod tests {
                     .mutate::<()>(&ctx, &op, &[], Some(&body), &mut evidence)
                     .await
                     .unwrap();
-                for _ in 0..512 {
-                    assert!(evidence.keep_guard_for_test("test.guard", b"{}"));
-                }
+                let _held: Vec<_> = (0..512)
+                    .map(|_| evidence.retain_test_receipt("test.guard", b"{}").unwrap())
+                    .collect();
                 let failure = decode_order_ack(&reply, &evidence)
-                    .err()
-                    .expect("full receipt pool must refuse empty and null log project acks");
+                    .expect_err("full receipt pool must refuse empty and null log project acks");
                 assert_eq!(failure.write_dispatch(), WriteDispatch::MayHaveBeenSent);
                 assert!(failure.error().has_class(ErrorClass::InvalidInput));
                 assert!(failure.error().detail::<RefusedGuard>().is_some());

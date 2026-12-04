@@ -13,7 +13,7 @@ use crate::wire::product::{
     evidence::Evidence,
     guard::{Guarded, SourceSet, decide_with_sources},
     operation::Operation,
-    options::{Options, PathIds, Sources},
+    options::PathIds,
     redirect::Retry,
 };
 use crate::wire::strict_json::{Shape, ShapeField};
@@ -139,7 +139,7 @@ impl Client {
                     Api::Policies,
                     &operation,
                     &[],
-                    (Some(body), Sources::Declared(&SourceSet::default())),
+                    (Some(body), &SourceSet::default()),
                     &mut evidence,
                 )
                 .await
@@ -179,7 +179,7 @@ impl Client {
                     evidence,
                 )
             };
-            let confirmed = if Options::DEFAULT.path_ids.allows(id) {
+            let confirmed = if crate::wire::product::options::PathIds::Strict.allows(id) {
                 self.confirm_group(ctx, id, &receipt.sources(), &mut evidence)
                     .await
             } else {
@@ -255,7 +255,7 @@ impl Client {
                 Api::Policies,
                 &op,
                 &[id],
-                (Some(Value::Object(body)), Sources::Declared(&write_sources)),
+                (Some(Value::Object(body)), &write_sources),
                 &mut evidence,
             )
             .await?;
@@ -318,7 +318,7 @@ impl Client {
                 Api::Policies,
                 &op,
                 &[id],
-                (None, Sources::Declared(&sources)),
+                (None, &sources),
                 &mut evidence,
             )
             .await?;
@@ -591,7 +591,7 @@ impl GroupAttachments {
         let users = self
             .iam_users
             .ok_or_else(|| refusal("a group response had no iamUsers field"))?;
-        if !Options::DEFAULT.path_ids.allows(&self.id)
+        if !crate::wire::product::options::PathIds::Strict.allows(&self.id)
             || !crate::go_text::go_equal_fold(&self.id, id)
             || evidence.id_reflects(&self.id)
             || evidence.id_reflects(id)

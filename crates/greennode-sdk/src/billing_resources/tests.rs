@@ -30,8 +30,7 @@ async fn put(
     evidence: &mut Evidence,
 ) -> Result<(), Failure<()>> {
     let empty = SourceSet::default();
-    let sources = account.receipt.as_ref().map(|_| &empty);
-    put_with_sources(session, ctx, operation, account, setting, sources, evidence)
+    put_with_sources(session, ctx, operation, account, setting, &empty, evidence)
         .await
         .map(drop)
 }
@@ -519,14 +518,16 @@ async fn put_refuses_duplicate_and_aliased_response_fields() {
         let server = Server::start(vec![reply("200 OK", body)]);
         let config = static_config(&server);
         let (ctx, _) = RequestContext::new();
+        let mut evidence = Evidence::new();
+        let account = AccountId::fixture(&evidence, "123456");
         let failure = refusal(
             put(
                 config.session(),
                 &ctx,
                 "put-test",
-                &AccountId::fixture("123456"),
+                &account,
                 setting(),
-                &mut Evidence::new(),
+                &mut evidence,
             )
             .await,
         );

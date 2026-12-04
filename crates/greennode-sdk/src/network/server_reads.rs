@@ -257,8 +257,9 @@ impl Client {
             base,
             read,
             Selection {
+                path: &[&project, id],
+                query: &[],
                 options,
-                ..Selection::path(&[&project, id])
             },
             evidence,
         )

@@ -2,7 +2,7 @@ use super::*;
 use crate::wire::product::{
     evidence::Evidence,
     guard::{Guarded, SourceSet, decide_with_sources},
-    options::{Options, Sources},
+    options::Options,
 };
 use serde_json::{Value, json};
 
@@ -229,10 +229,7 @@ impl Client {
             .runtime(ctx, &mut jitter)
             .map_err(|e| fail(*e))?;
         let empty = SourceSet::default();
-        let initial_options = Options {
-            sources: Sources::Declared(&empty),
-            ..Options::DEFAULT
-        };
+        let initial_options = Options::with_sources(&empty);
         let (_, snapshot) = operation::execute_with_evidence::<RawSnapshot>(
             runtime,
             base,
@@ -298,10 +295,7 @@ impl Client {
             .session
             .runtime(ctx, &mut jitter)
             .map_err(|e| fail(*e))?;
-        let write_options = Options {
-            sources: Sources::Declared(&snapshot_sources),
-            ..Options::DEFAULT
-        };
+        let write_options = Options::with_sources(&snapshot_sources);
         let result = operation::execute_with_evidence::<Acknowledgement>(
             runtime,
             base,
@@ -372,10 +366,7 @@ impl Client {
         })?;
         let mut confirm_sources = snapshot_sources;
         confirm_sources.extend(&ack_sources);
-        let confirm_options = Options {
-            sources: Sources::Declared(&confirm_sources),
-            ..Options::DEFAULT
-        };
+        let confirm_options = Options::with_sources(&confirm_sources);
         let confirmed = operation::execute_with_evidence::<RawSnapshot>(
             runtime,
             base,

@@ -17,13 +17,14 @@ async fn receipt_rereview_classified_proofs_share_storage_and_keep_their_own_pol
         let server = Server::start(vec![response(label, body)]);
         exit::scope(async {
             let mut evidence = Evidence::new();
-            for _ in 0..511 {
-                assert!(evidence.keep_guard_for_test("test.guard", b"{}"));
-            }
+            let _held: Vec<_> = (0..511)
+                .map(|_| evidence.retain_test_receipt("test.guard", b"{}").unwrap())
+                .collect();
             let op = declaration();
+            let empty = SourceSet::default();
             let options = Options {
                 receipt_policy: ReceiptPolicy::Transport,
-                ..Options::DEFAULT
+                ..Options::with_sources(&empty)
             };
             let reply = raw_receipt_with_options(&server, &mut evidence, &op, &options)
                 .await
@@ -78,13 +79,14 @@ async fn receipt_rereview_diagnostic_not_found_does_not_keep_a_slot() {
     let mut op = declaration();
     op.reflection = Reflection::Guard;
     let mut evidence = Evidence::new();
-    for _ in 0..511 {
-        assert!(evidence.keep_guard_for_test("test.guard", b"{}"));
-    }
+    let _held: Vec<_> = (0..511)
+        .map(|_| evidence.retain_test_receipt("test.guard", b"{}").unwrap())
+        .collect();
+    let empty = SourceSet::default();
     let failure = call_evidence(
         &server,
         &op,
-        &Options::DEFAULT,
+        &Options::with_sources(&empty),
         "first",
         "fixture-bearer",
         &mut evidence,
@@ -98,60 +100,29 @@ async fn receipt_rereview_diagnostic_not_found_does_not_keep_a_slot() {
         op.template
     ));
     drop(failure);
-    assert_eq!(evidence.guard_checkpoint(), 511);
     assert!(receipt(&evidence, ReceiptClass::Ordinary, b"{}").is_ok());
     let failure = call_evidence(
         &server,
         &op,
-        &Options::DEFAULT,
+        &Options::with_sources(&empty),
         "first",
         "fixture-bearer",
         &mut evidence,
     )
     .await
     .unwrap_err();
-    assert!(
-        evidence
-            .use_absence(
-                failure.error(),
-                crate::wire::product::absence::AbsenceRoute::global(op.id, "GET", op.template),
-                &["first"],
-            )
-            .unwrap()
-    );
-    drop(failure);
-    assert_eq!(evidence.guard_checkpoint(), 512);
-    assert!(receipt(&evidence, ReceiptClass::Ordinary, b"{}").is_err());
-    assert_eq!(server.requests(), 2);
-}
-
-#[test]
-fn receipt_rereview_decision_budget_credits_only_actual_bytes() {
-    let mut evidence = Evidence::new();
-    let credential = "budget-canary";
-    let body = b"{}";
-    evidence.add_secret(&Secret::new(credential));
-    assert!(evidence.keep_guard_for_test("test.guard", body));
-    let spent = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
-    let observed = spent.clone();
-    evidence
-        .keep_cached_check("test.check", 0, 0, || {
-            move |matcher| {
-                let budget = matcher.budget();
-                observed.store(
-                    budget.spent() + budget.remaining(),
-                    std::sync::atomic::Ordering::Relaxed,
-                );
-                None
-            }
-        })
+    let sources = failure
+        .error()
+        .absence_sources(
+            crate::wire::product::absence::AbsenceRoute::global(op.id, "GET", op.template),
+            &["first"],
+        )
         .unwrap();
-    assert!(crate::wire::product::guard::decide(&evidence, |_| ()).is_ok());
-    let budget = ScanBudget::new(body.len() + credential.len());
-    assert_eq!(
-        spent.load(std::sync::atomic::Ordering::Relaxed),
-        budget.remaining()
-    );
+    drop(failure);
+    assert!(receipt(&evidence, ReceiptClass::Ordinary, b"{}").is_err());
+    drop(sources);
+    assert!(receipt(&evidence, ReceiptClass::Ordinary, b"{}").is_ok());
+    assert_eq!(server.requests(), 2);
 }
 
 #[tokio::test]
@@ -159,13 +130,14 @@ async fn receipt_rereview_promoted_catalogue_uses_a_page_slot() {
     let server = Server::start(vec![response("200 OK", b"{}")]);
     exit::scope(async {
         let mut evidence = Evidence::for_write();
-        for _ in 0..512 {
-            assert!(evidence.keep_guard_for_test("test.guard", b"{}"));
-        }
+        let _held: Vec<_> = (0..512)
+            .map(|_| evidence.retain_test_receipt("test.guard", b"{}").unwrap())
+            .collect();
+        let empty = SourceSet::default();
         let options = Options {
             catalogue_stream: true,
             keep_catalogue_receipt: true,
-            ..Options::DEFAULT
+            ..Options::with_sources(&empty)
         };
         let guarded = evidence.guard_reads();
         let reply =

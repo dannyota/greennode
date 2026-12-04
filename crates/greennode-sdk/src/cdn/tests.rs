@@ -533,7 +533,9 @@ async fn empty_declared_requests_ignore_unrelated_dirty_receipts() {
     let result =
         crate::wire::product::exit::scope(with_rotating_key(INITIAL_KEY, LATE, 0, async {
             let mut evidence = Evidence::for_write();
-            assert!(evidence.keep_guard_for_test("cdn.unrelated", LATE.as_bytes()));
+            let _unrelated = evidence
+                .retain_test_receipt("cdn.unrelated", LATE.as_bytes())
+                .unwrap();
             client
                 .call_with_evidence(
                     &ctx,
@@ -601,7 +603,9 @@ async fn empty_declared_requests_ignore_unrelated_dirty_receipts() {
     let result =
         crate::wire::product::exit::scope(with_rotating_key(INITIAL_KEY, LATE, 0, async {
             let mut evidence = Evidence::new();
-            assert!(evidence.keep_guard_for_test("cdn.unrelated", LATE.as_bytes()));
+            let _unrelated = evidence
+                .retain_test_receipt("cdn.unrelated", LATE.as_bytes())
+                .unwrap();
             client
                 .call_with_evidence(
                     &ctx,

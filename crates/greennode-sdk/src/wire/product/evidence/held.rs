@@ -100,11 +100,6 @@ impl HeldEvidence {
     }
 
     #[cfg(test)]
-    pub(crate) fn holds_receipts(&self) -> bool {
-        self.0.guard_checkpoint() != 0 || !self.0.cached_checks().is_empty()
-    }
-
-    #[cfg(test)]
     pub(crate) fn mark_incomplete(&mut self) {
         self.0.mark_incomplete();
     }

@@ -12,10 +12,10 @@ use crate::config::Session;
 use crate::error::SafeText;
 use crate::wire::product::{
     evidence::Evidence,
-    guard::{Guarded, SourceSet},
+    guard::{CachedProof, Guarded, SourceSet},
     lossy,
     operation::{self, Operation, Reflection, RouteAuth},
-    options::{AttemptCheck, Options, Sources},
+    options::{AttemptCheck, Options},
     redirect::{Classification, Retry},
     response, retry,
     sender::Response,
@@ -32,10 +32,31 @@ const ACCOUNT: &str = "billingresources.GetAccount";
 const WITHHELD: &str = "billing response withheld";
 const INVALID: &str = "billing response had invalid structure";
 const CAP: usize = 4 << 20;
+enum ResourceReceipt {
+    Declared(Guarded<()>),
+    Standalone(CachedProof),
+}
+
+impl ResourceReceipt {
+    fn sources(&self) -> Result<&SourceSet, Box<Error>> {
+        match self {
+            Self::Declared(receipt) => receipt.sources(),
+            Self::Standalone(_) => Err(Box::new(operation::unsafe_guard_response(LIST))),
+        }
+    }
+
+    fn recheck(&self, evidence: &Evidence) -> Result<(), Box<Error>> {
+        match self {
+            Self::Declared(receipt) => receipt.recheck(evidence).map(|_| ()),
+            Self::Standalone(receipt) => receipt.recheck(evidence),
+        }
+    }
+}
+
 pub(crate) struct ResourceList {
     projection: ListResourcesOutput,
     renew_periods: Vec<RenewPeriod>,
-    receipt: Guarded<()>,
+    receipt: ResourceReceipt,
 }
 
 crate::error::debug_record!(ResourceList unit);
@@ -87,10 +108,7 @@ pub(crate) async fn list(
     list_with_options(
         session,
         ctx,
-        &Options {
-            sources: Sources::Declared(&empty),
-            ..Options::DEFAULT
-        },
+        &Options::with_sources(&empty),
         evidence.guards_reads(),
         evidence,
     )
@@ -106,10 +124,7 @@ pub(crate) async fn list_with_sources(
     list_with_options(
         session,
         ctx,
-        &Options {
-            sources: Sources::Declared(sources),
-            ..Options::DEFAULT
-        },
+        &Options::with_sources(sources),
         true,
         evidence,
     )
@@ -151,10 +166,19 @@ async fn list_with_options(
             Ok(projection)
         })?;
         let (projection, receipt) = guarded.into_checked_parts(evidence)?;
-        (projection, renew_periods, receipt)
+        (
+            projection,
+            renew_periods,
+            ResourceReceipt::Declared(receipt),
+        )
     } else {
         let (projection, renew_periods) = reply.decode_projection(decode)?;
-        (projection, renew_periods, receipt.guard(())?)
+        let receipt = receipt.guard(())?.into_cached_proof()?;
+        (
+            projection,
+            renew_periods,
+            ResourceReceipt::Standalone(receipt),
+        )
     };
     Ok(ResourceList {
         projection,
@@ -171,10 +195,7 @@ pub(crate) async fn account_with_sources(
 ) -> Result<AccountId, Box<Error>> {
     let mut op = operation(ACCOUNT, "gateway/api/v1/home/user-info", Method::GET);
     op.reflection = Reflection::Guard;
-    let options = Options {
-        sources: Sources::Declared(sources),
-        ..Options::DEFAULT
-    };
+    let options = Options::with_sources(sources);
     let reply = exchange(session, ctx, &op, &options, Bytes::new(), evidence)
         .await
         .map_err(|failure| Box::new(failure.into_parts().0))?;
@@ -194,7 +215,7 @@ pub(crate) async fn account_with_sources(
     let (operand, receipt) = guarded.into_checked_parts(evidence)?;
     Ok(AccountId {
         id: Secret::new(operand.id),
-        receipt: Some(receipt),
+        receipt,
     })
 }
 
@@ -243,7 +264,7 @@ pub(crate) async fn put_with_sources(
     operation_id: &'static str,
     account: &AccountId,
     setting: Setting<'_>,
-    inventory: Option<&SourceSet>,
+    inventory: &SourceSet,
     evidence: &mut Evidence,
 ) -> Result<SourceSet, Failure<()>> {
     let op = operation(
@@ -252,22 +273,12 @@ pub(crate) async fn put_with_sources(
         Method::PUT,
     );
     let not_sent = |error| Failure::new(error, None, WriteDispatch::NotSent);
-    let sources = if let Some(inventory) = inventory {
-        let mut sources = inventory.clone();
-        sources.extend(
-            account
-                .sources()
-                .map_err(|error| not_sent(evidence.screen_error(*error)))?,
-        );
-        Some(sources)
-    } else {
-        if let Some(receipt) = &account.receipt {
-            receipt
-                .retain(evidence)
-                .map_err(|error| not_sent(evidence.screen_error(*error)))?;
-        }
-        None
-    };
+    let mut sources = inventory.clone();
+    sources.extend(
+        account
+            .sources()
+            .map_err(|error| not_sent(evidence.screen_error(*error)))?,
+    );
     let artifact_id = setting.artifact_id;
     let check = |credentials: &crate::wire::product::evidence::SentCredentials| {
         let mut current = Evidence::new();
@@ -286,9 +297,8 @@ pub(crate) async fn put_with_sources(
         })?;
     let options = Options {
         headers: &[("portal-user-id", account.id.expose_secret())],
-        sources: sources.as_ref().map_or(Sources::Legacy, Sources::Declared),
         attempt_check: Some(AttemptCheck(&check)),
-        ..Options::DEFAULT
+        ..Options::with_sources(&sources)
     };
     let mut account_redaction = Evidence::new();
     account_redaction.add_diagnostic_redaction(&account.id, true);
@@ -327,22 +337,16 @@ pub(crate) async fn put_with_sources(
             false,
             evidence,
         );
-        let (error, sources) = if inventory.is_some() {
+        let (error, sources) =
             match credentials::renewal_source(&reply, evidence, || invalid(&op, evidence)) {
                 Ok(sources) => (error, Some(sources)),
                 Err(refusal) => (error.with_cause(*refusal), None),
-            }
-        } else {
-            (error, None)
-        };
+            };
         let error = error.with_receipt_detail(RejectedRenewal(sources));
         return Err(rejected(evidence.screen_error(error)));
     }
-    if inventory.is_some() {
-        return credentials::renewal_source(&reply, evidence, || invalid(&op, evidence))
-            .map_err(|error| rejected(evidence.screen_error(*error)));
-    }
-    Ok(SourceSet::default())
+    credentials::renewal_source(&reply, evidence, || invalid(&op, evidence))
+        .map_err(|error| rejected(evidence.screen_error(*error)))
 }
 
 fn screen_account_error(error: Error, account_redaction: &Evidence) -> Error {

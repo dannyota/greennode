@@ -6,7 +6,7 @@ use serde_json::{Map, Value, value::RawValue};
 use crate::model::wire::{Field, go_json};
 use crate::wire::product::{
     guard::{ReceiptClass, SourceSet},
-    options::{Options, PathIds, Sources},
+    options::{Options, PathIds},
     output::{FieldScan, PublicOutput},
 };
 use crate::{Error, ErrorClass};
@@ -106,9 +106,8 @@ impl EndpointQuote<'_> {
                         query: &query,
                         options: Options {
                             identifier_values: &identifiers,
-                            sources: Sources::Declared(&sources),
                             receipt_class: ReceiptClass::Page,
-                            ..Options::DEFAULT
+                            ..Options::with_sources(&sources)
                         },
                     },
                     self.evidence,

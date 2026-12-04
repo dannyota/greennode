@@ -222,33 +222,34 @@ impl Client {
                 ctx,
                 &scope.base,
                 read,
-                Selection::path(&[&scope.zone, &scope.project]).with_sources(&scope.sources),
+                Selection::path(&[&scope.zone, &scope.project], &scope.sources),
                 (http::Method::POST, body.into(), Reflection::Redact),
                 evidence,
             )
             .await?;
         check_sources(evidence, &scope.sources)?;
-        let quote = bind_price_source(
+        let (quote, quote_sources) = bind_price_source(
             &reply,
             evidence,
             |evidence| catalog_invalid(read, evidence),
             |body, evidence| {
                 decode_quote(&go_json(body), evidence).map_err(|error| screen(error, evidence))
             },
-            |quote, evidence| {
+            |guarded, evidence| {
+                let quote = guarded.recheck(evidence).map_err(|error| *error)?;
                 super::mutations::check_quote(
                     operation,
                     "total",
                     quote.total_price,
                     input.max_price,
+                    guarded,
                     evidence,
                     &[quote.monthly_price],
                 )
+                .map(Some)
             },
         )?;
-        scope
-            .sources
-            .extend(quote.sources().map_err(|error| *error)?);
+        scope.sources.extend(&quote_sources);
         quote.into_checked(evidence).map_err(|error| *error)
     }
 

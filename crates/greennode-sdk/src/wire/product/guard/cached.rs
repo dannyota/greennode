@@ -56,17 +56,8 @@ impl<T> CachedValue<T> {
 }
 
 impl Guarded<()> {
-    pub(crate) fn into_cached_legacy(self) -> Result<CachedProof, Box<Error>> {
-        let [proof] = self.proofs.as_slice() else {
-            return Err(guard_refusal(""));
-        };
-        if !self.sources.is_empty() {
-            return Err(proof.refusal());
-        }
-        proof
-            .detach()
-            .map(CachedProof)
-            .ok_or_else(|| proof.refusal())
+    pub(crate) fn into_cached_proof(self) -> Result<CachedProof, Box<Error>> {
+        self.into_cached().map(|cached| cached.proof)
     }
 }
 
@@ -74,7 +65,7 @@ impl<T> Guarded<T> {
     pub(crate) fn into_cached(self) -> Result<CachedValue<T>, Box<Error>> {
         let mut proofs = self.sources.receipts();
         let proof = proofs.next().ok_or_else(|| guard_refusal(""))?;
-        if !self.proofs.is_empty() || proofs.next().is_some() {
+        if proofs.next().is_some() {
             return Err(proof.refusal());
         }
         let [receipt] = self
@@ -111,20 +102,6 @@ impl CachedProof {
             .map(std::sync::Arc::as_ref)
     }
 
-    pub(crate) fn recheck_for_attempt(
-        &self,
-        sources: Option<&super::SourceSet>,
-        credentials: &SentCredentials,
-        budget: &ScanBudget,
-    ) -> Result<(), Box<Error>> {
-        if !sources.is_some_and(|sources| sources.receipts().any(|proof| self.0.is_same(proof))) {
-            return self.recheck_with(credentials, budget);
-        }
-        let proof = self.attach(credentials.index_owner().receipt_pool())?;
-        super::super::exit::check_sources(&super::SourceSet::one(proof), credentials, budget)
-            .map(|_| ())
-    }
-
     pub(crate) fn input_bytes(&self) -> usize {
         self.0.proof().input_bytes()
     }
@@ -136,18 +113,6 @@ impl CachedProof {
     #[cfg(test)]
     pub(crate) fn checks(&self) -> usize {
         self.0.proof().checks()
-    }
-
-    pub(crate) fn retained_in(&self, evidence: &Evidence) -> bool {
-        evidence
-            .guards_after(0)
-            .iter()
-            .any(|receipt| self.0.is_same(receipt))
-    }
-
-    pub(crate) fn retain(&self, evidence: &mut Evidence) -> Result<(), Box<Error>> {
-        let proof = self.attach(evidence.receipt_pool())?;
-        super::retain_proofs(std::slice::from_ref(&proof), evidence, false)
     }
 
     pub(crate) fn recheck(&self, evidence: &Evidence) -> Result<(), Box<Error>> {
@@ -169,8 +134,8 @@ impl CachedProof {
             return Err(self.0.proof().refusal());
         }
         let proof = self.attach(credentials.index_owner().receipt_pool())?;
-        super::check_proofs_with(std::slice::from_ref(&proof), credentials, budget)
-            .map_or(Ok(()), Err)
+        super::super::exit::check_sources(&super::SourceSet::one(proof), credentials, budget)
+            .map(|_| ())
     }
 }
 
@@ -178,9 +143,10 @@ impl CachedProof {
 mod tests {
     use super::*;
 
-    fn sources(evidence: &mut Evidence, id: &'static str) -> SourceSet {
-        assert!(evidence.keep_guard_for_test(id, b"{}"));
-        Guarded::declared((), evidence.last_guard().unwrap())
+    fn sources(evidence: &Evidence, id: &'static str) -> SourceSet {
+        evidence
+            .retain_test_receipt(id, b"{}")
+            .unwrap()
             .sources()
             .unwrap()
             .clone()
@@ -189,12 +155,12 @@ mod tests {
     #[tokio::test]
     async fn cached_sources_refuse_an_invalid_set_and_an_overfull_attachment() {
         use crate::wire::product::exit;
-        let first = exit::scope(async { sources(&mut Evidence::new(), "test.first") }).await;
+        let first = exit::scope(async { sources(&Evidence::new(), "test.first") }).await;
         let (second, cached) = exit::scope(async {
-            let mut evidence = Evidence::new();
-            let second = sources(&mut evidence, "test.second");
+            let evidence = Evidence::new();
+            let second = sources(&evidence, "test.second");
             let mut combined = second.clone();
-            combined.extend(&sources(&mut evidence, "test.third"));
+            combined.extend(&sources(&evidence, "test.third"));
             (second, combined.into_cached().unwrap())
         })
         .await;
@@ -203,10 +169,10 @@ mod tests {
         assert!(invalid.into_cached().is_err());
         let second = second.into_cached().unwrap();
         exit::scope(async {
-            let mut evidence = Evidence::new();
-            for _ in 0..511 {
-                assert!(evidence.keep_guard_for_test("test.reserve", b"{}"));
-            }
+            let evidence = Evidence::new();
+            let _reserved: Vec<_> = (0..511)
+                .map(|_| evidence.retain_test_receipt("test.reserve", b"{}").unwrap())
+                .collect();
             assert!(cached.sources(&evidence).is_err());
             let first_attachment = second.sources(&evidence).unwrap();
             assert!(second.sources(&evidence).is_ok());
@@ -217,12 +183,9 @@ mod tests {
 
     #[test]
     fn cache_refuses_zero_or_multiple_declared_receipts() {
-        let mut evidence = Evidence::new();
-        assert!(evidence.keep_guard_for_test("test.first", b"{}"));
-        let first = Guarded::declared((), evidence.last_guard().unwrap());
-        assert!(evidence.keep_guard_for_test("test.second", b"{}"));
-        let second = Guarded::declared((), evidence.last_guard().unwrap());
-        assert!(Guarded::legacy((), Vec::new()).into_cached().is_err());
+        let evidence = Evidence::new();
+        let first = evidence.retain_test_receipt("test.first", b"{}").unwrap();
+        let second = evidence.retain_test_receipt("test.second", b"{}").unwrap();
         assert!(first.clone().with_proofs_of(&second).into_cached().is_err());
         assert!(first.into_cached().is_ok());
     }

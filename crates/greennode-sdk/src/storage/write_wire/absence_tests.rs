@@ -34,8 +34,11 @@ async fn a_missing_key_reply_without_a_receipt_slot_is_a_typed_refusal() {
     let server = Server::start(vec![reply("404 Not Found", KEY_GONE)]);
     let client = client(&server);
     crate::wire::product::exit::scope(async {
-        let mut filler = Evidence::new();
-        while filler.keep_guard_for_test("test.guard", b"{}") {}
+        let filler = Evidence::new();
+        let mut kept = Vec::new();
+        while let Some(receipt) = filler.retain_test_receipt("test.guard", b"{}") {
+            kept.push(receipt);
+        }
         let (ctx, _) = RequestContext::new();
         let target = Target {
             sources: &SourceSet::default(),
@@ -51,6 +54,7 @@ async fn a_missing_key_reply_without_a_receipt_slot_is_a_typed_refusal() {
         };
         assert!(failure.error().receipt_detail::<KeyAlreadyGone>().is_none());
         assert!(failure.error().detail::<RefusedGuard>().is_some());
+        drop(kept);
         drop(filler);
     })
     .await;
@@ -74,7 +78,6 @@ async fn a_discarded_key_keeps_no_response_receipts() {
             .await
             .unwrap();
         assert!(issued.discard_after_delivery_failure().await, "{status}");
-        assert!(!issued.evidence.holds_receipts(), "{status}");
         assert_eq!(server.requests(), 3);
     }
 }

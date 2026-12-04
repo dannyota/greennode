@@ -93,21 +93,6 @@ impl std::fmt::Debug for DispatchObservation<'_> {
     }
 }
 
-#[derive(Clone, Copy)]
-pub(crate) enum Sources<'a> {
-    Legacy,
-    Declared(&'a super::guard::SourceSet),
-}
-
-impl std::fmt::Debug for Sources<'_> {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(match self {
-            Self::Legacy => "Legacy",
-            Self::Declared(_) => "Declared",
-        })
-    }
-}
-
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Options<'a> {
     pub(crate) path_ids: PathIds,
@@ -123,8 +108,7 @@ pub(crate) struct Options<'a> {
     pub(crate) password_slot: Option<PasswordSlot<'a>>,
     pub(crate) headers: &'a [(&'static str, &'a str)],
     pub(crate) attempt_check: Option<AttemptCheck<'a>>,
-    pub(crate) sources: Sources<'a>,
-    pub(crate) recheck_guards: bool,
+    pub(crate) sources: &'a super::guard::SourceSet,
     pub(crate) terminal_redirect: bool,
     pub(crate) subordinate_write: bool,
     pub(crate) dispatch_observer: Option<DispatchObservation<'a>>,
@@ -132,29 +116,30 @@ pub(crate) struct Options<'a> {
     pub(crate) receipt_class: super::guard::ReceiptClass,
 }
 
-impl Options<'_> {
-    pub(crate) const DEFAULT: Self = Self {
-        path_ids: PathIds::Strict,
-        storage_bucket_segment: None,
-        identifier_query_keys: &[],
-        identifier_values: &[],
-        identifier_paths: &[],
-        pacing: None,
-        project_discovery: false,
-        catalogue_stream: false,
-        keep_catalogue_receipt: false,
-        response_guard: None,
-        password_slot: None,
-        headers: &[],
-        attempt_check: None,
-        sources: Sources::Legacy,
-        recheck_guards: false,
-        terminal_redirect: false,
-        subordinate_write: false,
-        dispatch_observer: None,
-        receipt_policy: super::guard::ReceiptPolicy::All,
-        receipt_class: super::guard::ReceiptClass::Ordinary,
-    };
+impl<'a> Options<'a> {
+    pub(crate) const fn with_sources(sources: &'a super::guard::SourceSet) -> Self {
+        Self {
+            path_ids: PathIds::Strict,
+            storage_bucket_segment: None,
+            identifier_query_keys: &[],
+            identifier_values: &[],
+            identifier_paths: &[],
+            pacing: None,
+            project_discovery: false,
+            catalogue_stream: false,
+            keep_catalogue_receipt: false,
+            response_guard: None,
+            password_slot: None,
+            headers: &[],
+            attempt_check: None,
+            sources,
+            terminal_redirect: false,
+            subordinate_write: false,
+            dispatch_observer: None,
+            receipt_policy: super::guard::ReceiptPolicy::All,
+            receipt_class: super::guard::ReceiptClass::Ordinary,
+        }
+    }
 
     pub(crate) fn apply_headers(&self, headers: &mut http::HeaderMap) -> Result<(), ()> {
         for (name, value) in self.headers {
@@ -180,30 +165,26 @@ impl Options<'_> {
     }
 }
 
-impl Default for Options<'_> {
-    fn default() -> Self {
-        Self::DEFAULT
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::Options;
+    use crate::wire::product::guard::SourceSet;
 
     #[test]
     fn portal_user_id_requires_ascii_digits() {
         let mut headers = http::HeaderMap::new();
+        let empty = SourceSet::default();
         for rejected in ["", "-7", "7a", " 7", "７"] {
             let options = Options {
                 headers: &[("portal-user-id", rejected)],
-                ..Options::DEFAULT
+                ..Options::with_sources(&empty)
             };
             assert!(options.apply_headers(&mut headers).is_err());
             assert!(headers.is_empty());
         }
         let options = Options {
             headers: &[("portal-user-id", "123")],
-            ..Options::DEFAULT
+            ..Options::with_sources(&empty)
         };
         assert!(options.apply_headers(&mut headers).is_ok());
         assert_eq!(headers["portal-user-id"], "123");

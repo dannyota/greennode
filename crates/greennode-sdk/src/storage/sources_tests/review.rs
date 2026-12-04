@@ -42,9 +42,13 @@ async fn revoked_key_delivery_refuses_before_fetching_another_token() {
         .await
         .unwrap();
     exit::scope(async {
-        let mut filler = Evidence::new();
-        while filler.keep_guard_for_test("test.occupy", b"{}") {}
+        let filler = Evidence::new();
+        let mut kept = Vec::new();
+        while let Some(receipt) = filler.retain_test_receipt("test.occupy", b"{}") {
+            kept.push(receipt);
+        }
         assert!(key.acknowledged.recheck(&filler).is_err());
+        drop(kept);
     })
     .await;
     assert!(key.attach_for_delivery(&ctx, "account-1").await.is_err());
@@ -278,10 +282,10 @@ async fn storage_renewal_uses_private_rejection_even_when_its_code_is_screened()
         );
         let (ctx, _) = RequestContext::new();
         let failure = exit::scope(async {
-            let mut filler = Evidence::new();
-            for _ in 0..fill {
-                assert!(filler.keep_guard_for_test("test.occupy", b"{}"));
-            }
+            let filler = Evidence::new();
+            let _kept: Vec<_> = (0..fill)
+                .map(|_| filler.retain_test_receipt("test.occupy", b"{}").unwrap())
+                .collect();
             client
                 .put_project_auto_renew(&ctx, disable_renewal())
                 .await

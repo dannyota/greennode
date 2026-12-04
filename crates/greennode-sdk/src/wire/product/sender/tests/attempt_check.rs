@@ -231,7 +231,9 @@ async fn guard_reflection_on_401_rejects_and_evicts_without_resending() {
 #[tokio::test]
 async fn capped_guard_and_outbound_body_allow_a_loopback_write() {
     use crate::wire::product::{
+        absence::{ClassifiedMode, RequestIdentity},
         evidence::Evidence,
+        guard::{self, CleanReceipt, Guarded, ReceiptClass, ReceiptPolicy},
         response::{
             Screen,
             work_tests::{CAP, bulk, credential_limit_fixture},
@@ -239,28 +241,35 @@ async fn capped_guard_and_outbound_body_allow_a_loopback_write() {
     };
     let credentials = credential_limit_fixture();
     let body = format!("{{\"payload\":\"{}\"}}", bulk(CAP - 14, true));
-    let mut guard = Evidence::from_credentials(&credentials);
+    let guard = Evidence::from_credentials(&credentials);
     assert_eq!(guard.go_peer_body_screen(body.as_bytes()), Screen::Clean);
-    assert!(guard.keep_guard_for_test("test.guard", body.as_bytes()));
-    guard
-        .keep_decoded_operands("test.guard", &bulk(CAP, false))
-        .unwrap();
-    guard
-        .keep_cached_check("test.guard", CAP, CAP, || {
-            |matcher| {
-                matcher
-                    .reflects(bulk(CAP, false).as_bytes(), false)
-                    .then(|| Box::new(crate::Error::new(crate::ErrorClass::Api)))
-            }
-        })
-        .unwrap();
-    let price = crate::wire::product::guard::Guarded::price(&mut guard, 10.0, 20.0).unwrap();
+    let target = url::Url::parse("https://example.test/ordinary").unwrap();
+    let request_identity = RequestIdentity::new(
+        ("test.guard", "ordinary"),
+        &Method::GET,
+        (&target, &[], false),
+        &target,
+        ClassifiedMode::Json,
+    )
+    .direct_identity()
+    .unwrap();
+    let source = CleanReceipt::new(
+        body.as_bytes(),
+        Screen::Clean.clean().unwrap(),
+        request_identity,
+        ReceiptPolicy::Guard,
+    )
+    .guard_source(bulk(CAP, false), ReceiptClass::Ordinary, &guard)
+    .unwrap();
+    let price = Guarded::price_from(&source, &guard, 10.0, 20.0).unwrap();
     assert!(price.recheck(&guard).is_ok());
-    assert!(guard.recheck_read_proofs().is_ok());
+    let sources = price.sources().unwrap();
+    assert!(guard::check_attempt_sources(sources, &credentials).is_ok());
 
     let server = Server::start(vec![response("200 OK", &[])]);
     let (ctx, clock, deadline) = ctx();
-    let check = |_: &SentCredentials| guard.recheck_read_proofs().err();
+    let check =
+        |credentials: &SentCredentials| guard::check_attempt_sources(sources, credentials).err();
     let mut outgoing = request(&format!("{}/ordinary?view=public", server.origin));
     outgoing
         .headers

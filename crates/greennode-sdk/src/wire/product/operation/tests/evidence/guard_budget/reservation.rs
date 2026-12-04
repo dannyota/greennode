@@ -1,52 +1,6 @@
 use super::*;
-use crate::wire::product::guard::receipt_test_counts::{COPY, MASK};
+use crate::wire::product::guard::receipt_test_counts::MASK;
 use std::cell::Cell;
-
-#[test]
-fn legacy_and_declared_receipts_share_ordinary_slots() {
-    let mut evidence = Evidence::new();
-    for _ in 0..511 {
-        assert!(evidence.keep_guard_for_test("test.guard", b"{}"));
-    }
-    let declared = receipt(&evidence, ReceiptClass::Ordinary, b"{}").unwrap();
-    assert!(receipt(&evidence, ReceiptClass::Page, b"{}").is_ok());
-    assert!(!evidence.keep_guard_for_test("test.guard", b"{}"));
-    drop(declared);
-    assert!(evidence.keep_guard_for_test("test.guard", b"{}"));
-}
-
-#[tokio::test]
-async fn legacy_guard_read_reserves_before_copying_the_body() {
-    let server = Server::start(vec![response("200 OK", b"{}")]);
-    let mut operation = declaration();
-    operation.reflection = Reflection::Guard;
-    exit::scope(async {
-        let mut evidence = Evidence::new();
-        let body = vec![b' '; 8 << 20];
-        for _ in 0..8 {
-            assert!(evidence.keep_guard_for_test("test.guard", &body));
-        }
-        let before = COPY.with(Cell::get);
-        let error = call_evidence(
-            &server,
-            &operation,
-            &Options::DEFAULT,
-            "first",
-            "fixture-bearer",
-            &mut evidence,
-        )
-        .await
-        .unwrap_err();
-        assert!(error.error().detail::<RefusedGuard>().is_some());
-        assert_eq!(
-            COPY.with(Cell::get),
-            before,
-            "a refused legacy read copied its body"
-        );
-    })
-    .await;
-    assert_eq!(server.requests(), 1);
-}
 
 #[tokio::test]
 async fn failed_guard_decode_releases_its_receipt_slot() {
@@ -54,13 +8,14 @@ async fn failed_guard_decode_releases_its_receipt_slot() {
     let mut operation = declaration();
     operation.reflection = Reflection::Guard;
     let mut evidence = Evidence::new();
-    for _ in 0..511 {
-        assert!(evidence.keep_guard_for_test("test.guard", b"{}"));
-    }
+    let _held: Vec<_> = (0..511)
+        .map(|_| evidence.retain_test_receipt("test.guard", b"{}").unwrap())
+        .collect();
+    let empty = SourceSet::default();
     let failure = call_evidence(
         &server,
         &operation,
-        &Options::DEFAULT,
+        &Options::with_sources(&empty),
         "first",
         "fixture-bearer",
         &mut evidence,
@@ -73,12 +28,12 @@ async fn failed_guard_decode_releases_its_receipt_slot() {
             .detail::<super::super::DecodeFailure>()
             .is_some()
     );
-    assert_eq!(evidence.guard_checkpoint(), 511);
+    assert!(receipt(&evidence, ReceiptClass::Ordinary, b"{}").is_ok());
     assert!(
         call_evidence(
             &server,
             &operation,
-            &Options::DEFAULT,
+            &Options::with_sources(&empty),
             "second",
             "fixture-bearer",
             &mut evidence,
@@ -90,25 +45,26 @@ async fn failed_guard_decode_releases_its_receipt_slot() {
 }
 
 #[tokio::test]
-async fn cached_legacy_receipt_imports_charge_once_per_operation() {
-    let mut original = Evidence::new();
-    assert!(original.keep_guard_for_test("test.guard", &vec![b' '; (32 << 20) + 1]));
-    let cached = Guarded::latest((), &original)
+async fn cached_receipt_imports_charge_once_per_operation() {
+    let original = Evidence::new();
+    let cached = original
+        .retain_test_receipt("test.guard", &vec![b' '; (32 << 20) + 1])
         .unwrap()
-        .into_cached_legacy()
+        .into_cached_proof()
         .unwrap();
     drop(original);
     exit::scope(async {
-        let mut left = Evidence::new();
-        let mut right = Evidence::new();
-        assert!(cached.retain(&mut left).is_ok());
-        assert!(
-            cached.retain(&mut right).is_ok(),
-            "the same cached receipt was charged twice in this scope"
-        );
+        let left = Evidence::new();
+        let right = Evidence::new();
+        let left_sources = cached.sources(&left).unwrap();
+        let right_sources = cached
+            .sources(&right)
+            .expect("the same cached receipt was charged twice in this scope");
         assert!(receipt(&right, ReceiptClass::Page, &vec![b' '; 32 << 20]).is_err());
+        drop(left_sources);
         drop(left);
         assert!(receipt(&right, ReceiptClass::Page, &vec![b' '; 32 << 20]).is_err());
+        drop(right_sources);
         drop(right);
         assert!(receipt(&Evidence::new(), ReceiptClass::Page, &vec![b' '; 32 << 20]).is_ok());
     })
@@ -118,23 +74,23 @@ async fn cached_legacy_receipt_imports_charge_once_per_operation() {
 #[tokio::test]
 async fn detached_cache_releases_the_producing_scopes_last_reference() {
     exit::scope(async {
-        let mut producer = Evidence::new();
-        assert!(producer.keep_guard_for_test("test.guard", &vec![b' '; 8 << 20]));
-        let cached = Guarded::latest((), &producer)
-            .unwrap()
-            .into_cached_legacy()
+        let producer = Evidence::new();
+        let held = producer
+            .retain_test_receipt("test.guard", &vec![b' '; 8 << 20])
             .unwrap();
+        let cached = held.clone().into_cached_proof().unwrap();
         let consumer = Evidence::new();
         let body = vec![b' '; 8 << 20];
         let mut pages: Vec<_> = (0..7)
             .map(|_| receipt(&consumer, ReceiptClass::Page, &body).unwrap())
             .collect();
         assert!(receipt(&consumer, ReceiptClass::Page, &body).is_err());
+        drop(held);
         drop(producer);
         pages.push(receipt(&consumer, ReceiptClass::Page, &body).unwrap());
-        assert!(cached.retain(&mut Evidence::new()).is_err());
+        assert!(cached.sources(&Evidence::new()).is_err());
         drop(pages.pop());
-        assert!(cached.retain(&mut Evidence::new()).is_ok());
+        assert!(cached.sources(&Evidence::new()).is_ok());
     })
     .await;
 }
@@ -166,48 +122,32 @@ fn source_setup_debits_before_initializing_the_index_or_masks() {
 }
 
 #[tokio::test]
-async fn receipt_regression_failed_raw_projection_releases_the_pending_slot() {
-    let server = Server::start(vec![response("200 OK", b"{}")]);
-    exit::scope(async {
-        let mut evidence = Evidence::new();
-        for _ in 0..511 {
-            assert!(evidence.keep_guard_for_test("test.guard", b"{}"));
-        }
-        let mut op = declaration();
-        op.reflection = Reflection::Guard;
-        let reply = raw_receipt(&server, &mut evidence, &op).await.unwrap();
-        assert!(receipt(&evidence, ReceiptClass::Ordinary, b"{}").is_err());
-        let decoded =
-            reply.decode_projection(|_| Err::<(), _>(Box::new(crate::Error::new(ErrorClass::Api))));
-        assert!(decoded.is_err());
-        drop(reply);
-        assert_eq!(evidence.guard_checkpoint(), 511);
-        assert!(receipt(&evidence, ReceiptClass::Ordinary, b"{}").is_ok());
-    })
-    .await;
-    assert_eq!(server.requests(), 1);
-}
-
-#[tokio::test]
-async fn receipt_regression_failed_preflight_releases_untransferred_reads() {
+async fn the_live_guard_receipt_limit_fails_closed_and_retirement_frees_space() {
+    let server = Server::start(vec![response("200 OK", b"{}"), response("200 OK", b"{}")]);
     let mut evidence = Evidence::new();
-    for _ in 0..511 {
-        assert!(evidence.keep_guard_for_test("test.guard", b"{}"));
-    }
-    let failed = Guarded::<()>::read_preflight(
-        &mut evidence,
-        async |evidence| {
-            assert!(evidence.keep_guard_for_test("test.guard", b"{}"));
-            Err(Box::new(crate::Error::new(ErrorClass::NotFound)))
-        },
-        std::convert::identity,
-    )
-    .await;
-    assert!(
-        failed
-            .err()
-            .is_some_and(|error| error.class() == ErrorClass::NotFound)
-    );
-    assert_eq!(evidence.guard_checkpoint(), 511);
-    assert!(receipt(&evidence, ReceiptClass::Ordinary, b"{}").is_ok());
+    let kept = evidence.retain_test_receipt("test", b"{}").unwrap();
+    let mut retired: Vec<_> = (1..512)
+        .map(|_| evidence.retain_test_receipt("test", b"{}").unwrap())
+        .collect();
+    let mut op = declaration();
+    op.reflection = Reflection::Guard;
+    let first = raw_receipt(&server, &mut evidence, &op).await.unwrap();
+    let refused = first
+        .clean_receipt()
+        .unwrap()
+        .guard_source((), ReceiptClass::Ordinary, &evidence)
+        .err()
+        .unwrap();
+    assert!(refused.detail::<RefusedGuard>().is_some());
+    retired.clear();
+    assert!(evidence.credentials().text_reflects("toy-initial"));
+    let second = raw_receipt(&server, &mut evidence, &op).await.unwrap();
+    let retained =
+        second
+            .clean_receipt()
+            .unwrap()
+            .guard_source((), ReceiptClass::Ordinary, &evidence);
+    assert!(retained.is_ok());
+    drop(kept);
+    assert_eq!(server.requests(), 2);
 }

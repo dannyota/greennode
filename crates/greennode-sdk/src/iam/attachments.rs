@@ -5,7 +5,7 @@ use serde_json::Value;
 use super::policy_guard::{Guard, Protection};
 use super::writes::write_operation;
 use super::{Api, Client};
-use crate::wire::product::{options::Sources, redirect::Retry};
+use crate::wire::product::redirect::Retry;
 use crate::{Failure, RequestContext};
 
 macro_rules! pre_guard {
@@ -58,7 +58,7 @@ macro_rules! attachment {
                     $guard(&mut guard, $public_name, first, second).await?;
                     let operation = write_operation($public_name, Method::$method_type, $route, Retry::$retry, &[StatusCode::NO_CONTENT]);
                     let sources = guard.into_sources();
-                    self.write_with_sources::<Value, _>(ctx, Api::Policies, &operation, &[first, second], (None, Sources::Declared(&sources)), &mut evidence).await?;
+                    self.write_with_sources::<Value, _>(ctx, Api::Policies, &operation, &[first, second], (None, &sources), &mut evidence).await?;
                     Ok($output {})
                 })
             }

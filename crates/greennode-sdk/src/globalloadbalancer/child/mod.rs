@@ -31,7 +31,7 @@ use crate::quote::catalog::unique;
 use crate::quote::request as quote_request;
 use crate::wire::product::{
     evidence::Evidence,
-    guard::{Guarded, SourceSet, decide_with_sources},
+    guard::{AcknowledgedId, Guarded, SourceSet, decide_with_sources},
     operation::Operation,
     options::PathIds,
     sender::Response,
@@ -127,7 +127,7 @@ impl Child<'_> {
         reply: &Response,
         template: &'static str,
         valid: impl FnOnce(&model::Acceptance) -> bool,
-    ) -> Result<Option<Guarded<model::Acceptance>>, Box<Error>> {
+    ) -> Result<Option<(Guarded<model::Acceptance>, AcknowledgedId)>, Box<Error>> {
         let op = guard_operation(self.0.id, template);
         let Ok(value) = reply.decode_accepted_projection(|body| {
             let value = decode_canonical(&op, body, &model::Acceptance::SHAPE)?;
@@ -141,8 +141,14 @@ impl Child<'_> {
             return Ok(None);
         };
         let guarded = receipt.guard(value)?;
-        guarded.register_acknowledgement(&mut self.0.evidence, |value| Some(&value.id))?;
-        Ok(Some(guarded))
+        let id = guarded
+            .acknowledged_id(|value| Some(&value.id))?
+            .ok_or_else(|| {
+                Box::new(crate::wire::product::operation::unsafe_guard_response(
+                    self.0.id,
+                ))
+            })?;
+        Ok(Some((guarded, id)))
     }
 
     fn fail<O: Serialize>(&self, reason: &'static str, partial: O) -> Failure<O> {

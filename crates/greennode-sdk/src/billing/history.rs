@@ -22,7 +22,7 @@ use crate::wire::{
         guard::{Guarded, ReceiptClass, ReceiptPolicy, SourceSet, decide_with_sources},
         lossy,
         operation::{self, GuardOperation, Operation, RouteAuth},
-        options::{Options, Sources},
+        options::Options,
         output::{FieldScan, PublicOutput},
         sender::{Response, SentCredentials},
     },
@@ -392,10 +392,9 @@ impl Client {
         let mut jitter = || session.retry_jitter();
         let runtime = session.runtime(ctx, &mut jitter)?;
         let options = Options {
-            sources: Sources::Declared(sources),
             receipt_class: ReceiptClass::Page,
             receipt_policy: ReceiptPolicy::BillingHistory,
-            ..Options::DEFAULT
+            ..Options::with_sources(sources)
         };
         let response = operation::execute_raw(
             runtime,

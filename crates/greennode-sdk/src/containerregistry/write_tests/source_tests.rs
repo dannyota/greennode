@@ -323,7 +323,10 @@ async fn empty_declaration_registry_write_is_not_blocked_by_unrelated_dirty_rece
             &unrelated,
             &["other-1"],
             &[],
-            (bytes::Bytes::new(), Options::DEFAULT),
+            (
+                bytes::Bytes::new(),
+                Options::with_sources(&SourceSet::default()),
+            ),
             &mut evidence,
         )
         .await

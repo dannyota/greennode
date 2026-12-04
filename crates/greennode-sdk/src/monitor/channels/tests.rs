@@ -34,8 +34,10 @@ async fn channel_lookup_receipt_byte_exhaustion_stops_the_walk() {
     .unwrap();
     let (ctx, _) = RequestContext::new();
     exit::scope(async {
-        let mut retained = Evidence::new();
-        assert!(retained.keep_guard_for_test("test.channel-cap", &vec![b'a'; (64 << 20) - 4096]));
+        let retained = Evidence::new();
+        let held = retained
+            .retain_test_receipt("test.channel-cap", &vec![b'a'; (64 << 20) - 4096])
+            .unwrap();
         let failure = Client::new(&config)
             .get_channel(&ctx, GetChannelInput::new("target-id"))
             .await
@@ -43,6 +45,7 @@ async fn channel_lookup_receipt_byte_exhaustion_stops_the_walk() {
         assert_eq!(server.requests(), 2);
         assert!(failure.error().detail::<RefusedGuard>().is_some());
         assert!(!failure.error().has_identity(ErrorClass::NotFound));
+        drop(held);
         drop(retained);
     })
     .await;

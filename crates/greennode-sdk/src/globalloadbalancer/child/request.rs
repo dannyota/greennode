@@ -2,7 +2,7 @@ use super::*;
 use crate::wire::product::{
     absence::AbsenceRoute,
     operation::{MalformedGuard, RefusedGuard, TerminalGuardRedirect},
-    options::{Options, Sources},
+    options::Options,
     output::PublicOutput,
     sender::Response,
 };
@@ -129,10 +129,7 @@ impl Child<'_> {
             .endpoints()
             .global_load_balancer
             .as_ref();
-        let options = Options {
-            sources: Sources::Declared(sources),
-            ..Options::DEFAULT
-        };
+        let options = Options::with_sources(sources);
         match self
             .0
             .request_on_with_options(ctx, &op, (base, path, body), &options)
@@ -167,9 +164,8 @@ pub(super) enum GuardReply<T> {
 
 fn guard_options(sources: &SourceSet) -> Options<'_> {
     Options {
-        sources: Sources::Declared(sources),
         terminal_redirect: true,
-        ..Options::DEFAULT
+        ..Options::with_sources(sources)
     }
 }
 

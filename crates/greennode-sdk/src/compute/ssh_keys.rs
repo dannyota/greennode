@@ -134,12 +134,17 @@ impl CreateSshKeyOutput {
                 || result.is_err_and(|failure| {
                     let error = failure.error();
                     failure.write_dispatch() == WriteDispatch::MayHaveBeenSent
-                        && (evidence
-                            .use_bad_request_absence(error, DELETE_ABSENCE, id)
-                            .unwrap_or(false)
-                            || evidence
-                                .use_absence(error, DELETE_ABSENCE, &[id])
-                                .unwrap_or(false))
+                        && error
+                            .bad_request_absence_sources(DELETE_ABSENCE, id)
+                            .or_else(|| error.absence_sources(DELETE_ABSENCE, &[id]))
+                            .is_some_and(|sources| {
+                                crate::wire::product::guard::decide_with_sources(
+                                    &evidence,
+                                    &sources,
+                                    |_| (),
+                                )
+                                .is_ok()
+                            })
                 })
         })
         .await

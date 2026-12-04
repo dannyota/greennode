@@ -14,7 +14,7 @@ use crate::wire::product::{
     evidence::Evidence,
     guard::{CachedValue, Guarded, SourceSet, decide_with_sources},
     operation::{self, Operation},
-    options::{Options, PasswordSlot, Sources},
+    options::{Options, PasswordSlot},
     redirect::{Classification, Retry},
 };
 use crate::{Error, ErrorClass, Failure, RequestContext, Secret, WriteDispatch};
@@ -78,7 +78,7 @@ impl Client {
         api: Api,
         operation: &Operation,
         path: &[&str],
-        (body, sources): (Option<Value>, Sources<'_>),
+        (body, sources): (Option<Value>, &SourceSet),
         evidence: &mut Evidence,
     ) -> Result<T, Failure<O>> {
         let body = match body {
@@ -97,13 +97,7 @@ impl Client {
             api,
             operation,
             path,
-            (
-                body,
-                Options {
-                    sources,
-                    ..Options::DEFAULT
-                },
-            ),
+            (body, Options::with_sources(sources)),
             evidence,
         )
         .await
@@ -134,8 +128,7 @@ impl Client {
         evidence.add_operation_password(password);
         let options = Options {
             password_slot: Some(PasswordSlot::IamUser(password)),
-            sources: Sources::Declared(sources),
-            ..Options::DEFAULT
+            ..Options::with_sources(sources)
         };
         self.send_write(
             ctx,
@@ -184,7 +177,7 @@ impl Client {
         .map_err(|failed| {
             let (error, _, dispatch) = failed.into_parts();
             let observed = ObservedResponse::status(&error).map(ObservedResponse::from_status);
-            let error = request_error(operation, options.sources, error, evidence);
+            let error = request_error(operation, error, evidence);
             let error = match observed {
                 Some(outcome) => error.with_outer_detail(outcome),
                 None => error,

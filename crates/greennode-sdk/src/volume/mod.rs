@@ -33,7 +33,7 @@ use crate::wire::product::{
     evidence::Evidence,
     guard::{Guarded, ReceiptClass, SourceSet},
     operation::{self, Operation, Reflection, RouteAuth},
-    options::{Options, PathIds, Sources},
+    options::{Options, PathIds},
     redirect::{Classification, Retry},
     retry, sender,
 };
@@ -223,9 +223,8 @@ impl Client {
             base,
             &operation,
             &Options {
-                sources: Sources::Declared(sources),
                 receipt_class,
-                ..Options::DEFAULT
+                ..Options::with_sources(sources)
             },
             target.0,
             target.1,
@@ -282,10 +281,7 @@ impl Client {
             read,
             (path, query),
             evidence,
-            &Options {
-                sources: Sources::Declared(&empty),
-                ..Options::DEFAULT
-            },
+            &Options::with_sources(&empty),
             from_wire,
         )
         .await
@@ -304,9 +300,6 @@ impl Client {
         let names = evidence.field_names();
         let value =
             decode(&document, names, from_wire).map_err(|issue| read.decode_error(issue))?;
-        if matches!(names, FieldNames::Canonical) {
-            evidence.keep_decoded_operands(read.id, &value)?;
-        }
         screen(evidence, value, read.id)
     }
 
@@ -326,10 +319,7 @@ impl Client {
                 read,
                 (path, query),
                 evidence,
-                &Options {
-                    sources: Sources::Declared(&empty),
-                    ..Options::DEFAULT
-                },
+                &Options::with_sources(&empty),
             )
             .await?;
         let names = evidence.field_names();

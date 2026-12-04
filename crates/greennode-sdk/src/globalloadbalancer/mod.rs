@@ -20,7 +20,7 @@ use crate::wire::product::{
     evidence::Evidence,
     guard::SourceSet,
     operation::{self, Operation},
-    options::{Options, Sources},
+    options::Options,
     redirect::{Classification, Retry},
     retry,
 };
@@ -550,10 +550,7 @@ impl Client {
             .map_err(|error| failure(*error))?;
         let mut evidence = Evidence::new();
         let no_sources = SourceSet::default();
-        let options = Options {
-            sources: Sources::Declared(&no_sources),
-            ..Options::DEFAULT
-        };
+        let options = Options::with_sources(&no_sources);
         let (_, Field(mut output)) = operation::execute_with_evidence::<Field<T>>(
             runtime,
             base,
@@ -583,7 +580,7 @@ fn path_ids<'a>(operation: &Operation, ids: &[(&str, &'a str)]) -> Result<Vec<&'
     }
     if let Some((field, _)) = ids
         .iter()
-        .find(|(_, value)| !Options::DEFAULT.path_ids.allows(value))
+        .find(|(_, value)| !crate::wire::product::options::PathIds::Strict.allows(value))
     {
         return Err(format!(
             "{} requires {field} to match ^[A-Za-z0-9-]+$",

@@ -11,7 +11,8 @@ async fn unicode_folded_identifier_suffix_screens_short_encodings() {
     let server = Server::start(bodies.map(|body| response("200 OK", body)).into());
     let mut op = declaration();
     op.reflection = crate::wire::product::operation::Reflection::Refuse;
-    let options = Options::default();
+    let empty = crate::wire::product::guard::SourceSet::default();
+    let options = Options::with_sources(&empty);
     let mut refused = Vec::new();
     for _ in bodies {
         refused.push(

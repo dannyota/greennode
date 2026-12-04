@@ -305,9 +305,8 @@ impl Client {
             Selection {
                 path: &[&scope.zone, &scope.project],
                 query,
-                options: Options::DEFAULT,
-            }
-            .with_sources(&scope.sources),
+                options: Options::with_sources(&scope.sources),
+            },
             evidence,
             decode,
         )
@@ -332,10 +331,9 @@ impl Client {
                 query,
                 options: Options {
                     receipt_class,
-                    ..Options::DEFAULT
+                    ..Options::with_sources(sources)
                 },
-            }
-            .with_sources(sources),
+            },
             evidence,
         )
         .await

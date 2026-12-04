@@ -7,8 +7,6 @@ mod peer;
 mod poll;
 mod projection;
 mod receipts;
-use receipts::GuardRecord;
-pub(super) use receipts::PendingRead;
 mod roles;
 
 pub(crate) use manifest::SigninManifest;
@@ -260,47 +258,11 @@ pub(crate) fn redact_identifier(value: &mut String, credentials: &SentCredential
 
 pub(super) const REDACTED: &str = "<redacted>";
 
-type CachedCheckFn =
-    dyn Fn(&super::response::ReceiptMatcher<'_>) -> Option<Box<crate::Error>> + Send + Sync;
-
-pub(crate) struct CachedCheck {
-    id: &'static str,
-    bytes: usize,
-    check: Arc<CachedCheckFn>,
-    _charge: Arc<super::exit::ReceiptCharge>,
-}
-
-impl CachedCheck {
-    fn input_bytes(&self) -> usize {
-        self.bytes
-    }
-
-    fn run_with(&self, matcher: &super::response::ReceiptMatcher<'_>) -> Option<Box<crate::Error>> {
-        if matcher.selection().is_none() {
-            return Some(super::guard::guard_refusal(self.id));
-        }
-        (self.check)(matcher)
-    }
-
-    #[cfg(test)]
-    pub(crate) fn run(
-        &self,
-        credentials: &SentCredentials,
-        budget: &ScanBudget,
-    ) -> Option<Box<crate::Error>> {
-        self.run_with(&BodyMatcher::for_receipt(credentials, budget))
-    }
-}
-
 #[derive(Default)]
 pub(crate) struct Evidence {
     credentials: SentCredentials,
-    cached: Vec<CachedCheck>,
-    guards: poll::GuardReceipts,
-    acknowledged: Option<super::guard::AcknowledgedId>,
     guard_scope: Option<Arc<std::sync::atomic::AtomicUsize>>,
     write_flow: bool,
-    unproved_read: bool,
 }
 
 impl std::fmt::Debug for Evidence {
@@ -345,14 +307,6 @@ impl Evidence {
 
     pub(crate) fn field_names(&self) -> crate::wire::strict_json::FieldNames {
         crate::wire::strict_json::FieldNames::for_guard(self.guards_reads())
-    }
-
-    pub(super) fn note_unproved_read(&mut self) {
-        self.unproved_read = true;
-    }
-
-    pub(super) fn has_unproved_read(&self) -> bool {
-        self.unproved_read
     }
 
     pub(crate) fn from_credentials(credentials: &SentCredentials) -> Self {
@@ -424,51 +378,6 @@ impl Evidence {
                 .filtered(|_, source| source != Source::OperationPassword),
             ..Self::default()
         }
-    }
-
-    pub(crate) fn recheck_read_proofs(&self) -> Result<(), Box<crate::Error>> {
-        self.check_read_proofs_with(self.credentials())
-            .map_or(Ok(()), Err)
-    }
-
-    pub(super) fn check_read_proofs_with(
-        &self,
-        credentials: &SentCredentials,
-    ) -> Option<Box<crate::Error>> {
-        self.check_read_proofs_with_budget(
-            credentials,
-            &ScanBudget::for_decision(
-                self.read_proof_bytes(None)
-                    .saturating_add(credentials.receipt_work_bytes()),
-            ),
-        )
-    }
-
-    pub(super) fn read_proof_bytes(&self, sources: Option<&super::exit::SourceSet>) -> usize {
-        self.guards_after(0)
-            .iter()
-            .filter(|proof| sources.is_none_or(|sources| !sources.contains(proof)))
-            .map(|proof| proof.input_bytes())
-            .chain(self.cached.iter().map(CachedCheck::input_bytes))
-            .fold(0usize, usize::saturating_add)
-    }
-
-    pub(super) fn check_read_proofs_with_budget(
-        &self,
-        credentials: &SentCredentials,
-        budget: &ScanBudget,
-    ) -> Option<Box<crate::Error>> {
-        super::guard::check_proofs_with(&self.guards_after(0), credentials, budget).or_else(|| {
-            let matcher = BodyMatcher::for_receipt(credentials, budget);
-            self.cached
-                .iter()
-                .find_map(|check| check.run_with(&matcher))
-        })
-    }
-
-    #[cfg(test)]
-    pub(crate) fn cached_checks(&self) -> &[CachedCheck] {
-        &self.cached
     }
 
     pub(crate) fn credentials(&self) -> &SentCredentials {

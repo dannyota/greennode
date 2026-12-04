@@ -304,7 +304,7 @@ impl Output for Repository {
     }
 }
 pub(super) fn valid_id(id: &str) -> bool {
-    Options::DEFAULT.path_ids.allows(id)
+    crate::wire::product::options::PathIds::Strict.allows(id)
 }
 
 #[expect(

@@ -343,12 +343,10 @@ async fn list_volumes_by_server_source_rechecks_declared_sources_without_legacy_
     let kept = flow("list_volumes_by_server_source_flow", async {
         exit::scope(async {
             let mut evidence = Evidence::for_write();
-            let checkpoint = evidence.guard_checkpoint();
             let inventory = client
                 .list_volumes_by_server_source(&ctx, "server-1", &mut evidence, &empty)
                 .await
                 .unwrap();
-            assert_eq!(evidence.guard_checkpoint(), checkpoint);
             let sources = inventory.sources().unwrap().clone();
             let list = inventory.into_checked(&evidence).unwrap();
             assert_eq!(list.items.len(), 1);
@@ -356,7 +354,6 @@ async fn list_volumes_by_server_source_rechecks_declared_sources_without_legacy_
                 .get_volume_source(&ctx, &list.items[0].uuid, &mut evidence, &sources)
                 .await
                 .unwrap();
-            assert_eq!(evidence.guard_checkpoint(), checkpoint);
             detail.into_checked(&evidence).unwrap()
         })
         .await
@@ -370,7 +367,9 @@ async fn list_volumes_by_server_source_rechecks_declared_sources_without_legacy_
     exit::scope(async {
         let mut evidence = Evidence::for_write();
         let dirty = format!(r#"{{"ignored":"{LATE}"}}"#);
-        assert!(evidence.keep_guard_for_test("unrelated.Read", dirty.as_bytes()));
+        let _unrelated = evidence
+            .retain_test_receipt("unrelated.Read", dirty.as_bytes())
+            .unwrap();
         let inventory = client
             .list_volumes_by_server_source(&ctx, "server-1", &mut evidence, &empty)
             .await

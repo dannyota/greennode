@@ -43,7 +43,7 @@ use crate::wire::product::{
     evidence::Evidence,
     guard::SourceSet,
     operation::{self, Operation},
-    options::{Options, Sources},
+    options::Options,
     redirect::{Classification, Retry},
     retry,
 };
@@ -196,10 +196,7 @@ impl Client {
             .runtime(ctx, &mut jitter)
             .map_err(|error| failure(*error))?;
         let empty = SourceSet::default();
-        let options = Options {
-            sources: Sources::Declared(&empty),
-            ..Options::DEFAULT
-        };
+        let options = Options::with_sources(&empty);
         operation::execute_with_evidence::<T>(
             runtime,
             base,

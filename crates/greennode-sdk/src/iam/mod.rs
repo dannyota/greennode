@@ -31,7 +31,7 @@ use crate::wire::product::{
     evidence::Evidence,
     guard::{CachedValue, Guarded, SourceSet},
     operation::{self, Operation, RefusedGuard},
-    options::{Options, Sources},
+    options::Options,
     redirect::{Classification, Retry},
     retry,
 };
@@ -137,15 +137,11 @@ impl Client {
             evidence.absorb(configured);
         }
         check_read_operands(&path, query, evidence)?;
-        let sources = Sources::Declared(sources);
         let (_, Body(output)) = operation::execute_with_evidence::<Body<T>>(
             runtime,
             base,
             operation,
-            &Options {
-                sources,
-                ..Options::DEFAULT
-            },
+            &Options::with_sources(sources),
             &path,
             query,
             session.bearer_source(),
@@ -153,7 +149,7 @@ impl Client {
             evidence,
         )
         .await
-        .map_err(|error| read_failure(operation, sources, error.into_parts().0, evidence))?;
+        .map_err(|error| read_failure(operation, error.into_parts().0, evidence))?;
         Ok(output)
     }
 
@@ -178,15 +174,11 @@ impl Client {
         }
         check_read_operands(&path, query, evidence)?;
         let guarded = operation::GuardOperation::new(operation.clone());
-        let sources = Sources::Declared(sources);
         let raw = operation::execute_raw(
             runtime,
             base,
             &guarded,
-            &Options {
-                sources,
-                ..Options::DEFAULT
-            },
+            &Options::with_sources(sources),
             &path,
             query,
             operation::RouteAuth::Bearer(self.session.bearer_source()),
@@ -194,9 +186,9 @@ impl Client {
             evidence,
         )
         .await
-        .map_err(|error| read_failure(operation, sources, error.into_parts().0, evidence))?;
+        .map_err(|error| read_failure(operation, error.into_parts().0, evidence))?;
         wire::decode_source(operation, &raw, evidence)
-            .map_err(|error| read_failure(operation, sources, raw.with_absence(*error), evidence))
+            .map_err(|error| read_failure(operation, raw.with_absence(*error), evidence))
     }
 
     fn read_base<O>(&self, api: Api) -> Result<&crate::endpoint::Base, Failure<O>> {
@@ -243,15 +235,10 @@ fn check_read_operands<O>(
     Ok(())
 }
 
-fn read_failure<O>(
-    operation: &Operation,
-    sources: Sources<'_>,
-    error: Error,
-    evidence: &Evidence,
-) -> Failure<O> {
+fn read_failure<O>(operation: &Operation, error: Error, evidence: &Evidence) -> Failure<O> {
     let error = wire::guarded_decode_error(operation, error);
     let error = wire::account_error(operation.id, error);
-    failure(request_error(operation, sources, error, evidence))
+    failure(request_error(operation, error, evidence))
 }
 
 fn screened_output<T: serde::Serialize>(output: T, evidence: &Evidence) -> Result<T, Box<Error>> {
@@ -261,14 +248,8 @@ fn screened_output<T: serde::Serialize>(output: T, evidence: &Evidence) -> Resul
     Ok(output)
 }
 
-fn request_error(
-    operation: &Operation,
-    sources: Sources<'_>,
-    error: Error,
-    evidence: &Evidence,
-) -> Error {
-    if matches!(sources, Sources::Declared(_))
-        && error.detail::<RefusedGuard>().is_some()
+fn request_error(operation: &Operation, error: Error, evidence: &Evidence) -> Error {
+    if error.detail::<RefusedGuard>().is_some()
         && let Some(op) = ["iam.GetCallerIdentity", "iam.ListActions"]
             .into_iter()
             .find(|op| {
@@ -325,7 +306,7 @@ fn validate_ids<'a, T>(
         }
     }
     for (field, value) in ids {
-        if !Options::DEFAULT.path_ids.allows(value) {
+        if !crate::wire::product::options::PathIds::Strict.allows(value) {
             let message = if operation == "iam.GetPolicy" {
                 "iam.GetPolicy requires a valid PolicyID".to_owned()
             } else {
@@ -343,8 +324,8 @@ fn require_identity<T>(
     expected: &str,
     message: &'static str,
 ) -> Result<(), Failure<T>> {
-    if Options::DEFAULT.path_ids.allows(actual)
-        && Options::DEFAULT.path_ids.allows(expected)
+    if crate::wire::product::options::PathIds::Strict.allows(actual)
+        && crate::wire::product::options::PathIds::Strict.allows(expected)
         && crate::go_text::go_equal_fold(actual, expected)
     {
         return Ok(());

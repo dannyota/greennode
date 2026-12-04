@@ -1,7 +1,7 @@
 mod writes;
 
 use super::*;
-use crate::wire::product::{evidence::Evidence, exit, guard::Guarded, operation::RefusedGuard};
+use crate::wire::product::{evidence::Evidence, exit, operation::RefusedGuard};
 use crate::{Clock, CredentialsProvider, TestClock, Token, WriteDispatch};
 use serde_json::json;
 use std::future::{Future, ready};
@@ -309,13 +309,11 @@ async fn empty_declaration_write_is_not_blocked_by_unrelated_dirty_receipt() {
     };
     let reply = exit::scope(async {
         let mut evidence = Evidence::for_write();
-        assert!(evidence.keep_guard_for_test(
-            "unrelated.Read",
-            format!(r#"{{"note":"{CANARY}"}}"#).as_bytes(),
-        ));
-        Guarded::latest((), &evidence)
-            .unwrap()
-            .retain_carried(&mut evidence)
+        let _unrelated = evidence
+            .retain_test_receipt(
+                "unrelated.Read",
+                format!(r#"{{"note":"{CANARY}"}}"#).as_bytes(),
+            )
             .unwrap();
         client
             .send_once::<ImportCertificateOutput>(

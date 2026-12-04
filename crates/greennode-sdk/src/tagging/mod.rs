@@ -301,10 +301,7 @@ impl Client {
             retry_config: retry::Config::default(),
         };
         let empty = crate::wire::product::guard::SourceSet::default();
-        let options = crate::wire::product::options::Options {
-            sources: crate::wire::product::options::Sources::Declared(&empty),
-            ..crate::wire::product::options::Options::DEFAULT
-        };
+        let options = crate::wire::product::options::Options::with_sources(&empty);
         let (_, snapshot) = operation::execute_with_evidence::<Snapshot>(
             runtime,
             base,
