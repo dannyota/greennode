@@ -81,17 +81,18 @@ The [architecture](docs/design/architecture.md#layout) owns the intended layout.
 |Role|Who|Duty|
 |-|-|-|
 |Primary|The session the owner talks to|Decides, edits every design, writes documentation and plans, briefs, verifies, owns Git and shared files|
-|Designer|Gemini Neon|Drafts one design from a brief; never implements|
-|Implementer|Gemini Neon|One bounded task in named paths, with tests; never commits|
-|Reviewer|Gemini Carbon|Independent review of designs, ADRs, and code; never edits files or changes Git|
+|Designer|GPT Sol|Drafts one design from a brief; never implements|
+|Implementer|GPT Terra|One bounded task in named paths, with tests; never commits|
+|Reviewer|Gemini Carbon for designs and the primary's work, GPT Sol for code|Independent review of designs, ADRs, and code; never edits files or changes Git|
 
-|Gemini model (first choice)|GPT fallback when the bridge is down|Claude stand-in when both are down|
-|-|-|-|
-|Neon for design|Sol (`sol`)|Opus|
-|Neon for implementation|Terra (`terra`)|Sonnet|
-|Carbon for review|Sol for Terra's code, Astra (`astra`) for designs and the primary's work|Fable|
+|Work|First choice|Fallback|Claude stand-in|
+|-|-|-|-|
+|Write a design|Sol (`sol`)|Gemini Neon|Opus|
+|Review a design, ADR, or the primary's work|Gemini Carbon|Astra (`astra`)|Fable|
+|Implement|Terra (`terra`)|Gemini Neon|Sonnet|
+|Review code|Sol (`sol`)|Gemini Carbon|Opus|
 
-Each name is a model family that resolves to its newest model, so plans, briefs, and notes name the family or role, never a versioned model ID. Carbon, Astra and Fable design and review only; they never write code. A reviewer always runs on a different model from the author, never fixes the work it reviewed, and a worker's self-review never counts. A designer never implements the design it drafted. The owner chooses the primary session's model. Worker rules live in [roles](instructions/roles.md).
+Each name is a model family that resolves to its newest model, so plans, briefs, and notes name the family or role, never a versioned model ID. Carbon, Astra and Fable review only; they never write code. A reviewer always runs on a different model from the author, never fixes the work it reviewed, and a worker's self-review never counts. A designer never implements the design it drafted. The owner chooses the primary session's model. Worker rules live in [roles](instructions/roles.md).
 
 ## Rules for every task
 
