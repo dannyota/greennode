@@ -339,6 +339,11 @@ pub async fn flow_check_scope<T>(
 }
 
 #[doc(hidden)]
+pub fn flow_sensitive_origin_field(name: &str) -> bool {
+    crate::wire::product::exit::flow::origin::sensitive_field(name)
+}
+
+#[doc(hidden)]
 pub fn flow_safe_quote_resource_field(name: &str) -> bool {
     crate::quote::input::origin_resource_field(name)
 }

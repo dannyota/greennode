@@ -296,3 +296,38 @@ async fn detail_read_ignores_dropped_fields_before_independent_read() {
         "ResponseSourceCheck"
     );
 }
+
+#[tokio::test]
+async fn update_origin_excludes_host_header_value() {
+    let server = Server::start(vec![]);
+    let client = cdn_client(&server);
+    let (ctx, cancel) = RequestContext::new();
+    cancel.cancel();
+    let secret = "toy-header-secret";
+    crate::testing::flow_check_composite_scope("cdn header origin", &[], None, async {
+        let mut input = UpdateWebAcceleratorInput::new("public-cdn-id");
+        input.origin_host_header = Some(secret.into());
+        let _ = client.update_web_accelerator(&ctx, input).await;
+        assert!(crate::testing::flow_origin_contains("public-cdn-id"));
+        assert!(!crate::testing::flow_origin_contains(secret));
+    })
+    .await;
+    assert_eq!(server.requests(), 0);
+}
+
+#[tokio::test]
+async fn purge_origin_excludes_paths_with_query_credentials() {
+    let server = Server::start(vec![]);
+    let client = cdn_client(&server);
+    let (ctx, cancel) = RequestContext::new();
+    cancel.cancel();
+    let secret = "/asset?token=toy-token";
+    crate::testing::flow_check_composite_scope("cdn purge origin", &[], None, async {
+        let input = PurgePathsInput::new("public-cdn-domain", vec![secret.into()]);
+        let _ = client.purge_paths(&ctx, input).await;
+        assert!(crate::testing::flow_origin_contains("public-cdn-domain"));
+        assert!(!crate::testing::flow_origin_contains(secret));
+    })
+    .await;
+    assert_eq!(server.requests(), 0);
+}

@@ -538,3 +538,41 @@ async fn otp_challenge_reference_is_not_a_flow_operand() {
     assert_eq!(server.requests(), 2);
     assert!(result.is_ok());
 }
+
+#[tokio::test]
+async fn check_origins_exclude_urls_and_header_values() {
+    use crate::testing::{Product, with_product_loopback};
+    let server = Server::start(vec![]);
+    let options = ConfigOptions::default()
+        .with_region("hcm-3".into())
+        .with_static_token(Secret::new("toy-monitor-token"));
+    let config = Config::new(with_product_loopback(Product::Monitor, options, &server)).unwrap();
+    let client = crate::monitor::Client::new(&config);
+    let (ctx, cancel) = RequestContext::new();
+    cancel.cancel();
+    let url_secret = "https://toy-user:toy-password@example.test/";
+    let header_secret = "toy-header-value";
+    crate::testing::flow_check_composite_scope("check URL origin", &[], None, async {
+        let mut create = crate::monitor::CreateCheckInput::new(
+            "public-check-name",
+            url_secret,
+            vec!["location".into()],
+        );
+        create.headers.insert("X-Test".into(), header_secret.into());
+        let _ = client.create_check(&ctx, create).await;
+        let mut update = crate::monitor::UpdateCheckInput::new("public-check-id");
+        update.url = Some(url_secret.into());
+        update.headers = Some(
+            [("X-Test".into(), header_secret.into())]
+                .into_iter()
+                .collect(),
+        );
+        let _ = client.update_check(&ctx, update).await;
+        assert!(crate::testing::flow_origin_contains("public-check-name"));
+        assert!(crate::testing::flow_origin_contains("public-check-id"));
+        assert!(!crate::testing::flow_origin_contains(url_secret));
+        assert!(!crate::testing::flow_origin_contains(header_secret));
+    })
+    .await;
+    assert_eq!(server.requests(), 0);
+}

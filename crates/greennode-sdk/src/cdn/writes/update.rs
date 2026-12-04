@@ -222,7 +222,6 @@ impl Client {
                     &input.lb_type,
                     &input.fail_over_error_codes,
                     &input.certificate_id,
-                    &input.origin_host_header,
                     &input.c_names,
                     &input.no_wait,
                 ),

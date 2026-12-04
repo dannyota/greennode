@@ -165,6 +165,9 @@ pub(in crate::wire::product) fn active() -> bool {
 }
 
 fn origin(value: Scalar<'_>) {
+    if matches!(value, Scalar::Text(text) if origin::sensitive_url(text)) {
+        return;
+    }
     let _ = LEDGER.try_with(|ledger| {
         let mut ledger = ledger.borrow_mut();
         if ledger.sealed {
@@ -211,8 +214,10 @@ pub(crate) fn origin_json(value: &[u8]) {
         check_json(
             raw,
             &mut slot,
-            &|_, value| {
-                origin(value);
+            &|path, value| {
+                if !path.split('/').any(origin::sensitive_field) {
+                    origin(value);
+                }
                 Ok(())
             },
             0,

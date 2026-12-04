@@ -297,9 +297,7 @@ impl Client {
         input: CreatePoolInput,
     ) -> WriteResult<CreatePoolOutput> {
         crate::wire::product::exit::finish!("loadbalancer.CreatePool", async {
-            #[cfg(any(test, feature = "test-support"))]
-            self.session
-                .record_origin_input(&input, Some(&CreatePoolInput::default()));
+            crate::wire::product::exit::record_origins!(self.session, input, CreatePoolInput; load_balancer_id, name, protocol, health_check_protocol, algorithm, stickiness, tls_encryption, health_check_method, health_check_http_version, health_check_success_code, healthy_threshold, unhealthy_threshold, health_check_interval, health_check_timeout, no_wait);
             let CreatePoolInput {
                 load_balancer_id,
                 name,
@@ -441,9 +439,7 @@ impl Client {
         input: UpdatePoolInput,
     ) -> WriteResult<UpdatePoolOutput> {
         crate::wire::product::exit::finish!("loadbalancer.UpdatePool", async {
-            crate::wire::product::exit::record_origins_body!(
-                self.session, input, UpdatePoolInput; load_balancer_id, pool_id, no_wait
-            );
+            crate::wire::product::exit::record_origins!(self.session, input, UpdatePoolInput; load_balancer_id, pool_id, algorithm, stickiness, tls_encryption, health_check_method, health_check_http_version, health_check_success_code, healthy_threshold, unhealthy_threshold, health_check_interval, health_check_timeout, no_wait);
             let ids = [
                 ("LoadBalancerID", input.load_balancer_id.as_str()),
                 ("PoolID", input.pool_id.as_str()),

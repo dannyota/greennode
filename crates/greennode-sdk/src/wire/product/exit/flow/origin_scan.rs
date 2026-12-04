@@ -36,7 +36,6 @@ fn registration_in_tokens(stream: TokenStream, input: Option<&str>, unit: bool) 
                 if [
                     "record_origin_input",
                     "record_origins",
-                    "record_origins_body",
                     "record_origins_unset",
                 ]
                 .iter()
@@ -99,13 +98,9 @@ impl<'ast> Visit<'ast> for Calls<'_> {
 
     fn visit_macro(&mut self, mac: &'ast syn::Macro) {
         let direct = mac.path.segments.last().is_some_and(|name| {
-            [
-                "record_origins",
-                "record_origins_body",
-                "record_origins_unset",
-            ]
-            .iter()
-            .any(|expected| name.ident == *expected)
+            ["record_origins", "record_origins_unset"]
+                .iter()
+                .any(|expected| name.ident == *expected)
         });
         self.found |= direct
             && self
@@ -275,4 +270,8 @@ fn registration_scan_requires_the_operation_input() {
     assert!(!registration_in_tokens(unit.clone(), Some("input"), false));
     assert!(registration_in_tokens(unit, None, true));
     assert!(registration_in_tokens(generated, Some("input"), false));
+    let removed: TokenStream = "record_origins_body!(self.session, input, Input; field)"
+        .parse()
+        .unwrap();
+    assert!(!registration_in_tokens(removed, Some("input"), false));
 }

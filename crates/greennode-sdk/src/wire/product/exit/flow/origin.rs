@@ -1,6 +1,95 @@
 use super::{RawValue, Scalar, array, object, origin, scalar};
 use zeroize::Zeroizing;
 
+pub(super) fn sensitive_url(value: &str) -> bool {
+    let value = value.trim();
+    if value.starts_with("//") || value.starts_with('/') && value.contains(['?', '#']) {
+        return true;
+    }
+    let Some((scheme, rest)) = value.split_once(':') else {
+        return false;
+    };
+    if !scheme
+        .as_bytes()
+        .first()
+        .is_some_and(u8::is_ascii_alphabetic)
+        || !scheme
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'+' | b'-' | b'.'))
+    {
+        return false;
+    }
+    rest.starts_with("//")
+        || rest.contains(['@', '?', '#'])
+        || [
+            "http",
+            "https",
+            "ftp",
+            "ftps",
+            "ws",
+            "wss",
+            "data",
+            "mailto",
+            "ssh",
+            "sftp",
+            "smb",
+            "ldap",
+            "ldaps",
+            "redis",
+            "rediss",
+            "postgres",
+            "postgresql",
+            "mysql",
+            "mongodb",
+            "amqp",
+            "amqps",
+            "jdbc",
+        ]
+        .iter()
+        .any(|candidate| crate::go_text::go_equal_fold(scheme, candidate))
+}
+
+pub(crate) fn sensitive_field(name: &str) -> bool {
+    let folded = Zeroizing::new(crate::go_text::go_lower(name));
+    let name = Zeroizing::new(folded.replace(['-', '_'], ""));
+    if matches!(
+        name.as_str(),
+        "passwordlength" | "accesstokenlifespan" | "allowedheaders" | "exposedheaders"
+    ) {
+        return false;
+    }
+    name.contains("url")
+        || name.ends_with("uri")
+        || name.ends_with("uris")
+        || name.contains("webhook")
+        || name.contains("authorization")
+        || name.contains("cookie")
+        || name.contains("password")
+        || name.contains("credential")
+        || name.contains("secret")
+        || name.contains("token")
+        || name.contains("privatekey")
+        || name.contains("passphrase")
+        || name.contains("userdata")
+        || name.ends_with("headers")
+        || name.ends_with("headervalue")
+        || name.ends_with("body")
+        || matches!(
+            name.as_str(),
+            "header"
+                | "originhostheader"
+                | "healthcheckpath"
+                | "healthcheckdomainname"
+                | "username"
+                | "apikey"
+                | "accesskey"
+                | "accesskeyid"
+                | "clientid"
+                | "otp"
+                | "otpref"
+        )
+}
+
 pub(crate) fn input<T: serde::Serialize>(value: &T, default: Option<&T>) {
     let data = Zeroizing::new(serde_json::to_vec(value).expect("origin input must serialize"));
     let baseline = default.map(|value| {
@@ -25,6 +114,9 @@ fn collect(input: &RawValue, default: Option<&RawValue>, has_baseline: bool, dep
                 .filter(|value| value.get().starts_with('{'))
                 .map(object);
             for (key, value) in object(input) {
+                if sensitive_field(&key.0) {
+                    continue;
+                }
                 collect(
                     value,
                     baseline.as_ref().and_then(|map| map.get(&key).copied()),

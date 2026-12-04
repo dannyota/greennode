@@ -359,21 +359,6 @@ macro_rules! record_origins_unset {
 
 pub(crate) use record_origins_unset;
 
-macro_rules! record_origins_body {
-    ($session:expr, $input:ident, $kind:ty; $($field:ident),+ $(,)?) => {{
-        #[cfg(any(test, feature = "test-support"))]
-        {
-            let default: $kind = Default::default();
-            $session.record_origin_input(
-                &(&$input, $(&$input.$field,)+),
-                Some(&(&default, $(&default.$field,)+)),
-            );
-        }
-    }};
-}
-
-pub(crate) use record_origins_body;
-
 macro_rules! finish {
     ($operation:literal, $future:expr; monitor) => {
         $crate::wire::product::exit::finish!(

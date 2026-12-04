@@ -297,3 +297,63 @@ async fn detail_read_ignores_dropped_fields_in_flow_check() {
         "ResponseSourceCheck"
     );
 }
+
+#[tokio::test]
+async fn pool_origins_exclude_health_path_and_host_header() {
+    let server = Server::start(vec![]);
+    let client = client(&server, CANARY);
+    let (ctx, cancel) = RequestContext::new();
+    cancel.cancel();
+    let path_secret = "/health?token=toy-token";
+    let host_secret = "toy-host-secret";
+    crate::testing::flow_check_composite_scope("pool secret origins", &[], None, async {
+        let create = CreatePoolInput {
+            name: "public-pool-name".into(),
+            health_check_path: path_secret.into(),
+            health_check_domain_name: host_secret.into(),
+            ..Default::default()
+        };
+        let _ = client.create_pool(&ctx, create).await;
+        let update = UpdatePoolInput {
+            load_balancer_id: "public-lb-id".into(),
+            health_check_path: Some(path_secret.into()),
+            health_check_domain_name: Some(host_secret.into()),
+            ..Default::default()
+        };
+        let _ = client.update_pool(&ctx, update).await;
+        assert!(crate::testing::flow_origin_contains("public-pool-name"));
+        assert!(crate::testing::flow_origin_contains("public-lb-id"));
+        assert!(!crate::testing::flow_origin_contains(path_secret));
+        assert!(!crate::testing::flow_origin_contains(host_secret));
+    })
+    .await;
+    assert_eq!(server.requests(), 0);
+}
+
+#[tokio::test]
+async fn policy_origins_exclude_redirect_urls() {
+    let server = Server::start(vec![]);
+    let client = client(&server, CANARY);
+    let (ctx, cancel) = RequestContext::new();
+    cancel.cancel();
+    let secret = "https://example.test/path?token=toy-token#toy-fragment";
+    crate::testing::flow_check_composite_scope("policy URL origin", &[], None, async {
+        let create = CreatePolicyInput {
+            name: "public-policy-name".into(),
+            redirect_url: secret.into(),
+            ..Default::default()
+        };
+        let _ = client.create_policy(&ctx, create).await;
+        let update = UpdatePolicyInput {
+            policy_id: "public-policy-id".into(),
+            redirect_url: Some(secret.into()),
+            ..Default::default()
+        };
+        let _ = client.update_policy(&ctx, update).await;
+        assert!(crate::testing::flow_origin_contains("public-policy-name"));
+        assert!(crate::testing::flow_origin_contains("public-policy-id"));
+        assert!(!crate::testing::flow_origin_contains(secret));
+    })
+    .await;
+    assert_eq!(server.requests(), 0);
+}

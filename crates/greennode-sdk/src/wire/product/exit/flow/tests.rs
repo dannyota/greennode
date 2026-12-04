@@ -424,3 +424,121 @@ async fn redacted_public_cdn_range_is_not_a_response_operand() {
     .await;
     assert_eq!(server.requests(), 1);
 }
+
+#[tokio::test]
+async fn url_values_in_other_sdk_fields_are_not_origins() {
+    #[derive(serde::Serialize)]
+    struct Input<'a> {
+        name: &'a str,
+        other: &'a str,
+    }
+    let secret = "https://toy-user:toy-password@example.test/path?token=toy-token";
+    LEDGER
+        .scope(
+            RefCell::new(Ledger::new(Arc::new(Fixture {
+                name: "url value",
+                exemption: None,
+            }))),
+            async {
+                origin::input(
+                    &Input {
+                        name: secret,
+                        other: "public-name",
+                    },
+                    None,
+                );
+                assert!(!contains_origin(secret));
+                assert!(contains_origin("public-name"));
+            },
+        )
+        .await;
+}
+
+#[test]
+fn url_value_detection_keeps_non_url_identifiers() {
+    for value in [
+        "HTTPS://example.test/path",
+        "//example.test/path",
+        "data:text/plain,toy",
+        "mailto:toy@example.test",
+        "custom+scheme://example.test",
+        "jdbc:postgresql://example.test/database",
+        "custom:opaque?token=toy-token",
+        "custom:opaque#toy-fragment",
+        "/asset?token=toy-token",
+    ] {
+        assert!(origin::sensitive_url(value));
+    }
+    for value in ["s3:GetObject", "https-status", "public-name"] {
+        assert!(!origin::sensitive_url(value));
+    }
+}
+
+#[tokio::test]
+async fn sdk_origin_helper_excludes_secret_capable_field_names() {
+    #[derive(serde::Serialize)]
+    struct Input<'a> {
+        redirect_url: &'a str,
+        header_value: &'a str,
+        health_check_path: &'a str,
+        custom_headers: std::collections::BTreeMap<&'a str, &'a str>,
+        webhook_settings: &'a str,
+        allowed_headers: Vec<&'a str>,
+        password_length: i64,
+        header_name: &'a str,
+        name: &'a str,
+    }
+    let secret = "toy-opaque-secret";
+    LEDGER
+        .scope(
+            RefCell::new(Ledger::new(Arc::new(Fixture {
+                name: "sensitive fields",
+                exemption: None,
+            }))),
+            async {
+                origin::input(
+                    &Input {
+                        redirect_url: secret,
+                        header_value: secret,
+                        health_check_path: secret,
+                        custom_headers: [("X-Api-Key", secret)].into_iter().collect(),
+                        webhook_settings: secret,
+                        allowed_headers: vec!["public-allowed-header"],
+                        password_length: 23,
+                        header_name: "public-header-name",
+                        name: "public-name",
+                    },
+                    None,
+                );
+                assert!(!contains_origin(secret));
+                assert!(contains_origin("public-name"));
+                assert!(contains_origin("public-header-name"));
+                assert!(contains_origin("public-allowed-header"));
+                assert!(contains_origin("23"));
+            },
+        )
+        .await;
+}
+
+#[tokio::test]
+async fn json_origin_helper_excludes_nested_secret_capable_fields() {
+    let secret = "toy-nested-secret";
+    let raw = format!(
+        r#"{{"nested":{{"redirectUrl":"{secret}","customHeaders":{{"X-Test":"{secret}"}},"passwordLength":23,"allowedHeaders":["public-header"],"safe":"public-value"}}}}"#
+    );
+    LEDGER
+        .scope(
+            RefCell::new(Ledger::new(Arc::new(Fixture {
+                name: "nested JSON origins",
+                exemption: None,
+            }))),
+            async {
+                origin_json(raw.as_bytes());
+                assert!(!contains_origin(secret));
+                assert!(contains_origin("public-value"));
+                assert!(contains_origin("23"));
+                assert!(contains_origin("public-header"));
+            },
+        )
+        .await;
+}

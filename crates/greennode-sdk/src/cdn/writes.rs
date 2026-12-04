@@ -240,7 +240,7 @@ impl Client {
         input: PurgePathsInput,
     ) -> Result<PurgePathsOutput, Failure<PurgePathsOutput>> {
         crate::wire::product::exit::finish!("cdn.PurgePaths", async {
-            crate::wire::product::exit::record_origins_unset!(self.session, input; cdn_domain, paths);
+            crate::wire::product::exit::record_origins_unset!(self.session, input; cdn_domain);
             if input.cdn_domain.is_empty()
                 || input.paths.is_empty()
                 || input

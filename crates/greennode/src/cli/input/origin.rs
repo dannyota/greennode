@@ -200,6 +200,12 @@ fn origin_safe<T>(field: &InputField<T>) -> bool {
     let input_type = std::any::type_name::<T>();
     let unsafe_name = |name: &str| {
         let name = greennode_sdk::go_case::go_lower(name).replace(['-', '_'], "");
+        if name.ends_with("uri")
+            || name.ends_with("uris")
+            || name == "paths" && input_type.ends_with("::cdn::writes::Input")
+        {
+            return true;
+        }
         let safe_address = name == "address"
             && [
                 "AddPoolMemberInput",
@@ -226,6 +232,9 @@ fn origin_safe<T>(field: &InputField<T>) -> bool {
         if safe_address || safe_search || safe_cors || safe_scalar {
             return false;
         }
+        if greennode_sdk::testing::flow_sensitive_origin_field(&name) {
+            return true;
+        }
         [
             "password",
             "username",
@@ -236,7 +245,13 @@ fn origin_safe<T>(field: &InputField<T>) -> bool {
             "passphrase",
             "otp",
             "address",
-            "headers",
+            "header",
+            "authorization",
+            "cookie",
+            "webhook",
+            "url",
+            "healthcheckpath",
+            "healthcheckdomainname",
             "userdata",
             "body",
             "query",
@@ -273,7 +288,21 @@ mod tests {
                 requirement: super::super::Requirement::Optional,
             }
         }
-        for name in ["SetRuleActions", "Upstreams", "Assertions", "Password"] {
+        for name in [
+            "SetRuleActions",
+            "Upstreams",
+            "Assertions",
+            "Password",
+            "URL",
+            "RedirectURL",
+            "RedirectURI",
+            "Webhook",
+            "Authorization",
+            "Cookie",
+            "OriginHostHeader",
+            "HealthCheckPath",
+            "HealthCheckDomainName",
+        ] {
             assert!(!origin_safe(&field(name)));
         }
         let mut marked_secret = field("PasswordLength");
@@ -287,6 +316,7 @@ mod tests {
             "AccessTokenLifeSpan",
             "KeepQueryString",
             "VirtualIPAddressID",
+            "SecurityGroupID",
             "IPAddress",
             "RemoveRuleActions",
         ] {
@@ -398,6 +428,149 @@ mod tests {
                 assert!(!greennode_sdk::testing::flow_origin_contains_boolean(false));
             },
         )
+        .await;
+    }
+}
+
+#[cfg(test)]
+mod url_origin_tests {
+    use super::super::{InputDescriptor, InputField, JsonSetter, Requirement};
+    use crate::cli::op::Field;
+    use clap::{Arg, ArgMatches, Command};
+    use serde_json::Value;
+
+    struct TemporaryFile(std::path::PathBuf);
+
+    impl Drop for TemporaryFile {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_file(&self.0);
+        }
+    }
+
+    #[derive(Default)]
+    struct Input {
+        url: String,
+        redirect: String,
+        name: String,
+    }
+    const fn field(
+        name: &'static str,
+        flag: &'static str,
+        json: fn(&mut Input, Value) -> Result<(), ()>,
+        set: fn(&mut Input, &ArgMatches) -> Result<(), ()>,
+    ) -> InputField<Input> {
+        InputField {
+            json_name: name,
+            flag: Some(Field {
+                name: flag,
+                go_type: "string",
+                required: false,
+            }),
+            secret: false,
+            nullable: false,
+            set_json: JsonSetter::Value(json),
+            set_flag: Some(set),
+            requirement: Requirement::Optional,
+        }
+    }
+    static DESCRIPTOR: InputDescriptor<Input> = InputDescriptor {
+        defaults: Input::default,
+        fields: &[
+            field(
+                "URL",
+                "url",
+                |input, value| {
+                    input.url = value.as_str().ok_or(())?.into();
+                    Ok(())
+                },
+                |input, matches| {
+                    input.url = matches.get_one::<String>("url").ok_or(())?.clone();
+                    Ok(())
+                },
+            ),
+            field(
+                "RedirectURL",
+                "redirect-url",
+                |input, value| {
+                    input.redirect = value.as_str().ok_or(())?.into();
+                    Ok(())
+                },
+                |input, matches| {
+                    input.redirect = matches.get_one::<String>("redirect-url").ok_or(())?.clone();
+                    Ok(())
+                },
+            ),
+            field(
+                "Name",
+                "name",
+                |input, value| {
+                    input.name = value.as_str().ok_or(())?.into();
+                    Ok(())
+                },
+                |input, matches| {
+                    input.name = matches.get_one::<String>("name").ok_or(())?.clone();
+                    Ok(())
+                },
+            ),
+        ],
+        allow_json: true,
+        allow_query: true,
+        project_binding: None,
+        pre_guard: None,
+        guard: None,
+    };
+    fn command() -> Command {
+        Command::new("test")
+            .arg(Arg::new("url").long("url"))
+            .arg(Arg::new("redirect-url").long("redirect-url"))
+            .arg(Arg::new("name").long("name"))
+    }
+    #[tokio::test]
+    async fn url_flag_with_userinfo_is_not_an_origin() {
+        let secret = "https://toy-user:toy-password@example.test/";
+        let matches = command()
+            .try_get_matches_from(["test", "--url", secret, "--name", "public-name"])
+            .unwrap();
+        greennode_sdk::testing::flow_check_composite_scope("url flag", &[], None, async {
+            assert!(super::super::parse(&DESCRIPTOR, &matches, None, None).is_ok());
+            assert!(!greennode_sdk::testing::flow_origin_contains(secret));
+            assert!(greennode_sdk::testing::flow_origin_contains("public-name"));
+        })
+        .await;
+    }
+    #[tokio::test]
+    async fn url_value_in_other_flag_is_not_an_origin() {
+        let secret = "https://example.test/path?token=toy-token";
+        let matches = command()
+            .try_get_matches_from(["test", "--name", secret])
+            .unwrap();
+        greennode_sdk::testing::flow_check_composite_scope("url value flag", &[], None, async {
+            assert!(super::super::parse(&DESCRIPTOR, &matches, None, None).is_ok());
+            assert!(!greennode_sdk::testing::flow_origin_contains(secret));
+        })
+        .await;
+    }
+    #[tokio::test]
+    async fn redirect_url_in_json_file_is_not_an_origin() {
+        let secret = "https://example.test/path?token=toy-token#toy-fragment";
+        let path = TemporaryFile(std::env::temp_dir().join(format!(
+            "greennode-url-origin-{}-{}",
+            std::process::id(),
+            getrandom::u64().unwrap()
+        )));
+        let document = serde_json::json!({"RedirectURL": secret, "Name": "public-name"});
+        std::fs::write(&path.0, serde_json::to_vec(&document).unwrap()).unwrap();
+        let source = format!("file://{}", path.0.display());
+        let matches = command().try_get_matches_from(["test"]).unwrap();
+        greennode_sdk::testing::flow_check_composite_scope("url file", &[], None, async {
+            assert!(
+                super::super::file::merge_file(&DESCRIPTOR, matches, source, None, None)
+                    .await
+                    .is_ok()
+            );
+            assert!(!greennode_sdk::testing::flow_origin_contains(secret));
+            assert!(greennode_sdk::testing::flow_origin_contains("public-name"));
+        })
         .await;
     }
 }
