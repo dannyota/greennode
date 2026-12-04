@@ -40,17 +40,19 @@ async fn delete_server_rechecks_preflight_inventory_and_settlement_sources() {
         }
     }
 
-    for (deleted_reply, expected_requests, expect_ok) in [
-        (server_body("DELETED", "flavor-1", LATE), 4, false),
+    for (server_extra, deleted_reply, expected_requests, expect_ok) in [
+        (LATE, http("404 Not Found", "{}"), 4, false),
+        (ORDINARY, server_body("DELETED", "flavor-1", LATE), 4, false),
         (
+            ORDINARY,
             http("404 Not Found", &json!({"ignored": LATE}).to_string()),
             4,
             false,
         ),
-        (http("404 Not Found", "{}"), 5, true),
+        (ORDINARY, http("404 Not Found", "{}"), 5, true),
     ] {
         let server = TestServer::start(vec![
-            server_body("ACTIVE", "flavor-1", ORDINARY),
+            server_body("ACTIVE", "flavor-1", server_extra),
             reply(json!([
                 {"uuid": "volume-boot"},
                 {"uuid": "volume-kept"},
@@ -62,6 +64,50 @@ async fn delete_server_rechecks_preflight_inventory_and_settlement_sources() {
         let client = sequenced_client(&server, "hcm-3", vec![EARLY, EARLY, EARLY, EARLY, LATE]);
         let result = flow(
             "delete_server_settlement_volume_source",
+            client.delete_server(
+                &ctx,
+                DeleteServerInput {
+                    server_id: "server-1".into(),
+                    delete_volumes: false,
+                    no_wait: false,
+                },
+            ),
+        )
+        .await;
+        assert_eq!(server.requests(), expected_requests);
+        if expect_ok {
+            assert_eq!(result.unwrap().kept_volume_ids, ["volume-kept"]);
+        } else {
+            let failure = result.unwrap_err();
+            assert_eq!(failure.write_dispatch(), WriteDispatch::MayHaveBeenSent);
+            assert_eq!(failure.error().class(), ErrorClass::NotSettled);
+            assert!(!format!("{failure:?}").contains(LATE));
+        }
+    }
+
+    for (absence_extra, expected_requests, expect_ok) in [(LATE, 5, false), (ORDINARY, 6, true)] {
+        let server = TestServer::start(vec![
+            server_body("ACTIVE", "flavor-1", ORDINARY),
+            reply(json!([
+                {"uuid": "volume-boot"},
+                {"uuid": "volume-gone"},
+                {"uuid": "volume-kept"},
+            ])),
+            http(ACCEPTED, ""),
+            http("404 Not Found", "{}"),
+            http(
+                "404 Not Found",
+                &json!({"ignored": absence_extra}).to_string(),
+            ),
+            reply(json!({"data": {"uuid": "volume-kept", "status": "AVAILABLE"}})),
+        ]);
+        let client = sequenced_client(
+            &server,
+            "hcm-3",
+            vec![EARLY, EARLY, EARLY, EARLY, EARLY, LATE],
+        );
+        let result = flow(
+            "delete_server_prior_volume_absence_source",
             client.delete_server(
                 &ctx,
                 DeleteServerInput {

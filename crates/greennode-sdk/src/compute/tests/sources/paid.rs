@@ -250,7 +250,11 @@ async fn create_server_settlement_rechecks_absence_and_floating_continuation() {
         }
     }
 
-    for (extra, expected_requests, expect_ok) in [(LATE, 8, false), (ORDINARY, 9, true)] {
+    for (ack_extra, active_extra, expected_requests, expect_ok) in [
+        (ORDINARY, LATE, 8, false),
+        (LATE, ORDINARY, 8, false),
+        (ORDINARY, ORDINARY, 9, true),
+    ] {
         let server = TestServer::start(vec![
             empty_inv(ORDINARY),
             group_reply(ORDINARY),
@@ -258,8 +262,8 @@ async fn create_server_settlement_rechecks_absence_and_floating_continuation() {
             quote_body(20.0, ORDINARY),
             group_reply(ORDINARY),
             rules_reply(ORDINARY),
-            ack_reply(ORDINARY),
-            server_body("ACTIVE", "flavor-1", extra),
+            ack_reply(ack_extra),
+            server_body("ACTIVE", "flavor-1", active_extra),
             reply(json!({
                 "data": {
                     "uuid": "server-1",
@@ -283,7 +287,112 @@ async fn create_server_settlement_rechecks_absence_and_floating_continuation() {
         if let Err(failure) = result {
             assert_eq!(failure.write_dispatch(), WriteDispatch::MayHaveBeenSent);
             assert_eq!(failure.error().class(), ErrorClass::NotSettled);
+            if ack_extra == LATE {
+                assert!(failure.partial().is_none());
+            }
             assert!(!format!("{failure:?}").contains(LATE));
         }
     }
+}
+
+fn floating_quote_retry_client(server: &TestServer, token: &str) -> Client {
+    let config = Config::new(
+        ConfigOptions::default()
+            .with_region("hcm-3".into())
+            .with_project_id("project-1".into())
+            .with_clock(crate::testing::retry_clock())
+            .with_static_token(Secret::new(token))
+            .with_endpoint_overrides(EndpointOverrides {
+                vserver: Some(format!("{}/", server.origin)),
+                portal: Some(format!("{}/portal/", server.origin)),
+                ..Default::default()
+            }),
+    )
+    .unwrap();
+    config
+        .session()
+        .set_test_product_root(server.root_der.clone());
+    Client::new(&config)
+}
+
+#[tokio::test]
+async fn floating_quote_preserves_error_redaction_and_retry_contract() {
+    let (ctx, _) = RequestContext::new();
+    let input = create_input(true, true);
+
+    let clean_400 = TestServer::start(vec![http(
+        "400 Bad Request",
+        r#"{"code":"QuoteRefused","message":"flavor is not orderable"}"#,
+    )]);
+    let failure = floating_quote_retry_client(&clean_400, EARLY)
+        .quote_create_server(&ctx, input.clone())
+        .await
+        .unwrap_err();
+    let api = failure.error().api_error().unwrap();
+    assert_eq!(api.status(), Some(400));
+    assert_eq!(api.code(), "QuoteRefused");
+    assert_eq!(api.message(), "flavor is not orderable");
+    assert_eq!(clean_400.requests(), 1);
+
+    let reflected_400 = TestServer::start(vec![http(
+        "400 Bad Request",
+        &format!(r#"{{"code":"QuoteRefused","message":"bad {EARLY}"}}"#),
+    )]);
+    let failure = floating_quote_retry_client(&reflected_400, EARLY)
+        .quote_create_server(&ctx, input.clone())
+        .await
+        .unwrap_err();
+    let api = failure.error().api_error().unwrap();
+    assert_eq!(api.status(), Some(400));
+    assert_eq!(api.code(), "QuoteRefused");
+    assert_eq!(api.message(), "Bad Request");
+    assert!(!format!("{failure:?}").contains(EARLY));
+    assert_eq!(reflected_400.requests(), 1);
+
+    let reflected_403 = TestServer::start(vec![http(
+        "403 Forbidden",
+        &format!(r#"{{"code":"Forbidden","message":"denied {EARLY}"}}"#),
+    )]);
+    let failure = floating_quote_retry_client(&reflected_403, EARLY)
+        .quote_create_server(&ctx, input.clone())
+        .await
+        .unwrap_err();
+    assert_eq!(failure.error().class(), ErrorClass::PermissionDenied);
+    let api = failure.error().api_error().unwrap();
+    assert_eq!(api.status(), Some(403));
+    assert_eq!(api.message(), "Forbidden");
+    assert!(!format!("{failure:?}").contains(EARLY));
+    assert_eq!(reflected_403.requests(), 1);
+
+    let retried_429 = TestServer::start(vec![
+        http(
+            "429 Too Many Requests",
+            &format!(r#"{{"message":"slow down {EARLY}"}}"#),
+        ),
+        quote_body(20.0, ORDINARY),
+    ]);
+    let quote = floating_quote_retry_client(&retried_429, EARLY)
+        .quote_create_server(&ctx, input.clone())
+        .await
+        .unwrap();
+    assert_eq!(quote.optimum_price, 20.0);
+    assert_eq!(retried_429.requests(), 2);
+
+    let exhausted_502 = TestServer::start(vec![
+        http("502 Bad Gateway", "Bad Gateway"),
+        http("502 Bad Gateway", "Bad Gateway"),
+        http("502 Bad Gateway", "Bad Gateway"),
+        http("502 Bad Gateway", "Bad Gateway"),
+    ]);
+    let failure = floating_quote_retry_client(&exhausted_502, EARLY)
+        .quote_create_server(&ctx, input)
+        .await
+        .unwrap_err();
+    assert_eq!(failure.error().class(), ErrorClass::Api);
+    let api = failure.error().api_error().unwrap();
+    assert_eq!(api.status(), Some(502));
+    assert_eq!(api.code(), "ServerError");
+    assert_eq!(api.message(), "Bad Gateway");
+    assert!(api.retryable());
+    assert_eq!(exhausted_502.requests(), 4);
 }

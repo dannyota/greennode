@@ -510,7 +510,29 @@ async fn server_actions_write_rechecks_preflight_and_price_sources() {
 #[tokio::test]
 async fn server_group_writes_recheck_preflight_sources() {
     let (ctx, _) = RequestContext::new();
-    for (extra, expected_requests, expect_ok) in [(LATE, 1, false), (ORDINARY, 3, true)] {
+    for (extra, tokens, expected_requests, expected_dispatch, expect_ok) in [
+        (
+            LATE,
+            vec![EARLY, LATE, LATE],
+            1,
+            WriteDispatch::NotSent,
+            false,
+        ),
+        (
+            LATE,
+            vec![EARLY, EARLY, LATE],
+            2,
+            WriteDispatch::MayHaveBeenSent,
+            false,
+        ),
+        (
+            ORDINARY,
+            vec![EARLY, EARLY, LATE],
+            3,
+            WriteDispatch::NotAWrite,
+            true,
+        ),
+    ] {
         let server = TestServer::start(vec![
             reply(json!({
                 "data": {"uuid": "group-1", "name": "old", "description": "desc", "ignored": extra}
@@ -520,7 +542,7 @@ async fn server_group_writes_recheck_preflight_sources() {
                 "data": {"uuid": "group-1", "name": "new", "description": "desc"}
             })),
         ]);
-        let client = sequenced_client(&server, "hcm-3", vec![EARLY, LATE, LATE]);
+        let client = sequenced_client(&server, "hcm-3", tokens);
         let result = flow(
             "update_server_group_source",
             client.update_server_group(
@@ -536,7 +558,11 @@ async fn server_group_writes_recheck_preflight_sources() {
         assert_eq!(server.requests(), expected_requests);
         assert_eq!(result.is_ok(), expect_ok);
         if let Err(failure) = result {
-            assert_eq!(failure.write_dispatch(), WriteDispatch::NotSent);
+            assert_eq!(failure.write_dispatch(), expected_dispatch);
+            if expected_dispatch == WriteDispatch::MayHaveBeenSent {
+                assert_eq!(failure.error().class(), ErrorClass::NotSettled);
+                assert!(failure.partial().is_none());
+            }
             assert!(!format!("{failure:?}").contains(LATE));
         }
     }

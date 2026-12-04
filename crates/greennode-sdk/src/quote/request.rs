@@ -303,7 +303,11 @@ pub(crate) async fn exchange_direct_response_with_sources(
         raw_body: false,
         overflow_overrides_status: false,
         sensitive: false,
-        reflection: operation::Reflection::Guard,
+        reflection: if evidence.guards_reads() {
+            operation::Reflection::Guard
+        } else {
+            operation::Reflection::Redact
+        },
         no_redirect: true,
         report_redirect: true,
         retry_config: retry::Config::default(),
