@@ -129,7 +129,11 @@ and 120 for orders, within the caller's context. A call that finds a pending
 entry reconciles it first: a create under the pending attempt's own bound, and
 renew, recover or ensure under the 120-second order bound. Go keeps the same
 ledger (`monitor/quotas_write.go:129-173,324-350`,
-`quotas_lifecycle.go:395-415`).
+`quotas_lifecycle.go:395-415`). A pending entry's reconcile guidance survives a
+later exhaustion or screening refusal as the error's cause and reaches CLI
+stderr screened, as Go's `quotaPending` does; once the retained credentials pass
+the [matcher](sdk-matcher.md) bound, the guidance is withheld and the entry
+stays blocked.
 
 A channel create or update with a caller-supplied OTP sends its OTP validation
 first. A failed validation or a missing code stops the channel change, which

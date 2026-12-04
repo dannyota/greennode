@@ -388,7 +388,9 @@ impl Client {
                 } else {
                     error
                 };
-                if dispatch == WriteDispatch::NotSent || definitive_quota_refusal(retained_status) {
+                if dispatch == WriteDispatch::NotSent
+                    || definitive_quota_refusal(retained_status, &attempt.goal)
+                {
                     self.quota_ledger.clear(attempt.kind)?;
                     return Ok(SendState::Refused {
                         error,
@@ -407,8 +409,10 @@ impl Client {
     }
 }
 
-fn definitive_quota_refusal(status: Option<u16>) -> bool {
-    status.is_some_and(|status| (400..500).contains(&status))
+fn definitive_quota_refusal(status: Option<u16>, goal: &Goal) -> bool {
+    status.is_some_and(|status| {
+        (400..500).contains(&status) && !(status == 404 && matches!(goal, Goal::Delete { .. }))
+    })
 }
 
 struct PendingSend<'a> {
@@ -432,7 +436,7 @@ impl Drop for PendingSend<'_> {
             let status = status
                 .filter(|_| self.keep_status)
                 .map(|status| status.as_u16());
-            if definitive_quota_refusal(status) {
+            if definitive_quota_refusal(status, &self.attempt.goal) {
                 return;
             }
             self.attempt.evidence.absorb(&credentials);
@@ -542,7 +546,7 @@ pub(super) fn result<T: Screen>(
     dispatch: WriteDispatch,
     evidence: &Evidence,
 ) -> Result<T, Failure<T>> {
-    if !evidence.can_retain_partial() {
+    if crate::wire::product::exit::admission_exhausted() || !evidence.can_retain_partial() {
         let error = result.err().unwrap_or_else(|| Error::new(ErrorClass::Api));
         return Err(Failure::new(without_quota_evidence(error), None, dispatch));
     }
@@ -565,7 +569,7 @@ pub(super) fn result<T: Screen>(
     }
 }
 pub(super) fn quota_error(error: Error, evidence: &Evidence) -> Error {
-    if evidence.can_retain_partial() {
+    if !crate::wire::product::exit::admission_exhausted() && evidence.can_retain_partial() {
         screen_details(error, evidence)
     } else {
         without_quota_evidence(error)
@@ -573,9 +577,17 @@ pub(super) fn quota_error(error: Error, evidence: &Evidence) -> Error {
 }
 
 pub(super) fn without_quota_evidence(error: Error) -> Error {
-    error
+    let guidance = (crate::wire::product::exit::admission_exhausted()
+        && error.has_class(ErrorClass::NotSettled))
+    .then(|| error.detail::<String>().cloned())
+    .flatten();
+    let error = error
         .without_metadata()
-        .with_outer_detail(ErrorDetail::QuotaEvidenceIncomplete)
+        .with_outer_detail(ErrorDetail::QuotaEvidenceIncomplete);
+    match guidance {
+        Some(guidance) => error.with_outer_detail(guidance),
+        None => error,
+    }
 }
 
 pub(super) fn screen_quota(quota: &mut Option<Quota>, evidence: &Evidence) {

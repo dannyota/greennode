@@ -42,6 +42,49 @@ impl CredentialsProvider for SwitchBearer {
 }
 
 #[tokio::test]
+async fn refused_confirmation_keeps_guidance_when_refused_credentials_fit_the_matcher() {
+    let server = Server::start(vec![]);
+    let options = ConfigOptions::default()
+        .with_region("hcm-3".into())
+        .with_static_token(Secret::new("fixture-new-bearer"));
+    let config = Config::new(with_write_loopback(Product::Monitor, options, &server)).unwrap();
+    let client = Client::new(&config);
+    let mut evidence = Evidence::new();
+    evidence.absorb(&SentCredentials::for_test(vec![
+        Secret::new("fixture-retained-0"),
+        Secret::new("fixture-retained-1"),
+    ]));
+    let attempt = Attempt::new(
+        "monitor.CreateNotificationQuota",
+        Kind::Email,
+        Goal::Notification {
+            package: "emailfree".into(),
+        },
+        evidence,
+    );
+    client.quota_ledger.put(&attempt).unwrap();
+    let (ctx, _) = RequestContext::new();
+    let failure = crate::wire::product::exit::credential_limit_fixture(
+        0,
+        client.create_notification_quota(&ctx, CreateNotificationQuotaInput::new("Email")),
+    )
+    .await
+    .unwrap_err();
+    assert!(failure.error().has_class(ErrorClass::NotSettled));
+    assert!(failure.error().is_credential_exhaustion());
+    assert_eq!(failure.write_dispatch(), WriteDispatch::MayHaveBeenSent);
+    assert!(failure.partial().is_none());
+    assert_eq!(
+        failure.error().detail::<String>().map(String::as_str),
+        Some(
+            "monitor.CreateNotificationQuota: quota attempt remains unresolved; reconcile reads and inspect billing before another write"
+        )
+    );
+    assert_eq!(server.requests(), 0);
+    assert!(client.quota_ledger.get(Kind::Email).unwrap().is_some());
+}
+
+#[tokio::test]
 async fn refused_confirmation_bearer_preserves_the_notification_attempt_for_a_clean_read() {
     let body =
         include_bytes!("../../../../../tests/fixtures/monitor/notification_quota_email.json");
@@ -93,6 +136,7 @@ async fn refused_confirmation_bearer_preserves_the_notification_attempt_for_a_cl
     assert_eq!(failure.write_dispatch(), WriteDispatch::MayHaveBeenSent);
     assert!(failure.partial().is_none());
     assert!(failure.error().is_credential_exhaustion());
+    assert!(failure.error().detail::<String>().is_none());
     assert_eq!(server.requests(), 0);
     {
         let pending = client.quota_ledger.pending.lock().unwrap();

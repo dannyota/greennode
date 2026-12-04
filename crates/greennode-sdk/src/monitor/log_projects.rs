@@ -610,7 +610,12 @@ impl Client {
             input.gb_per_day
         }
         .checked_mul(days)
-        .ok_or_else(|| quote_input(format!("{op} quantity overflows"), evidence))?;
+        .ok_or_else(|| {
+            quote_input(
+                format!("{op} GBPerDay and RetentionDays produce an overflowing quantity"),
+                evidence,
+            )
+        })?;
         let ids = [retention.package_id.as_str()];
         if ids.iter().any(|id| evidence.id_reflects(id)) {
             return Err(read.invalid(evidence));
