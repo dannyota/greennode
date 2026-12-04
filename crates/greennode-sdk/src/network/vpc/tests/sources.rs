@@ -101,6 +101,40 @@ fn subnet_preflights(extra: [&str; 2]) -> Vec<Response> {
 }
 
 #[tokio::test]
+async fn subnet_acl_fallback_sources_are_rechecked_before_delete() {
+    for (trigger, page, expected) in [
+        (ORDINARY, ORDINARY, 8),
+        (LATE, ORDINARY, 7),
+        (ORDINARY, LATE, 7),
+    ] {
+        let server = Server::start(vec![
+            reply("200 OK", SUBNET),
+            reply("200 OK", "[]"),
+            reply("200 OK", EMPTY),
+            reply("200 OK", EMPTY),
+            reply("200 OK", r#"{"listData":[{"uuid":"acl-1","networkId":"vpc-1"}],"page":1,"pageSize":1,"totalPage":1,"totalItem":1}"#),
+            reply("500 Internal Server Error", &json!({"message": trigger}).to_string()),
+            reply("200 OK", &json!({"listData": [], "page": 1, "pageSize": 1, "totalPage": 0, "totalItem": 0, "ignored": page}).to_string()),
+            reply("200 OK", ""),
+        ]);
+        let client = rotating(&server, 7);
+        let mut input = DeleteSubnetInput::new("vpc-1", "subnet-1");
+        input.no_wait = true;
+        let result = flow(
+            "subnet_acl_fallback_sources_are_rechecked_before_delete",
+            client.delete_subnet(&RequestContext::new().0, input),
+        )
+        .await;
+        assert_eq!(server.requests(), expected);
+        assert_eq!(result.is_ok(), expected == 8);
+        if let Err(failure) = result {
+            assert_eq!(failure.write_dispatch(), WriteDispatch::NotSent);
+            assert!(!format!("{failure:?}").contains(LATE));
+        }
+    }
+}
+
+#[tokio::test]
 async fn network_fanout_rechecks_parent() {
     let mut outcomes = Vec::new();
     for extra in [ORDINARY, LATE] {

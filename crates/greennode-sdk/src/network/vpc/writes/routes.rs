@@ -131,7 +131,17 @@ impl Client {
                 .target
                 .parse::<IpAddr>()
                 .map_err(|_| {
-                    super::wire::input(op, "requires Target to be an IP address without a zone")
+                    let zoned = input.target.split_once('%').is_some_and(|(address, zone)| {
+                        !zone.is_empty() && address.parse::<std::net::Ipv6Addr>().is_ok()
+                    });
+                    super::wire::input(
+                        op,
+                        if zoned {
+                            "requires Target an IP address without a zone"
+                        } else {
+                            "requires Target an IP address"
+                        },
+                    )
                 })?
                 .to_string();
             let table = write.active_table(op, id).await.map_err(not_sent)?;
@@ -220,9 +230,9 @@ fn route_destination<T>(op: &'static str, value: &str) -> Result<String, Failure
         Some((ip, bits, true)) => Ok(format!("{ip}/{bits}")),
         Some(_) => Err(input(
             op,
-            "requires DestinationCIDR to have no host bits set",
+            "requires DestinationCIDR a CIDR prefix with no host bits set",
         )),
-        None => Err(input(op, "requires DestinationCIDR to be a CIDR prefix")),
+        None => Err(input(op, "requires DestinationCIDR a CIDR prefix")),
     }
 }
 

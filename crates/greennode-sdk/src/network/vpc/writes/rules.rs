@@ -73,17 +73,17 @@ fn new_rule(
 ) -> Result<NetworkAclRule, Failure<AddNetworkAclRuleOutput>> {
     let op = ADD.id;
     if !(1..=1999).contains(&input.priority) {
-        return Err(super::wire::input(op, "requires Priority to be 1 to 1999"));
+        return Err(super::wire::input(op, "requires Priority 1 to 1999"));
     }
     let cidr = match prefix(&input.cidr) {
         Some((ip, bits, true)) => format!("{ip}/{bits}"),
         Some(_) => {
             return Err(super::wire::input(
                 op,
-                "requires CIDR to have no host bits set",
+                "requires CIDR a CIDR prefix with no host bits set",
             ));
         }
-        None => return Err(super::wire::input(op, "requires CIDR to be a CIDR prefix")),
+        None => return Err(super::wire::input(op, "requires CIDR a CIDR prefix")),
     };
     let protocol = match crate::go_text::go_upper(&input.protocol).as_str() {
         "ANY" => "ANY",
@@ -93,41 +93,35 @@ fn new_rule(
         _ => {
             return Err(super::wire::input(
                 op,
-                "requires Protocol to be one of ANY, tcp, udp, icmp (case-insensitive)",
+                "requires Protocol ANY, tcp, udp, or icmp (case-insensitive)",
             ));
         }
     };
     let (min, max) = (input.port_range_min, input.port_range_max);
     if !(0..=65535).contains(&min) {
-        return Err(super::wire::input(
-            op,
-            "requires PortRangeMin to be 0 to 65535",
-        ));
+        return Err(super::wire::input(op, "requires PortRangeMin 0 to 65535"));
     }
     if !(0..=65535).contains(&max) {
-        return Err(super::wire::input(
-            op,
-            "requires PortRangeMax to be 0 to 65535",
-        ));
+        return Err(super::wire::input(op, "requires PortRangeMax 0 to 65535"));
     }
     let max = if max == 0 { min } else { max };
     if min > max {
         return Err(super::wire::input(
             op,
-            "requires PortRangeMin at or below PortRangeMax",
+            "requires PortRangeMin at most PortRangeMax",
         ));
     }
     match protocol {
         "ANY" if (min, max) != (0, 65535) => {
             return Err(super::wire::input(
                 op,
-                "requires PortRangeMin 0 and PortRangeMax 65535 for protocol ANY",
+                "requires PortRangeMin and PortRangeMax 0 and 65535 for protocol ANY",
             ));
         }
         "icmp" if min != 0 || !matches!(max, 0 | 65535) => {
             return Err(super::wire::input(
                 op,
-                "requires PortRangeMin 0 and PortRangeMax 65535, or both 0, for protocol icmp",
+                "requires PortRangeMin and PortRangeMax 0 and 65535, or both 0, for protocol icmp",
             ));
         }
         "tcp" | "udp" if (min, max) == (0, 0) => {
@@ -238,7 +232,7 @@ impl Client {
             let (direction, priority) = (&settings.direction, settings.priority);
             write.check(op, &[("Direction", direction)], &[("NetworkACLID", id)])?;
             if priority < 0 {
-                return Err(input(op, "requires Priority to be zero or greater"));
+                return Err(input(op, "requires Priority a non-negative number"));
             }
             let acl = write.active_acl(op, id).await.map_err(not_sent)?;
             let Some((index, row)) = acl.rules.iter().enumerate().find(|(_, row)| {
