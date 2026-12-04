@@ -112,6 +112,37 @@ async fn exhausted_pending_notification_order_prints_reconcile_guidance() {
 }
 
 #[test]
+fn quota_delete_unproven_404_exits_with_invalid_response() {
+    for (args, replies, requests) in [
+        (
+            &["delete-notification-quota", "--kind", "Email", "--yes"][..],
+            vec![response_with_status("404 Not Found", "")],
+            1,
+        ),
+        (
+            &[
+                "delete-synthetic-quota",
+                "--expected-quota-id",
+                "quota-1",
+                "--yes",
+            ][..],
+            vec![
+                response_with_status("200 OK", SYNTH),
+                response_with_status("404 Not Found", ""),
+            ],
+            2,
+        ),
+    ] {
+        let server = Server::start(replies);
+        let (exit, _, stderr) = invoke(args, &server);
+        assert_eq!(exit, ExitCode::from(1));
+        let error: serde_json::Value = serde_json::from_slice(&stderr).unwrap();
+        assert_eq!(error["error"]["code"], "InvalidResponse");
+        assert_eq!(server.requests(), requests);
+    }
+}
+
+#[test]
 fn quota_lifecycle_writes_match_go_output_and_warning() {
     let email_enabled = EMAIL.replace("\"autoRenew\": 0", "\"autoRenew\": 1");
     let email_disabled = EMAIL.replace("\"autoRenewPeriod\": 1", "\"autoRenewPeriod\": 0");

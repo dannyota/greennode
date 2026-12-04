@@ -7,6 +7,163 @@ const QUOTA: &str = include_str!("../fixtures/monitor/notification_quota_email.j
 const USAGE: &str = include_str!("../fixtures/monitor/notification_usage_email.json");
 
 #[tokio::test]
+async fn quota_delete_oversized_404_is_invalid_response() {
+    use greennode_sdk::monitor::DeleteNotificationQuotaInput;
+    let body = "x".repeat((1 << 20) + 1);
+    let server = Server::start(vec![response("404 Not Found", &body)]);
+    let (ctx, _) = RequestContext::new();
+    let failure = super::channel_writes::client(&server)
+        .delete_notification_quota(&ctx, DeleteNotificationQuotaInput::new("Email"))
+        .await
+        .unwrap_err();
+    assert_eq!(
+        failure.error().api_error().map(|api| api.code()),
+        Some("InvalidResponse")
+    );
+    assert_eq!(server.requests(), 1);
+}
+
+#[tokio::test]
+async fn quota_delete_unproven_404_is_invalid_response() {
+    use greennode_sdk::monitor::DeleteNotificationQuotaInput;
+    let (ctx, _) = RequestContext::new();
+    for body in ["", "{", "null"] {
+        let server = Server::start(vec![response("404 Not Found", body)]);
+        let failure = super::channel_writes::client(&server)
+            .delete_notification_quota(&ctx, DeleteNotificationQuotaInput::new("Email"))
+            .await
+            .unwrap_err();
+        assert_eq!(failure.error().class(), ErrorClass::Api);
+        assert_eq!(
+            failure.error().api_error().map(|api| api.code()),
+            Some("InvalidResponse")
+        );
+        assert_eq!(server.requests(), 1);
+    }
+}
+
+#[tokio::test]
+async fn synthetic_delete_detail_404_is_invalid_response() {
+    use greennode_sdk::monitor::DeleteSyntheticQuotaInput;
+    let (ctx, _) = RequestContext::new();
+    let synthetic = include_str!("../fixtures/monitor/synthetic_quote_renewal.json");
+    let detail = include_str!("../fixtures/monitor/quota_quota_detail.json");
+    for (body, refreshed) in [
+        ("", true),
+        ("", false),
+        (r#"{"message":"Not found synthetic quota"}"#, false),
+    ] {
+        let mut replies = vec![response("200 OK", synthetic)];
+        if refreshed {
+            replies.extend([response("200 OK", detail), response("200 OK", synthetic)]);
+        }
+        replies.push(response("404 Not Found", body));
+        let server = Server::start(replies);
+        let failure = super::channel_writes::client(&server)
+            .delete_synthetic_quota(&ctx, DeleteSyntheticQuotaInput::new("quota-1"))
+            .await
+            .unwrap_err();
+        assert_eq!(failure.error().class(), ErrorClass::Api);
+        assert_eq!(
+            failure.error().api_error().map(|api| api.code()),
+            Some("InvalidResponse")
+        );
+        assert_eq!(
+            failure.error().api_error().map(|api| api.message()),
+            Some("quota detail response withheld")
+        );
+        assert_eq!(server.requests(), if refreshed { 4 } else { 2 });
+    }
+}
+
+#[tokio::test]
+async fn quota_delete_normalizes_a_screened_not_found_code() {
+    use greennode_sdk::testing::{Product, with_write_loopback};
+    use greennode_sdk::{
+        Config, ConfigOptions, Secret,
+        monitor::{Client, DeleteNotificationQuotaInput},
+    };
+    let server = Server::start(vec![response("404 Not Found", "")]);
+    let options = ConfigOptions::default()
+        .with_region("hcm-3".into())
+        .with_static_token(Secret::new("NotFound"));
+    let config = Config::new(with_write_loopback(Product::Monitor, options, &server)).unwrap();
+    let (ctx, _) = RequestContext::new();
+    let failure = Client::new(&config)
+        .delete_notification_quota(&ctx, DeleteNotificationQuotaInput::new("Email"))
+        .await
+        .unwrap_err();
+    assert_eq!(failure.error().class(), ErrorClass::Api);
+    assert_eq!(
+        failure.error().api_error().map(|api| api.code()),
+        Some("InvalidResponse")
+    );
+    assert!(!format!("{failure:?}").contains("NotFound"));
+    assert_eq!(server.requests(), 1);
+}
+
+#[tokio::test]
+async fn notification_create_keeps_not_found_for_unproven_404() {
+    use greennode_sdk::monitor::CreateNotificationQuotaInput;
+    let server = Server::start(vec![response("404 Not Found", "")]);
+    let (ctx, _) = RequestContext::new();
+    let failure = super::channel_writes::client(&server)
+        .create_notification_quota(&ctx, CreateNotificationQuotaInput::new("Email"))
+        .await
+        .unwrap_err();
+    assert_eq!(failure.error().class(), ErrorClass::NotFound);
+    assert_eq!(server.requests(), 1);
+}
+
+#[tokio::test]
+async fn synthetic_delete_empty_confirmation_is_not_settled() {
+    use greennode_sdk::monitor::DeleteSyntheticQuotaInput;
+    let synthetic = include_str!("../fixtures/monitor/synthetic_quote_renewal.json");
+    let detail = include_str!("../fixtures/monitor/quota_quota_detail.json");
+    let server = Server::start(vec![
+        response("200 OK", synthetic),
+        response("200 OK", detail),
+        response("200 OK", synthetic),
+        response("200 OK", detail),
+        response("204 No Content", ""),
+        response("404 Not Found", ""),
+    ]);
+    let (ctx, _) = RequestContext::new();
+    let failure = super::channel_writes::client(&server)
+        .delete_synthetic_quota(&ctx, DeleteSyntheticQuotaInput::new("quota-1"))
+        .await
+        .unwrap_err();
+    assert!(failure.error().has_class(ErrorClass::NotSettled));
+    assert_eq!(
+        failure.error().api_error().map(|api| api.code()),
+        Some("InvalidResponse")
+    );
+    assert_eq!(server.requests(), 6);
+}
+
+#[tokio::test]
+async fn quota_delete_empty_confirmation_is_not_settled() {
+    use greennode_sdk::monitor::DeleteNotificationQuotaInput;
+    let server = Server::start(vec![
+        response("200 OK", QUOTA),
+        response("200 OK", QUOTA),
+        response("204 No Content", ""),
+        response("404 Not Found", ""),
+    ]);
+    let (ctx, _) = RequestContext::new();
+    let failure = super::channel_writes::client(&server)
+        .delete_notification_quota(&ctx, DeleteNotificationQuotaInput::new("Email"))
+        .await
+        .unwrap_err();
+    assert!(failure.error().has_class(ErrorClass::NotSettled));
+    assert_eq!(
+        failure.error().api_error().map(|api| api.code()),
+        Some("InvalidResponse")
+    );
+    assert_eq!(server.requests(), 4);
+}
+
+#[tokio::test]
 async fn sms_delete_only_confirms_the_sms_absence_message() {
     let (ctx, _) = RequestContext::new();
     for (body, confirmed) in [

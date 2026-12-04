@@ -72,7 +72,8 @@ impl<'a> Reader<'a> {
                     decode(&raw).ok_or_else(|| read.invalid(evidence))
                 },
             )
-            .await?;
+            .await
+            .map_err(|error| self.delete_read_error(&read, segments, false, error))?;
         Ok(value)
     }
 
@@ -152,6 +153,40 @@ impl<'a> Reader<'a> {
                 },
             )
             .await
+            .map_err(|error| {
+                self.delete_read_error(&read, segments, expected_absence.is_some(), error)
+            })
+    }
+
+    fn delete_read_error(
+        &self,
+        read: &Read,
+        segments: &[&str],
+        may_prove_absence: bool,
+        error: Error,
+    ) -> Error {
+        if !matches!(
+            read.id,
+            "monitor.DeleteNotificationQuota" | "monitor.DeleteSyntheticQuota"
+        ) || matches!(
+            error.class(),
+            crate::ErrorClass::Cancelled | crate::ErrorClass::DeadlineExceeded
+        ) || error.is_credential_exhaustion()
+            || !crate::wire::product::absence::is_not_found_diagnostic(&error)
+        {
+            return error;
+        }
+        let target =
+            crate::wire::product::absence::AbsenceRoute::global(read.id, "GET", read.route);
+        if may_prove_absence && error.absence_sources(target, segments).is_some() {
+            return error;
+        }
+        let message = if read.route == "billing-api/v2/synthetic/{}/quota-detail" {
+            "quota detail response withheld"
+        } else {
+            "quota response withheld"
+        };
+        read.error(None, "InvalidResponse", message, false, &self.evidence)
     }
 
     fn check_budget(&self, segments: &[&str]) -> Result<(), Error> {
