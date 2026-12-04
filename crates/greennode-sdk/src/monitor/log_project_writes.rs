@@ -111,7 +111,7 @@ impl Client {
                 .await.map_err(not_sent)?;
             if existing.is_some() {
                 return Err(not_sent(input_error(format!(
-                    "vngcloud: invalid input: {}: a log project with that name already exists",
+                    "vngcloud: invalid input: {} requires Name a name not already used by a log project",
                     ORDER.id
                 ))));
             }

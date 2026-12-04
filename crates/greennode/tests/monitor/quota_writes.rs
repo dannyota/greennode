@@ -30,6 +30,134 @@ const WARNING: &str =
     include_str!("../fixtures/monitor/set-synthetic-quota-auto-renew.stderr.golden");
 
 #[test]
+fn exhausted_pending_notification_order_prints_reconcile_guidance() {
+    std::thread::Builder::new()
+        .stack_size(1 << 20)
+        .spawn(|| {
+            tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap()
+                .block_on(exhausted_pending_notification_order());
+        })
+        .unwrap()
+        .join()
+        .unwrap();
+}
+
+async fn exhausted_pending_notification_order() {
+    use greennode::cli::{Invocation, run_invocation};
+    use greennode_sdk::testing::{Product, credential_limit_fixture, with_write_loopback};
+    use greennode_sdk::{
+        ConfigOptions, CredentialsProvider, Error, RequestContext, Secret, SystemClock, Token,
+    };
+    use std::{
+        ffi::OsString,
+        future::Future,
+        pin::Pin,
+        sync::{
+            Arc,
+            atomic::{AtomicUsize, Ordering},
+        },
+    };
+
+    struct Rotating(AtomicUsize);
+    impl CredentialsProvider for Rotating {
+        fn token<'a>(
+            &'a self,
+            _: &'a RequestContext,
+        ) -> Pin<Box<dyn Future<Output = Result<Token, Error>> + Send + 'a>> {
+            Box::pin(async move {
+                let n = self.0.fetch_add(1, Ordering::SeqCst);
+                Ok(Token::new(
+                    Secret::new(format!("fixture-rotating-{n}")),
+                    None,
+                ))
+            })
+        }
+        fn invalidate<'a>(
+            &'a self,
+            _: &'a RequestContext,
+            _: &'a Secret,
+        ) -> Pin<Box<dyn Future<Output = Result<(), Error>> + Send + 'a>> {
+            Box::pin(async { Ok(()) })
+        }
+    }
+    let server = Server::start(vec![
+        response_with_status("404 Not Found", ABSENT),
+        response_with_status("200 OK", PACKAGES),
+        response_with_status("200 OK", FREE),
+        response_with_status("404 Not Found", ABSENT),
+        response_with_status("200 OK", r#"{"orderId":"order-1","paymentUrl":null}"#),
+    ]);
+    let options =
+        ConfigOptions::default().with_credentials_provider(Arc::new(Rotating(AtomicUsize::new(0))));
+    let context = RequestContext::new().0;
+    let (mut stdin, mut stdout, mut stderr) = (std::io::empty(), Vec::new(), Vec::new());
+    let status = credential_limit_fixture(
+        5,
+        run_invocation(Invocation {
+            args: [
+                "greennode",
+                "monitor",
+                "create-notification-quota",
+                "--kind",
+                "Email",
+            ]
+            .into_iter()
+            .map(OsString::from)
+            .collect(),
+            source: &super::Source,
+            config_options: with_write_loopback(Product::Monitor, options, &server),
+            stdin: &mut stdin,
+            stdout: &mut stdout,
+            stderr: &mut stderr,
+            stdin_terminal: false,
+            stdout_terminal: false,
+            stderr_terminal: false,
+            clock: Arc::new(SystemClock),
+            context: &context,
+        }),
+    )
+    .await;
+    assert_eq!(status, ExitCode::from(1));
+    assert!(stdout.is_empty());
+    assert_eq!(server.requests(), 5);
+    assert!(stderr == b"{\"error\":{\"code\":\"NotSettled\",\"message\":\"monitor.CreateNotificationQuota: quota attempt remains unresolved; reconcile reads and inspect billing before another write\",\"operation\":\"monitor.CreateNotificationQuota\"}}\n");
+}
+
+#[test]
+fn quota_delete_unproven_404_exits_with_invalid_response() {
+    for (args, replies, requests) in [
+        (
+            &["delete-notification-quota", "--kind", "Email", "--yes"][..],
+            vec![response_with_status("404 Not Found", "")],
+            1,
+        ),
+        (
+            &[
+                "delete-synthetic-quota",
+                "--expected-quota-id",
+                "quota-1",
+                "--yes",
+            ][..],
+            vec![
+                response_with_status("200 OK", SYNTH),
+                response_with_status("404 Not Found", ""),
+            ],
+            2,
+        ),
+    ] {
+        let server = Server::start(replies);
+        let (exit, _, stderr) = invoke(args, &server);
+        assert_eq!(exit, ExitCode::from(1));
+        let error: serde_json::Value = serde_json::from_slice(&stderr).unwrap();
+        assert_eq!(error["error"]["code"], "InvalidResponse");
+        assert_eq!(server.requests(), requests);
+    }
+}
+
+#[test]
 fn quota_lifecycle_writes_match_go_output_and_warning() {
     let email_enabled = EMAIL.replace("\"autoRenew\": 0", "\"autoRenew\": 1");
     let email_disabled = EMAIL.replace("\"autoRenewPeriod\": 1", "\"autoRenewPeriod\": 0");

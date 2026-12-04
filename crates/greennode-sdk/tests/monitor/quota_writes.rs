@@ -183,6 +183,117 @@ async fn get_synthetic_quota_follows_a_same_origin_detail_redirect() {
 }
 
 #[tokio::test]
+async fn quota_delete_preflight_requires_the_exact_missing_quota_reply() {
+    let (ctx, _) = RequestContext::new();
+    for (body, expected) in [
+        (ABSENT, ErrorClass::NotFound),
+        (r#"{"message":"unrelated"}"#, ErrorClass::Api),
+    ] {
+        let server = Server::start(vec![response("404 Not Found", body)]);
+        let failure = client(&server)
+            .delete_notification_quota(&ctx, DeleteNotificationQuotaInput::new("Email"))
+            .await
+            .unwrap_err();
+        assert_eq!(failure.error().class(), expected);
+        if expected == ErrorClass::Api {
+            assert_eq!(
+                failure.error().api_error().map(|api| api.code()),
+                Some("InvalidResponse")
+            );
+        }
+        assert_eq!(failure.write_dispatch(), WriteDispatch::NotSent);
+        assert_eq!(server.requests(), 1);
+    }
+}
+
+#[tokio::test]
+async fn quota_delete_refuses_redirected_mutation() {
+    let server = Server::start(vec![
+        response("200 OK", EMAIL),
+        response("200 OK", EMAIL),
+        Response::Http {
+            status: "307 Temporary Redirect".into(),
+            headers: vec![
+                ("Location".into(), "/billing-api/v1/email/quota".into()),
+                ("Content-Length".into(), "0".into()),
+            ],
+            body: vec![],
+        },
+        response("204 No Content", ""),
+    ]);
+    let (ctx, _) = RequestContext::new();
+    let failure = client(&server)
+        .delete_notification_quota(&ctx, DeleteNotificationQuotaInput::new("Email"))
+        .await
+        .unwrap_err();
+    assert!(failure.error().has_class(ErrorClass::NotSettled));
+    assert_eq!(server.requests(), 3);
+}
+
+#[tokio::test]
+async fn quota_delete_refuses_redirected_preflight() {
+    let server = Server::start(vec![
+        Response::Http {
+            status: "307 Temporary Redirect".into(),
+            headers: vec![
+                ("Location".into(), "/billing-api/v1/email/quota".into()),
+                ("Content-Length".into(), "0".into()),
+            ],
+            body: vec![],
+        },
+        response("200 OK", EMAIL),
+    ]);
+    let (ctx, _) = RequestContext::new();
+    let failure = client(&server)
+        .delete_notification_quota(&ctx, DeleteNotificationQuotaInput::new("Email"))
+        .await
+        .unwrap_err();
+    assert_eq!(failure.write_dispatch(), WriteDispatch::NotSent);
+    assert_eq!(server.requests(), 1);
+}
+
+#[tokio::test]
+async fn quota_delete_404_retains_attempt_until_exact_absence() {
+    let server = Server::start(vec![
+        response("200 OK", EMAIL),
+        response("200 OK", EMAIL),
+        response("404 Not Found", ABSENT),
+        response("404 Not Found", ABSENT),
+    ]);
+    let client = client(&server);
+    let (ctx, _) = RequestContext::new();
+    let input = DeleteNotificationQuotaInput::new("Email");
+    let failure = client
+        .delete_notification_quota(&ctx, input.clone())
+        .await
+        .unwrap_err();
+    assert!(failure.error().has_class(ErrorClass::NotSettled));
+    assert_eq!(failure.write_dispatch(), WriteDispatch::MayHaveBeenSent);
+    assert_eq!(server.requests(), 3);
+    let result = client.delete_notification_quota(&ctx, input).await.unwrap();
+    assert_eq!(result.stage, "settled");
+    assert_eq!(server.requests(), 4);
+}
+
+#[tokio::test]
+async fn notification_delete_rejects_unproven_confirmation_404() {
+    let server = Server::start(vec![
+        response("200 OK", EMAIL),
+        response("200 OK", EMAIL),
+        response("204 No Content", ""),
+        response("404 Not Found", r#"{"message":"unrelated"}"#),
+    ]);
+    let (ctx, _) = RequestContext::new();
+    let failure = client(&server)
+        .delete_notification_quota(&ctx, DeleteNotificationQuotaInput::new("Email"))
+        .await
+        .unwrap_err();
+    assert!(failure.error().has_class(ErrorClass::NotSettled));
+    assert_eq!(failure.write_dispatch(), WriteDispatch::MayHaveBeenSent);
+    assert_eq!(server.requests(), 4);
+}
+
+#[tokio::test]
 async fn notification_delete_refuses_changed_terms_and_confirms_through_the_source_404() {
     let (ctx, _) = RequestContext::new();
     let changed = EMAIL.replace("emailfree", "emailplus");

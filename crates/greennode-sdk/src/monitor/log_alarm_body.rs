@@ -120,10 +120,9 @@ pub(super) fn validate_request(
 
 pub(super) fn validate_threshold<T>(op: &str, value: f64) -> Result<(), Failure<T>> {
     if !value.is_finite() {
-        return Err(super::mutation::not_sent(usage(
-            op,
-            "ThresholdValue must be a finite number",
-        )));
+        return Err(super::mutation::not_sent(input_error(format!(
+            "vngcloud: invalid input: {op} requires ThresholdValue a finite number"
+        ))));
     }
     Ok(())
 }

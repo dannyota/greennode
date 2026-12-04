@@ -9,6 +9,58 @@ use greennode_sdk::{Config, ConfigOptions, ErrorClass, RequestContext, Secret, W
 const CHANNELS: &str = include_str!("../fixtures/monitor/remaining_channels.json");
 const CREATED: &str = r#"{"id":"channel-new","name":"Alerts","address":"example@example.test","createdDate":"2000-01-01"}"#;
 
+#[tokio::test]
+async fn channel_type_errors_match_the_baseline_without_requests() {
+    let server = Server::start(vec![]);
+    let (ctx, _) = RequestContext::new();
+    let client = client(&server);
+    let create = client
+        .create_channel(
+            &ctx,
+            CreateChannelInput::new("Alerts", "bad-type", "address"),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(
+        create.error().detail::<String>().map(String::as_str),
+        Some(
+            "vngcloud: invalid input: monitor.CreateChannel requires Type Email, Slack, SMS, Telegram, or Webhook"
+        )
+    );
+    let otp = client
+        .send_channel_otp(&ctx, SendChannelOtpInput::new("bad-type", "address"))
+        .await
+        .unwrap_err();
+    assert_eq!(
+        otp.error().detail::<String>().map(String::as_str),
+        Some(
+            "vngcloud: invalid input: monitor.SendChannelOTP requires Type Email, Slack, SMS, or Telegram"
+        )
+    );
+    assert_eq!(server.requests(), 0);
+}
+
+#[tokio::test]
+async fn webhook_update_rejects_otp_with_baseline_diagnostic() {
+    let server = Server::start(vec![response("200 OK", CHANNELS)]);
+    let (ctx, _) = RequestContext::new();
+    let mut input = UpdateChannelInput::new("channel-1");
+    input.name = Some("Changed".into());
+    input.otp_ref = "ref-1".into();
+    input.otp = Secret::new("123456");
+    let failure = client(&server)
+        .update_channel(&ctx, input)
+        .await
+        .unwrap_err();
+    assert_eq!(
+        failure.error().detail::<String>().map(String::as_str),
+        Some(
+            "vngcloud: invalid input: monitor.UpdateChannel requires OTPRef and OTP empty values for a Webhook channel"
+        )
+    );
+    assert_eq!(server.requests(), 1);
+}
+
 pub(super) fn client(server: &Server) -> Client {
     let options = ConfigOptions::default()
         .with_region("hcm-3".into())
