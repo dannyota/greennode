@@ -8,7 +8,7 @@ use super::wire::{Family, Read, input_error};
 use crate::model::wire::go_json;
 use crate::wire::product::{
     evidence::Evidence,
-    guard::{AcknowledgedId, SourceSet},
+    guard::{AcknowledgedId, ReceiptClass, SourceSet},
     operation::{Operation, Reflection, RouteAuth, execute_raw},
     options::{DispatchObservation, DispatchObserver, Options, Sources},
     redirect::{Classification, Retry},
@@ -44,6 +44,7 @@ pub(super) struct Mutation {
     pub(super) no_redirect: bool,
     pub(super) private: bool,
     pub(super) absence_message: Option<(&'static str, &'static str, &'static str)>,
+    pub(super) fallback_absence: bool,
 }
 
 impl Mutation {
@@ -64,6 +65,7 @@ impl Mutation {
             no_redirect: false,
             private: true,
             absence_message: None,
+            fallback_absence: false,
         }
     }
 
@@ -264,12 +266,13 @@ impl Client {
             .session
             .runtime(ctx, &mut jitter)
             .map_err(|error| not_sent(*error))?;
+        let empty = SourceSet::default();
         let response = execute_raw(
             runtime,
             base,
             &operation,
             &Options {
-                sources: guard.sources.map_or(Sources::Legacy, Sources::Declared),
+                sources: Sources::Declared(guard.sources.unwrap_or(&empty)),
                 subordinate_write: mutation.route == super::channel_writes::VALIDATE_ROUTE,
                 dispatch_observer: guard.dispatch.map(DispatchObservation),
                 identifier_values: identifiers,
@@ -311,6 +314,15 @@ impl Client {
                         .with_bad_request_absence(target, (prefix, suffix), id, error)
                         .classify_bad_request_absence(resource, id, evidence);
                 }
+                if mutation.fallback_absence
+                    && (response.status == StatusCode::BAD_REQUEST
+                        || response.status.is_server_error())
+                    && let Some(receipt) = response.clean_receipt()
+                    && let Ok(proof) = receipt.guard_source((), ReceiptClass::Ordinary, evidence)
+                    && let Ok(sources) = proof.sources()
+                {
+                    error = error.with_receipt_detail(FallbackSource(sources.clone()));
+                }
                 maybe_sent(screen_details(error, evidence))
             })?;
         Ok(Reply {
@@ -318,6 +330,16 @@ impl Client {
             response: Box::new(response),
         })
     }
+}
+
+struct FallbackSource(SourceSet);
+
+impl crate::error::ReceiptDetail for FallbackSource {}
+
+pub(super) fn fallback_sources(error: &Error) -> Option<&SourceSet> {
+    error
+        .receipt_detail::<FallbackSource>()
+        .map(|source| &source.0)
 }
 
 pub(super) struct GuardedBody<'a, T> {
@@ -562,5 +584,58 @@ mod receipt_tests {
         })
         .await;
         assert_eq!(server.requests(), 1);
+    }
+
+    #[tokio::test]
+    async fn empty_declared_monitor_requests_ignore_unrelated_dirty_receipts() {
+        use crate::monitor::wire::{Family, Read};
+        use crate::testing::{Product, with_write_loopback};
+
+        const LATE: &str = "fixture-unrelated-dirty-monitor-bearer";
+        let ok = || Response::Http {
+            status: "200 OK".into(),
+            headers: vec![("Content-Length".into(), "2".into())],
+            body: b"{}".to_vec(),
+        };
+        let server = Server::start(vec![ok(), ok()]);
+        let config = Config::new(with_write_loopback(
+            Product::Monitor,
+            ConfigOptions::default()
+                .with_region("hcm-3".into())
+                .with_static_token(Secret::new(LATE)),
+            &server,
+        ))
+        .unwrap();
+        let client = Client::new(&config);
+        let (ctx, _) = RequestContext::new();
+        exit::scope(async {
+            let mut evidence = Evidence::for_write();
+            assert!(evidence.keep_guard_for_test("monitor.unrelated", LATE.as_bytes()));
+            let read = Read {
+                id: "monitor.GetCheck",
+                route: "vmonitor-uptime-manager/v1/uptimes/{}",
+                limit: 1024,
+                family: Family::Plain { strict: true },
+            };
+            client
+                .read(&ctx, &read, &["chk-1"], &[], &mut evidence)
+                .await
+                .unwrap();
+            let delete = Mutation {
+                discard_ack: true,
+                retry: Retry::Repeatable,
+                ..Mutation::standard(
+                    "monitor.DeleteCheck",
+                    "vmonitor-uptime-manager/v1/uptimes/{}",
+                    &Method::DELETE,
+                )
+            };
+            client
+                .mutate::<()>(&ctx, &delete, &["chk-1"], None, &mut evidence)
+                .await
+                .unwrap();
+        })
+        .await;
+        assert_eq!(server.requests(), 2);
     }
 }

@@ -62,20 +62,6 @@ pub(super) trait Wire: Default {
     }
 }
 
-pub(super) struct WireOperands<'a, T>(pub(super) &'a T);
-
-impl<T> std::fmt::Debug for WireOperands<'_, T> {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter.write_str("WireOperands")
-    }
-}
-
-impl<T: Wire> PublicOutput for WireOperands<'_, T> {
-    fn public_reflects(&self, scan: &FieldScan<'_>, identifier: bool) -> bool {
-        self.0.scan_operands(scan, identifier)
-    }
-}
-
 pub(super) fn field<'a>(
     fields: &BTreeMap<String, &'a RawValue>,
     name: &str,

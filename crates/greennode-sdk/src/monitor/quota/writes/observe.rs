@@ -28,10 +28,15 @@ impl Client {
         bound: Duration,
     ) -> Result<Option<Quota>, Error> {
         let result = async {
-            let goal = attempt
+            let mut goal = attempt
                 .goal_sources
                 .sources(&attempt.evidence)
                 .map_err(|error| *error)?;
+            let order = attempt
+                .order_sources
+                .sources(&attempt.evidence)
+                .map_err(|error| *error)?;
+            goal.extend(&order);
             let mut poll = attempt
                 .poll_sources
                 .sources(&attempt.evidence)

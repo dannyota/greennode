@@ -1,25 +1,29 @@
-use crate::wire::product::guard::{Guarded, guarded_poll};
-use std::{collections::BTreeMap, time::Duration};
+mod support;
+
+use support::{busy_message, screen_body, validate_guard_string};
+pub(super) use support::{canonical_field, child_busy, encode_body, lb_busy, not_sent, progress};
+
+use std::time::Duration;
 
 use bytes::Bytes;
 use http::{Method, StatusCode};
 use serde::Serialize;
-use serde_json::value::RawValue;
 
 use crate::model::wire::{WireField, go_json};
 use crate::wire::product::{
     evidence::Evidence,
+    guard::{AcknowledgedId, Guarded, SourceSet, decide_with_sources, guarded_poll},
     operation::{self, Operation, RouteAuth},
-    options::{Options, PathIds},
+    options::{Options, PathIds, Sources},
+    output::PublicOutput,
     redirect::{Classification, Retry},
     retry,
 };
-use crate::wire::strict_json::{Shape, field_matches};
-use crate::{ApiError, ContextEnd, Error, ErrorClass, Failure, RequestContext, WriteDispatch};
+use crate::wire::strict_json::Shape;
+use crate::{ApiError, Error, ErrorClass, Failure, RequestContext, WriteDispatch};
 
-use super::deletes::{context_error, local, safe_text};
-use super::wire::{DecodeError, Envelope, Read, invalid_input, screen_input, validate_ids};
-use super::{Client, WriteError, ZonedLoadBalancer, guard};
+use super::wire::{DecodeError, Envelope, Read, screen_input, validate_ids};
+use super::{Client, Listener, Policy, Pool, ZonedLoadBalancer, guard};
 
 pub(super) const INTERVAL: Duration = Duration::from_secs(5);
 pub(super) const BOUND: Duration = Duration::from_secs(600);
@@ -54,12 +58,17 @@ pub(super) struct ChildWriter<'a> {
     pub(super) lb_id: &'a str,
     pub(super) evidence: Evidence,
     pub(super) report_redirect: bool,
-    acknowledgement: Option<crate::wire::product::guard::AcknowledgedId>,
+    acknowledgement: Option<AcknowledgedId>,
 }
 
-pub(super) struct Ready {
+pub(super) struct ReadyParent {
     pub(super) lb_type: String,
-    pub(super) child: Option<String>,
+    pub(super) sources: SourceSet,
+}
+
+pub(super) struct ReadyChild<T> {
+    pub(super) child: T,
+    pub(super) sources: SourceSet,
 }
 
 #[expect(
@@ -92,73 +101,134 @@ impl<'a> ChildWriter<'a> {
         })
     }
 
-    pub(super) async fn read_data(
+    pub(super) async fn read_typed<T: PublicOutput + Serialize>(
         &mut self,
         ctx: &RequestContext,
         read: &Read,
         ids: &[(&str, &str)],
-    ) -> Result<String, Box<Error>> {
-        let text = self
-            .client
-            .read_guard_text(
+        sources: &SourceSet,
+        decode: impl FnOnce(&str, &Evidence) -> Result<T, Box<Error>>,
+    ) -> Result<Guarded<T>, Box<Error>> {
+        self.client
+            .read_guard(
                 ctx,
                 super::wire::GuardRead(read),
                 ids,
                 &[],
+                sources,
                 &mut self.evidence,
+                |text, evidence| {
+                    let wrapper = Envelope::parse(text, read, evidence)?;
+                    let data = wrapper.canonical_raw(read, evidence, "data")?;
+                    decode(data, evidence)
+                },
             )
+            .await
+    }
+
+    pub(super) async fn ready_parent(
+        &mut self,
+        ctx: &RequestContext,
+        gate: &SourceSet,
+    ) -> Result<ReadyParent, Box<Error>> {
+        let (lb_type, _, sources) = self
+            .ready_loop::<()>(ctx, None, gate, |_, _, _| Ok(()), |_, _, _| Ok(()), |()| "")
             .await?;
-        let wrapper = Envelope::parse(&text, read, &self.evidence)?;
-        Ok(wrapper
-            .canonical_raw(read, &self.evidence, "data")?
-            .to_owned())
+        Ok(ReadyParent { lb_type, sources })
     }
 
-    pub(super) async fn ready(
+    pub(super) async fn ready_child<T: WireField + PublicOutput + Serialize>(
         &mut self,
         ctx: &RequestContext,
-        child: Option<&ChildTarget<'_>>,
-    ) -> Result<Ready, Box<Error>> {
-        self.ready_with(ctx, child, |_, _, _| Ok(())).await
+        child: &ChildTarget<'_>,
+        gate: &SourceSet,
+        progress_of: impl Fn(&T) -> &str,
+    ) -> Result<ReadyChild<T>, Box<Error>> {
+        self.ready_child_with(
+            ctx,
+            child,
+            gate,
+            |_, _, _| Ok(()),
+            |read, row, evidence| read.parse(row, evidence),
+            progress_of,
+        )
+        .await
     }
 
-    pub(super) async fn ready_with(
+    pub(super) async fn ready_child_with<T: PublicOutput + Serialize>(
         &mut self,
         ctx: &RequestContext,
-        child: Option<&ChildTarget<'_>>,
+        child: &ChildTarget<'_>,
+        gate: &SourceSet,
         validate_raw: impl Fn(&Read, &str, &Evidence) -> Result<(), Box<Error>>,
-    ) -> Result<Ready, Box<Error>> {
+        parse: impl Fn(&Read, &str, &Evidence) -> Result<T, Box<Error>>,
+        progress_of: impl Fn(&T) -> &str,
+    ) -> Result<ReadyChild<T>, Box<Error>> {
+        let (_, child, sources) = self
+            .ready_loop(ctx, Some(child), gate, validate_raw, parse, progress_of)
+            .await?;
+        Ok(ReadyChild {
+            child: child
+                .ok_or_else(|| Box::new(operation::unsafe_guard_response(self.operation)))?,
+            sources,
+        })
+    }
+
+    async fn ready_loop<T: PublicOutput + Serialize>(
+        &mut self,
+        ctx: &RequestContext,
+        child: Option<&ChildTarget<'_>>,
+        gate: &SourceSet,
+        validate_raw: impl Fn(&Read, &str, &Evidence) -> Result<(), Box<Error>>,
+        parse: impl Fn(&Read, &str, &Evidence) -> Result<T, Box<Error>>,
+        progress_of: impl Fn(&T) -> &str,
+    ) -> Result<(String, Option<T>, SourceSet), Box<Error>> {
         let clock = self.client.session.clock();
         let wait = ctx.child_with_deadline(clock.monotonic_now() + BOUND);
+        let mut continuation = SourceSet::default();
         guarded_poll!(self.evidence, {
             self.ready_time(ctx, &wait, child)?;
-            let lb = self.parent(&wait).await;
+            let mut lb_req = gate.clone();
+            lb_req.extend(&continuation);
+            let lb = self.parent(&wait, &lb_req).await;
             self.ready_time(ctx, &wait, child)?;
             let lb = lb?;
+            let lb_sources = lb.sources()?.clone();
             let (status, lb_type) = lb.recheck(&self.evidence)?;
             if !lb_busy(status) {
                 let Some(child) = child else {
-                    return Ok(Ready {
-                        lb_type: lb_type.clone(),
-                        child: None,
-                    });
+                    return Ok((lb_type.clone(), None, lb_sources));
                 };
-                let row = self.read_data(&wait, child.read, child.ids).await;
+                let mut child_req = gate.clone();
+                child_req.extend(&lb_sources);
+                let row = self
+                    .read_typed(&wait, child.read, child.ids, &child_req, |raw, evidence| {
+                        if let Some(field) = child.guard_field {
+                            validate_guard_string(child.read, raw, field, evidence)?;
+                        }
+                        validate_raw(child.read, raw, evidence)?;
+                        let canonical =
+                            guard::canonical_json(child.read, raw, child.shape, evidence)?;
+                        (child.validate)(child.read, &canonical, evidence)?;
+                        progress(child.read, &canonical, child.id, evidence)?;
+                        parse(child.read, &canonical, evidence)
+                    })
+                    .await;
                 self.ready_time(ctx, &wait, Some(child))?;
                 let row = row?;
-                let (_, lb_type) = lb.recheck(&self.evidence)?;
-                if let Some(field) = child.guard_field {
-                    validate_guard_string(child.read, &row, field, &self.evidence)?;
+                let child_sources = row.sources()?.clone();
+                let (lb_status, lb_type) = lb.recheck(&self.evidence)?;
+                let lb_type = lb_type.clone();
+                let value = row.into_checked(&self.evidence)?;
+                if !child_busy(progress_of(&value)) && !lb_busy(lb_status) {
+                    let mut sources = lb_sources;
+                    sources.extend(&child_sources);
+                    return Ok((lb_type, Some(value), sources));
                 }
-                validate_raw(child.read, &row, &self.evidence)?;
-                let row = guard::canonical_json(child.read, &row, child.shape, &self.evidence)?;
-                (child.validate)(child.read, &row, &self.evidence)?;
-                if !child_busy(&progress(child.read, &row, child.id, &self.evidence)?) {
-                    return Ok(Ready {
-                        lb_type: lb_type.clone(),
-                        child: Some(row),
-                    });
-                }
+                continuation = lb_sources;
+                continuation.extend(&child_sources);
+            } else {
+                continuation = lb_sources;
             }
             wait.child_with_deadline(clock.monotonic_now() + INTERVAL)
                 .wait(clock)
@@ -166,47 +236,66 @@ impl<'a> ChildWriter<'a> {
         });
     }
 
-    pub(super) fn ready_time(
-        &self,
+    async fn ready_for_retry(
+        &mut self,
         ctx: &RequestContext,
-        wait: &RequestContext,
         child: Option<&ChildTarget<'_>>,
-    ) -> Result<(), Box<Error>> {
-        let clock = self.client.session.clock();
-        if let Some(end) = ctx.check(clock) {
-            return Err(Box::new(context_error(end)));
+        gate: &SourceSet,
+    ) -> Result<SourceSet, Box<Error>> {
+        let Some(child) = child else {
+            return self
+                .ready_parent(ctx, gate)
+                .await
+                .map(|ready| ready.sources);
+        };
+        match child.read.id {
+            "loadbalancer.GetListener" => self
+                .ready_child::<Listener>(ctx, child, gate, |row| &row.progress_status)
+                .await
+                .map(|ready| ready.sources),
+            "loadbalancer.GetPool" => self
+                .ready_child::<Pool>(ctx, child, gate, |row| &row.progress_status)
+                .await
+                .map(|ready| ready.sources),
+            _ => self
+                .ready_child::<Policy>(ctx, child, gate, |row| &row.progress_status)
+                .await
+                .map(|ready| ready.sources),
         }
-        if wait.check(clock).is_none() {
-            return Ok(());
-        }
-        let resource = child.map_or_else(String::new, |child| format!(" or {}", child.kind));
-        let message = format!(
-            "loadbalancer: resource busy: {}: load balancer{resource} is not ready within 10m0s; nothing sent",
-            self.operation
-        );
-        Err(Box::new(
-            local(ErrorClass::Api, &message, &self.evidence)
-                .with_outer_detail(WriteError::ResourceBusy),
-        ))
     }
 
     pub(super) async fn parent(
         &mut self,
         ctx: &RequestContext,
+        sources: &SourceSet,
     ) -> Result<Guarded<(String, String)>, Box<Error>> {
-        let data = self
-            .read_data(ctx, &LOAD_BALANCER, &[("LoadBalancerID", self.lb_id)])
+        let lb_id = self.lb_id;
+        let row = self
+            .read_typed(
+                ctx,
+                &LOAD_BALANCER,
+                &[("LoadBalancerID", lb_id)],
+                sources,
+                |data, evidence| {
+                    let ZonedLoadBalancer(parent) =
+                        guard::parse(&LOAD_BALANCER, data, &guard::LOAD_BALANCER, evidence)?;
+                    validate_guard_string(&LOAD_BALANCER, data, "type", evidence)?;
+                    screen_input(evidence, [parent.r#type.as_str()])?;
+                    progress(&LOAD_BALANCER, data, lb_id, evidence)?;
+                    Ok(guard::ParentState {
+                        uuid: parent.uuid,
+                        r#type: parent.r#type,
+                        progress_status: parent.progress_status,
+                    })
+                },
+            )
             .await?;
-        let evidence = &self.evidence;
-        let ZonedLoadBalancer(parent) =
-            guard::parse(&LOAD_BALANCER, &data, &guard::LOAD_BALANCER, evidence)?;
-        validate_guard_string(&LOAD_BALANCER, &data, "type", evidence)?;
-        screen_input(evidence, [parent.r#type.as_str()])?;
-        let status = progress(&LOAD_BALANCER, &data, self.lb_id, evidence)?;
-        Guarded::latest((status, parent.r#type), evidence)
+        row.try_map(&self.evidence, |parent| {
+            Ok((parent.progress_status, parent.r#type))
+        })
     }
 
-    pub(super) async fn settle_child<T: WireField>(
+    pub(super) async fn settle_child<T: WireField + PublicOutput + Serialize>(
         &mut self,
         ctx: &RequestContext,
         wait: &RequestContext,
@@ -214,57 +303,94 @@ impl<'a> ChildWriter<'a> {
         creating: bool,
         last: &mut T,
         fields: impl Fn(&T) -> (&str, &str),
-    ) -> Result<(), Box<Error>> {
+    ) -> Result<SourceSet, Box<Error>> {
         let clock = self.client.session.clock();
+        let ack_sources = self
+            .acknowledgement
+            .as_ref()
+            .map_or_else(SourceSet::default, AcknowledgedId::sources);
+        let mut continuation = SourceSet::default();
         guarded_poll!(self.evidence, {
             wait.child_with_deadline(clock.monotonic_now() + INTERVAL)
                 .wait(clock)
                 .await;
             self.confirm_time(ctx, wait, target)?;
             self.check_acknowledgement(target)?;
-            let data = self.read_data(wait, target.read, target.ids).await;
+            let mut req_sources = ack_sources.clone();
+            req_sources.extend(&continuation);
+            let row = self
+                .read_typed(
+                    wait,
+                    target.read,
+                    target.ids,
+                    &req_sources,
+                    |data, evidence| {
+                        let row: T = guard::parse(target.read, data, target.shape, evidence)?;
+                        let (id, status) = fields(&row);
+                        if id != target.id || status.is_empty() {
+                            return Err(target
+                                .read
+                                .decode_error(evidence, DecodeError::InvalidShape));
+                        }
+                        screen_input(evidence, [id, status])?;
+                        Ok(row)
+                    },
+                )
+                .await;
             self.confirm_time(ctx, wait, target)?;
             self.check_acknowledgement(target)?;
-            let data = match data {
-                Ok(data) => data,
+            let row = match row {
+                Ok(row) => row,
                 Err(error)
                     if creating
-                        && self
-                            .evidence
-                            .use_absence(
-                                &error,
-                                target.read.absence(),
-                                &super::child_deletes::path_values(target.ids),
-                            )
-                            .map_err(|error| self.unconfirmed(target, *error))? =>
+                        && let Some(absence) = error.absence_sources(
+                            target.read.absence(),
+                            &super::child_deletes::path_values(target.ids),
+                        ) =>
                 {
+                    let mut decision = ack_sources.clone();
+                    decision.extend(&absence);
+                    decide_with_sources(&self.evidence, &decision, |_| ())
+                        .map_err(|error| self.unconfirmed(target, *error))?;
+                    continuation = absence;
                     continue;
                 }
                 Err(error) => return Err(self.unconfirmed(target, *error)),
             };
-            let row: T = guard::parse(target.read, &data, target.shape, &self.evidence)
-                .map_err(|error| self.unconfirmed(target, *error))?;
-            let (id, status) = fields(&row);
-            if id != target.id || status.is_empty() {
-                let error = target
-                    .read
-                    .decode_error(&self.evidence, DecodeError::InvalidShape);
-                return Err(self.unconfirmed(target, *error));
-            }
-            screen_input(&self.evidence, [id, status])
-                .map_err(|error| self.unconfirmed(target, *error))?;
-            let created = status == "CREATED";
-            let row = Guarded::latest(row, &self.evidence)?;
+            let row_sources = row
+                .sources()
+                .map_err(|error| self.unconfirmed(target, *error))?
+                .clone();
+            let created = fields(
+                row.recheck(&self.evidence)
+                    .map_err(|error| self.unconfirmed(target, *error))?,
+            )
+            .1 == "CREATED";
             let parent = if created {
-                let parent = self.parent(wait).await;
+                let mut parent_req = ack_sources.clone();
+                parent_req.extend(&row_sources);
+                let parent = self.parent(wait, &parent_req).await;
                 self.confirm_time(ctx, wait, target)?;
                 self.check_acknowledgement(target)?;
                 Some(parent.map_err(|error| self.unconfirmed(target, *error))?)
             } else {
                 None
             };
+            let parent_sources = parent
+                .as_ref()
+                .map(|parent| parent.sources().cloned())
+                .transpose()
+                .map_err(|error| self.unconfirmed(target, *error))?;
             if self.child_settled(target, row, parent, last, &fields)? {
-                return Ok(());
+                let mut settled = row_sources;
+                if let Some(parent_sources) = parent_sources {
+                    settled.extend(&parent_sources);
+                }
+                return Ok(settled);
+            }
+            continuation = row_sources;
+            if let Some(parent_sources) = parent_sources {
+                continuation.extend(&parent_sources);
             }
         });
     }
@@ -302,6 +428,7 @@ impl<'a> ChildWriter<'a> {
         target: &ChildTarget<'_>,
         body: Bytes,
         busy_child: Option<&ChildTarget<'_>>,
+        sources: &SourceSet,
     ) -> Result<crate::wire::product::sender::Response, Failure<O>> {
         let retry = if method == Method::POST {
             Retry::NonIdempotent
@@ -309,18 +436,25 @@ impl<'a> ChildWriter<'a> {
             Retry::Repeatable
         };
         let first = self
-            .send_once(ctx, &method, target, body.clone(), retry)
+            .send_once(ctx, &method, target, body.clone(), retry, sources)
             .await;
         match first {
             Err(failure)
                 if let Some(busy) = failure.error().receipt_detail::<BusyRefusal>().cloned() =>
             {
-                self.ready(ctx, busy_child)
+                let busy_sources = busy
+                    .sources()
+                    .map_err(|error| Failure::new(*error, None, failure.write_dispatch()))?
+                    .clone();
+                let mut retry_gate = sources.clone();
+                retry_gate.extend(&busy_sources);
+                let retry_ready = self
+                    .ready_for_retry(ctx, busy_child, &retry_gate)
                     .await
                     .map_err(|error| Failure::new(*error, None, failure.write_dispatch()))?;
-                busy.retain(&mut self.evidence)
-                    .map_err(|error| Failure::new(*error, None, failure.write_dispatch()))?;
-                self.send_once(ctx, &method, target, body, retry)
+                let mut retry_sources = retry_gate;
+                retry_sources.extend(&retry_ready);
+                self.send_once(ctx, &method, target, body, retry, &retry_sources)
                     .await
                     .map_err(|failure: Failure<O>| {
                         Failure::new(failure.into_parts().0, None, WriteDispatch::MayHaveBeenSent)
@@ -337,6 +471,7 @@ impl<'a> ChildWriter<'a> {
         target: &ChildTarget<'_>,
         body: Bytes,
         retry: Retry,
+        sources: &SourceSet,
     ) -> Result<crate::wire::product::sender::Response, Failure<O>> {
         let session = &self.client.session;
         let mut jitter = || session.retry_jitter();
@@ -388,7 +523,10 @@ impl<'a> ChildWriter<'a> {
             runtime,
             base,
             &op,
-            &Options { ..Options::DEFAULT },
+            &Options {
+                sources: Sources::Declared(sources),
+                ..Options::DEFAULT
+            },
             &path,
             &[],
             RouteAuth::Bearer(session.bearer_source()),
@@ -408,9 +546,7 @@ impl<'a> ChildWriter<'a> {
         let busy = if refusal {
             reply
                 .clean_receipt()
-                .map(|receipt| {
-                    BusyRefusal::from_receipt(receipt, self.evidence.credentials(), busy_message)
-                })
+                .map(|receipt| BusyRefusal::from_receipt(receipt, &self.evidence, busy_message))
                 .transpose()
                 .map_err(|error| Failure::new(*error, None, WriteDispatch::MayHaveBeenSent))?
                 .flatten()
@@ -430,31 +566,6 @@ impl<'a> ChildWriter<'a> {
                 Failure::new(error, None, WriteDispatch::MayHaveBeenSent)
             })?;
         Ok(reply)
-    }
-
-    pub(super) fn create_failure<O>(&self, failure: Failure<O>, list: &str) -> Failure<O> {
-        if failure.write_dispatch() == WriteDispatch::NotSent
-            || failure.error().detail::<CompleteRefusal>().is_some()
-            || crate::confirms_absence(
-                failure.error(),
-                LOAD_BALANCER.id,
-                "GET",
-                LOAD_BALANCER.route,
-            )
-        {
-            return failure;
-        }
-        let (error, partial, dispatch) = failure.into_parts();
-        let cause = public_reason(&error);
-        let message = format!(
-            "{}: create may have already reached the server; check with {list} and match the name exactly: {cause}",
-            self.operation
-        );
-        Failure::new(
-            local(error.class(), &message, &self.evidence).with_cause(error),
-            partial,
-            dispatch,
-        )
     }
 
     pub(super) fn acknowledged_id<O>(
@@ -536,157 +647,4 @@ impl<'a> ChildWriter<'a> {
                 .map_err(|error| self.unconfirmed(target, *error))
         })
     }
-
-    pub(super) fn unconfirmed(&self, target: &ChildTarget<'_>, cause: Error) -> Box<Error> {
-        let id = safe_text(target.id, &self.evidence);
-        let reason = public_reason(&cause);
-        let message = format!(
-            "vngcloud: write outcome not confirmed: {}: {} {id}: {reason}",
-            self.operation, target.kind
-        );
-        Box::new(local(ErrorClass::NotSettled, &message, &self.evidence).with_cause(cause))
-    }
-
-    pub(super) fn failed(&self, kind: &str, id: &str) -> Box<Error> {
-        let id = safe_text(id, &self.evidence);
-        let message = format!(
-            "vngcloud: write failed: {}: {kind} {id} is ERROR",
-            self.operation
-        );
-        Box::new(local(ErrorClass::Failed, &message, &self.evidence))
-    }
-
-    pub(super) fn confirm_time(
-        &self,
-        ctx: &RequestContext,
-        wait: &RequestContext,
-        target: &ChildTarget<'_>,
-    ) -> Result<(), Box<Error>> {
-        let Some(end) = wait.check(self.client.session.clock()) else {
-            return Ok(());
-        };
-        let reason = match end {
-            ContextEnd::Cancelled => "confirmation cancelled by caller",
-            ContextEnd::DeadlineExceeded if ctx.deadline() == wait.deadline() => {
-                "confirmation stopped at the caller's deadline"
-            }
-            ContextEnd::DeadlineExceeded => "did not settle within 10m0s",
-        };
-        let id = safe_text(target.id, &self.evidence);
-        let message = format!(
-            "vngcloud: write outcome not confirmed: {}: {} {id} {reason}; the write was accepted and must not be repeated",
-            self.operation, target.kind
-        );
-        let error = local(ErrorClass::NotSettled, &message, &self.evidence);
-        let error = if let Some(end) = ctx.check(self.client.session.clock()) {
-            error.with_cause(context_error(end))
-        } else {
-            error
-        };
-        Err(Box::new(error))
-    }
-}
-
-pub(super) fn progress(
-    read: &Read,
-    data: &str,
-    id: &str,
-    evidence: &Evidence,
-) -> Result<String, Box<Error>> {
-    let fields = Envelope::parse(data, read, evidence)?;
-    let uuid: String = canonical_field(&fields, read, evidence, "uuid")?;
-    let progress: String = canonical_field(&fields, read, evidence, "progressStatus")?;
-    if uuid != id || progress.is_empty() {
-        return Err(read.decode_error(evidence, DecodeError::InvalidShape));
-    }
-    screen_input(evidence, [uuid.as_str(), progress.as_str()])?;
-    Ok(progress)
-}
-
-pub(super) fn child_busy(progress: &str) -> bool {
-    matches!(progress, "CREATING" | "UPDATING" | "DELETING")
-}
-
-pub(super) fn lb_busy(progress: &str) -> bool {
-    progress == "CREATING-BILLING" || child_busy(progress)
-}
-
-fn validate_guard_string(
-    read: &Read,
-    body: &str,
-    field: &str,
-    evidence: &Evidence,
-) -> Result<(), Box<Error>> {
-    let invalid = || read.decode_error(evidence, DecodeError::InvalidShape);
-    let fields: BTreeMap<String, &RawValue> = serde_json::from_str(body).map_err(|_| invalid())?;
-    if fields.into_iter().any(|(name, value)| {
-        field_matches(field, &name) && (name != field || !value.get().starts_with('"'))
-    }) {
-        return Err(invalid());
-    }
-    Ok(())
-}
-
-#[expect(
-    clippy::disallowed_methods,
-    reason = "sdk-screening.md withholds non-ASCII authenticated error messages"
-)]
-fn busy_message(message: &str) -> bool {
-    [
-        b"is not ready".as_slice(),
-        b"is updating",
-        b"is creating",
-        b"is deleting",
-    ]
-    .iter()
-    .any(|phrase| {
-        message
-            .as_bytes()
-            .windows(phrase.len())
-            .any(|part| part.eq_ignore_ascii_case(phrase))
-    })
-}
-
-pub(super) fn canonical_field<T: WireField>(
-    fields: &Envelope<'_>,
-    read: &Read,
-    evidence: &Evidence,
-    name: &str,
-) -> Result<T, Box<Error>> {
-    read.parse(fields.canonical_raw(read, evidence, name)?, evidence)
-}
-
-pub(super) fn encode_body(body: &impl Serialize, evidence: &Evidence) -> Result<Bytes, Box<Error>> {
-    let body = Bytes::from(
-        serde_json::to_vec(body).map_err(|_| invalid_input("cannot encode request body"))?,
-    );
-    screen_body(&body, evidence)?;
-    Ok(body)
-}
-
-fn screen_body(body: &Bytes, evidence: &Evidence) -> Result<(), Box<Error>> {
-    let value: serde_json::Value =
-        serde_json::from_slice(body).map_err(|_| invalid_input("cannot encode request body"))?;
-    if evidence.output_reflects(&value) || evidence.text_reflects(&String::from_utf8_lossy(body)) {
-        return Err(invalid_input("request contains credential material"));
-    }
-    Ok(())
-}
-
-#[expect(
-    clippy::boxed_local,
-    reason = "Private request errors are boxed until building a public Failure"
-)]
-pub(super) fn not_sent<O>(error: Box<Error>) -> Failure<O> {
-    Failure::new(*error, None, WriteDispatch::NotSent)
-}
-
-fn public_reason(error: &Error) -> String {
-    let Some(api) = error.api_error() else {
-        return "request failed".into();
-    };
-    if error.detail::<DecodeError>().is_some() && !api.message().is_empty() {
-        return api.message().into();
-    }
-    api.go_text()
 }

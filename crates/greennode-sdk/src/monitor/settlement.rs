@@ -97,7 +97,6 @@ impl<T> Names<T> {
         }
         if body.total_item == 0 {
             return if self.seen.is_empty() && body.total_page <= 1 {
-                evidence.recheck_read_proofs().map_err(|error| *error)?;
                 Ok(true)
             } else {
                 Err(invalid())
@@ -111,7 +110,6 @@ impl<T> Names<T> {
             if seen != body.total_item || self.seen.iter().any(|id| evidence.id_reflects(id)) {
                 return Err(invalid());
             }
-            evidence.recheck_read_proofs().map_err(|error| *error)?;
             return Ok(true);
         }
         Ok(false)

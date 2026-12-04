@@ -482,12 +482,13 @@ impl Client {
                 (observe.dispatched)(credentials);
             }
         };
+        let empty = SourceSet::default();
         let result = execute_raw(
             runtime,
             base,
             &operation,
             &Options {
-                sources: guards.sources.map_or(Sources::Legacy, Sources::Declared),
+                sources: Sources::Declared(guards.sources.unwrap_or(&empty)),
                 receipt_class: guards.receipt_class,
                 attempt_check: guards.observe.map(|_| AttemptCheck(&eligible)),
                 dispatch_observer: guards.observe.map(|_| DispatchObservation(&observe)),

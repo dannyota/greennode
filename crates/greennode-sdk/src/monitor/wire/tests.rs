@@ -89,7 +89,7 @@ async fn monitor_active_interruptions_keep_the_service_envelope() {
                             .into_parts()
                             .0
                     } else {
-                        *request::exchange(
+                        *request::exchange_with_sources(
                             config.session(),
                             &ctx,
                             &mut super::Evidence::new(),
@@ -104,7 +104,7 @@ async fn monitor_active_interruptions_keep_the_service_envelope() {
                                 path: &[],
                                 query: &[],
                             },
-                            None,
+                            &super::SourceSet::default(),
                         )
                         .await
                         .unwrap_err()

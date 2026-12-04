@@ -10,7 +10,7 @@ use serde_json::{Value, json};
 
 use super::*;
 
-const LATE: &str = "fixture-late-monitor-bearer";
+pub(super) const LATE: &str = "fixture-late-monitor-bearer";
 const CHANNELS: &str = include_str!("../fixtures/monitor/remaining_channels.json");
 const SNAPSHOT: &str = include_str!("../fixtures/monitor/check_alarm_snapshot.json");
 const DEFINITION: &str = include_str!("../fixtures/monitor/check_alarm_definition.json");
@@ -46,7 +46,7 @@ impl CredentialsProvider for Rotate {
     }
 }
 
-fn rotating(server: &Server, after: usize, late: &'static str) -> Client {
+pub(super) fn rotating(server: &Server, after: usize, late: &'static str) -> Client {
     let options = ConfigOptions::default()
         .with_region("hcm-3".into())
         .with_credentials_provider(Arc::new(Rotate {
@@ -59,7 +59,7 @@ fn rotating(server: &Server, after: usize, late: &'static str) -> Client {
     Client::new(&Config::new(with_write_loopback(Product::Monitor, options, server)).unwrap())
 }
 
-fn with_extra(body: &str, extra: &str) -> String {
+pub(super) fn with_extra(body: &str, extra: &str) -> String {
     let mut value: Value = serde_json::from_str(body).unwrap();
     let object = if value.is_array() {
         &mut value[0]

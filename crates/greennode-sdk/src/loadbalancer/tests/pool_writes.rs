@@ -363,27 +363,33 @@ async fn busy_retry_rejects_a_reflection_in_an_unused_field() {
 
 #[tokio::test]
 async fn busy_receipt_is_rechecked_after_readiness_before_retrying() {
-    let server = Server::start(vec![
-        response("200 OK", PARENT),
-        response(
-            "409 Conflict",
-            r#"{"message":"load balancer is not ready","unknown":"confirmation-bearer"}"#,
-        ),
-        response("200 OK", PARENT),
-        response("202 Accepted", r#"{"uuid":"pool-1"}"#),
-    ]);
-    let failure = super::receipt_fixtures::rotating_client(&server, 2)
-        .create_pool(&RequestContext::new().0, create(true))
-        .await
-        .unwrap_err();
-    assert_eq!(failure.write_dispatch(), WriteDispatch::MayHaveBeenSent);
-    assert_eq!(server.requests(), 3);
-    assert!(
-        failure
-            .error()
-            .detail::<crate::wire::product::operation::RefusedGuard>()
-            .is_some()
-    );
+    for (rotates_at, expected_requests) in [(2, 2), (3, 3)] {
+        let server = Server::start(vec![
+            response("200 OK", PARENT),
+            response(
+                "409 Conflict",
+                r#"{"message":"load balancer is not ready","unknown":"confirmation-bearer"}"#,
+            ),
+            response("200 OK", PARENT),
+            response("202 Accepted", r#"{"uuid":"pool-1"}"#),
+        ]);
+        let failure = super::receipt_fixtures::rotating_client(&server, rotates_at)
+            .create_pool(&RequestContext::new().0, create(true))
+            .await
+            .unwrap_err();
+        assert_eq!(failure.write_dispatch(), WriteDispatch::MayHaveBeenSent);
+        assert_eq!(
+            server.requests(),
+            expected_requests,
+            "rotates_at={rotates_at}"
+        );
+        assert!(
+            failure
+                .error()
+                .detail::<crate::wire::product::operation::RefusedGuard>()
+                .is_some()
+        );
+    }
 }
 
 #[tokio::test]

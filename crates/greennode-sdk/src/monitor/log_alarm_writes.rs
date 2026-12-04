@@ -1,25 +1,33 @@
+mod guards;
 mod model;
 
 pub use model::*;
 
+use guards::{AlarmIdentity, check_alarm_output};
 use http::{Method, StatusCode};
 use serde::Deserialize;
 use serde_json::value::RawValue;
 use std::time::Duration;
 
-use super::inventory::{PAGE, Page, plain};
 use super::log_alarm_body::{
     body, number, prepare_filter, usage, validate_channels, validate_filter, validate_request,
     validate_threshold,
 };
-use super::mutation::{Mutation, Reply, before_write, maybe_sent, not_sent, screen_details};
-use super::settlement::{NAME_PAGE_CAP, Names, Wait, name_failure, uncertain};
-use super::wire::{ReadGuards, check_path_id, decode_typed as decode, requires_failure};
-use super::{Alarm, Client, LogProject};
-use crate::model::wire::WireField;
-use crate::wire::product::{evidence::Evidence, options::PathIds, redirect::Retry};
+use super::mutation::{
+    Mutation, Reply, SendGuard, before_write, fallback_sources, maybe_sent, not_sent,
+    screen_details,
+};
+use super::settlement::uncertain;
+use super::wire::{check_path_id, requires_failure};
+use super::{Alarm, Client};
+use crate::wire::product::{
+    evidence::Evidence,
+    guard::{ReceiptClass, SourceSet},
+    options::PathIds,
+    redirect::Retry,
+};
 use crate::wire::strict_json::{Shape, ShapeField};
-use crate::{Error, ErrorClass, Failure, PagedList, RequestContext, WriteDispatch};
+use crate::{Error, ErrorClass, Failure, RequestContext, WriteDispatch};
 
 macro_rules! object {
     ($($name:literal $(=> $shape:expr)?),+ $(,)?)=>{Shape::Object(&[$(ShapeField {name:$name,shape:object!(@shape $($shape)?) }),+])};
@@ -45,6 +53,7 @@ const DELETE: Mutation = Mutation {
     success: &[StatusCode::OK, StatusCode::NO_CONTENT],
     retry: Retry::Repeatable,
     private: false,
+    fallback_absence: true,
     ..Mutation::standard("monitor.DeleteLogAlarm", LOG, &Method::DELETE)
 };
 const TWO_SECONDS: Duration = Duration::from_secs(2);
@@ -81,33 +90,59 @@ impl Client {
             let preliminary = body(&alarm, &detail, false, true)
                 .ok_or_else(|| not_sent(CREATE.invalid(200, &evidence)))?;
             validate_request(&CREATE, &alarm, &detail, &preliminary, &evidence).map_err(not_sent)?;
-            if self
-                .find_log_alarm(ctx, &CREATE, &alarm.name, &mut evidence)
+            let (existing, mut sources) = self
+                .find_log_alarm(ctx, &CREATE, &alarm.name, &mut evidence, &SourceSet::default())
                 .await
-                .map_err(not_sent)?
-                .is_some()
-            {
+                .map_err(not_sent)?;
+            if existing.is_some() {
                 return Err(not_sent(usage(
                     CREATE.id,
                     "a log alarm with that name already exists",
                 )));
             }
-            let project = self
-                .read_guarded_log_project(ctx, &CREATE, &detail.log_project_id, &mut evidence)
+            let (project, project_source) = self
+                .read_guarded_log_project(ctx, &CREATE, &detail.log_project_id, &mut evidence, &sources)
                 .await
                 .map_err(not_sent)?;
+            sources.extend(&project_source);
             detail.log_project_name = project.project_name;
             let wire = body(&alarm, &detail, false, true)
                 .ok_or_else(|| not_sent(CREATE.invalid(200, &evidence)))?;
             validate_request(&CREATE, &alarm, &detail, &wire, &evidence).map_err(not_sent)?;
-            let reply=self.mutate(ctx,&CREATE,&[],Some(&wire),&mut evidence).await.map_err(|failure|with_advice(failure,"monitor.CreateLogAlarm: create may have already reached the server; list log alarms by name before creating again"))?;
+            let reply = self
+                .mutate_guarded(
+                    ctx,
+                    &CREATE,
+                    &[],
+                    Some(&wire),
+                    &mut evidence,
+                    SendGuard {
+                        sources: Some(&sources),
+                        ..SendGuard::default()
+                    },
+                )
+                .await
+                .map_err(|failure| with_advice(failure, "monitor.CreateLogAlarm: create may have already reached the server; list log alarms by name before creating again"))?;
+            drop(sources);
             let alarm_id = ack_id(&reply, &CREATE, &evidence).map_err(maybe_sent)?;
-            let acknowledged = if alarm_id.is_empty() {
-                None
+            let (acknowledged, stable) = if !alarm_id.is_empty() {
+                let id = reply
+                    .acknowledged_id(&alarm_id)
+                    .map_err(maybe_sent)?
+                    .ok_or_else(|| maybe_sent(CREATE.invalid(reply.status, &evidence)))?;
+                id.recheck(&evidence).map_err(|error| maybe_sent(*error))?;
+                let sources = id.sources();
+                (Some(id), sources)
             } else {
-                let id = reply.acknowledged_id(&alarm_id).map_err(maybe_sent)?.ok_or_else(|| maybe_sent(CREATE.invalid(reply.status, &evidence)))?;
-                evidence.keep_acknowledgement(&id).map_err(|error| maybe_sent(*error))?;
-                Some(id)
+                let sources = reply
+                    .clean_receipt()
+                    .ok_or_else(|| maybe_sent(CREATE.invalid(reply.status, &evidence)))?
+                    .guard_source((), ReceiptClass::Ordinary, &evidence)
+                    .map_err(|error| maybe_sent(*error))?
+                    .sources()
+                    .map_err(|error| maybe_sent(*error))?
+                    .clone();
+                (None, sources)
             };
             if no_wait {
                 return Ok(CreateLogAlarmOutput {
@@ -122,7 +157,14 @@ impl Client {
                 AlarmIdentity::Name(&alarm.name)
             };
             let result = self
-                .wait_log_alarm(ctx, &CREATE, identity, &mut evidence, &mut last)
+                .wait_log_alarm(
+                    ctx,
+                    &CREATE,
+                    identity,
+                    &mut evidence,
+                    &mut last,
+                    (stable.clone(), stable),
+                )
                 .await;
             if let Some(id) = &acknowledged {
                 id.recheck(&evidence).map_err(|error| maybe_sent(*error))?;
@@ -183,8 +225,8 @@ impl Client {
                 )
                 .map_err(not_sent)?;
             let id = input.alarm_id.clone();
-            let mut alarm = self
-                .log_alarm_guard(ctx, &UPDATE, &id, &mut evidence)
+            let (mut alarm, mut sources) = self
+                .log_alarm_guard(ctx, &UPDATE, &id, &mut evidence, &SourceSet::default())
                 .await
                 .map_err(not_sent)?;
             if alarm.status != "ACTIVE" {
@@ -218,11 +260,12 @@ impl Client {
                 )));
             }
             let project = if let Some(id) = &input.log_project_id {
-                Some(
-                    self.read_guarded_log_project(ctx, &UPDATE, id, &mut evidence)
-                        .await
-                        .map_err(not_sent)?,
-                )
+                let (project, project_source) = self
+                    .read_guarded_log_project(ctx, &UPDATE, id, &mut evidence, &sources)
+                    .await
+                    .map_err(not_sent)?;
+                sources.extend(&project_source);
+                Some(project)
             } else {
                 None
             };
@@ -235,8 +278,18 @@ impl Client {
             let wire = body(&alarm, &detail, true, send_resend)
                 .ok_or_else(|| not_sent(UPDATE.invalid(200, &evidence)))?;
             validate_request(&UPDATE, &alarm, &detail, &wire, &evidence).map_err(not_sent)?;
-            self.mutate(ctx, &UPDATE, &[&id], Some(&wire), &mut evidence)
-                .await?;
+            self.mutate_guarded(
+                ctx,
+                &UPDATE,
+                &[&id],
+                Some(&wire),
+                &mut evidence,
+                SendGuard {
+                    sources: Some(&sources),
+                    ..SendGuard::default()
+                },
+            )
+            .await?;
             let mut last = Alarm::default();
             if no_wait {
                 return Ok(UpdateLogAlarmOutput { alarm: last });
@@ -248,6 +301,7 @@ impl Client {
                     AlarmIdentity::Id(&id),
                     &mut evidence,
                     &mut last,
+                    (SourceSet::default(), sources),
                 )
                 .await;
             finish(
@@ -270,30 +324,39 @@ impl Client {
             check_path_id(DELETE.id, "AlarmID", &input.alarm_id).map_err(before_write)?;
             let id = &input.alarm_id;
             let mut evidence = self.write_evidence(ctx, &[id]).map_err(not_sent)?;
-            self.log_alarm_guard(ctx, &DELETE, id, &mut evidence)
+            let (_, preflight) = self
+                .log_alarm_guard(ctx, &DELETE, id, &mut evidence, &SourceSet::default())
                 .await
                 .map_err(not_sent)?;
-            if let Err(failure) = self
-                .mutate::<DeleteLogAlarmOutput>(ctx, &DELETE, &[id], None, &mut evidence)
-                .await
-            {
-                let potentially_absent = failure
-                    .error()
-                    .api_error()
-                    .and_then(crate::ApiError::observed_status)
-                    .is_some_and(|status| status == 400 || status >= 500);
-                if potentially_absent
-                    && self
-                        .wait_alarm_absent(ctx, id, &mut evidence)
+            let delete = self
+                .mutate_guarded::<DeleteLogAlarmOutput>(
+                    ctx,
+                    &DELETE,
+                    &[id],
+                    None,
+                    &mut evidence,
+                    SendGuard {
+                        sources: Some(&preflight),
+                        ..SendGuard::default()
+                    },
+                )
+                .await;
+            if let Err(failure) = delete {
+                if let Some(fallback) = fallback_sources(failure.error()).cloned() {
+                    let mut trigger = preflight;
+                    trigger.extend(&fallback);
+                    if self
+                        .wait_alarm_absent(ctx, id, &trigger, &mut evidence)
                         .await
                         .unwrap_or(false)
-                {
-                    let message = format!("vngcloud: not found: {}: alarm {id}", DELETE.id);
-                    let error = screen_details(
-                        Error::new(ErrorClass::NotFound).with_outer_detail(message),
-                        &evidence,
-                    );
-                    return Err(Failure::new(error, None, failure.write_dispatch()));
+                    {
+                        let message = format!("vngcloud: not found: {}: alarm {id}", DELETE.id);
+                        let error = screen_details(
+                            Error::new(ErrorClass::NotFound).with_outer_detail(message),
+                            &evidence,
+                        );
+                        return Err(Failure::new(error, None, failure.write_dispatch()));
+                    }
                 }
                 let (error, _, dispatch) = failure.into_parts();
                 return Err(Failure::new(
@@ -305,257 +368,8 @@ impl Client {
             Ok(DeleteLogAlarmOutput {})
         }; monitor)
     }
-
-    pub(super) async fn read_guarded_log_project(
-        &self,
-        ctx: &RequestContext,
-        mutation: &Mutation,
-        id: &str,
-        evidence: &mut Evidence,
-    ) -> Result<LogProject, Error> {
-        const PROJECT: Shape<'static> = object!(
-            "id",
-            "name",
-            "description",
-            "status",
-            "billingStatus",
-            "projectType",
-            "createdAt"
-        );
-        let read = plain(mutation.id, "log-api/v1/projects/{}");
-        let raw = self.read(ctx, &read, &[id], &[], evidence).await?;
-        let project: LogProject = decode(&raw, &PROJECT, &read, evidence)?;
-        if project.id != id
-            || evidence.id_reflects(&project.id)
-            || [
-                &project.project_name,
-                &project.project_description,
-                &project.status,
-                &project.billing_status,
-                &project.project_type,
-                &project.created_at,
-            ]
-            .into_iter()
-            .any(|text| evidence.text_reflects(text))
-        {
-            return Err(mutation.invalid(200, evidence));
-        }
-        evidence
-            .keep_decoded_operands(read.id, &project)
-            .map_err(|error| *error)?;
-        let guarded = crate::wire::product::guard::Guarded::latest(project, evidence)
-            .map_err(|error| *error)?;
-        guarded.into_checked(evidence).map_err(|error| *error)
-    }
-
-    async fn log_alarm_guard(
-        &self,
-        ctx: &RequestContext,
-        mutation: &Mutation,
-        id: &str,
-        evidence: &mut Evidence,
-    ) -> Result<Alarm, Error> {
-        let read = plain(mutation.id, "vmonitor-api/api/v1/alarms/{}");
-        let raw = self.read(ctx, &read, &[id], &[], evidence).await?;
-        #[derive(Deserialize)]
-        struct Envelope {
-            data: Alarm,
-        }
-        let found: Envelope = decode(&raw, &ALARM_ENVELOPE, &read, evidence)?;
-        if found.data.id != id {
-            return Err(mutation.invalid(200, evidence));
-        }
-        check_alarm_output(&found.data, mutation, evidence)?;
-        if found.data.kind != "Log" {
-            return Err(usage(mutation.id, "alarm is not a log alarm"));
-        }
-        evidence
-            .keep_decoded_operands(read.id, &found.data)
-            .map_err(|error| *error)?;
-        let guarded = crate::wire::product::guard::Guarded::latest(found.data, evidence)
-            .map_err(|error| *error)?;
-        guarded.into_checked(evidence).map_err(|error| *error)
-    }
-
-    async fn find_log_alarm(
-        &self,
-        ctx: &RequestContext,
-        mutation: &Mutation,
-        name: &str,
-        evidence: &mut Evidence,
-    ) -> Result<Option<Alarm>, Error> {
-        let mut names = Names::new(1);
-        for page in 1..=NAME_PAGE_CAP {
-            let values = self
-                .log_alarm_page(ctx, mutation, name, page, evidence)
-                .await?;
-            if let Some(end) = ctx.check(self.session.clock()) {
-                return Err(end.into());
-            }
-            if names.page(
-                page,
-                values,
-                name,
-                |alarm| (&alarm.id, &alarm.name),
-                mutation,
-                evidence,
-            )? {
-                let found = names.result();
-                if let Some(alarm) = &found {
-                    check_alarm_output(alarm, mutation, evidence)?;
-                }
-                return Ok(found);
-            }
-        }
-        Err(name_failure(mutation, evidence))
-    }
-
-    async fn log_alarm_page(
-        &self,
-        ctx: &RequestContext,
-        mutation: &Mutation,
-        name: &str,
-        page: i64,
-        evidence: &mut Evidence,
-    ) -> Result<PagedList<Alarm>, Error> {
-        let read = plain(mutation.id, "vmonitor-api/api/v1/alarms/list");
-        let page = page.to_string();
-        let query = [
-            ("type-alarm", "Log"),
-            ("name", name),
-            ("status", ""),
-            ("severity", ""),
-            ("page", page.as_str()),
-            ("size", "10000"),
-        ];
-        let (_, raw, _, _) = self
-            .read_status_guarded(ctx, &read, &[], &query, evidence, ReadGuards::page())
-            .await?;
-        let values: Page<Alarm> = decode(&raw, &PAGE, &read, evidence)?;
-        let mut values = values.into_page(true, &read, evidence)?;
-        for alarm in &mut values.items {
-            alarm.kind = "Log".into();
-            alarm.metric_mapping_id.clear();
-            check_alarm_output(alarm, mutation, evidence)?;
-        }
-        evidence
-            .keep_decoded_operands(read.id, &values)
-            .map_err(|error| *error)?;
-        let guarded = crate::wire::product::guard::Guarded::latest(values, evidence)
-            .map_err(|error| *error)?;
-        guarded.into_checked(evidence).map_err(|error| *error)
-    }
-
-    async fn wait_log_alarm(
-        &self,
-        parent: &RequestContext,
-        mutation: &Mutation,
-        identity: AlarmIdentity<'_>,
-        evidence: &mut Evidence,
-        last: &mut Alarm,
-    ) -> Result<(), Error> {
-        let mut wait = Wait::new(
-            parent,
-            self.session.clock(),
-            TWO_SECONDS,
-            Duration::from_secs(120),
-        );
-        crate::wire::product::guard::guarded_poll!(evidence, {
-            let ctx = wait.next().await?;
-            let value = match identity {
-                AlarmIdentity::Acknowledged(acknowledged) => {
-                    let id = acknowledged.recheck(evidence).map_err(|error| *error)?;
-                    Some(self.log_alarm_guard(ctx, mutation, id, evidence).await?)
-                }
-                AlarmIdentity::Id(id) => {
-                    Some(self.log_alarm_guard(ctx, mutation, id, evidence).await?)
-                }
-                AlarmIdentity::Name(name) => {
-                    self.find_log_alarm(ctx, mutation, name, evidence).await?
-                }
-            };
-            wait.check()?;
-            if let Some(alarm) = value {
-                *last = alarm;
-                match last.status.as_str() {
-                    "ACTIVE" => return Ok(()),
-                    "ERROR" | "FAILED" => {
-                        return Err(Error::new(ErrorClass::Failed).with_outer_detail(format!(
-                            "{}: log alarm reached status {}",
-                            mutation.id, last.status
-                        )));
-                    }
-                    _ => (),
-                }
-            }
-        });
-    }
-
-    async fn wait_alarm_absent(
-        &self,
-        parent: &RequestContext,
-        id: &str,
-        evidence: &mut Evidence,
-    ) -> Result<bool, Error> {
-        let mut wait = Wait::new(
-            parent,
-            self.session.clock(),
-            TWO_SECONDS,
-            Duration::from_secs(30),
-        );
-        crate::wire::product::guard::guarded_poll!(evidence, {
-            let ctx = wait.next().await?;
-            let mut seen = 0_i64;
-            for page in 1..=50 {
-                let values = self
-                    .log_alarm_page(ctx, &DELETE, "", page, evidence)
-                    .await?;
-                if values.items.iter().any(|alarm| alarm.id == id) {
-                    break;
-                }
-                seen = seen.saturating_add(i64::try_from(values.items.len()).unwrap_or(i64::MAX));
-                if values.items.is_empty() || seen >= values.total_item {
-                    wait.check()?;
-                    evidence.recheck_read_proofs().map_err(|error| *error)?;
-                    return Ok(true);
-                }
-            }
-        });
-    }
 }
 
-#[derive(Clone, Copy)]
-enum AlarmIdentity<'a> {
-    Acknowledged(&'a crate::wire::product::guard::AcknowledgedId),
-    Id(&'a str),
-    Name(&'a str),
-}
-fn check_alarm_output(
-    alarm: &Alarm,
-    mutation: &Mutation,
-    evidence: &Evidence,
-) -> Result<(), Error> {
-    let ids = [alarm.id.as_str(), alarm.metric_mapping_id.as_str()];
-    let nested = alarm.log.as_ref().is_some_and(|detail| {
-        [&detail.id, &detail.log_project_id]
-            .into_iter()
-            .chain(&detail.in_alarm)
-            .chain(&detail.ok)
-            .any(|id| evidence.id_reflects(id))
-            || evidence.text_reflects(&detail.raw_log_search_query)
-    });
-    let mut copy = alarm.clone();
-    let reflected =
-        serde_json::to_value(alarm).map_or(true, |value| evidence.output_reflects(&value));
-    if ids.iter().any(|id| evidence.id_reflects(id))
-        || nested
-        || reflected
-        || !copy.redact(evidence)
-    {
-        return Err(mutation.invalid(200, evidence));
-    }
-    Ok(())
-}
 fn finish<T>(
     result: Result<(), Error>,
     mutation: &Mutation,
@@ -602,18 +416,7 @@ fn ack_id(reply: &Reply, mutation: &Mutation, evidence: &Evidence) -> Result<Str
         id: Option<Box<RawValue>>,
         data: Option<Box<RawValue>>,
     }
-    let raw = match reply.decode::<Box<RawValue>>(mutation, &Shape::Any, evidence) {
-        Ok(value) => value,
-        Err(error)
-            if error.has_class(ErrorClass::NotSettled)
-                || error
-                    .api_error()
-                    .is_some_and(|api| api.code() == "InvalidResponse") =>
-        {
-            return Err(error);
-        }
-        Err(_) => return Ok(String::new()),
-    };
+    let raw: Box<RawValue> = reply.decode(mutation, &Shape::Any, evidence)?;
     fn read(
         raw: &RawValue,
         mutation: &Mutation,
@@ -663,4 +466,3 @@ fn scalar_id(raw: &RawValue) -> Option<String> {
 }
 
 const ACK: Shape<'static> = object!("id", "data");
-const ALARM_ENVELOPE: Shape<'static> = object!("data"=>object!("id","name","description","type","status","progressStatus","severity","metricMappingId","inAlarm","ok","alarmLog"));

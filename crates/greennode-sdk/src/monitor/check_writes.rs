@@ -15,13 +15,19 @@ use serde_json::{Value, json};
 
 use super::inventory::{get_input, plain};
 use super::mutation::{Mutation, SendGuard, before_write, maybe_sent, not_sent};
-use super::wire::{check_path_id, decode_typed as decode, input_error, requires_failure};
+use super::wire::{
+    ReadGuards, check_path_id, decode_typed as decode, input_error, requires_failure,
+};
 use super::{
     Assertion, Check, CheckConfig, CheckNotifications, CheckOptions, CheckRequest, Client,
     ResponseField,
 };
 use crate::model::wire::Field;
-use crate::wire::product::{evidence::Evidence, redirect::Retry};
+use crate::wire::product::{
+    evidence::Evidence,
+    guard::{ReceiptClass, SourceSet},
+    redirect::Retry,
+};
 use crate::wire::strict_json::{Shape, ShapeField};
 use crate::{Error, ErrorClass, Failure, RequestContext};
 use privacy::Privacy;
@@ -317,13 +323,14 @@ impl Client {
                 .map_err(not_sent)?;
             let id = input.check_id.clone();
             let _guard = self.check_lock(ctx, &id).await.map_err(not_sent)?;
-            let mut current = self
+            let (mut current, preflight) = self
                 .read_check_guard(
                     ctx,
                     UPDATE.id,
                     &id,
                     &mut evidence,
                     &mut privacy,
+                    &SourceSet::default(),
                 )
                 .await
                 .map_err(|error| not_sent(privacy.screen_error(error)))?;
@@ -355,33 +362,45 @@ impl Client {
                     Some(&crate::model::sorted_value::sorted(&body)),
                     &mut evidence,
                     SendGuard {
+                        sources: Some(&preflight),
                         privacy: Some(privacy.diagnostics()),
                         ..SendGuard::default()
                     },
                 )
                 .await
                 .map_err(|error| privacy.screen_failure(error))?;
+            drop(preflight);
             let receipt = reply.clean_receipt();
             let Field(mut check): Field<Check> = reply
                 .decode(&UPDATE, &CHECK, &evidence)
                 .map_err(maybe_sent)?;
             privacy.admit_response(&check.config.request, UPDATE.id, &evidence).map_err(maybe_sent)?;
             if check.id.is_empty() {
-                check = self
+                let confirm = receipt
+                    .ok_or_else(|| maybe_sent(UPDATE.invalid(reply.status, &evidence)))?
+                    .guard_source(check, ReceiptClass::Ordinary, &evidence)
+                    .map_err(|error| maybe_sent(*error))?
+                    .sources()
+                    .map_err(|error| maybe_sent(*error))?
+                    .clone();
+                (check, _) = self
                     .read_check_guard(
                         ctx,
                         UPDATE.id,
                         &id,
                         &mut evidence,
                         &mut privacy,
+                        &confirm,
                     )
                     .await
                     .map_err(|error| maybe_sent(privacy.screen_error(error)))?;
-            }
-            else {
-                receipt.ok_or_else(|| maybe_sent(UPDATE.invalid(reply.status, &evidence)))?
-                    .bind_id(&check.id).map_err(|error| maybe_sent(*error))?
-                    .recheck(&evidence).map_err(|error| maybe_sent(*error))?;
+            } else {
+                receipt
+                    .ok_or_else(|| maybe_sent(UPDATE.invalid(reply.status, &evidence)))?
+                    .bind_id(&check.id)
+                    .map_err(|error| maybe_sent(*error))?
+                    .recheck(&evidence)
+                    .map_err(|error| maybe_sent(*error))?;
             }
             privacy
                 .validate(&UPDATE, reply.status, &check, &evidence)
@@ -422,32 +441,31 @@ impl Client {
         id: &str,
         evidence: &mut Evidence,
         privacy: &mut Privacy,
-    ) -> Result<Check, Error> {
+        sources: &SourceSet,
+    ) -> Result<(Check, SourceSet), Error> {
         use crate::wire::product::operation::TerminalGuardRedirect;
 
         let read = plain(op, CHECK_ROUTE);
-        let mut terminal = false;
-        let result = crate::wire::product::guard::Guarded::read_preflight(
+        self.read_source(
+            ctx,
+            &read,
+            (&[id], &[]),
             evidence,
-            async |evidence| {
-                self.read_projected(ctx, &read, &[id], &[], evidence, |raw, evidence| {
-                    let Field(check) = decode::<Field<Check>>(&raw, &CHECK, &read, evidence)?;
-                    privacy.admit_response(&check.config.request, op, evidence)?;
-                    Ok(check)
-                })
-                .await
-                .inspect_err(|error| terminal = TerminalGuardRedirect::is_in(error))
+            ReadGuards {
+                sources: Some(sources),
+                ..ReadGuards::default()
             },
-            |error| *error,
+            |raw, evidence| {
+                let Field(check) = decode::<Field<Check>>(&raw, &CHECK, &read, evidence)?;
+                privacy.admit_response(&check.config.request, op, evidence)?;
+                Ok(check)
+            },
         )
-        .await;
-        let check = result
-            .and_then(|value| value.into_checked(evidence).map_err(|error| *error))
-            .map_err(|error| privacy.screen_error(TerminalGuardRedirect::mark(error, terminal)))?;
-        evidence
-            .keep_decoded_operands(op, &check)
-            .map_err(|error| *error)?;
-        Ok(check)
+        .await
+        .map_err(|error| {
+            let terminal = TerminalGuardRedirect::is_in(&error);
+            TerminalGuardRedirect::mark(privacy.screen_error(error), terminal)
+        })
     }
 }
 

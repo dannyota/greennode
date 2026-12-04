@@ -427,29 +427,35 @@ async fn child_delete_cannot_confirm_absence_from_an_oversized_404() {
 
 #[tokio::test]
 async fn child_delete_rechecks_a_busy_receipt_after_readiness() {
-    let server = Server::start(vec![
-        lb_status("CREATED"),
-        response("200 OK", LISTENER_READY),
-        response(
-            "409 Conflict",
-            r#"{"message":"listener is not ready","unknown":"confirmation-bearer"}"#,
-        ),
-        lb_status("CREATED"),
-        response("200 OK", LISTENER_READY),
-        response("202 Accepted", ""),
-    ]);
-    let failure = super::receipt_fixtures::rotating_client(&server, 3)
-        .delete_listener(&RequestContext::new().0, listener_input(true))
-        .await
-        .unwrap_err();
-    assert_eq!(failure.write_dispatch(), WriteDispatch::MayHaveBeenSent);
-    assert_eq!(server.requests(), 5);
-    assert!(
-        failure
-            .error()
-            .detail::<crate::wire::product::operation::RefusedGuard>()
-            .is_some()
-    );
+    for (rotates_at, expected_requests) in [(3, 3), (5, 5)] {
+        let server = Server::start(vec![
+            lb_status("CREATED"),
+            response("200 OK", LISTENER_READY),
+            response(
+                "409 Conflict",
+                r#"{"message":"listener is not ready","unknown":"confirmation-bearer"}"#,
+            ),
+            lb_status("CREATED"),
+            response("200 OK", LISTENER_READY),
+            response("202 Accepted", ""),
+        ]);
+        let failure = super::receipt_fixtures::rotating_client(&server, rotates_at)
+            .delete_listener(&RequestContext::new().0, listener_input(true))
+            .await
+            .unwrap_err();
+        assert_eq!(failure.write_dispatch(), WriteDispatch::MayHaveBeenSent);
+        assert_eq!(
+            server.requests(),
+            expected_requests,
+            "rotates_at={rotates_at}"
+        );
+        assert!(
+            failure
+                .error()
+                .detail::<crate::wire::product::operation::RefusedGuard>()
+                .is_some()
+        );
+    }
 }
 
 #[tokio::test]

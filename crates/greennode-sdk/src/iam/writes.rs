@@ -72,19 +72,6 @@ impl Client {
         Ok(evidence)
     }
 
-    pub(super) async fn write<T: Wire, O>(
-        &self,
-        ctx: &RequestContext,
-        api: Api,
-        operation: &Operation,
-        path: &[&str],
-        body: Option<Value>,
-        evidence: &mut Evidence,
-    ) -> Result<T, Failure<O>> {
-        self.write_with_sources(ctx, api, operation, path, (body, Sources::Legacy), evidence)
-            .await
-    }
-
     pub(super) async fn write_with_sources<T: Wire, O>(
         &self,
         ctx: &RequestContext,
@@ -128,6 +115,7 @@ impl Client {
         operation: &Operation,
         path: &[&str],
         (username, password): (Option<&str>, &Secret),
+        sources: &SourceSet,
         evidence: &mut Evidence,
     ) -> Result<T, Failure<O>> {
         #[derive(serde::Serialize)]
@@ -146,6 +134,7 @@ impl Client {
         evidence.add_operation_password(password);
         let options = Options {
             password_slot: Some(PasswordSlot::IamUser(password)),
+            sources: Sources::Declared(sources),
             ..Options::DEFAULT
         };
         self.send_write(
@@ -204,46 +193,20 @@ impl Client {
         })
     }
 
-    pub(super) async fn require_classified_caller<O>(
-        &self,
-        ctx: &RequestContext,
-        op: &str,
-        evidence: &mut Evidence,
-    ) -> Result<super::GetCallerIdentityOutput, Failure<O>> {
-        self.load_caller(ctx, op, true, evidence)
-            .await
-            .map(|(caller, _)| caller)
-    }
-
     pub(super) async fn classified_caller_source<O>(
         &self,
         ctx: &RequestContext,
         op: &str,
         evidence: &mut Evidence,
     ) -> Result<(super::GetCallerIdentityOutput, SourceSet), Failure<O>> {
-        self.load_caller(ctx, op, false, evidence).await
-    }
-
-    async fn load_caller<O>(
-        &self,
-        ctx: &RequestContext,
-        op: &str,
-        legacy: bool,
-        evidence: &mut Evidence,
-    ) -> Result<(super::GetCallerIdentityOutput, SourceSet), Failure<O>> {
         let mut slot = self.lock_bounded(&self.guard.caller, ctx).await?;
         if let Some(cached) = slot.as_ref() {
             let (caller, proof) = cached.get();
             check_cached_caller(caller, evidence)?;
-            let sources = if legacy {
-                keep_caller_check(caller, evidence).map_err(|error| not_sent(*error))?;
-                SourceSet::default()
-            } else {
-                proof
-                    .recheck(evidence)
-                    .map_err(|_| unsafe_cached("iam.GetCallerIdentity"))?;
-                proof.sources(evidence).map_err(|error| not_sent(*error))?
-            };
+            proof
+                .recheck(evidence)
+                .map_err(|_| unsafe_cached("iam.GetCallerIdentity"))?;
+            let sources = proof.sources(evidence).map_err(|error| not_sent(*error))?;
             return Ok((caller.clone(), sources));
         }
         let fetched: Guarded<super::GetCallerIdentityOutput> = self
@@ -301,14 +264,6 @@ impl Client {
             return Err(refused.unwrap_or_else(|error| not_sent(*error)));
         }
         let cached: CachedValue<_> = fetched.into_cached().map_err(|error| not_sent(*error))?;
-        if legacy {
-            cached
-                .get()
-                .1
-                .retain(evidence)
-                .map_err(|error| not_sent(*error))?;
-            keep_caller_check(&caller, evidence).map_err(|error| not_sent(*error))?;
-        }
         *slot = Some(cached);
         Ok((caller, sources))
     }
@@ -406,17 +361,6 @@ pub(super) fn decided_refusal<O>(
     guard_refusal(message, Some(detail))
 }
 
-pub(super) fn proved_refusal<O>(
-    evidence: &Evidence,
-    reason: ProofRefusal,
-    message: &str,
-) -> Failure<O> {
-    crate::wire::product::guard::decide(evidence, |decision| {
-        decided_refusal(decision, reason, message)
-    })
-    .unwrap_or_else(|error| not_sent(*error))
-}
-
 pub(super) fn guard_refusal<O>(message: &str, detail: Option<WriteError>) -> Failure<O> {
     let error = Error::new(ErrorClass::Api).with_outer_detail(RecoveryAdvice::new(message));
     not_sent(match detail {
@@ -500,9 +444,11 @@ fn caller_reflected(caller: &super::GetCallerIdentityOutput, evidence: &Evidence
 }
 
 pub(super) fn unsafe_cached_error(op: &str) -> Error {
-    Error::new(ErrorClass::Api).with_outer_detail(RecoveryAdvice::new(&format!(
-        "iam: {op}: unsafe cached guard response"
-    )))
+    Error::new(ErrorClass::Api)
+        .with_outer_detail(crate::wire::product::operation::RefusedGuard)
+        .with_outer_detail(RecoveryAdvice::new(&format!(
+            "iam: {op}: unsafe cached guard response"
+        )))
 }
 
 pub(super) fn unsafe_cached<O>(op: &str) -> Failure<O> {
@@ -541,21 +487,6 @@ fn cached_caller_reflects(
         })
 }
 
-fn keep_caller_check(
-    caller: &super::GetCallerIdentityOutput,
-    evidence: &mut Evidence,
-) -> Result<(), Box<Error>> {
-    let bytes = cached_caller_bytes(caller);
-    evidence.keep_cached_check("iam.GetCallerIdentity", bytes, bytes, || {
-        let caller = caller.clone();
-        let account_id = caller.account_id.to_string();
-        move |matcher| {
-            cached_caller_reflects(&caller, &account_id, matcher)
-                .then(|| Box::new(unsafe_cached_error("iam.GetCallerIdentity")))
-        }
-    })
-}
-
 fn cached_actions_reflect(
     names: &[String],
     matcher: &crate::wire::product::response::ReceiptMatcher<'_>,
@@ -563,21 +494,6 @@ fn cached_actions_reflect(
     names
         .iter()
         .any(|name| !matcher.budget().charge(1) || matcher.reflects(name.as_bytes(), false))
-}
-
-pub(super) fn keep_actions_check(
-    names: &[String],
-    evidence: &mut Evidence,
-) -> Result<(), Box<Error>> {
-    let bytes = names.iter().map(String::len).sum::<usize>();
-    let retained_bytes = bytes.saturating_add(std::mem::size_of_val(names));
-    evidence.keep_cached_check("iam.ListActions", retained_bytes, bytes, || {
-        let names = names.to_vec();
-        move |matcher| {
-            cached_actions_reflect(&names, matcher)
-                .then(|| Box::new(unsafe_cached_error("iam.ListActions")))
-        }
-    })
 }
 
 #[expect(clippy::result_large_err, reason = "The SDK returns Failure by value")]
@@ -612,36 +528,19 @@ mod receipt_tests {
     use super::*;
 
     #[test]
-    fn receipt_regression_cached_actions_use_the_shared_byte_cap() {
-        let mut evidence = Evidence::new();
-        let body = vec![b' '; 8 << 20];
-        keep_actions_check(&["CreateRecords".to_owned()], &mut evidence).unwrap();
-        for _ in 0..7 {
-            assert!(evidence.keep_guard_for_test("test.guard", &body));
-        }
-        assert!(!evidence.keep_guard_for_test("test.guard", &body));
-    }
-
-    #[test]
-    fn receipt_rereview_iam_cached_checks_refuse_incomplete_signin_and_exhausted_setup() {
-        let mut evidence = Evidence::new();
-        keep_actions_check(&["CreateRecords".to_owned()], &mut evidence).unwrap();
-        keep_caller_check(
-            &super::super::GetCallerIdentityOutput::default(),
-            &mut evidence,
-        )
-        .unwrap();
+    fn receipt_rereview_iam_cached_checks_refuse_incomplete_signin() {
         let mut credentials = Evidence::new();
         credentials.add_secret(&crate::Secret::new("z".repeat(2048)));
         assert!(!credentials.text_reflects("ordinary"));
-        let budget = crate::wire::product::response::ScanBudget::new(0);
-        for check in evidence.cached_checks() {
-            assert!(check.run(credentials.credentials(), &budget).is_none());
-        }
+        assert!(check_cached_actions::<()>(&["CreateRecords".into()], &credentials).is_ok());
+        assert!(
+            check_cached_caller::<()>(
+                &super::super::GetCallerIdentityOutput::default(),
+                &credentials
+            )
+            .is_ok()
+        );
         credentials.mark_incomplete();
-        for check in evidence.cached_checks() {
-            assert!(check.run(credentials.credentials(), &budget).is_some());
-        }
         assert!(check_cached_actions::<()>(&["CreateRecords".into()], &credentials).is_err());
         assert!(
             check_cached_caller::<()>(
@@ -650,15 +549,5 @@ mod receipt_tests {
             )
             .is_err()
         );
-        let mut fresh_credentials = Evidence::new();
-        fresh_credentials.add_secret(&crate::Secret::new("z".repeat(2048)));
-        assert!(!fresh_credentials.text_reflects("ordinary"));
-        let fresh = fresh_credentials.transport_only();
-        for check in evidence.cached_checks() {
-            let budget = crate::wire::product::response::ScanBudget::new(0);
-            assert!(budget.charge(budget.remaining() - 1024));
-            assert!(check.run(fresh.credentials(), &budget).is_some());
-            assert_eq!(budget.remaining(), 0);
-        }
     }
 }

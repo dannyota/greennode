@@ -1,4 +1,4 @@
-use crate::wire::product::guard::guarded_poll;
+use crate::wire::product::guard::{SourceSet, decide_with_sources, guarded_poll};
 use std::net::Ipv4Addr;
 
 use bytes::Bytes;
@@ -277,33 +277,34 @@ impl Client {
             ..pool_target(selection.pool, &ids)
         };
         let mut previous = WriteDispatch::NotSent;
-        let mut busy_receipt: Option<BusyRefusal> = None;
+        let mut retry_gate = SourceSet::default();
         guarded_poll!(write.evidence, |poll| {
-            let prepared = prepare(ctx, &pre, &mut write, &target).await;
-            let (mut pool, members) =
+            let prepared = prepare(ctx, &pre, &mut write, &target, &retry_gate).await;
+            let (mut pool, members, prepare_sources) =
                 prepared.map_err(|error| Failure::new(*error, None, previous))?;
-            if let Some(busy) = busy_receipt.take() {
-                busy.retain(&mut write.evidence)
-                    .map_err(|error| Failure::new(*error, None, previous))?;
-            }
             poll.advance();
             let mut entries: Vec<_> = members.iter().map(Entry::from).collect();
             let changed = mutation
                 .apply(&selection, &write, &mut entries)
                 .map_err(|error| Failure::new(*error, None, previous))?;
             if !changed {
+                decide_with_sources(&write.evidence, &prepare_sources, |_| ())
+                    .map_err(|error| Failure::new(*error, None, previous))?;
                 return finish(&write, &target, pool, false, Ok(()), previous, output);
             }
             let encoded = encode_body(&Replacement { members: &entries }, &write.evidence)
                 .map_err(|error| Failure::new(*error, None, previous))?;
-            let sent = send_replacement(ctx, &pre, &mut write, &route, encoded)
+            let sent = send_replacement(ctx, &pre, &mut write, &route, encoded, &prepare_sources)
                 .await
                 .map_err(|error| Failure::new(*error, None, previous))?;
             if let Err(failure) = &sent
                 && previous == WriteDispatch::NotSent
                 && let Some(busy) = failure.error().receipt_detail::<BusyRefusal>()
             {
-                busy_receipt = Some(busy.clone());
+                retry_gate = busy
+                    .sources()
+                    .map_err(|error| Failure::new(*error, None, failure.write_dispatch()))?
+                    .clone();
                 previous = failure.write_dispatch();
                 continue;
             }
@@ -470,23 +471,41 @@ async fn prepare(
     pre: &RequestContext,
     write: &mut ChildWriter<'_>,
     target: &ChildTarget<'_>,
-) -> Result<(Pool, Vec<super::PoolMember>), Box<Error>> {
+    gate: &SourceSet,
+) -> Result<(Pool, Vec<super::PoolMember>, SourceSet), Box<Error>> {
     write.ready_time(ctx, pre, Some(target))?;
     let ready = write
-        .ready_with(pre, Some(target), member_state::validate_pool_document)
+        .ready_child_with(
+            pre,
+            target,
+            gate,
+            member_state::validate_pool_document,
+            member_state::pool_and_embedded,
+            |snapshot| &snapshot.pool.progress_status,
+        )
         .await;
     write.ready_time(ctx, pre, Some(target))?;
     let ready = ready?;
-    let (pool, embedded) = member_state::pool_and_embedded(
-        ready.child.as_deref().unwrap_or("null"),
-        target.read,
-        &write.evidence,
-    )?;
-    let raw = write.read_data(pre, &MEMBERS, target.ids).await;
+    let member_state::PoolSnapshot { pool, embedded } = ready.child;
+    let mut members_req = gate.clone();
+    members_req.extend(&ready.sources);
+    let members_guarded = write
+        .read_typed(
+            pre,
+            &MEMBERS,
+            target.ids,
+            &members_req,
+            member_state::read_members,
+        )
+        .await;
     write.ready_time(ctx, pre, Some(target))?;
-    let members = member_state::read_members(&raw?, &write.evidence)?;
+    let members_guarded = members_guarded?;
+    let members_sources = members_guarded.sources()?.clone();
+    let members = members_guarded.into_checked(&write.evidence)?;
+    let mut all_sources = members_req;
+    all_sources.extend(&members_sources);
     member_state::check_agree(write, &pool, embedded, &members)?;
-    Ok((pool, members))
+    Ok((pool, members, all_sources))
 }
 
 pub(super) async fn send_replacement(
@@ -495,10 +514,11 @@ pub(super) async fn send_replacement(
     write: &mut ChildWriter<'_>,
     route: &ChildTarget<'_>,
     encoded: Bytes,
+    sources: &SourceSet,
 ) -> Result<Result<crate::wire::product::sender::Response, Failure<()>>, Box<Error>> {
     preflight_time(ctx, pre, write)?;
     Ok(write
-        .send_once::<()>(ctx, &Method::PUT, route, encoded, Retry::Once)
+        .send_once::<()>(ctx, &Method::PUT, route, encoded, Retry::Once, sources)
         .await)
 }
 
@@ -532,12 +552,29 @@ async fn confirm(
     entries: Vec<Entry>,
 ) -> Result<(), Box<Error>> {
     let wait = ctx.child_with_deadline(write.client.session.clock().monotonic_now() + BOUND);
-    settle_until(ctx, &wait, write, target, false, pool).await?;
+    let settle_sources = settle_until(ctx, &wait, write, target, false, pool).await?;
     write.confirm_time(ctx, &wait, target)?;
-    let raw = write.read_data(&wait, &MEMBERS, target.ids).await;
+    let members_guarded = write
+        .read_typed(
+            &wait,
+            &MEMBERS,
+            target.ids,
+            &settle_sources,
+            member_state::read_members,
+        )
+        .await;
     write.confirm_time(ctx, &wait, target)?;
-    let members = raw
-        .and_then(|raw| member_state::read_members(&raw, &write.evidence))
+    let members_guarded = members_guarded.map_err(|error| write.unconfirmed(target, *error))?;
+    let members_sources = members_guarded
+        .sources()
+        .map_err(|error| write.unconfirmed(target, *error))?
+        .clone();
+    let members = members_guarded
+        .into_checked(&write.evidence)
+        .map_err(|error| write.unconfirmed(target, *error))?;
+    let mut decision = settle_sources;
+    decision.extend(&members_sources);
+    decide_with_sources(&write.evidence, &decision, |_| ())
         .map_err(|error| write.unconfirmed(target, *error))?;
     let equal = member_state::matches_replacement(&members, entries);
     write.confirm_time(ctx, &wait, target)?;
