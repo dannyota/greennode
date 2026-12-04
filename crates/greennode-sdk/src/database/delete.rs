@@ -166,37 +166,26 @@ impl Client {
                 (self.session.region(), "database", None, false),
             )
             .map_err(|error| not_sent(*error))?;
-            let (preflight_sources, project, caller) = loop {
+            let (preflight_sources, project) = loop {
                 let pass = async {
-                    let caller = crate::wire::product::target_lock::read_caller(
-                        &self.session,
-                        ctx,
-                        &lock,
-                        &mut evidence,
-                    )
-                    .await
-                    .map_err(|error| not_sent(*error))?;
-                    let sources = caller.sources().map_err(|error| not_sent(*error))?.clone();
-                    let (sources, project) = self
-                        .delete_preflight(ctx, &id, &mut evidence, &lock, &sources)
-                        .await?;
-                    Ok::<_, Failure<DeleteDatabaseInstanceOutput>>((sources, project, caller))
-                }
-                .await;
+                    let sources = crate::wire::product::target_lock::verify_route(
+                        &self.session, ctx, &lock, &mut evidence,
+                        ("GetDatabaseInstance", http::Method::GET, "vdb-relational/v1/database-instances/id/{}"),
+                    ).await.map_err(|error| not_sent(*error))?;
+                    self.delete_preflight(ctx, &id, &mut evidence, &lock, &sources).await
+                }.await;
                 match pass {
                     Ok(result) => break result,
                     Err(_) if lock.restart_after_unauthorized() => continue,
                     Err(error) => return Err(error),
                 }
             };
-            lock.activate(
-                &evidence,
-                &preflight_sources,
-                &caller,
-                (None, Some(&project)),
-            )
-            .map_err(|error| not_sent(*error))?;
-            let preflight_sources = lock.sources().map_err(|error| not_sent(*error))?;
+            lock.activate(&evidence, &preflight_sources, Some(&project))
+                .map_err(|error| not_sent(*error))?;
+            let preflight_sources = crate::wire::product::target_lock::verify_route(
+                &self.session, ctx, &lock, &mut evidence,
+                (DELETE, http::Method::POST, "vdb-relational/v1/database-instances/{}/delete"),
+            ).await.map_err(|error| not_sent(*error))?;
             decide_with_sources(&evidence, &preflight_sources, |_| ())
                 .map_err(|error| not_sent(*error))?;
             let operation = write_operation(

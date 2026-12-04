@@ -1,3 +1,4 @@
+mod delete_lock;
 mod certificate_absence;
 mod child_deletes;
 mod create_writes;

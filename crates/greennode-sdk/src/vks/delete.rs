@@ -151,28 +151,16 @@ impl Client {
             (self.session.region(), "vks", None, false),
         )
         .map_err(|error| not_sent(*error))?;
-        let (preflight, caller) = loop {
+        let preflight = loop {
             let pass = async {
-                let caller = crate::wire::product::target_lock::read_caller(
-                    &self.session,
-                    ctx,
-                    &lock,
-                    &mut evidence,
-                )
-                .await?;
-                let sources = caller.sources()?.clone();
-                let preflight = self
-                    .cluster_state_locked(
-                        ctx,
-                        &input.cluster_id,
-                        &sources,
-                        &mut evidence,
-                        Some(&lock),
-                    )
-                    .await?;
-                Ok::<_, Box<Error>>((preflight, caller))
-            }
-            .await;
+                let sources = crate::wire::product::target_lock::verify_route(
+                    &self.session, ctx, &lock, &mut evidence,
+                    ("vks.GetCluster", Method::GET, "v1/clusters/{}"),
+                ).await?;
+                self.cluster_state_locked(
+                    ctx, &input.cluster_id, &sources, &mut evidence, Some(&lock),
+                ).await
+            }.await;
             match pass {
                 Ok(result) => break result,
                 Err(_) if lock.restart_after_unauthorized() => continue,
@@ -188,14 +176,12 @@ impl Client {
             .project_id_context(ctx)
             .await
             .map_err(|error| not_sent(*error))?;
-        lock.activate(
-            &evidence,
-            &preflight_sources,
-            &caller,
-            (None, origin_project.as_deref()),
-        )
+        lock.activate(&evidence, &preflight_sources, origin_project.as_deref())
         .map_err(|error| not_sent(*error))?;
-        let preflight_sources = lock.sources().map_err(|error| not_sent(*error))?;
+        let preflight_sources = crate::wire::product::target_lock::verify_route(
+            &self.session, ctx, &lock, &mut evidence,
+            ("vks.DeleteCluster", Method::DELETE, "v1/clusters/{}"),
+        ).await.map_err(|error| not_sent(*error))?;
         let _ = preflight
             .into_checked(&evidence)
             .map_err(|error| not_sent(*error))?;

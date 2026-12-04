@@ -330,6 +330,28 @@ async fn delete_refuses_bearer_change_before_confirmation() {
 }
 
 #[tokio::test]
+async fn delete_rechecks_caller_for_the_mutation_route() {
+    let caller = r#"{"userId":"user-1","accountId":1,"userType":"iam-user"}"#;
+    let server = Server::start(vec![
+        response("200 OK", caller),
+        response("200 OK", r#"{"id":"cluster-1","status":"ACTIVE"}"#),
+        response("200 OK", caller),
+        response("202 Accepted", ""),
+    ]);
+    let client = client_with_tokens(&server, vec![EARLY; 4]);
+    let (ctx, _) = RequestContext::new();
+    let mut input = DeleteClusterInput::new("cluster-1");
+    input.no_wait = true;
+    let output = flow_check_scope("vks delete mutation identity", &[], None, async {
+        exit::finish!("vks.DeleteCluster", client.delete_cluster_inner(&ctx, input))
+    }).await.unwrap();
+    assert!(!output.deleted);
+    assert_eq!(server.requests(), 4);
+    assert!(server.heads()[2].starts_with(b"GET /dashboard/accounts-api/v1/auth/userinfo "));
+    assert!(server.heads()[3].starts_with(b"DELETE /vks-api/v1/clusters/cluster-1 "));
+}
+
+#[tokio::test]
 async fn delete_rejects_bearer_change_during_probe_sequence() {
     let server = Server::start(vec![
         response(

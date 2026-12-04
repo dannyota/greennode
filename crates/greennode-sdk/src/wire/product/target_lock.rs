@@ -1,148 +1,38 @@
+mod identity;
+use identity::CallerIdentity;
+pub(crate) use identity::verify_route;
+
 use super::guard::{Guarded, SourceSet, decide_with_sources};
 use super::{evidence::Evidence, operation};
-use crate::wire::strict_json::{Shape, ShapeField};
 use crate::{Error, Secret};
 use hmac::{Hmac, KeyInit, Mac};
 use http::Method;
-use serde::{Deserialize, Serialize};
 use sha2::Sha256;
 use std::sync::Mutex;
 use url::Url;
 use zeroize::Zeroizing;
 
-#[derive(Default, Deserialize, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub(crate) struct CallerIdentity {
-    user_id: String,
-    account_id: i64,
-    user_type: String,
-}
-
-crate::error::debug_record!(CallerIdentity unit);
-
-impl super::output::PublicOutput for CallerIdentity {
-    fn public_reflects(&self, scan: &super::output::FieldScan<'_>, identifier: bool) -> bool {
-        scan.field(&self.user_id, identifier, "userId", "user_id")
-            || scan.field(&self.account_id, identifier, "accountId", "account_id")
-            || scan.field(&self.user_type, identifier, "userType", "user_type")
+fn same_deletion_target(preflight: &TargetRequest, write: &TargetRequest) -> bool {
+    if write.method == Method::DELETE {
+        return preflight.route == write.route && preflight.url == write.url;
     }
-}
-
-impl operation::Output for CallerIdentity {
-    const SCHEMA: Shape<'static> = Shape::Object(&[
-        ShapeField {
-            name: "userId",
-            shape: Shape::Any,
-        },
-        ShapeField {
-            name: "accountId",
-            shape: Shape::Any,
-        },
-        ShapeField {
-            name: "userType",
-            shape: Shape::Any,
-        },
-    ]);
-}
-
-#[derive(Default, Deserialize)]
-#[cfg_attr(any(test, feature = "test-support"), derive(Serialize))]
-struct CallerReply {
-    #[serde(skip)]
-    guarded: Option<Guarded<CallerIdentity>>,
-}
-
-impl operation::Output for CallerReply {
-    const SCHEMA: Shape<'static> = <CallerIdentity as operation::Output>::SCHEMA;
-
-    fn decode_response(
-        op: &operation::Operation,
-        response: &super::sender::Response,
-    ) -> Result<Self, Box<Error>> {
-        response.classify(op.id, op.success, (true, op.sensitive, op.retry), false)?;
-        let evidence = Evidence::from_credentials(&response.credentials);
-        let guarded = response.decode_source(&evidence, |_| {
-            operation::decode_response::<CallerIdentity>(op, response)
-        })?;
-        Ok(Self {
-            guarded: Some(guarded),
-        })
+    if write.operation != "database.DeleteDatabaseInstance"
+        || write.method != Method::POST
+        || preflight.route != "vdb-relational/v1/database-instances/id/{}"
+        || write.route != "vdb-relational/v1/database-instances/{}/delete"
+        || preflight.url.query().is_some()
+    {
+        return false;
     }
-}
-
-pub(crate) async fn read_caller(
-    session: &crate::config::Session,
-    ctx: &crate::RequestContext,
-    lock: &TargetLock,
-    evidence: &mut Evidence,
-) -> Result<Guarded<CallerIdentity>, Box<Error>> {
-    use super::{
-        options::Options,
-        redirect::{Classification, Retry},
-        retry,
+    let Some((prefix, id)) = preflight.url.path().rsplit_once("/id/") else {
+        return false;
     };
-    let base = session
-        .endpoints()
-        .dashboard
-        .as_ref()
-        .ok_or_else(|| Box::new(operation::unsafe_guard_response("iam.GetCallerIdentity")))?;
-    let op = operation::Operation {
-        id: "iam.GetCallerIdentity",
-        template: "accounts-api/v1/auth/userinfo",
-        method: Method::GET,
-        class: Classification::Read,
-        retry: Retry::Once,
-        success: &[http::StatusCode::OK],
-        cap: 256 << 10,
-        allow_recovery: false,
-        allow_empty: false,
-        no_output: false,
-        keep_status: false,
-        raw_body: false,
-        overflow_overrides_status: false,
-        sensitive: true,
-        reflection: operation::Reflection::Guard,
-        no_redirect: true,
-        report_redirect: true,
-        retry_config: retry::Config::default(),
-    };
-    let sources = SourceSet::default();
-    let options = Options {
-        target_lock: Some(lock),
-        ..Options::with_sources(&sources)
-    };
-    let mut jitter = || session.retry_jitter();
-    let runtime = session.runtime(ctx, &mut jitter)?;
-    let (_, reply) = operation::execute_with_evidence::<CallerReply>(
-        runtime,
-        base,
-        &op,
-        &options,
-        &[],
-        &[],
-        session.bearer_source(),
-        bytes::Bytes::new(),
-        evidence,
-    )
-    .await
-    .map_err(|failure| Box::new(failure.into_parts().0))?;
-    let caller = reply
-        .guarded
-        .ok_or_else(|| Box::new(operation::unsafe_guard_response(op.id)))?;
-    caller.try_map(evidence, |caller| {
-        if caller.user_id.trim().is_empty()
-            || caller.account_id <= 0
-            || !matches!(
-                caller.user_type.as_str(),
-                "iam-user" | "root-user" | "user-sa"
-            )
-        {
-            lock.revoke();
-            return Err(Box::new(operation::unsafe_guard_response(op.id)));
-        }
-        lock.record_caller(&caller)?;
-        Ok(caller)
-    })
+    if id.is_empty() || !id.bytes().all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_')) {
+        return false;
+    }
+    let mut expected = preflight.url.clone();
+    expected.set_path(&format!("{prefix}/{id}/delete"));
+    expected == write.url
 }
 
 pub(crate) struct TargetRequest {
@@ -210,6 +100,7 @@ struct State {
     restart_pending: bool,
     origin_project: Option<Option<String>>,
     sources: SourceSet,
+    verified_routes: Vec<(&'static str, Method, &'static str)>,
 }
 
 pub(crate) struct Handoff<'a> {
@@ -265,6 +156,7 @@ pub(crate) struct TargetLock {
     _product: &'static str,
     project: Option<(String, String)>,
     require_project_probe: bool,
+    identity_gate: tokio::sync::Mutex<()>,
     state: Mutex<State>,
 }
 
@@ -302,6 +194,7 @@ impl TargetLock {
             || product.is_empty()
             || project_scoped != require_project_probe
             || preflight.method != Method::GET
+            || !same_deletion_target(&preflight, &write)
             || (write.method != Method::DELETE
                 && !(write.operation == "database.DeleteDatabaseInstance"
                     && write.method == Method::POST))
@@ -339,6 +232,7 @@ impl TargetLock {
             _product: product,
             project,
             require_project_probe,
+            identity_gate: tokio::sync::Mutex::new(()),
             state: Mutex::new(State {
                 digest: None,
                 caller_digest: None,
@@ -348,6 +242,7 @@ impl TargetLock {
                 restart_pending: false,
                 origin_project: None,
                 sources: SourceSet::default(),
+                verified_routes: Vec::new(),
             }),
         })
     }
@@ -402,61 +297,36 @@ impl TargetLock {
         &self,
         evidence: &Evidence,
         preflight: &SourceSet,
-        caller: &Guarded<CallerIdentity>,
-        (project, origin_project): (Option<&crate::discovery::ProjectMetadata>, Option<&str>),
+        origin_project: Option<&str>,
     ) -> Result<(), Box<Error>> {
         let refusal = || Box::new(operation::unsafe_guard_response(self.write.operation));
-        let identity = caller.recheck(evidence).map_err(|error| {
-            self.revoke();
-            error
-        })?;
-        if identity.user_id.trim().is_empty()
-            || identity.account_id <= 0
-            || !matches!(
-                identity.user_type.as_str(),
-                "iam-user" | "root-user" | "user-sa"
-            )
-            || self.require_project_probe != project.is_some()
-            || self
-                .project
-                .as_ref()
-                .is_some_and(|(id, _)| Some(id.as_str()) != origin_project)
-        {
-            self.revoke();
-            return Err(refusal());
-        }
-        let mut identity_sources = caller.sources()?.clone();
-        if let Some(project) = project {
-            if self
-                .project
-                .as_ref()
-                .is_none_or(|(id, region)| &project.id != id || &project.region != region)
+        let identity_sources = {
+            let state = self.state.lock().map_err(|_| refusal())?;
+            if state.revoked || state.active || state.digest.is_none() || state.caller_digest.is_none()
+                || !state.verified_routes.iter().any(|(id, method, route)| *id == self.preflight.operation && method == &self.preflight.method && *route == self.preflight.route)
+                || self.guards.iter().any(|guard| !state.verified_routes.iter().any(|(id, method, route)| *id == guard.operation && method == &guard.method && *route == guard.route))
             {
-                self.revoke();
                 return Err(refusal());
             }
-            identity_sources.extend(project.sources()?);
-        }
-        if !self.preflight.in_sources(preflight)
+            state.sources.clone()
+        };
+        if self.project.as_ref().is_some_and(|(id, _)| Some(id.as_str()) != origin_project)
+            || !self.preflight.in_sources(preflight)
             || self.guards.iter().any(|guard| !guard.in_sources(preflight))
-            || self
-                .probes
-                .iter()
-                .any(|probe| !probe.in_sources(&identity_sources))
+            || self.probes.iter().any(|probe| !probe.in_sources(&identity_sources))
         {
             self.revoke();
             return Err(refusal());
         }
         let mut sources = preflight.clone();
         sources.extend(&identity_sources);
-        decide_with_sources(evidence, &sources, |_| ())?;
+        decide_with_sources(evidence, &sources, |_| ()).map_err(|error| { self.revoke(); error })?;
         let mut state = self.state.lock().map_err(|_| refusal())?;
-        if state.revoked || state.active || state.digest.is_none() || state.caller_digest.is_none()
-        {
+        if state.revoked || state.active || state.restart_pending {
             state.revoked = true;
             return Err(refusal());
         }
-        state.sources = sources;
+        state.sources.extend(&sources);
         state.origin_project = Some(origin_project.map(str::to_owned));
         state.active = true;
         Ok(())
@@ -475,6 +345,13 @@ impl TargetLock {
         } else {
             UnauthorizedAction::Exhausted
         }
+    }
+
+    fn probe_sources(&self) -> Result<SourceSet, Box<Error>> {
+        let refusal = || Box::new(operation::unsafe_guard_response(self.write.operation));
+        let state = self.state.lock().map_err(|_| refusal())?;
+        if state.revoked || state.restart_pending { return Err(refusal()); }
+        Ok(state.sources.clone())
     }
 
     pub(crate) fn sources(&self) -> Result<SourceSet, Box<Error>> {
@@ -496,6 +373,7 @@ impl TargetLock {
         state.restart_pending = false;
         state.digest = None;
         state.sources = SourceSet::default();
+        state.verified_routes.clear();
         true
     }
 
@@ -588,44 +466,31 @@ impl TargetLock {
                 return Err(refusal());
             }
         }
-        let permitted = if state.active {
-            (self.write.matches(operation, method, route, url, body)
-                || self
-                    .confirmations
-                    .iter()
-                    .any(|request| request.matches(operation, method, route, url, body)))
-                && sources.is_some_and(|sources| {
-                    state
-                        .sources
-                        .receipts()
-                        .all(|receipt| sources.contains(receipt))
-                        && sources.receipts().all(|receipt| {
-                            state.sources.contains(receipt)
-                                || receipt.request().is_some_and(|request| {
-                                    std::iter::once(&self.write)
-                                        .chain(self.confirmations.iter())
-                                        .any(|allowed| {
-                                            request.matches_target(
-                                                allowed.operation,
-                                                allowed.method.as_str(),
-                                                allowed.route,
-                                                &allowed.url,
-                                            )
-                                        })
-                                })
-                        })
-                })
+        let probe = self.probes.iter().any(|request| request.matches(operation, method, route, url, body));
+        let verified = state.verified_routes.iter().any(|(id, verb, template)| *id == operation && verb == method && *template == route);
+        let decision = if state.active {
+            self.write.matches(operation, method, route, url, body)
+                || self.confirmations.iter().any(|request| request.matches(operation, method, route, url, body))
+                || self.guards.iter().any(|request| request.matches(operation, method, route, url, body))
         } else {
             self.preflight.matches(operation, method, route, url, body)
-                || self
-                    .probes
-                    .iter()
-                    .any(|request| request.matches(operation, method, route, url, body))
-                || self
-                    .guards
-                    .iter()
-                    .any(|request| request.matches(operation, method, route, url, body))
+                || self.guards.iter().any(|request| request.matches(operation, method, route, url, body))
         };
+        let permitted = (probe || (decision && verified))
+            && sources.is_some_and(|sources| {
+                state.sources.receipts().all(|receipt| sources.contains(receipt))
+                    && sources.receipts().all(|receipt| {
+                        state.sources.contains(receipt)
+                            || receipt.request().is_some_and(|request| {
+                                std::iter::once(&self.preflight)
+                                    .chain(std::iter::once(&self.write))
+                                    .chain(self.confirmations.iter())
+                                    .chain(self.guards.iter())
+                                    .chain(self.probes.iter())
+                                    .any(|allowed| request.matches_target(allowed.operation, allowed.method.as_str(), allowed.route, &allowed.url))
+                            })
+                    })
+            });
         if !permitted {
             state.revoked = true;
             return Err(refusal());

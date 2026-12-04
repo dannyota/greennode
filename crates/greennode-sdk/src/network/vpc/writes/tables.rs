@@ -143,7 +143,7 @@ impl Client {
                 return Err(not_sent(write.guard_error(NetworkWriteError::DefaultResource,
                 &format!("{op}: route table is the VPC's main route table and a subnet names no route table, so it relies on this one"))));
             }
-            write.activate_locked_delete().map_err(not_sent)?;
+            write.activate_locked_delete().await.map_err(not_sent)?;
             let _ = write.send(DELETE, &[id], None).await?;
             if input.no_wait {
                 return Ok(DeleteRouteTableOutput {});

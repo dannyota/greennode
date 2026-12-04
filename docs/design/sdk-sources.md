@@ -178,7 +178,10 @@ closed if any receipt is missing or they disagree. The caller comes from the
 identity probe Go sends. The project comes from a probe exactly on the routes where Go's v1.8.7
 decision routes send one (`projectProbes` in `internal/core/decision_routes*.go`);
 elsewhere it is the session-resolved project, configured or discovered under
-discovery's own admission. No probe Go does not send is added. Binding freezes the mutation (a DELETE, or the POST Go uses for a vDB
+discovery's own admission. Like Go's identity cache, keyed by caller, project and decision route, the
+probes repeat before the first send on each route not yet seen, the DELETE and
+each confirmation route included; after activation they carry the lock's
+sources and are checked against it. No probe Go does not send is added. Binding freezes the mutation (a DELETE, or the POST Go uses for a vDB
 instance) and
 each declared wait read: method, exact URL, path IDs, absence and refusal
 rule, and source slots. A wait read may also carry the poll receipts the

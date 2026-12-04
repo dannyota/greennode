@@ -180,7 +180,7 @@ impl Client {
                 );
                 return Err(not_sent(write.in_use(&message)));
             }
-            write.activate_locked_delete().map_err(not_sent)?;
+            write.activate_locked_delete().await.map_err(not_sent)?;
             let _ = write.send(DELETE, &[id], None).await.map_err(|failure: Failure<DeleteVpcOutput>| {
             if failure.error().api_error().is_some_and(|api| crate::go_text::go_lower(api.message()).contains("contains the subnet")) {
                 let (error, _, dispatch) = failure.into_parts();

@@ -113,33 +113,17 @@ impl Client {
                 ),
             )
             .map_err(|error| not_sent(*error))?;
-            let (server_guarded, caller, project_proof) = loop {
+            let (server_guarded, identity_sources) = loop {
                 let pass = async {
-                    let caller = crate::wire::product::target_lock::read_caller(
-                        &self.session,
-                        ctx,
-                        &lock,
-                        &mut evidence,
-                    )
-                    .await?;
-                    let mut sources = caller.sources()?.clone();
-                    let project_proof = self
-                        .session
-                        .require_project_with_lock(ctx, &mut evidence, &lock, &sources)
-                        .await?;
-                    sources.extend(project_proof.sources()?);
-                    let server = self
-                        .server_guard_source_locked::<()>(
-                            ctx,
-                            id,
-                            &mut evidence,
-                            (None, &sources, Some(&lock)),
-                        )
-                        .await
-                        .map_err(|error| Box::new(error.into_parts().0))?;
-                    Ok::<_, Box<Error>>((server, caller, project_proof))
-                }
-                .await;
+                    let sources = crate::wire::product::target_lock::verify_route(
+                        &self.session, ctx, &lock, &mut evidence,
+                        ("compute.GetServer", Method::GET, "v2/{}/servers/{}"),
+                    ).await?;
+                    let server = self.server_guard_source_locked::<()>(
+                        ctx, id, &mut evidence, (None, &sources, Some(&lock)),
+                    ).await.map_err(|error| Box::new(error.into_parts().0))?;
+                    Ok::<_, Box<Error>>((server, sources))
+                }.await;
                 match pass {
                     Ok(result) => break result,
                     Err(_) if lock.restart_after_unauthorized() => continue,
@@ -150,8 +134,7 @@ impl Client {
                 .sources()
                 .map_err(|error| not_sent(*error))?
                 .clone();
-            server_sources.extend(caller.sources().map_err(|error| not_sent(*error))?);
-            server_sources.extend(project_proof.sources().map_err(|error| not_sent(*error))?);
+            server_sources.extend(&identity_sources);
             let mut server = server_guarded
                 .into_checked(&evidence)
                 .map_err(|error| not_sent(*error))?;
@@ -191,14 +174,13 @@ impl Client {
                     ids.push(id);
                 }
             }
-            lock.activate(
-                &evidence,
-                &volume_sources,
-                &caller,
-                (Some(&project_proof), Some(&project)),
-            )
-            .map_err(|error| not_sent(*error))?;
-            volume_sources = lock.sources().map_err(|error| not_sent(*error))?;
+            lock.activate(&evidence, &volume_sources, Some(&project))
+                .map_err(|error| not_sent(*error))?;
+            volume_sources = crate::wire::product::target_lock::verify_route(
+                &self.session, ctx, &lock, &mut evidence,
+                (DELETE.id, Method::DELETE, DELETE.template),
+            ).await.map_err(|error| not_sent(*error))?;
+            settlement_sources.extend(&volume_sources);
             self.send_mutation_locked(
                 ctx,
                 &DELETE,

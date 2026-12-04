@@ -488,33 +488,17 @@ impl Client {
                 ),
             )
             .map_err(not_sent)?;
-            let (guarded, caller, project_proof) = loop {
+            let (guarded, identity_sources) = loop {
                 let pass = async {
-                    let caller = crate::wire::product::target_lock::read_caller(
-                        &self.session,
-                        ctx,
-                        &lock,
-                        &mut evidence,
-                    )
-                    .await?;
-                    let mut sources = caller.sources()?.clone();
-                    let project_proof = self
-                        .session
-                        .require_project_with_lock(ctx, &mut evidence, &lock, &sources)
-                        .await?;
-                    sources.extend(project_proof.sources()?);
-                    let guarded = self
-                        .volume_detail_source_with_lock(
-                            ctx,
-                            id,
-                            &mut evidence,
-                            &sources,
-                            Some(&lock),
-                        )
-                        .await?;
-                    Ok::<_, Box<Error>>((guarded, caller, project_proof))
-                }
-                .await;
+                    let sources = crate::wire::product::target_lock::verify_route(
+                        &self.session, ctx, &lock, &mut evidence,
+                        ("volume.GetVolume", Method::GET, "v2/{}/volumes/{}"),
+                    ).await?;
+                    let guarded = self.volume_detail_source_with_lock(
+                        ctx, id, &mut evidence, &sources, Some(&lock),
+                    ).await?;
+                    Ok::<_, Box<Error>>((guarded, sources))
+                }.await;
                 match pass {
                     Ok(result) => break result,
                     Err(_) if lock.restart_after_unauthorized() => continue,
@@ -522,8 +506,7 @@ impl Client {
                 }
             };
             let mut write_sources = guarded.sources().map_err(not_sent)?.clone();
-            write_sources.extend(caller.sources().map_err(not_sent)?);
-            write_sources.extend(project_proof.sources().map_err(not_sent)?);
+            write_sources.extend(&identity_sources);
             let detail = guarded.recheck(&evidence).map_err(not_sent)?;
             let volume = &detail.volume;
             let attachment_known = detail.attachment_known;
@@ -558,14 +541,11 @@ impl Client {
                     .map_err(not_sent)?,
                 ));
             }
-            lock.activate(
-                &evidence,
-                &write_sources,
-                &caller,
-                (Some(&project_proof), Some(&project)),
-            )
-            .map_err(not_sent)?;
-            let write_sources = lock.sources().map_err(not_sent)?;
+            lock.activate(&evidence, &write_sources, Some(&project)).map_err(not_sent)?;
+            let write_sources = crate::wire::product::target_lock::verify_route(
+                &self.session, ctx, &lock, &mut evidence,
+                (DELETE.id, Method::DELETE, DELETE.route),
+            ).await.map_err(not_sent)?;
             let mut volume = guarded.into_checked(&evidence).map_err(not_sent)?.volume;
             self.send_write_locked(
                 ctx,

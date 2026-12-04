@@ -1,7 +1,4 @@
-use crate::wire::product::{
-    guard::Guarded,
-    target_lock::{self, CallerIdentity, TargetLock, TargetRequest},
-};
+use crate::wire::product::target_lock::{self, TargetLock, TargetRequest};
 use crate::{Error, ErrorClass, RequestContext};
 use http::Method;
 
@@ -12,9 +9,8 @@ pub(super) struct LockedDelete {
     pub(super) lock: TargetLock,
     pub(super) target_read: &'static str,
     pub(super) write: &'static str,
+    target_route: &'static str,
     origin_project: String,
-    caller: Option<Guarded<CallerIdentity>>,
-    project: Option<crate::discovery::ProjectMetadata>,
 }
 
 #[expect(clippy::result_large_err, reason = "SDK errors are returned by value")]
@@ -90,9 +86,8 @@ impl Write<'_> {
             lock,
             target_read: read,
             write: request.id,
+            target_route: route,
             origin_project: project,
-            caller: None,
-            project: None,
         });
         self.locked_probes().await
     }
@@ -104,38 +99,18 @@ impl Write<'_> {
                     .locked
                     .as_ref()
                     .ok_or_else(|| Box::new(Error::new(ErrorClass::InvalidConfig)))?;
-                let caller = target_lock::read_caller(
+                target_lock::verify_route(
                     &self.client.session,
                     self.ctx,
                     &locked.lock,
                     self.reads.evidence_mut(),
-                )
-                .await?;
-                let sources = caller.sources()?.clone();
-                let project = self
-                    .client
-                    .session
-                    .require_project_with_lock(
-                        self.ctx,
-                        self.reads.evidence_mut(),
-                        &locked.lock,
-                        &sources,
-                    )
-                    .await?;
-                Ok::<_, Box<Error>>((caller, project))
+                    (locked.target_read, Method::GET, locked.target_route),
+                ).await
             }
             .await;
             match pass {
-                Ok((caller, project)) => {
-                    let mut sources = caller.sources().map_err(|error| *error)?.clone();
-                    sources.extend(project.sources().map_err(|error| *error)?);
+                Ok(sources) => {
                     self.keep_sources(&sources);
-                    let locked = self
-                        .locked
-                        .as_mut()
-                        .ok_or_else(|| Error::new(ErrorClass::InvalidConfig))?;
-                    locked.caller = Some(caller);
-                    locked.project = Some(project);
                     return Ok(());
                 }
                 Err(error) => {
@@ -160,8 +135,6 @@ impl Write<'_> {
         if !locked.lock.restart_after_unauthorized() {
             return Ok(false);
         }
-        locked.caller = None;
-        locked.project = None;
         self.sources = Default::default();
         self.locked_probes().await?;
         Ok(true)
@@ -201,30 +174,14 @@ impl Write<'_> {
         }
     }
 
-    pub(super) fn activate_locked_delete(&mut self) -> Result<(), Error> {
+    pub(super) async fn activate_locked_delete(&mut self) -> Result<(), Error> {
         let sources = self.request_sources();
-        let locked = self
-            .locked
-            .as_ref()
-            .ok_or_else(|| Error::new(ErrorClass::InvalidConfig))?;
-        let caller = locked
-            .caller
-            .as_ref()
-            .ok_or_else(|| Error::new(ErrorClass::InvalidConfig))?;
-        let project = locked
-            .project
-            .as_ref()
-            .ok_or_else(|| Error::new(ErrorClass::InvalidConfig))?;
-        locked
-            .lock
-            .activate(
-                self.evidence(),
-                &sources,
-                caller,
-                (Some(project), Some(&locked.origin_project)),
-            )
-            .map_err(|error| *error)?;
-        let sources = locked.lock.sources().map_err(|error| *error)?;
+        let locked = self.locked.as_ref().ok_or_else(|| Error::new(ErrorClass::InvalidConfig))?;
+        locked.lock.activate(self.evidence(), &sources, Some(&locked.origin_project)).map_err(|error| *error)?;
+        let sources = target_lock::verify_route(
+            &self.client.session, self.ctx, &locked.lock, self.reads.evidence_mut(),
+            (locked.write, Method::DELETE, locked.target_route),
+        ).await.map_err(|error| *error)?;
         self.keep_sources(&sources);
         Ok(())
     }

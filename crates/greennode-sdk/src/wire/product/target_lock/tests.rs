@@ -118,6 +118,17 @@ fn declared_parent_guard_is_allowed_and_other_routes_are_refused() {
 }
 
 #[test]
+fn mutation_must_name_the_preflight_target() {
+    let result = TargetLock::new(
+        request("vks.GetCluster", Method::GET, "v1/clusters/{}", "v1/clusters/cluster-1"),
+        vec![request("iam.GetCallerIdentity", Method::GET, "accounts-api/v1/auth/userinfo", "accounts-api/v1/auth/userinfo")],
+        request("vks.DeleteCluster", Method::DELETE, "v1/clusters/{}", "v1/clusters/cluster-2"),
+        vec![], ("hcm-3", "vks", None, false),
+    );
+    assert!(result.is_err());
+}
+
+#[test]
 fn inactive_lock_refuses_mutation() {
     let lock = lock();
     let url = Url::parse("https://example.invalid/v1/clusters/cluster-1").unwrap();
