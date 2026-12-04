@@ -309,18 +309,10 @@ async fn save_created(
         ));
     };
     let (cleanup_ctx, _) = RequestContext::new();
-    let removed = match client.delete_service_account(&cleanup_ctx, cleanup).await {
-        Ok(_) => true,
-        Err(failed) => {
-            failed.write_dispatch() == greennode_sdk::WriteDispatch::MayHaveBeenSent
-                && greennode_sdk::confirms_absence(
-                    failed.error(),
-                    "iam.DeleteServiceAccount",
-                    "DELETE",
-                    "accounts-api/v1/service-accounts/{}",
-                )
-        }
-    };
+    let removed = client
+        .delete_service_account(&cleanup_ctx, cleanup)
+        .await
+        .is_ok();
     let message = if removed {
         "could not write --secret-file; the new service account was deleted"
     } else {

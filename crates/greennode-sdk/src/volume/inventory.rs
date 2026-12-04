@@ -250,15 +250,27 @@ impl Client {
         evidence: &mut Evidence,
         sources: &SourceSet,
     ) -> Result<Guarded<Volume>, Box<Error>> {
+        self.volume_source_with_lock(ctx, id, evidence, sources, None)
+            .await
+    }
+
+    pub(super) async fn volume_source_with_lock(
+        &self,
+        ctx: &RequestContext,
+        id: &str,
+        evidence: &mut Evidence,
+        sources: &SourceSet,
+        lock: Option<&crate::wire::product::target_lock::TargetLock>,
+    ) -> Result<Guarded<Volume>, Box<Error>> {
         path_id(VOLUME.id, "VolumeID", id)?;
         let project = self.project(ctx, evidence).await?;
         let current = self
-            .read_source(
+            .read_source_locked(
                 ctx,
                 VOLUME,
                 (&[&project, id], &[]),
                 evidence,
-                (sources, ReceiptClass::Ordinary),
+                (sources, ReceiptClass::Ordinary, lock),
                 |raw, names| decode_volume_detail(raw, names, id).map(|(volume, _)| volume),
             )
             .await?;
@@ -266,22 +278,23 @@ impl Client {
         Ok(current)
     }
 
-    pub(super) async fn volume_detail_source(
+    pub(super) async fn volume_detail_source_with_lock(
         &self,
         ctx: &RequestContext,
         id: &str,
         evidence: &mut Evidence,
         sources: &SourceSet,
+        lock: Option<&crate::wire::product::target_lock::TargetLock>,
     ) -> Result<Guarded<VolumeDetail>, Box<Error>> {
         path_id(VOLUME.id, "VolumeID", id)?;
         let project = self.project(ctx, evidence).await?;
         let current = self
-            .read_source(
+            .read_source_locked(
                 ctx,
                 VOLUME,
                 (&[&project, id], &[]),
                 evidence,
-                (sources, ReceiptClass::Ordinary),
+                (sources, ReceiptClass::Ordinary, lock),
                 |raw, names| {
                     decode_volume_detail(raw, names, id).map(|(volume, attachment_known)| {
                         VolumeDetail {

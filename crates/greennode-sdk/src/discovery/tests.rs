@@ -226,6 +226,7 @@ async fn paced_discovery_rejects_plain_text_on_a_nonaccepted_201() {
         &mut Evidence::new(),
         Some(&mut limit),
         (false, false),
+        None,
     )
     .await
     else {

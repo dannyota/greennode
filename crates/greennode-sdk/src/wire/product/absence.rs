@@ -159,7 +159,13 @@ impl RequestIdentity {
         self.classified_mode
     }
 
-    fn matches_target(&self, operation: &str, method: &str, route: &str, target: &Url) -> bool {
+    pub(in crate::wire::product) fn matches_target(
+        &self,
+        operation: &str,
+        method: &str,
+        route: &str,
+        target: &Url,
+    ) -> bool {
         self.direct
             && self.descriptor.matches(operation, method, route)
             && self.target.as_str() == target.as_str()

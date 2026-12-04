@@ -36,6 +36,7 @@ mod pooling;
 mod redirect_reflection;
 mod redirects;
 mod reflection;
+mod target_lock;
 mod traits;
 
 #[derive(Default)]

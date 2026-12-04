@@ -79,6 +79,18 @@ impl Client {
         sources: &SourceSet,
         evidence: &mut Evidence,
     ) -> Result<Guarded<String>, Box<Error>> {
+        self.cluster_state_locked(ctx, id, sources, evidence, None)
+            .await
+    }
+
+    pub(super) async fn cluster_state_locked(
+        &self,
+        ctx: &RequestContext,
+        id: &str,
+        sources: &SourceSet,
+        evidence: &mut Evidence,
+        target_lock: Option<&crate::wire::product::target_lock::TargetLock>,
+    ) -> Result<Guarded<String>, Box<Error>> {
         let base = self
             .base::<()>()
             .map_err(|failure| Box::new(failure.into_parts().0))?;
@@ -88,7 +100,10 @@ impl Client {
         op.no_redirect = true;
         op.report_redirect = true;
         let op = operation::GuardOperation::new(op);
-        let options = Options::with_sources(sources);
+        let options = Options {
+            target_lock,
+            ..Options::with_sources(sources)
+        };
         let (_, state) = operation::execute_with_evidence::<ClusterStateReply>(
             runtime,
             base,

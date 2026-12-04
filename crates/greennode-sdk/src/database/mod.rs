@@ -3,6 +3,7 @@
 mod create;
 mod delete;
 mod model;
+mod read_operation;
 #[cfg(test)]
 mod tests;
 mod wire;
@@ -17,14 +18,12 @@ use crate::error::SafeText;
 use crate::wire::product::{
     evidence::Evidence,
     guard::{Guarded, ReceiptClass, SourceSet},
-    operation::{self, Operation, Output},
+    operation::{self, Output},
     options::{Options, PathIds},
     output::PublicOutput,
-    redirect::{Classification, Retry},
-    retry,
 };
 use crate::{ApiError, Config, Error, ErrorClass, Failure, List, RequestContext, WriteDispatch};
-use http::{Method, StatusCode};
+use read_operation::{ReadOperation, flavor_query, instance_page_query, read_operation};
 use serde::Serialize;
 use std::sync::Arc;
 use wire::{Data, Envelope, InstanceData, SourcedEnvelope, StorageData, valid_id};
@@ -466,12 +465,13 @@ impl Client {
         Ok(instance)
     }
 
-    async fn get_instance_source<O>(
+    async fn get_instance_source_locked<O>(
         &self,
         ctx: &RequestContext,
         id: &str,
         sources: &SourceSet,
         evidence: &mut Evidence,
+        target_lock: Option<&crate::wire::product::target_lock::TargetLock>,
     ) -> Result<Guarded<Instance>, Failure<O>> {
         if !valid_id(id) {
             return Err(failure(invalid_input()));
@@ -481,14 +481,14 @@ impl Client {
             "vdb-relational/v1/database-instances/id/{}",
         );
         let guarded = self
-            .read_source::<Instance, O>(
+            .read_source_locked::<Instance, O>(
                 ctx,
                 &operation,
                 &[id],
                 &[],
                 ReceiptClass::Ordinary,
                 evidence,
-                sources,
+                (sources, target_lock),
             )
             .await?;
         guarded
@@ -557,14 +557,43 @@ impl Client {
         evidence: &mut Evidence,
         sources: &SourceSet,
     ) -> Result<Guarded<T>, Failure<O>> {
-        self.read_envelope::<SourcedEnvelope<T>, O>(
+        self.read_source_locked(
             ctx,
             operation,
             path,
             query,
             receipt_class,
             evidence,
-            sources,
+            (sources, None),
+        )
+        .await
+    }
+
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "Guarded database reads carry target lock and source receipts"
+    )]
+    async fn read_source_locked<T: Data + PublicOutput, O>(
+        &self,
+        ctx: &RequestContext,
+        operation: &ReadOperation,
+        path: &[&str],
+        query: &[(&str, &str)],
+        receipt_class: ReceiptClass,
+        evidence: &mut Evidence,
+        (sources, target_lock): (
+            &SourceSet,
+            Option<&crate::wire::product::target_lock::TargetLock>,
+        ),
+    ) -> Result<Guarded<T>, Failure<O>> {
+        self.read_envelope_locked::<SourcedEnvelope<T>, O>(
+            ctx,
+            operation,
+            path,
+            query,
+            receipt_class,
+            evidence,
+            (sources, target_lock),
         )
         .await?
         .guarded
@@ -585,6 +614,35 @@ impl Client {
         evidence: &mut Evidence,
         sources: &SourceSet,
     ) -> Result<T, Failure<O>> {
+        self.read_envelope_locked(
+            ctx,
+            operation,
+            path,
+            query,
+            receipt_class,
+            evidence,
+            (sources, None),
+        )
+        .await
+    }
+
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "Database envelope reads carry target lock and source receipts"
+    )]
+    async fn read_envelope_locked<T: Output, O>(
+        &self,
+        ctx: &RequestContext,
+        operation: &ReadOperation,
+        path: &[&str],
+        query: &[(&str, &str)],
+        receipt_class: ReceiptClass,
+        evidence: &mut Evidence,
+        (sources, target_lock): (
+            &SourceSet,
+            Option<&crate::wire::product::target_lock::TargetLock>,
+        ),
+    ) -> Result<T, Failure<O>> {
         let base = self
             .session
             .endpoints()
@@ -604,6 +662,7 @@ impl Client {
             &Options {
                 path_ids: PathIds::WithUnderscore,
                 receipt_class,
+                target_lock,
                 ..Options::with_sources(sources)
             },
             path,
@@ -622,31 +681,6 @@ impl Client {
         })
     }
 }
-fn instance_page_query(input: &ListDatabaseInstancesInput) -> Option<(String, String)> {
-    if input.page_number < 0 || input.page_size < 0 {
-        return None;
-    }
-    let page = input.page_number.max(1).to_string();
-    let size = if input.page_size == 0 {
-        100
-    } else {
-        input.page_size
-    }
-    .to_string();
-    Some((page, size))
-}
-fn flavor_query<'a>(
-    engine: &'a str,
-    version: &'a str,
-    zone: &'a str,
-) -> Option<[(&'static str, &'a str); 3]> {
-    (valid_id(engine) && !version.is_empty() && valid_id(zone)).then_some([
-        ("type", engine),
-        ("version", version),
-        ("zoneId", zone),
-    ])
-}
-
 fn invalid_input() -> Error {
     Error::new(ErrorClass::InvalidInput).with_cause(Error::from_api(ApiError::without_fallback(
         "",
@@ -658,40 +692,4 @@ fn invalid_input() -> Error {
 }
 fn failure<T>(error: Error) -> Failure<T> {
     Failure::new(error, None, WriteDispatch::NotAWrite)
-}
-struct ReadOperation {
-    operation: Operation,
-}
-
-impl std::ops::Deref for ReadOperation {
-    type Target = Operation;
-
-    fn deref(&self) -> &Operation {
-        &self.operation
-    }
-}
-
-fn read_operation(id: &'static str, template: &'static str) -> ReadOperation {
-    ReadOperation {
-        operation: Operation {
-            id: id.strip_prefix("database.").unwrap_or(id),
-            template,
-            method: Method::GET,
-            class: Classification::Read,
-            retry: Retry::Repeatable,
-            success: &[StatusCode::OK],
-            cap: 8 << 20,
-            allow_recovery: true,
-            allow_empty: false,
-            no_output: false,
-            keep_status: false,
-            raw_body: false,
-            overflow_overrides_status: false,
-            sensitive: true,
-            reflection: crate::wire::product::operation::Reflection::Refuse,
-            no_redirect: true,
-            report_redirect: true,
-            retry_config: retry::Config::default(),
-        },
-    }
 }

@@ -6,6 +6,7 @@ const CLUSTERS: &str = include_str!("../../tests/fixtures/vks/cluster-list-schem
 const VERSIONS: &str = include_str!("../../tests/fixtures/vks/hcm-cluster-versions.json");
 const QUOTA: &str = include_str!("../../tests/fixtures/vks/hcm-quota.json");
 const BEARER: &str = "synthetic-vks-bearer-canary";
+const CALLER: &str = r#"{"userId":"user-1","accountId":1,"userType":"iam-user"}"#;
 
 #[tokio::test]
 async fn delete_provenance_rejects_explicit_default_port() {
@@ -39,14 +40,17 @@ async fn delete_provenance_rejects_explicit_default_port() {
 
 #[tokio::test]
 async fn delete_preflight_redirect_preserves_status() {
-    let server = Server::start(vec![Response::Http {
-        status: "302 Found".into(),
-        headers: vec![
-            ("Content-Length".into(), "0".into()),
-            ("Location".into(), "/other".into()),
-        ],
-        body: Vec::new(),
-    }]);
+    let server = Server::start(vec![
+        response("200 OK", CALLER),
+        Response::Http {
+            status: "302 Found".into(),
+            headers: vec![
+                ("Content-Length".into(), "0".into()),
+                ("Location".into(), "/other".into()),
+            ],
+            body: Vec::new(),
+        },
+    ]);
     let (ctx, _) = RequestContext::new();
     let failure = test_client(&server, "hcm-3", BEARER)
         .delete_cluster_inner(&ctx, DeleteClusterInput::new("cluster-1"))
@@ -54,7 +58,7 @@ async fn delete_preflight_redirect_preserves_status() {
         .unwrap_err();
     assert_eq!(failure.error().api_error().unwrap().status(), Some(302));
     assert_eq!(failure.write_dispatch(), WriteDispatch::NotSent);
-    assert_eq!(server.requests(), 1);
+    assert_eq!(server.requests(), 2);
 }
 
 #[tokio::test]
@@ -100,6 +104,7 @@ async fn cluster_settlement_refuses_reflected_active_state() {
 #[tokio::test]
 async fn delete_preflights_sends_once_and_confirms_absence() {
     let server = Server::start(vec![
+        response("200 OK", CALLER),
         response("200 OK", r#"{"id":"cluster-1","status":"ACTIVE"}"#),
         response("202 Accepted", ""),
         response("404 Not Found", ""),
@@ -112,15 +117,36 @@ async fn delete_preflights_sends_once_and_confirms_absence() {
         .unwrap();
     assert!(output.deleted);
     let heads = server.heads();
-    assert_eq!(heads.len(), 3);
-    assert!(heads[0].starts_with(b"GET /vks-api/v1/clusters/cluster-1 "));
-    assert!(heads[1].starts_with(b"DELETE /vks-api/v1/clusters/cluster-1 "));
-    assert!(heads[2].starts_with(b"GET /vks-api/v1/clusters/cluster-1 "));
+    assert_eq!(heads.len(), 4);
+    assert!(heads[0].starts_with(b"GET /dashboard/accounts-api/v1/auth/userinfo "));
+    assert!(heads[1].starts_with(b"GET /vks-api/v1/clusters/cluster-1 "));
+    assert!(heads[2].starts_with(b"DELETE /vks-api/v1/clusters/cluster-1 "));
+    assert!(heads[3].starts_with(b"GET /vks-api/v1/clusters/cluster-1 "));
+}
+
+#[tokio::test]
+async fn delete_single_unauthorized_send_is_auth() {
+    let server = Server::start(vec![
+        response(
+            "200 OK",
+            r#"{"userId":"user-1","accountId":1,"userType":"iam-user"}"#,
+        ),
+        response("200 OK", r#"{"id":"cluster-1","status":"ACTIVE"}"#),
+        response("401 Unauthorized", ""),
+    ]);
+    let (ctx, _) = RequestContext::new();
+    let failure = test_client(&server, "hcm-3", BEARER)
+        .delete_cluster_inner(&ctx, DeleteClusterInput::new("cluster-1"))
+        .await
+        .unwrap_err();
+    assert_eq!(failure.error().class(), ErrorClass::Auth);
+    assert_eq!(server.requests(), 3);
 }
 
 #[tokio::test]
 async fn delete_failure_preserves_dispatch_and_partial_output() {
     let server = Server::start(vec![
+        response("200 OK", CALLER),
         response("200 OK", r#"{"id":"cluster-1","status":"ACTIVE"}"#),
         response("503 Service Unavailable", ""),
     ]);
@@ -138,14 +164,16 @@ async fn delete_failure_preserves_dispatch_and_partial_output() {
     assert!(message.contains("inspect inventory and billing"));
     assert_eq!(failure.write_dispatch(), WriteDispatch::MayHaveBeenSent);
     assert!(!failure.partial().unwrap().deleted);
-    assert_eq!(server.requests(), 2);
+    assert_eq!(server.requests(), 3);
 }
 
 #[tokio::test]
 async fn delete_no_wait_returns_unconfirmed_and_preflight_failure_stops_write() {
     let server = Server::start(vec![
+        response("200 OK", CALLER),
         response("200 OK", r#"{"id":"cluster-1","status":"ACTIVE"}"#),
         response("202 Accepted", ""),
+        response("200 OK", CALLER),
         response("404 Not Found", ""),
     ]);
     let client = test_client(&server, "hcm-3", BEARER);
@@ -162,7 +190,7 @@ async fn delete_no_wait_returns_unconfirmed_and_preflight_failure_stops_write() 
     let failure = client.delete_cluster_inner(&ctx, input).await.unwrap_err();
     assert_eq!(failure.error().class(), ErrorClass::NotFound);
     assert_eq!(failure.write_dispatch(), WriteDispatch::NotSent);
-    assert_eq!(server.requests(), 3);
+    assert_eq!(server.requests(), 5);
 }
 
 fn response(status: &str, body: &str) -> Response {
@@ -189,6 +217,7 @@ fn test_client_with_options(
             .with_static_token(Secret::new(bearer))
             .with_endpoint_overrides(EndpointOverrides {
                 vks: Some(format!("{}/vks-api/", server.origin)),
+                dashboard: Some(format!("{}/dashboard/", server.origin)),
                 ..Default::default()
             }),
     )
@@ -628,7 +657,10 @@ async fn incomplete_responses_drop_status_except_for_baseline_overflows() {
 
 #[tokio::test]
 async fn cluster_guard_oversized_200_is_withheld_without_status() {
-    let server = Server::start(vec![Server::oversized("200 OK")]);
+    let server = Server::start(vec![
+        response("200 OK", CALLER),
+        Server::oversized("200 OK"),
+    ]);
     let (ctx, _) = RequestContext::new();
     let failure = test_client(&server, "hcm-3", BEARER)
         .delete_cluster_inner(&ctx, DeleteClusterInput::new("cluster-1"))
@@ -645,7 +677,7 @@ async fn cluster_guard_oversized_200_is_withheld_without_status() {
         )
     );
     assert_eq!(failure.write_dispatch(), WriteDispatch::NotSent);
-    assert_eq!(server.requests(), 1);
+    assert_eq!(server.requests(), 2);
 }
 
 #[tokio::test]

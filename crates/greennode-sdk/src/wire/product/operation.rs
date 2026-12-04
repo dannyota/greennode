@@ -485,8 +485,11 @@ async fn send_route<T>(
                 _ => options.receipt_policy,
             },
             sources: Some(options.sources),
+            target_lock: options.target_lock,
             catalogue_guard: options.keep_catalogue_receipt,
             terminal_redirect: options.terminal_redirect,
+            #[cfg(test)]
+            before_handoff: None,
             #[cfg(any(test, feature = "test-support"))]
             flow_request: super::exit::flow::request(operation.id, true),
         },

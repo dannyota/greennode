@@ -89,7 +89,28 @@ impl Client {
         sources: &SourceSet,
         evidence: &mut Evidence,
     ) -> Result<crate::wire::product::sender::Response, Failure<O>> {
-        let policy = policy.into();
+        self.send_mutation_locked(
+            ctx,
+            mutation,
+            (ids, body),
+            (policy.into(), sources, None),
+            evidence,
+        )
+        .await
+    }
+
+    pub(super) async fn send_mutation_locked<'a, O>(
+        &self,
+        ctx: &RequestContext,
+        mutation: &Mutation,
+        (ids, body): (&[&str], Option<&Value>),
+        (policy, sources, target_lock): (
+            ReplyPolicy<'a>,
+            &SourceSet,
+            Option<&crate::wire::product::target_lock::TargetLock>,
+        ),
+        evidence: &mut Evidence,
+    ) -> Result<crate::wire::product::sender::Response, Failure<O>> {
         let project = self
             .session
             .require_project_id_with_evidence(ctx, evidence)
@@ -163,6 +184,7 @@ impl Client {
             retry_config: retry::Config::default(),
         };
         let options = Options {
+            target_lock,
             attempt_check: if let ReplyPolicy::Floating(check) = policy {
                 Some(check)
             } else {
@@ -279,6 +301,29 @@ impl Client {
         evidence: &mut Evidence,
         attempt_check: Option<AttemptCheck<'_>>,
     ) -> Result<SourceSet, Box<Error>> {
+        self.settle_server_locked(
+            ctx,
+            (id, mode),
+            initial_sources,
+            latest,
+            evidence,
+            (attempt_check, None),
+        )
+        .await
+    }
+
+    pub(super) async fn settle_server_locked(
+        &self,
+        ctx: &RequestContext,
+        (id, mode): (&str, Settlement<'_>),
+        initial_sources: &SourceSet,
+        latest: &mut Server,
+        evidence: &mut Evidence,
+        (attempt_check, target_lock): (
+            Option<AttemptCheck<'_>>,
+            Option<&crate::wire::product::target_lock::TargetLock>,
+        ),
+    ) -> Result<SourceSet, Box<Error>> {
         let clock = self.session.clock();
         let duration = match mode {
             Settlement::Created(_) | Settlement::Resized(_) => Duration::from_secs(15 * 60),
@@ -301,8 +346,16 @@ impl Client {
             }
             let mut poll_sources = stable.clone();
             poll_sources.extend(&carried);
+            if target_lock.is_some() {
+                poll_sources.extend(initial_sources);
+            }
             let result = self
-                .server_guard_source::<()>(&wait, id, evidence, attempt_check, &poll_sources)
+                .server_guard_source_locked::<()>(
+                    &wait,
+                    id,
+                    evidence,
+                    (attempt_check, &poll_sources, target_lock),
+                )
                 .await;
             check(&wait, clock)?;
             if let Settlement::Created(receipt) | Settlement::FloatingAddress(receipt) = mode {

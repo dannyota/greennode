@@ -18,8 +18,11 @@ pub(in crate::wire::product) struct RouteInputs<'a> {
         Option<super::super::options::DispatchObservation<'a>>,
     pub(in crate::wire::product) receipt_policy: super::super::guard::ReceiptPolicy,
     pub(in crate::wire::product) sources: Option<&'a guard::SourceSet>,
+    pub(in crate::wire::product) target_lock: Option<&'a super::super::target_lock::TargetLock>,
     pub(in crate::wire::product) catalogue_guard: bool,
     pub(in crate::wire::product) terminal_redirect: bool,
+    #[cfg(test)]
+    pub(in crate::wire::product) before_handoff: Option<&'a (dyn Fn() + Sync)>,
     #[cfg(any(test, feature = "test-support"))]
     pub(in crate::wire::product) flow_request: Option<crate::wire::product::exit::flow::Occurrence>,
 }
@@ -27,6 +30,7 @@ pub(in crate::wire::product) struct RouteInputs<'a> {
 impl RouteInputs<'_> {
     pub(super) fn terminal_redirect(&self, op: &super::Operation<'_>) -> bool {
         self.terminal_redirect
+            || self.target_lock.is_some()
             || op.guard.is_some()
             || op.catalogue_stream
             || self.catalogue_guard

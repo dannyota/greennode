@@ -1,3 +1,4 @@
+mod locked_endpoints;
 #[cfg(test)]
 mod tests;
 
@@ -23,6 +24,10 @@ pub(crate) struct Session {
     default_auth_endpoints: bool,
     #[cfg(any(test, feature = "test-support"))]
     product_fixtures: OnceLock<Vec<(crate::testing::Product, bool)>>,
+    #[cfg(any(test, feature = "test-support"))]
+    explicit_auth_override: bool,
+    #[cfg(any(test, feature = "test-support"))]
+    auth_fixture_registered: bool,
     #[cfg(test)]
     retry_attempts: std::sync::atomic::AtomicUsize,
     #[cfg(test)]
@@ -126,20 +131,9 @@ impl Session {
 
     #[cfg(any(test, feature = "test-support"))]
     pub(crate) fn is_write_fixture(&self, product: crate::testing::Product) -> bool {
-        (self.auth_kind() == AuthKind::Static
-            || (cfg!(test)
-                && matches!(
-                    product,
-                    crate::testing::Product::Database
-                        | crate::testing::Product::GlobalLoadBalancer
-                        | crate::testing::Product::Vnetwork
-                        | crate::testing::Product::Vserver
-                )
-                && self.auth_kind() == AuthKind::Custom))
-            && self
-                .product_fixtures
-                .get()
-                .is_some_and(|fixtures| fixtures.contains(&(product, true)))
+        self.product_fixtures
+            .get()
+            .is_some_and(|fixtures| fixtures.contains(&(product, true)))
     }
 
     #[cfg(any(test, feature = "test-support"))]
@@ -150,6 +144,10 @@ impl Session {
                 .product_fixtures
                 .get()
                 .is_some_and(|fixtures| fixtures.iter().any(|(fixture, _)| *fixture == product))
+    }
+
+    pub(crate) fn region(&self) -> &str {
+        &self.region
     }
 
     pub(crate) fn configured_project_id(&self) -> Option<&str> {
@@ -279,6 +277,35 @@ impl Session {
             .and_then(ProjectMetadata::from_selection)
     }
 
+    pub(crate) async fn require_project_with_lock(
+        &self,
+        ctx: &RequestContext,
+        evidence: &mut crate::wire::product::evidence::Evidence,
+        lock: &crate::wire::product::target_lock::TargetLock,
+        sources: &crate::wire::product::guard::SourceSet,
+    ) -> Result<ProjectMetadata, Box<Error>> {
+        let mut jitter = || self.retry_jitter();
+        let runtime = self.runtime(ctx, &mut jitter)?;
+        let base = self
+            .endpoints()
+            .vserver
+            .as_ref()
+            .ok_or_else(|| Box::new(Error::new(ErrorClass::InvalidConfig)))?;
+        self.discovery
+            .require_with_lock(
+                runtime,
+                base,
+                self.bearer_source(),
+                &self.region,
+                ProjectRead::GuardedMetadata,
+                evidence,
+                None,
+                Some((lock, sources)),
+            )
+            .await
+            .and_then(ProjectMetadata::from_selection)
+    }
+
     async fn resolve_project(
         &self,
         ctx: &RequestContext,
@@ -382,6 +409,7 @@ impl Session {
     ) -> Result<Self, Box<Error>> {
         if let (Auth::ServiceAccount(source), Some(fixture)) = (&mut self.auth, fixture) {
             source.set_test_fixture(fixture)?;
+            self.auth_fixture_registered = true;
         }
         Ok(self)
     }
@@ -393,6 +421,7 @@ impl Session {
     ) -> Result<Self, Box<Error>> {
         if let (Auth::IamUser(source), Some(fixture)) = (&mut self.auth, fixture) {
             source.set_test_fixture(fixture)?;
+            self.auth_fixture_registered = true;
         }
         Ok(self)
     }
@@ -458,6 +487,16 @@ impl Session {
         } else {
             None
         };
+        #[cfg(any(test, feature = "test-support"))]
+        let explicit_auth_override = details.as_ref().is_some_and(|details| {
+            [
+                &details.signin_base_url,
+                &details.dashboard_uri,
+                &details.token_url,
+            ]
+            .iter()
+            .any(|value| value.as_deref().is_some_and(|value| !value.is_empty()))
+        });
         let endpoints = endpoint::defaults(region, overrides.into()).map_err(|_| invalid())?;
         let default_endpoints =
             endpoint::defaults(region, Default::default()).map_err(|_| invalid())?;
@@ -575,6 +614,10 @@ impl Session {
             default_auth_endpoints,
             #[cfg(any(test, feature = "test-support"))]
             product_fixtures: OnceLock::new(),
+            #[cfg(any(test, feature = "test-support"))]
+            explicit_auth_override,
+            #[cfg(any(test, feature = "test-support"))]
+            auth_fixture_registered: false,
             #[cfg(test)]
             retry_attempts: std::sync::atomic::AtomicUsize::new(0),
             #[cfg(test)]

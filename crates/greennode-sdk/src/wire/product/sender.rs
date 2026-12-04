@@ -11,11 +11,15 @@ use http::{HeaderMap, Method};
 use std::{future::Future, pin::Pin};
 use tokio::time::Instant;
 use url::Url;
+mod auth;
 mod credentials;
+mod exchange;
+pub(super) use exchange::run;
 mod response_body;
 mod screening;
 pub(super) use screening::RouteInputs;
 mod uri;
+use auth::{acquire_bearer, active_request_context, locked_refusal, unauthorized_decision};
 use credentials::attempt_headers;
 use uri::redirect_target;
 pub(super) use uri::uri_reflects_credential_forms;
@@ -207,78 +211,6 @@ async fn bounded<T, F: Future<Output = T>>(
     .await
 }
 
-async fn acquire_bearer(
-    ctx: &RequestContext,
-    clock: &dyn Clock,
-    source: &dyn BearerSource,
-    credentials: &mut SentCredentials,
-) -> Result<BearerToken, Error> {
-    let mut started = false;
-    let result = bounded(ctx, clock, || {
-        started = true;
-        source.token(ctx)
-    })
-    .await
-    .and_then(|result| result.map_err(|error| Error::Provider(Box::new(error))))
-    .and_then(
-        |bearer| match bearer.token.access_token.expose_secret().is_empty() {
-            true => Err(Error::Provider(Box::new(unauthorized::no_token()))),
-            false => Ok(bearer),
-        },
-    )
-    .inspect(|bearer| credentials.record(&bearer.token.access_token));
-    if started && result.is_err() {
-        credentials.mark_incomplete_signin();
-    }
-    result
-}
-
-fn active_request_context(error: Error) -> Error {
-    match error {
-        Error::Context(end) => Error::ActiveRequestContext(end),
-        error => error,
-    }
-}
-
-fn unauthorized_decision<'a>(
-    auth: Auth<'_>,
-    bearer: Option<&'a BearerToken>,
-    op: &Operation<'_>,
-    body_error: bool,
-    recovered: bool,
-    clock: &dyn Clock,
-) -> unauthorized::Decision<'a> {
-    let current = match (auth, bearer) {
-        (Auth::Bearer(_), Some(bearer)) => {
-            let obtained_at = match &bearer.obtained_at {
-                Some(unauthorized::ObtainedAt::InProcess(t)) => {
-                    unauthorized::ObtainedAt::InProcess(*t)
-                }
-                Some(unauthorized::ObtainedAt::Disk(t)) => unauthorized::ObtainedAt::Disk(*t),
-                None => unauthorized::ObtainedAt::InProcess(clock.monotonic_now()),
-            };
-            unauthorized::Auth::Bearer {
-                sent: &bearer.token.access_token,
-                obtained_at,
-                built_in: bearer.obtained_at.is_some(),
-            }
-        }
-        (Auth::Key, _) => unauthorized::Auth::Key,
-        _ => unauthorized::Auth::Unauthenticated,
-    };
-    unauthorized::decide(
-        current,
-        op.retry,
-        op.allow_recovery,
-        body_error,
-        recovered,
-        unauthorized::Now {
-            monotonic: clock.monotonic_now(),
-            wall: clock.utc_now(),
-        },
-    )
-}
-
 pub(crate) struct Clients {
     pub(crate) pooled: PooledClient,
     pub(crate) one_send: OneSendClient,
@@ -293,62 +225,6 @@ pub(crate) struct Runtime<'a> {
     pub(crate) sleeper: &'a dyn Sleeper,
     pub(crate) discovery: Option<&'a crate::discovery::Discovery>,
     pub(crate) jitter: &'a mut (dyn FnMut() -> u64 + Send),
-}
-
-pub(super) async fn run(
-    runtime: Runtime<'_>,
-    op: &Operation<'_>,
-    auth: Auth<'_>,
-    request: &Request,
-    route_inputs: RouteInputs<'_>,
-) -> Result<Response, Failure> {
-    let shared = runtime
-        .configured_credentials
-        .map_or_else(Default::default, SentCredentials::shared_index);
-    let session_project =
-        crate::discovery::leads_with_session_project(runtime.discovery, route_inputs.path);
-    let exchange = Box::pin(async move {
-        let dispatch = if matches!(op.class, redirect::Classification::Write) {
-            crate::WriteDispatch::NotSent
-        } else {
-            crate::WriteDispatch::NotAWrite
-        };
-        let mut evidence = Evidence {
-            status: None,
-            terminal_guard_redirect: false,
-            dispatch,
-            sent: SentCredentials::default(),
-            reflection: runtime.configured_credentials.cloned().unwrap_or_default(),
-        };
-        let result = run_inner(runtime, op, auth, request, route_inputs, &mut evidence).await;
-        let mut credentials = evidence.reflection;
-        credentials.extend(&evidence.sent);
-        let observed_write = if route_inputs.subordinate_write {
-            super::exit::record_subordinate_dispatch(evidence.dispatch)
-        } else {
-            evidence.dispatch
-        };
-        super::exit::record(&credentials, &evidence.sent, observed_write);
-        match result {
-            Ok((reply, reflection, answered, budget)) => Ok(Response::from_exchange(
-                (reply, budget, !matches!(auth, Auth::None)),
-                reflection,
-                credentials,
-                op,
-                (&request.url, session_project),
-                &answered,
-                route_inputs,
-            )),
-            Err(error) => Err(Failure {
-                terminal_guard_redirect: evidence.terminal_guard_redirect,
-                error,
-                status: evidence.status,
-                dispatch: evidence.dispatch,
-                credentials,
-            }),
-        }
-    });
-    super::exit::scope_with(shared, exchange).await
 }
 
 struct Evidence {
@@ -417,12 +293,17 @@ async fn run_inner(
     };
     let ctx = ctx.child_with_deadline(deadline);
     let deadline = ctx.deadline().ok_or(Error::InvalidRequest)?;
+    if let Some(lock) = route_inputs.target_lock {
+        lock.before_credential(discovery).map_err(Error::Provider)?;
+    }
     let mut bearer = match auth {
         Auth::Bearer(source) => Some(acquire_bearer(&ctx, clock, source, reflection).await?),
         _ => None,
     };
     let terminal_redirect = route_inputs.terminal_redirect(op);
     let mut recovered = false;
+    let mut write_401 = false;
+    let mut write_possible = false;
     let mut attempt = 0usize;
     'attempt: loop {
         if let Some(token) = &bearer {
@@ -439,6 +320,22 @@ async fn run_inner(
                 .map_err(Error::Provider)?;
             reflection.extend(&admitted);
             sent.extend(&admitted);
+        }
+        if let Some(lock) = route_inputs.target_lock {
+            let token = bearer.as_ref().ok_or(Error::InvalidRequest)?;
+            let (operation, route) = route_inputs.descriptor.ok_or(Error::InvalidRequest)?;
+            if let Err(error) = lock.check(
+                (operation, &op.method, route, &request.url, &request.body),
+                &token.token.access_token,
+                route_inputs.sources,
+                discovery,
+                false,
+            ) {
+                if write_401 && !write_possible {
+                    evidence.status = Some(http::StatusCode::UNAUTHORIZED);
+                }
+                return Err(locked_refusal(error, operation, write_401, write_possible));
+            }
         }
         evidence.status = None;
         let (headers, header_credentials) = attempt_headers(request, bearer.as_ref())?;
@@ -502,6 +399,43 @@ async fn run_inner(
                 &outgoing_credentials,
                 (discovery, &url, &headers, hops != 0),
             )?;
+            if let Some(lock) = route_inputs.target_lock {
+                let token = bearer.as_ref().ok_or(Error::InvalidRequest)?;
+                let (operation, route) = route_inputs.descriptor.ok_or(Error::InvalidRequest)?;
+                if let Err(error) = lock.check(
+                    (operation, &op.method, route, &url, &request.body),
+                    &token.token.access_token,
+                    route_inputs.sources,
+                    discovery,
+                    true,
+                ) {
+                    if write_401 && !write_possible {
+                        evidence.status = Some(http::StatusCode::UNAUTHORIZED);
+                    }
+                    return Err(locked_refusal(error, operation, write_401, write_possible));
+                }
+            }
+            let target_handoff = match (
+                route_inputs.target_lock,
+                bearer.as_ref(),
+                route_inputs.descriptor,
+            ) {
+                (Some(lock), Some(token), Some((operation, route))) => {
+                    Some(super::target_lock::Handoff::new(
+                        lock,
+                        (operation, &op.method, route, &url, &request.body),
+                        &token.token.access_token,
+                        route_inputs.sources,
+                        discovery,
+                    ))
+                }
+                (None, _, _) => None,
+                _ => return Err(Error::InvalidRequest),
+            };
+            #[cfg(test)]
+            if let Some(hook) = route_inputs.before_handoff {
+                hook();
+            }
             let result = bounded(&ctx, clock, || {
                 sent.extend(&header_credentials);
                 if let Some(slot) = route_inputs.password_slot {
@@ -509,7 +443,9 @@ async fn run_inner(
                 }
                 send::once_with_evidence(
                     client,
-                    attempt_request.with_sources(route_inputs.sources),
+                    attempt_request
+                        .with_sources(route_inputs.sources)
+                        .with_target_handoff(target_handoff),
                     op.cap,
                     op.encoding,
                     clock,
@@ -518,6 +454,28 @@ async fn run_inner(
                 )
             })
             .await;
+            if matches!(&result, Ok(Err(send::Error::CredentialAdmission)))
+                && let Some(lock) = route_inputs.target_lock
+                && let Err(error) = lock.before_credential(discovery)
+            {
+                if write_401 && !write_possible {
+                    evidence.status = Some(http::StatusCode::UNAUTHORIZED);
+                }
+                let operation = route_inputs
+                    .descriptor
+                    .map_or("", |descriptor| descriptor.0);
+                return Err(locked_refusal(error, operation, write_401, write_possible));
+            }
+            if route_inputs.target_lock.is_some()
+                && matches!(op.class, redirect::Classification::Write)
+                && (observed.started || observed.status.is_some())
+            {
+                if observed.status == Some(http::StatusCode::UNAUTHORIZED) {
+                    write_401 = true;
+                } else {
+                    write_possible = true;
+                }
+            }
             if let Some(status) = observed.status {
                 evidence.terminal_guard_redirect |=
                     terminal_redirect && redirect::is_redirect(status);
@@ -611,8 +569,24 @@ async fn run_inner(
                     recovered,
                     clock,
                 );
-                let resending =
+                let can_resend =
                     decision.resend && matches!(auth, Auth::Bearer(source) if source.refreshable());
+                let can_restart = decision.rejected.is_some()
+                    && result.is_ok()
+                    && refused.is_none()
+                    && callback_refusal.is_none()
+                    && matches!(auth, Auth::Bearer(source) if source.refreshable());
+                let action = route_inputs
+                    .target_lock
+                    .map(|lock| lock.unauthorized_action(can_restart));
+                let restarting = matches!(
+                    action,
+                    Some(super::target_lock::UnauthorizedAction::Restart)
+                );
+                let resending = can_resend
+                    && action.is_none_or(|action| {
+                        matches!(action, super::target_lock::UnauthorizedAction::Active)
+                    });
                 evidence.status = evidence.status.filter(|_| !resending);
                 if let (Auth::Bearer(source), Some(sent)) = (auth, decision.rejected) {
                     let rejected = match bounded(&ctx, clock, || {
@@ -625,14 +599,33 @@ async fn run_inner(
                         Err(error) => return Err(error),
                     };
                     rejected.map_err(|error| {
-                        if resending {
+                        if resending || restarting {
                             Error::Provider(Box::new(error))
                         } else {
                             Error::Invalidation(Box::new(error))
                         }
                     })?;
                 }
+                if restarting {
+                    return Err(Error::Provider(Box::new(crate::Error::new(
+                        crate::ErrorClass::Auth,
+                    ))));
+                }
+                if route_inputs.target_lock.is_some() && write_possible && !resending {
+                    let operation = route_inputs
+                        .descriptor
+                        .map_or("", |descriptor| descriptor.0);
+                    return Err(locked_refusal(
+                        Box::new(crate::Error::new(crate::ErrorClass::Auth)),
+                        operation,
+                        true,
+                        true,
+                    ));
+                }
                 if resending && let Auth::Bearer(source) = auth {
+                    if let Some(lock) = route_inputs.target_lock {
+                        lock.before_credential(discovery).map_err(Error::Provider)?;
+                    }
                     bearer = Some(acquire_bearer(&ctx, clock, source, reflection).await?);
                     recovered = true;
                     attempt = 0;

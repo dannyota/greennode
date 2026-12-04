@@ -1,5 +1,4 @@
-use crate::wire::product::guard::{Decision, Guarded, SourceSet, decide_with_sources};
-use std::collections::HashSet;
+use crate::wire::product::guard::{Guarded, SourceSet, decide_with_sources};
 
 use crate::model::wire::{Field, go_json};
 use crate::wire::strict_json;
@@ -21,6 +20,7 @@ use super::wire::{api, invalid_input};
 use super::{Client, CreateServerInput, Server, UnexpectedStatus};
 
 mod create;
+mod delete;
 use create::{create_body, create_error};
 
 const CREATE: Mutation = Mutation {
@@ -335,191 +335,6 @@ impl Client {
             }
         })
     }
-
-    /// Deletes a server and reports attached volumes, with optional reconciliation after confirmation.
-    pub async fn delete_server(
-        &self,
-        ctx: &RequestContext,
-        input: DeleteServerInput,
-    ) -> Result<DeleteServerOutput, Failure<DeleteServerOutput>> {
-        crate::wire::product::exit::finish!("compute.DeleteServer", async {
-            crate::wire::product::exit::record_origins!(self.session, input, DeleteServerInput; server_id, delete_volumes, no_wait);
-            let id = &input.server_id;
-            path_id(DELETE.id, "ServerID", id).map_err(|error| not_sent(*error))?;
-            let mut evidence = Evidence::for_write();
-            let body = json!({"deleteAllVolume": input.delete_volumes});
-            self.guard_write(ctx, &json!([id, body]), &mut evidence)
-                .map_err(|error| not_sent(*error))?;
-            let empty = SourceSet::default();
-            let server_guarded = self
-                .server_guard_source::<()>(ctx, id, &mut evidence, None, &empty)
-                .await
-                .map_err(|error| not_sent(error.into_parts().0))?;
-            let server_sources = server_guarded
-                .sources()
-                .map_err(|error| not_sent(*error))?
-                .clone();
-            let mut server = server_guarded
-                .into_checked(&evidence)
-                .map_err(|error| not_sent(*error))?;
-            if serde_json::to_value(&server).map_or(true, |value| evidence.output_reflects(&value))
-            {
-                return Err(not_sent(delete_inventory_error(&evidence)));
-            }
-            let inventory = self
-                .volume
-                .list_volumes_by_server_source(ctx, id, &mut evidence, &server_sources)
-                .await
-                .map_err(|error| not_sent(*error))?;
-            let mut volume_sources = server_sources;
-            volume_sources.extend(inventory.sources().map_err(|error| not_sent(*error))?);
-            let volumes = inventory
-                .into_checked(&evidence)
-                .map_err(|error| not_sent(*error))?;
-            let mut settlement_sources = volume_sources.clone();
-            let boot = &server.boot_volume_id;
-            let mut ids = Vec::with_capacity(volumes.items.len());
-            let mut unique = HashSet::new();
-            if evidence.text_reflects(boot) {
-                return Err(not_sent(delete_inventory_error(&evidence)));
-            }
-            for volume in volumes.items {
-                let id = volume.uuid;
-                if id.is_empty()
-                    || !id
-                        .bytes()
-                        .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
-                    || evidence.text_reflects(&id)
-                    || !unique.insert(id.clone())
-                {
-                    return Err(not_sent(delete_inventory_error(&evidence)));
-                }
-                if input.delete_volumes || id != *boot {
-                    ids.push(id);
-                }
-            }
-            self.send_mutation(
-                ctx,
-                &DELETE,
-                (&[id], Some(&body)),
-                false,
-                &volume_sources,
-                &mut evidence,
-            )
-            .await
-            .map(drop)?;
-            if !input.no_wait {
-                let deleted_sources = match self
-                    .settle_server(
-                        ctx,
-                        id,
-                        Settlement::Deleted,
-                        &volume_sources,
-                        &mut server,
-                        &mut evidence,
-                    )
-                    .await
-                {
-                    Ok(sources) => sources,
-                    Err(error) => {
-                        let partial =
-                            decide_with_sources(&evidence, &settlement_sources, |decision| {
-                                delete_output(decision, ids, input.delete_volumes)
-                            })
-                            .ok()
-                            .flatten();
-                        return Err(Failure::new(
-                            settlement_error(
-                                DELETE.id,
-                                *error,
-                                "call GetServer to check its status",
-                                &evidence,
-                            ),
-                            partial,
-                            WriteDispatch::MayHaveBeenSent,
-                        ));
-                    }
-                };
-                volume_sources.extend(&deleted_sources);
-                settlement_sources.extend(&deleted_sources);
-                if !input.delete_volumes {
-                    let mut kept = Vec::with_capacity(ids.len());
-                    for volume_id in ids {
-                        let result = self
-                            .volume
-                            .get_volume_source(ctx, &volume_id, &mut evidence, &volume_sources)
-                            .await;
-                        match result {
-                            Ok(volume) => {
-                                settlement_sources.extend(volume.sources().map_err(|error| {
-                                    Failure::new(*error, None, WriteDispatch::MayHaveBeenSent)
-                                })?);
-                                kept.push(volume_id);
-                            }
-                            Err(error) => {
-                                if let Some(absence) =
-                                    error.absence_sources(VOLUME_ABSENCE, &[&volume_id])
-                                {
-                                    decide_with_sources(&evidence, &absence, |_| ()).map_err(
-                                        |error| {
-                                            Failure::new(
-                                                *error,
-                                                None,
-                                                WriteDispatch::MayHaveBeenSent,
-                                            )
-                                        },
-                                    )?;
-                                    volume_sources.extend(&absence);
-                                    settlement_sources.extend(&absence);
-                                    continue;
-                                }
-                                let partial = decide_with_sources(
-                                    &evidence,
-                                    &settlement_sources,
-                                    |decision| delete_output(decision, kept, false),
-                                )
-                                .ok()
-                                .flatten();
-                                return Err(Failure::new(
-                                    settlement_error(
-                                        DELETE.id,
-                                        *error,
-                                        "read the volume to confirm it was kept",
-                                        &evidence,
-                                    ),
-                                    partial,
-                                    WriteDispatch::MayHaveBeenSent,
-                                ));
-                            }
-                        }
-                    }
-                    ids = kept;
-                }
-            }
-            decide_with_sources(&evidence, &settlement_sources, |decision| {
-                delete_output(decision, ids, input.delete_volumes)
-            })
-            .map_err(|error| {
-                Failure::new(
-                    settlement_error(
-                        DELETE.id,
-                        *error,
-                        "read the volumes to confirm which were kept",
-                        &evidence,
-                    ),
-                    None,
-                    WriteDispatch::MayHaveBeenSent,
-                )
-            })?
-            .ok_or_else(|| {
-                Failure::new(
-                    delete_inventory_error(&evidence),
-                    None,
-                    WriteDispatch::MayHaveBeenSent,
-                )
-            })
-        })
-    }
 }
 
 fn create_id(
@@ -586,48 +401,6 @@ fn invalid_response(evidence: &Evidence) -> Error {
     )
 }
 
-fn delete_inventory_error(evidence: &Evidence) -> Error {
-    api(
-        DELETE.id,
-        None,
-        "InvalidResponse",
-        "invalid attached volume inventory; body withheld",
-        evidence,
-    )
-}
-
-fn delete_output(
-    decision: Decision<'_>,
-    ids: Vec<String>,
-    delete: bool,
-) -> Option<DeleteServerOutput> {
-    let evidence = decision.evidence();
-    if !evidence.can_retain_partial() {
-        return None;
-    }
-    let retained = ids
-        .into_iter()
-        .map(|id| {
-            if evidence.text_reflects(&id) {
-                "<redacted>".into()
-            } else {
-                id
-            }
-        })
-        .collect();
-    Some(if delete {
-        DeleteServerOutput {
-            deleted_volume_ids: retained,
-            kept_volume_ids: Vec::new(),
-        }
-    } else {
-        DeleteServerOutput {
-            deleted_volume_ids: Vec::new(),
-            kept_volume_ids: retained,
-        }
-    })
-}
-
 pub(super) fn check_price<T>(
     op: &str,
     source: &Guarded<T>,
@@ -670,10 +443,3 @@ pub(super) fn check_price<T>(
         Error::new(class).with_cause(api("", None, code, &message, evidence)),
     ))
 }
-
-const VOLUME_ABSENCE: crate::wire::product::absence::AbsenceRoute =
-    crate::wire::product::absence::AbsenceRoute::in_project(
-        "volume.GetVolume",
-        "GET",
-        "v2/{}/volumes/{}",
-    );

@@ -5,7 +5,7 @@ use super::{
 use crate::RequestContext;
 use crate::wire::product::{
     evidence::Evidence,
-    guard::{SourceSet, decide_with_sources},
+    guard::decide_with_sources,
     operation::{self, Operation, Output},
     options::Options,
     redirect::{Classification, Retry},
@@ -73,6 +73,9 @@ impl Client {
         crate::wire::product::exit::finish!("vks.DeleteCluster", async {
             crate::wire::product::exit::record_origins_unset!(self.session, input; cluster_id, no_wait);
             self.write_base()?;
+            if !self.session.locked_delete_endpoints_allowed() {
+                return Err(not_sent(Error::new(ErrorClass::InvalidConfig)));
+            }
             self.delete_cluster_inner(ctx, input).await
         })
     }
@@ -86,32 +89,127 @@ impl Client {
             return Err(not_sent(Error::new(ErrorClass::InvalidInput).with_detail("greennode: invalid input: vks.DeleteCluster: ClusterID must be non-empty and contain only letters, digits, and hyphens")));
         }
         let mut evidence = Evidence::for_write();
-        let empty = SourceSet::default();
-        let preflight = self
-            .cluster_state(ctx, &input.cluster_id, &empty, &mut evidence)
-            .await
-            .map_err(|error| not_sent(*error))?;
-        let preflight_sources = preflight
-            .sources()
-            .map_err(|error| not_sent(*error))?
-            .clone();
-        let _ = preflight
-            .into_checked(&evidence)
-            .map_err(|error| not_sent(*error))?;
-        let output = DeleteClusterOutput::default();
-        let operation = delete_operation();
         let base = self
             .base()
             .map_err(|failure: Failure<DeleteClusterOutput>| {
                 let (error, _, _) = failure.into_parts();
                 not_sent(error)
             })?;
+        let invalid = || not_sent(operation::unsafe_guard_response("vks.DeleteCluster"));
+        let target_url = url::Url::parse(
+            &base
+                .route("v1/clusters", &[&input.cluster_id])
+                .map_err(|_| invalid())?,
+        )
+        .map_err(|_| invalid())?;
+        let caller_base = self
+            .session
+            .endpoints()
+            .dashboard
+            .as_ref()
+            .ok_or_else(invalid)?;
+        let caller_url = url::Url::parse(
+            &caller_base
+                .route("accounts-api/v1/auth/userinfo", &[])
+                .map_err(|_| invalid())?,
+        )
+        .map_err(|_| invalid())?;
+        let request = |operation, method, route, url| {
+            crate::wire::product::target_lock::TargetRequest::new(
+                operation,
+                method,
+                route,
+                url,
+                bytes::Bytes::new(),
+            )
+        };
+        let lock = crate::wire::product::target_lock::TargetLock::new(
+            request(
+                "vks.GetCluster",
+                Method::GET,
+                "v1/clusters/{}",
+                target_url.clone(),
+            ),
+            vec![request(
+                "iam.GetCallerIdentity",
+                Method::GET,
+                "accounts-api/v1/auth/userinfo",
+                caller_url,
+            )],
+            request(
+                "vks.DeleteCluster",
+                Method::DELETE,
+                "v1/clusters/{}",
+                target_url.clone(),
+            ),
+            vec![request(
+                "vks.GetCluster",
+                Method::GET,
+                "v1/clusters/{}",
+                target_url,
+            )],
+            (self.session.region(), "vks", None, false),
+        )
+        .map_err(|error| not_sent(*error))?;
+        let (preflight, caller) = loop {
+            let pass = async {
+                let caller = crate::wire::product::target_lock::read_caller(
+                    &self.session,
+                    ctx,
+                    &lock,
+                    &mut evidence,
+                )
+                .await?;
+                let sources = caller.sources()?.clone();
+                let preflight = self
+                    .cluster_state_locked(
+                        ctx,
+                        &input.cluster_id,
+                        &sources,
+                        &mut evidence,
+                        Some(&lock),
+                    )
+                    .await?;
+                Ok::<_, Box<Error>>((preflight, caller))
+            }
+            .await;
+            match pass {
+                Ok(result) => break result,
+                Err(_) if lock.restart_after_unauthorized() => continue,
+                Err(error) => return Err(not_sent(*error)),
+            }
+        };
+        let preflight_sources = preflight
+            .sources()
+            .map_err(|error| not_sent(*error))?
+            .clone();
+        let origin_project = self
+            .session
+            .project_id_context(ctx)
+            .await
+            .map_err(|error| not_sent(*error))?;
+        lock.activate(
+            &evidence,
+            &preflight_sources,
+            &caller,
+            (None, origin_project.as_deref()),
+        )
+        .map_err(|error| not_sent(*error))?;
+        let preflight_sources = lock.sources().map_err(|error| not_sent(*error))?;
+        let _ = preflight
+            .into_checked(&evidence)
+            .map_err(|error| not_sent(*error))?;
+        let output = DeleteClusterOutput::default();
+        let operation = delete_operation();
         let mut jitter = || self.session.retry_jitter();
         let runtime = self
             .session
             .runtime(ctx, &mut jitter)
             .map_err(|error| not_sent(*error))?;
-        let delete_options = Options::with_sources(&preflight_sources);
+        let delete_options = Options {
+            target_lock: Some(&lock),
+            ..Options::with_sources(&preflight_sources)
+        };
         if let Err(failure) = operation::execute_with_evidence::<Acknowledgement>(
             runtime,
             base,
@@ -126,6 +224,18 @@ impl Client {
         .await
         {
             let (error, _, dispatch) = failure.into_parts();
+            if dispatch == WriteDispatch::NotSent {
+                return Err(not_sent(error));
+            }
+            if error.class() == ErrorClass::Auth
+                && error.api_error().and_then(crate::ApiError::observed_status) == Some(401)
+            {
+                return Err(Failure::new(
+                    super::safe_error("vks.DeleteCluster", &error),
+                    None,
+                    dispatch,
+                ));
+            }
             return Err(unsettled(
                 super::safe_error("vks.DeleteCluster", &error),
                 output,
@@ -135,7 +245,7 @@ impl Client {
         if input.no_wait {
             return Ok(output);
         }
-        let mut carried = preflight_sources;
+        let mut carried = preflight_sources.clone();
         wait_cluster(
             ctx,
             self.session.clock(),
@@ -143,7 +253,7 @@ impl Client {
             async |wait, evidence| {
                 let mut sources = carried.clone();
                 match self
-                    .cluster_state(wait, &input.cluster_id, &sources, evidence)
+                    .cluster_state_locked(wait, &input.cluster_id, &sources, evidence, Some(&lock))
                     .await
                 {
                     Err(error) => {
@@ -165,7 +275,8 @@ impl Client {
                         sources.extend(&current);
                         let _ = status.into_checked(evidence)?;
                         decide_with_sources(evidence, &sources, |_| ())?;
-                        carried = current;
+                        carried = preflight_sources.clone();
+                        carried.extend(&current);
                         Ok(false)
                     }
                 }

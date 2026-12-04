@@ -1,5 +1,6 @@
 use super::super::quotes::{encoded_user_data, encrypted};
 use super::*;
+use std::collections::HashSet;
 
 #[expect(
     clippy::result_large_err,

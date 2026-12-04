@@ -1,6 +1,7 @@
 mod acls;
 mod associations;
 mod dhcp;
+mod locked;
 mod models;
 mod poll;
 mod reads;

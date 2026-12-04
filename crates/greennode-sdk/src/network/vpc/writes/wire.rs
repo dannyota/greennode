@@ -47,6 +47,7 @@ pub(super) struct Write<'a> {
     pub(super) reads: Reads<'a>,
     pub(super) acknowledged: Option<AcknowledgedId>,
     pub(super) sources: WriteSources,
+    pub(super) locked: Option<super::locked::LockedDelete>,
 }
 
 #[expect(
@@ -71,6 +72,7 @@ impl<'a> Write<'a> {
             ),
             acknowledged: None,
             sources: WriteSources::default(),
+            locked: None,
         })
     }
 
@@ -265,6 +267,11 @@ impl<'a> Write<'a> {
             })
         };
         let options = Options {
+            target_lock: self
+                .locked
+                .as_ref()
+                .filter(|locked| locked.write == request.id)
+                .map(|locked| &locked.lock),
             attempt_check: Some(AttemptCheck(&attempt)),
             identifier_paths: identifiers,
             ..Options::with_sources(&sources)
