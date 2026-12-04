@@ -506,7 +506,7 @@ pub(super) fn price_guard(
     Ok(())
 }
 pub(super) fn validate_cap(op: &str, cap: f64) -> Result<(), Error> {
-    if !cap.is_finite() || cap < 0.0 {
+    if !crate::quote::valid_max_price(cap) {
         return Err(invalid(op, "MaxPrice must be finite and nonnegative"));
     }
     Ok(())

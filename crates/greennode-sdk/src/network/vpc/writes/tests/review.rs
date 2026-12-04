@@ -286,26 +286,71 @@ async fn subnet_delete_requires_distinct_interface_and_vip_identities_across_pag
 }
 
 #[tokio::test]
-async fn subnet_delete_accepts_clean_absence_of_an_acl_listed_earlier() {
-    let server = Server::start(vec![
-        reply("200 OK", SUBNET),
-        reply("200 OK", "[]"),
-        reply("200 OK", EMPTY_INVENTORY),
-        reply("200 OK", EMPTY_INVENTORY),
-        reply(
-            "200 OK",
-            r#"{"listData":[{"uuid":"acl-1","networkId":"vpc-1"}],"page":1,"pageSize":1,"totalPage":1,"totalItem":1}"#,
-        ),
-        reply("404 Not Found", "{}"),
-        reply("200 OK", ""),
-    ]);
-    let mut input = DeleteSubnetInput::new("vpc-1", "subnet-1");
-    input.no_wait = true;
-    client(&server)
-        .delete_subnet(&RequestContext::new().0, input)
-        .await
-        .unwrap();
-    assert_eq!(server.requests(), 7);
+async fn subnet_delete_requires_an_acl_relist_after_detail_404() {
+    let listed = r#"{"listData":[{"uuid":"acl-1","networkId":"vpc-1"}],"page":1,"pageSize":1,"totalPage":1,"totalItem":1}"#;
+    for present in [true, false] {
+        let server = Server::start(vec![
+            reply("200 OK", SUBNET),
+            reply("200 OK", "[]"),
+            reply("200 OK", EMPTY_INVENTORY),
+            reply("200 OK", EMPTY_INVENTORY),
+            reply("200 OK", listed),
+            reply("404 Not Found", "{}"),
+            reply("200 OK", if present { listed } else { EMPTY_INVENTORY }),
+            reply("200 OK", ""),
+        ]);
+        let mut input = DeleteSubnetInput::new("vpc-1", "subnet-1");
+        input.no_wait = true;
+        let result = client(&server)
+            .delete_subnet(&RequestContext::new().0, input)
+            .await;
+        if present {
+            let failure = result.unwrap_err();
+            assert_eq!(failure.write_dispatch(), WriteDispatch::NotSent);
+            assert_eq!(
+                failure.error().api_error().unwrap().code(),
+                "InvalidResponse"
+            );
+            assert_eq!(server.requests(), 7);
+        } else {
+            assert!(result.is_ok());
+            assert_eq!(server.requests(), 8);
+        }
+    }
+}
+
+#[tokio::test]
+async fn subnet_delete_requires_an_acl_relist_after_detail_server_error() {
+    let listed = r#"{"listData":[{"uuid":"acl-1","networkId":"vpc-1"}],"page":1,"pageSize":1,"totalPage":1,"totalItem":1}"#;
+    for (inventory, present) in [(listed, true), (EMPTY_INVENTORY, false), ("{}", true)] {
+        let server = Server::start(vec![
+            reply("200 OK", SUBNET),
+            reply("200 OK", "[]"),
+            reply("200 OK", EMPTY_INVENTORY),
+            reply("200 OK", EMPTY_INVENTORY),
+            reply("200 OK", listed),
+            reply("500 Internal Server Error", "{}"),
+            reply("200 OK", inventory),
+            reply("200 OK", ""),
+        ]);
+        let mut input = DeleteSubnetInput::new("vpc-1", "subnet-1");
+        input.no_wait = true;
+        let result = client(&server)
+            .delete_subnet(&RequestContext::new().0, input)
+            .await;
+        if present {
+            let failure = result.unwrap_err();
+            assert_eq!(failure.write_dispatch(), WriteDispatch::NotSent);
+            assert_eq!(
+                failure.error().api_error().unwrap().code(),
+                "InvalidResponse"
+            );
+            assert_eq!(server.requests(), 7);
+        } else {
+            assert!(result.is_ok());
+            assert_eq!(server.requests(), 8);
+        }
+    }
 }
 
 #[tokio::test]

@@ -103,12 +103,7 @@ impl Client {
             if input.name.is_empty() {
                 return Err(before_write(requires_failure(ORDER.id, "Name")));
             }
-            if !input.max_price.is_finite() || input.max_price < 0.0 {
-                return Err(not_sent(input_error(format!(
-                    "vngcloud: invalid input: {} requires MaxPrice a non-negative, finite number",
-                    ORDER.id
-                ))));
-            }
+            crate::quote::check_max_price(ORDER.id, input.max_price).map_err(not_sent)?;
             let mut evidence = self
                 .write_evidence(ctx, &[&input.name, &input.description, &input.class])
                 .map_err(not_sent)?;

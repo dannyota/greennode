@@ -348,10 +348,14 @@ fn server_shape(op: &str, server: &CreateServerInput) -> Result<(), Box<Error>> 
     let invalid = |detail: &str| Box::new(invalid_input(&format!("{op}: {detail}")));
     path_id(op, "ZoneID", &server.zone_id)?;
     if server.root_disk_size < 0 {
-        return Err(invalid("RootDiskSize must be greater than 0"));
+        return Err(Box::new(invalid_input(&format!(
+            "{op} requires RootDiskSize greater than 0"
+        ))));
     }
     if server.data_disk_size < 0 {
-        return Err(invalid("DataDiskSize must not be negative"));
+        return Err(Box::new(invalid_input(&format!(
+            "{op} requires DataDiskSize a non-negative number"
+        ))));
     }
     if (server.data_disk_size > 0) == server.data_disk_type_id.is_empty() {
         return Err(Box::new(invalid_input(&format!(

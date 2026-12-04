@@ -640,8 +640,11 @@ pub(super) fn prefix(value: &str) -> Option<(IpAddr, u8, bool)> {
 pub(super) fn ipv4_prefix<T>(op: &'static str, value: &str) -> Result<(), Failure<T>> {
     match prefix(value) {
         Some((IpAddr::V4(_), _, true)) => Ok(()),
-        Some((_, _, false)) => Err(input(op, "requires CIDR to have no host bits set")),
-        _ => Err(input(op, "requires CIDR to be an IPv4 CIDR prefix")),
+        Some((IpAddr::V4(_), _, false)) => Err(input(
+            op,
+            "requires CIDR an IPv4 CIDR prefix with no host bits set",
+        )),
+        _ => Err(input(op, "requires CIDR an IPv4 CIDR prefix")),
     }
 }
 

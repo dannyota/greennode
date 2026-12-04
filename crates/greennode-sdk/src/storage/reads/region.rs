@@ -23,7 +23,7 @@ impl Client {
         evidence.absorb(self.session.configured_credentials());
         let name = storage_region_name(&self.configured_region, region).ok_or_else(|| {
             invalid_input_with_evidence(
-                &format!("{op} requires Region: config region has no default vStorage region"),
+                &format!("{op} requires Region an explicit vStorage region when the config region has no default"),
                 evidence,
             )
         })?;
@@ -54,7 +54,10 @@ impl Client {
         }
         let selected = self.cache_selected_region(&name, rows, evidence)?;
         selected.ok_or_else(|| {
-            invalid_input_with_evidence(&format!("{op}: unknown vStorage region"), evidence)
+            invalid_input_with_evidence(
+                &format!("{op} requires Region a known vStorage region"),
+                evidence,
+            )
         })
     }
     pub(in crate::storage) fn cached_region(

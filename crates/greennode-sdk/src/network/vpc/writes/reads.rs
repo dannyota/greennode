@@ -30,6 +30,16 @@ use super::super::{
 };
 use super::wire::{Write, screen_value};
 
+#[derive(Debug)]
+pub(super) struct AclAbsentAfterServerError;
+
+impl crate::error::DetailValue for AclAbsentAfterServerError {}
+
+#[derive(Debug)]
+pub(super) struct AclAbsenceUnprovenAfterServerError;
+
+impl crate::error::DetailValue for AclAbsenceUnprovenAfterServerError {}
+
 const VPC: &[&str] = &[
     "id",
     "status",
@@ -392,24 +402,47 @@ impl<'a> Write<'a> {
         let Err(error) = result else {
             return result;
         };
-        if let Some(trigger) = fallback_sources(&error)
-            && let Ok((rows, pages)) = self.acl_inventory(ctx, trigger).await
-        {
+        if let Some(trigger) = fallback_sources(&error) {
+            let trigger = trigger.clone();
+            let inventory = self.acl_inventory(ctx, &trigger).await;
             let mut sources = self.request_sources();
-            sources.extend(trigger);
-            sources.extend(&pages);
-            let absent = decide_with_sources(self.evidence(), &sources, |_| {
-                rows.iter()
-                    .all(|row| row.uuid != id && row.id != id)
-                    .then(|| {
-                        self.local(
-                            ErrorClass::NotFound,
-                            &format!("vngcloud: resource not found: {op}: network ACL"),
-                        )
-                    })
-            });
-            if let Ok(Some(absent)) = absent {
-                return Err(absent);
+            sources.extend(&trigger);
+            match inventory {
+                Ok((rows, pages)) => {
+                    sources.extend(&pages);
+                    let absent = decide_with_sources(self.evidence(), &sources, |_| {
+                        rows.iter()
+                            .all(|row| row.uuid != id && row.id != id)
+                            .then(|| {
+                                self.local(
+                                    ErrorClass::NotFound,
+                                    &format!("vngcloud: resource not found: {op}: network ACL"),
+                                )
+                            })
+                    });
+                    match absent {
+                        Ok(Some(absent)) => {
+                            self.keep_sources(&sources);
+                            return Err(absent.with_private_detail(AclAbsentAfterServerError));
+                        }
+                        Ok(None) => {
+                            self.keep_sources(&sources);
+                            return Err(self
+                                .screen(error)
+                                .with_private_detail(AclAbsenceUnprovenAfterServerError));
+                        }
+                        Err(_) => {}
+                    }
+                }
+                Err(ref failure)
+                    if !crate::wire::product::operation::TerminalGuardRedirect::is_in(failure)
+                        && decide_with_sources(self.evidence(), &sources, |_| ()).is_ok() =>
+                {
+                    return Err(self
+                        .screen(error)
+                        .with_private_detail(AclAbsenceUnprovenAfterServerError));
+                }
+                Err(_) => {}
             }
         }
         Err(self.screen(error))

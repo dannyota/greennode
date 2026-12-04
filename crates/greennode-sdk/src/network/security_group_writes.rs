@@ -605,30 +605,27 @@ pub(crate) fn prefix(value: &str) -> Option<(IpAddr, u8)> {
 fn rule_shape(input: &CreateSecurityGroupRuleInput) -> Result<(&'static str, i64), Error> {
     let invalid = |message| input_error(CREATE_RULE.id, message);
     if !matches!(input.direction.as_str(), "ingress" | "egress") {
-        return Err(invalid(
-            ": Direction must be exactly \"ingress\" or \"egress\"",
-        ));
+        return Err(invalid(" requires Direction ingress or egress"));
     }
-    let (address, _) = prefix(&input.remote_ip_prefix).ok_or_else(|| {
-        invalid(": RemoteIPPrefix must be a CIDR prefix such as 203.0.113.0/24 or 2001:db8::/32")
-    })?;
+    let (address, _) = prefix(&input.remote_ip_prefix)
+        .ok_or_else(|| invalid(" requires RemoteIPPrefix a CIDR prefix"))?;
     let family = if address.is_ipv4() { "IPv4" } else { "IPv6" };
     if !input.ether_type.is_empty() && input.ether_type != family {
         return Err(invalid(
-            ": EtherType does not match RemoteIPPrefix's family",
+            " requires EtherType the RemoteIPPrefix address family",
         ));
     }
     let min = input.port_range_min;
     let max = input.port_range_max;
     if !(0..=65535).contains(&min) {
-        return Err(invalid(": PortRangeMin must be 0 to 65535"));
+        return Err(invalid(" requires PortRangeMin 0 to 65535"));
     }
     if !(0..=65535).contains(&max) {
-        return Err(invalid(": PortRangeMax must be 0 to 65535"));
+        return Err(invalid(" requires PortRangeMax 0 to 65535"));
     }
     let port_max = if max == 0 { min } else { max };
     if min > port_max {
-        return Err(invalid(": PortRangeMin is above PortRangeMax"));
+        return Err(invalid(" requires PortRangeMin at most PortRangeMax"));
     }
     if crate::go_text::go_equal_fold(&input.protocol, "icmp") && (min != 0 || max != 0) {
         return Err(invalid(
@@ -640,9 +637,7 @@ fn rule_shape(input: &CreateSecurityGroupRuleInput) -> Result<(&'static str, i64
             .iter()
             .any(|proto| crate::go_text::go_equal_fold(&input.protocol, proto))
     {
-        return Err(invalid(
-            ": Protocol requires PortRangeMin at least 1; write \"all ports\" as PortRangeMin 1, PortRangeMax 65535",
-        ));
+        return Err(invalid(" requires PortRangeMin at least 1 for TCP or UDP"));
     }
     Ok((family, port_max))
 }
