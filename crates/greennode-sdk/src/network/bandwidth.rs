@@ -67,6 +67,8 @@ impl Client {
         _input: ListBandwidthPackagesInput,
     ) -> Result<ListBandwidthPackagesOutput, Failure<ListBandwidthPackagesOutput>> {
         crate::wire::product::exit::finish!("network.ListBandwidthPackages", async {
+            #[cfg(any(test, feature = "test-support"))]
+            self.session.record_origin_input(&(), Some(&()));
             let base = self.bandwidth_base().map_err(failure)?;
             let mut evidence = self.request_evidence(ctx).map_err(failure)?;
             let mut sources = SourceSet::default();

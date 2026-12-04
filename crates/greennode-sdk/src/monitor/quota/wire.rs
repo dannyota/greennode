@@ -45,36 +45,35 @@ impl<'a> Reader<'a> {
         }
     }
 
-    pub(super) async fn get(
+    pub(super) async fn get_projected<T: crate::wire::product::operation::FlowOutput>(
         &mut self,
         route: &'static str,
         segments: &[&str],
-    ) -> Result<Box<RawValue>, Error> {
+        decode: impl FnOnce(&RawValue) -> Option<T>,
+    ) -> Result<T, Error> {
         self.check_budget(segments)?;
         let read = Read { route, ..self.read };
-        let (status, raw, absence, _) = self
+        let budget = &mut self.budget;
+        let cdn = self.client.session.cdn_key();
+        let (_, value, _, _) = self
             .client
-            .read_status_guarded(
+            .read_status_projected_body(
                 self.ctx,
                 &read,
-                segments,
-                &[],
+                (segments, &[]),
                 &mut self.evidence,
                 ReadGuards {
                     sources: self.sources.as_ref(),
                     observe: self.observe,
                     ..ReadGuards::default()
                 },
+                |raw, evidence, body| {
+                    budget.charge(&read, &raw, body, evidence, cdn)?;
+                    decode(&raw).ok_or_else(|| read.invalid(evidence))
+                },
             )
             .await?;
-        self.budget.charge(
-            &read,
-            &raw,
-            absence.map_or(ReadBody::Present(status), |_| ReadBody::Absent(status)),
-            &self.evidence,
-            self.client.session.cdn_key(),
-        )?;
-        Ok(raw)
+        Ok(value)
     }
 
     pub(super) async fn source<T: Serialize + PublicOutput>(

@@ -42,6 +42,7 @@ impl Client {
         input: CreateHostedZoneInput,
     ) -> Result<CreateHostedZoneOutput, Failure<CreateHostedZoneOutput>> {
         crate::wire::product::exit::finish!("dns.CreateHostedZone", async {
+            crate::wire::product::exit::record_origins_unset!(self.session, input; domain_name, vpc_ids, description, no_wait);
             require(
                 CREATE_ZONE,
                 &[("DomainName", !input.domain_name.is_empty())],
@@ -109,6 +110,7 @@ impl Client {
         input: UpdateHostedZoneInput,
     ) -> Result<UpdateHostedZoneOutput, Failure<UpdateHostedZoneOutput>> {
         crate::wire::product::exit::finish!("dns.UpdateHostedZone", async {
+            crate::wire::product::exit::record_origins_unset!(self.session, input; hosted_zone_id, vpc_ids, description, no_wait);
             let id = input.hosted_zone_id.as_str();
             validate_ids(UPDATE_ZONE, &[("HostedZoneID", id)]).map_err(|error| not_sent(*error))?;
             require_change(
@@ -202,6 +204,7 @@ impl Client {
         input: DeleteHostedZoneInput,
     ) -> Result<DeleteHostedZoneOutput, Failure<DeleteHostedZoneOutput>> {
         crate::wire::product::exit::finish!("dns.DeleteHostedZone", async {
+            crate::wire::product::exit::record_origins_unset!(self.session, input; hosted_zone_id, no_wait);
             let id = input.hosted_zone_id.as_str();
             validate_ids(DELETE_ZONE, &[("HostedZoneID", id)]).map_err(|error| not_sent(*error))?;
             let mut flow = Workflow::start(self, ctx, DELETE_ZONE).await?;
@@ -226,6 +229,7 @@ impl Client {
         input: CreateRecordInput,
     ) -> Result<CreateRecordOutput, Failure<CreateRecordOutput>> {
         crate::wire::product::exit::finish!("dns.CreateRecord", async {
+            crate::wire::product::exit::record_origins_unset!(self.session, input; hosted_zone_id, record_type, values, sub_domain, ttl, routing_policy, sticky_session, no_wait);
             let zone_id = input.hosted_zone_id.as_str();
             require(
                 CREATE_RECORD,
@@ -308,6 +312,7 @@ impl Client {
         input: UpdateRecordInput,
     ) -> Result<UpdateRecordOutput, Failure<UpdateRecordOutput>> {
         crate::wire::product::exit::finish!("dns.UpdateRecord", async {
+            crate::wire::product::exit::record_origins_unset!(self.session, input; hosted_zone_id, record_id, sub_domain, record_type, ttl, routing_policy, values, sticky_session, no_wait);
             let path = (&*input.hosted_zone_id, &*input.record_id);
             validate_ids(
                 UPDATE_RECORD,
@@ -372,6 +377,7 @@ impl Client {
         input: DeleteRecordInput,
     ) -> Result<DeleteRecordOutput, Failure<DeleteRecordOutput>> {
         crate::wire::product::exit::finish!("dns.DeleteRecord", async {
+            crate::wire::product::exit::record_origins_unset!(self.session, input; hosted_zone_id, record_id, no_wait);
             let path = (&*input.hosted_zone_id, &*input.record_id);
             validate_ids(
                 DELETE_RECORD,

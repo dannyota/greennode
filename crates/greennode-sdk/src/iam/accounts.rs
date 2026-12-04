@@ -80,6 +80,8 @@ impl Client {
         _: GetCallerIdentityInput,
     ) -> Result<GetCallerIdentityOutput, Failure<GetCallerIdentityOutput>> {
         crate::wire::product::exit::finish!("iam.GetCallerIdentity", async {
+            #[cfg(any(test, feature = "test-support"))]
+            self.session.record_origin_input(&(), Some(&()));
             let operation = read_operation(
                 "iam.GetCallerIdentity",
                 "accounts-api/v1/auth/userinfo",
@@ -97,6 +99,8 @@ impl Client {
         input: GetUserInput,
     ) -> Result<GetUserOutput, Failure<GetUserOutput>> {
         crate::wire::product::exit::finish!("iam.GetUser", async {
+            #[cfg(any(test, feature = "test-support"))]
+            self.session.record_origin_input(&input, None);
             let operation = super::Operation {
                 sensitive: true,
                 ..read_operation(
@@ -133,6 +137,9 @@ impl Client {
         input: ListUsersInput,
     ) -> Result<ListUsersOutput, Failure<ListUsersOutput>> {
         crate::wire::product::exit::finish!("iam.ListUsers", async {
+            #[cfg(any(test, feature = "test-support"))]
+            self.session
+                .record_origin_input(&input, Some(&ListUsersInput::default()));
             const OP: &str = "iam.ListUsers";
             if input.name.len() > 4096 {
                 return Err(invalid_input(format!(
@@ -173,6 +180,8 @@ impl Client {
         input: GetServiceAccountInput,
     ) -> Result<GetServiceAccountOutput, Failure<GetServiceAccountOutput>> {
         crate::wire::product::exit::finish!("iam.GetServiceAccount", async {
+            #[cfg(any(test, feature = "test-support"))]
+            self.session.record_origin_input(&input, None);
             let operation = super::Operation {
                 sensitive: true,
                 ..read_operation(
@@ -216,6 +225,9 @@ impl Client {
         input: ListServiceAccountsInput,
     ) -> Result<ListServiceAccountsOutput, Failure<ListServiceAccountsOutput>> {
         crate::wire::product::exit::finish!("iam.ListServiceAccounts", async {
+            #[cfg(any(test, feature = "test-support"))]
+            self.session
+                .record_origin_input(&input, Some(&ListServiceAccountsInput::default()));
             let operation = super::Operation {
                 sensitive: true,
                 ..read_operation(

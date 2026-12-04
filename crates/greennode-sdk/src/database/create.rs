@@ -29,6 +29,7 @@ const INTERRUPTED: Settlement = Settlement::NotSettled(
 
 /// Selects a private, single-node MySQL 8.0 instance with automatic backup off.
 #[derive(Clone)]
+#[cfg_attr(any(test, feature = "test-support"), derive(serde::Serialize))]
 pub struct CreateDatabaseInstanceInput {
     /// Instance name, starting with an ASCII letter or digit.
     pub name: String,
@@ -47,8 +48,10 @@ pub struct CreateDatabaseInstanceInput {
     /// Name of the initial logical database.
     pub database_name: String,
     /// Name of the initial master user.
+    #[cfg_attr(any(test, feature = "test-support"), serde(skip_serializing))]
     pub username: String,
     /// Master password sent only with the create request.
+    #[cfg_attr(any(test, feature = "test-support"), serde(skip_serializing))]
     pub password: Secret,
 }
 
@@ -120,6 +123,8 @@ impl Client {
         input: CreateDatabaseInstanceInput,
     ) -> Result<CreateDatabaseInstanceOutput, Failure<CreateDatabaseInstanceOutput>> {
         crate::wire::product::exit::finish!("database.CreateDatabaseInstance", async {
+            #[cfg(any(test, feature = "test-support"))]
+            self.session.record_origin_input(&input, None);
             validate(&input).map_err(|error| not_sent(*error))?;
             self.write_provenance()?;
             let mut evidence = Evidence::for_write();
@@ -589,12 +594,14 @@ fn create_body(
 }
 
 #[derive(Default, Deserialize)]
+#[cfg_attr(any(test, feature = "test-support"), derive(serde::Serialize))]
 struct CreateReply {
     code: Option<i64>,
     data: Option<Vec<CreateResource>>,
 }
 
 #[derive(Deserialize)]
+#[cfg_attr(any(test, feature = "test-support"), derive(serde::Serialize))]
 struct CreateResource {
     #[serde(rename = "resourceId")]
     id: Option<String>,

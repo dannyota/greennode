@@ -14,7 +14,9 @@ use serde::{Deserialize, de::DeserializeOwned};
 use serde_json::value::RawValue;
 use std::collections::BTreeMap;
 
-pub(super) trait Data: DeserializeOwned + Default {
+pub(super) trait Data:
+    DeserializeOwned + Default + crate::wire::product::operation::FlowOutput
+{
     const SHAPE: Shape<'static>;
     fn valid(&self) -> bool;
     fn canonical_fields(_: &RawValue) -> bool {
@@ -26,6 +28,7 @@ pub(super) trait Data: DeserializeOwned + Default {
 }
 
 #[derive(Default, Deserialize)]
+#[cfg_attr(any(test, feature = "test-support"), derive(serde::Serialize))]
 pub(super) struct Envelope<T> {
     pub(super) data: T,
 }
@@ -85,8 +88,9 @@ impl<T: Data> Output for Envelope<T> {
 }
 
 #[derive(Default, Deserialize)]
+#[cfg_attr(any(test, feature = "test-support"), derive(serde::Serialize))]
 pub(super) struct SourcedEnvelope<T> {
-    #[serde(skip)]
+    #[serde(skip_deserializing)]
     pub(super) guarded: Option<Guarded<T>>,
 }
 
@@ -223,6 +227,7 @@ impl Data for Instance {
 }
 #[derive(Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
+#[cfg_attr(any(test, feature = "test-support"), derive(serde::Serialize))]
 pub(super) struct StorageData {
     #[serde(default, deserialize_with = "super::model::null_default")]
     pub(super) project_id: String,
@@ -250,6 +255,7 @@ impl Data for StorageData {
 }
 #[derive(Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
+#[cfg_attr(any(test, feature = "test-support"), derive(serde::Serialize))]
 pub(super) struct InstanceData {
     #[serde(default, deserialize_with = "super::model::null_default")]
     pub(super) project_id: String,

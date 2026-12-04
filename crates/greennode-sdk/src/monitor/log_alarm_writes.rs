@@ -66,6 +66,8 @@ impl Client {
         mut input: CreateLogAlarmInput,
     ) -> Result<CreateLogAlarmOutput, Failure<CreateLogAlarmOutput>> {
         crate::wire::product::exit::finish!("monitor.CreateLogAlarm", async {
+            #[cfg(any(test, feature = "test-support"))]
+            self.session.record_origin_input(&input, None);
             if input.name.is_empty() {
                 return Err(before_write(requires_failure(CREATE.id, "Name")));
             }
@@ -190,6 +192,8 @@ impl Client {
         input: UpdateLogAlarmInput,
     ) -> Result<UpdateLogAlarmOutput, Failure<UpdateLogAlarmOutput>> {
         crate::wire::product::exit::finish!("monitor.UpdateLogAlarm", async {
+            #[cfg(any(test, feature = "test-support"))]
+            self.session.record_origin_input(&input, None);
             check_path_id(UPDATE.id, "AlarmID", &input.alarm_id).map_err(before_write)?;
             if let Some(id) = &input.log_project_id {
                 check_path_id(UPDATE.id, "LogProjectID", id).map_err(before_write)?;
@@ -321,6 +325,8 @@ impl Client {
         input: DeleteLogAlarmInput,
     ) -> Result<DeleteLogAlarmOutput, Failure<DeleteLogAlarmOutput>> {
         crate::wire::product::exit::finish!("monitor.DeleteLogAlarm", async {
+            #[cfg(any(test, feature = "test-support"))]
+            self.session.record_origin_input(&input, None);
             check_path_id(DELETE.id, "AlarmID", &input.alarm_id).map_err(before_write)?;
             let id = &input.alarm_id;
             let mut evidence = self.write_evidence(ctx, &[id]).map_err(not_sent)?;

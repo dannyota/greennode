@@ -362,10 +362,30 @@ struct Projection {
             if path == root.join("wire/product/identifier.rs") {
                 return;
             }
+            let flow_serializer = concat!(
+                "#[cfg(any(test, feature = \"test-support\"))]\n",
+                "impl serde::Serialize for AcknowledgedId {\n",
+                "    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {\n",
+                "        use serde::ser::SerializeStruct;\n",
+                "        if self.secret {\n",
+                "            return serializer.serialize_unit();\n",
+                "        }\n",
+                "        let mut output = serializer.serialize_struct(\"AcknowledgedId\", 1)?;\n",
+                "        output.serialize_field(\"id\", self.id.value.as_str())?;\n",
+                "        output.end()\n",
+                "    }\n",
+                "}\n",
+            );
+            let manual_source = if path == root.join("wire/product/guard.rs") {
+                assert_eq!(source.matches(flow_serializer).count(), 1);
+                source.replace(flow_serializer, "")
+            } else {
+                source.to_owned()
+            };
             for field in inventory
                 .missing_serde(source)
                 .into_iter()
-                .chain(inventory.missing_manual(source))
+                .chain(inventory.missing_manual(&manual_source))
             {
                 missing.borrow_mut().push(format!(
                     "{} {field}",

@@ -165,6 +165,7 @@ impl Client {
     ) -> Result<QuoteCreateNotificationQuotaOutput, Failure<QuoteCreateNotificationQuotaOutput>>
     {
         crate::wire::product::exit::finish!("monitor.QuoteCreateNotificationQuota", async {
+            crate::wire::product::exit::record_origins_unset!(self.session, input; kind, package_id, max_price, no_wait);
             self.notification_quote(ctx, input).await.map_err(failure)
         }; monitor)
     }
@@ -248,6 +249,7 @@ impl Client {
         input: CreateSyntheticQuotaInput,
     ) -> Result<QuoteCreateSyntheticQuotaOutput, Failure<QuoteCreateSyntheticQuotaOutput>> {
         crate::wire::product::exit::finish!("monitor.QuoteCreateSyntheticQuota", async {
+            crate::wire::product::exit::record_origins_unset!(self.session, input; class_id, package_id, quantity, max_price, no_wait);
             self.create_synthetic_quote(ctx, input)
                 .await
                 .map_err(failure)
@@ -261,6 +263,7 @@ impl Client {
         input: RenewSyntheticQuotaInput,
     ) -> Result<QuoteRenewSyntheticQuotaOutput, Failure<QuoteRenewSyntheticQuotaOutput>> {
         crate::wire::product::exit::finish!("monitor.QuoteRenewSyntheticQuota", async {
+            crate::wire::product::exit::record_origins_unset!(self.session, input; expected_end_time, max_price, max_days_left, no_wait);
             self.renew_synthetic_quote(ctx, input)
                 .await
                 .map_err(failure)

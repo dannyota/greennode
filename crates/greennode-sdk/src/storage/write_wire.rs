@@ -33,6 +33,7 @@ use crate::{
 
 const CAP: usize = 8 << 20;
 const CREATE_KEY: &str = "storage.CreateS3Key";
+const ENSURE_PRINCIPAL: &str = "storage.EnsureServiceAccountPrincipal";
 const CREATE_PROJECT: &str = "storage.CreateProject";
 const DELETE_PROJECT: &str = "storage.DeleteProject";
 
@@ -319,7 +320,7 @@ impl Change {
             ))
         };
         let invalid = || Box::new(evidence.screen_error(unsafe_guard_response(self.op)));
-        let decoded = reply.decode_projection(|body| {
+        let decode_ack = |body: &[u8]| {
             if !charge_decode(body.len()) {
                 return Err(invalid());
             }
@@ -346,9 +347,46 @@ impl Change {
                     ack.project = ProjectEcho::decode(&data);
                 }
                 let id = ack.id(self.op);
+                if self.op == CREATE_KEY {
+                    let metadata = ack
+                        .data
+                        .take()
+                        .as_deref()
+                        .map(super::key_writes::decode_created)
+                        .transpose();
+                    #[cfg(any(test, feature = "test-support"))]
+                    match &metadata {
+                        Ok(value) => reply.record_projection(value),
+                        Err(()) => reply.record_projection(&()),
+                    }
+                    ack.key_metadata = Some(metadata);
+                }
+                #[cfg(any(test, feature = "test-support"))]
+                if bucket
+                    || matches!(
+                        self.op,
+                        CREATE_PROJECT
+                            | DELETE_PROJECT
+                            | "storage.DeleteS3Key"
+                            | "storage.AttachS3Key"
+                            | "storage.DetachS3Key"
+                    )
+                {
+                    reply.record_projection(&serde_json::json!({
+                        "success": ack.success,
+                        "code": &ack.code,
+                        "errorMsg": &ack.error_msg,
+                        "project": ack.project.as_ref().map(|project| &project.record),
+                    }));
+                }
                 Ok((ack, id))
             })
-        });
+        };
+        let decoded = if self.op == ENSURE_PRINCIPAL {
+            reply.decode_deferred(decode_ack)
+        } else {
+            reply.decode_projection(decode_ack)
+        };
         let decoded = decoded.and_then(|(mut ack, id)| {
             let Some(receipt) = reply.clean_receipt() else {
                 return Ok(ack);
@@ -394,6 +432,14 @@ impl Change {
             }
             Ok(ack)
         });
+        #[cfg(any(test, feature = "test-support"))]
+        if self.op == CREATE_KEY
+            && decoded.as_ref().map_or(true, |ack| {
+                ack.key_metadata.as_ref().is_some_and(Result::is_err)
+            })
+        {
+            reply.discard_flow();
+        }
         if let Some(secret) = issued.as_ref()
             && !evidence.add_issued_with_trimmed(secret)
         {
@@ -429,6 +475,22 @@ impl Change {
                 return Err(sent(*error));
             }
         };
+        if self.op == ENSURE_PRINCIPAL {
+            if ack.success == Some(true) {
+                let principal = super::key_writes::decode_principal(
+                    ack.data
+                        .take()
+                        .as_deref()
+                        .map(serde_json::value::RawValue::get),
+                    evidence,
+                );
+                reply.finish_deferred(&principal);
+                ack.principal = Some(principal);
+            } else {
+                #[cfg(any(test, feature = "test-support"))]
+                reply.discard_flow();
+            }
+        }
         ack.issued = issued;
         Ok(ack)
     }

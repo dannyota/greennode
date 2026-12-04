@@ -44,6 +44,7 @@ const DELETE_BOUND: Duration = Duration::from_secs(15 * 60);
 
 /// Identifies the load balancer to delete and controls confirmation.
 #[derive(Clone, Default)]
+#[cfg_attr(any(test, feature = "test-support"), derive(Serialize))]
 pub struct DeleteLoadBalancerInput {
     /// Target load balancer identifier.
     pub load_balancer_id: String,
@@ -64,6 +65,7 @@ crate::wire::product::output::public_fields!(DeleteLoadBalancerOutput {});
 
 /// Identifies the certificate to delete.
 #[derive(Clone, Default)]
+#[cfg_attr(any(test, feature = "test-support"), derive(Serialize))]
 pub struct DeleteCertificateInput {
     /// Target certificate identifier.
     pub certificate_id: String,
@@ -104,6 +106,9 @@ impl Client {
         input: DeleteLoadBalancerInput,
     ) -> Result<DeleteLoadBalancerOutput, Failure<DeleteLoadBalancerOutput>> {
         crate::wire::product::exit::finish!("loadbalancer.DeleteLoadBalancer", async {
+            #[cfg(any(test, feature = "test-support"))]
+            self.session
+                .record_origin_input(&input, Some(&DeleteLoadBalancerInput::default()));
             let id = input.load_balancer_id.as_str();
             let ids = [("LoadBalancerID", id)];
             validate_ids(DELETE_LB, &ids, PathIds::Strict).map_err(|error| not_sent(*error))?;
@@ -281,6 +286,9 @@ impl Client {
         input: DeleteCertificateInput,
     ) -> Result<DeleteCertificateOutput, Failure<DeleteCertificateOutput>> {
         crate::wire::product::exit::finish!("loadbalancer.DeleteCertificate", async {
+            #[cfg(any(test, feature = "test-support"))]
+            self.session
+                .record_origin_input(&input, Some(&DeleteCertificateInput::default()));
             let id = input.certificate_id.as_str();
             validate_ids(DELETE_CERT, &[("CertificateID", id)], PathIds::Strict)
                 .map_err(|error| not_sent(*error))?;

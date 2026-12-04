@@ -196,6 +196,38 @@ impl Client {
         input: UpdateWebAcceleratorInput,
     ) -> Result<UpdateWebAcceleratorOutput, Failure<UpdateWebAcceleratorOutput>> {
         crate::wire::product::exit::finish!("cdn.UpdateWebAccelerator", async {
+            #[cfg(any(test, feature = "test-support"))]
+            self.session.record_origin_input(
+                &(
+                    &input.cdn_id,
+                    input
+                        .set_rule_actions
+                        .iter()
+                        .map(|action| &action.name)
+                        .collect::<Vec<_>>(),
+                    &input.remove_rule_actions,
+                    input
+                        .upstreams
+                        .iter()
+                        .map(|origin| {
+                            (
+                                &origin.id,
+                                &origin.priority,
+                                &origin.ip_address,
+                                &origin.upstream_type,
+                                &origin.use_ssl,
+                            )
+                        })
+                        .collect::<Vec<_>>(),
+                    &input.lb_type,
+                    &input.fail_over_error_codes,
+                    &input.certificate_id,
+                    &input.origin_host_header,
+                    &input.c_names,
+                    &input.no_wait,
+                ),
+                None,
+            );
             input.validate().map_err(convert)?;
             let mut evidence = self
                 .write_evidence(ctx, Some(&input.values()), Some(&input.cdn_id))
@@ -246,12 +278,12 @@ impl Client {
                     .await;
                 return Err(convert(possibly_applied(failure, "update")));
             }
-            drop(preflight_sources);
             let mut poll = Poll::new(self, ctx, &UPDATE, &input.cdn_id, &mut evidence);
             let (last, error) = if input.no_wait {
-                poll.read_once(initial).await
+                poll.read_once(initial, &preflight_sources).await
             } else {
-                poll.settle(Target::ACTIVE, initial, None).await
+                poll.settle(Target::ACTIVE, initial, None, preflight_sources)
+                    .await
             };
             finish(last, error, &evidence, output)
         })

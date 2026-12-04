@@ -146,6 +146,103 @@ async fn warmed_endpoint_cache_requires_source_in_fresh_scope() {
 }
 
 #[tokio::test]
+async fn endpoint_zone_cache_ignores_dropped_region_fields() {
+    cached_region_ignores_dropped_field(false).await;
+}
+
+#[tokio::test]
+async fn endpoint_verified_zone_cache_ignores_dropped_region_fields() {
+    cached_region_ignores_dropped_field(true).await;
+}
+
+#[expect(clippy::result_large_err, reason = "SDK errors are returned by value")]
+async fn cached_region_ignores_dropped_field(verified: bool) {
+    use super::super::inventory::{InventoryRead, InventoryStyle, Selection};
+    use crate::wire::product::guard::SourceSet;
+
+    let region = if verified {
+        include_str!("../../../tests/fixtures/network/endpoint_quote_regions.json")
+    } else {
+        ZONE_BODY
+    };
+    let mut region: serde_json::Value = serde_json::from_str(region).unwrap();
+    region["data"][0]["ignored"] = serde_json::json!("independent-value");
+    let detail = include_str!("../../../tests/fixtures/network/get_endpoint.json");
+    let server = Server::start(vec![
+        response("200 OK", &region.to_string()),
+        response("200 OK", detail),
+        response("200 OK", detail),
+        response("200 OK", detail),
+    ]);
+    let project = Server::start(vec![response(
+        "200 OK",
+        include_str!("../../../tests/fixtures/network/endpoint_quote_projects.json"),
+    )]);
+    let options = with_product_loopback(Product::Vserver, options(), &project);
+    let config = Config::new(with_product_loopback(Product::Vnetwork, options, &server)).unwrap();
+    let client = Client::new(&config);
+    let ctx = RequestContext::new().0;
+    if verified {
+        crate::wire::product::exit::scope(async {
+            let mut evidence = client.request_evidence(&ctx).unwrap();
+            super::super::endpoint_quote_scope::EndpointQuote::new(
+                &client,
+                &ctx,
+                &mut evidence,
+                super::super::endpoint_quote::OP,
+            )
+            .await
+            .unwrap();
+        })
+        .await;
+    } else {
+        client
+            .get_endpoint(&ctx, GetEndpointInput::new("endpoint-1"))
+            .await
+            .unwrap();
+    }
+    let warm_requests = server.requests();
+    assert_eq!(warm_requests, if verified { 1 } else { 2 });
+    let result = crate::testing::flow_check_scope(
+        "cached region dropped field",
+        &[],
+        None,
+        RequestContext::with_response_screening(async {
+            let cached = if verified {
+                client.endpoint_verified_zone.get().unwrap()
+            } else {
+                client.endpoint_zone.get().unwrap()
+            };
+            let _ = cached.get();
+            let mut evidence = client.request_evidence(&ctx).unwrap();
+            let route = InventoryRead {
+                id: "network.GetEndpoint",
+                template: "vnetwork/v1/{}/{}/endpoints/{}",
+                style: InventoryStyle::Plain,
+            };
+            let base = crate::endpoint::Base::parse(&server.origin).unwrap();
+            client
+                .inventory(
+                    &ctx,
+                    &base,
+                    route,
+                    Selection::path(
+                        &["zone-unrelated", "project-unrelated", "independent-value"],
+                        &SourceSet::default(),
+                    ),
+                    &mut evidence,
+                    |_, _| Ok(()),
+                )
+                .await
+        }),
+    )
+    .await;
+    assert_eq!(server.requests(), warm_requests + 1);
+    assert!(result.is_ok());
+    assert_eq!(project.requests(), 1);
+}
+
+#[tokio::test]
 async fn nat_reads_look_up_the_zone_each_time() {
     let nat = include_str!("../../../tests/fixtures/network/get_nat_instance.json");
     let server = Server::start(vec![

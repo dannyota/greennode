@@ -141,6 +141,8 @@ impl Client {
         _input: GetUserInfoInput,
     ) -> Result<GetUserInfoOutput, Failure<GetUserInfoOutput>> {
         crate::wire::product::exit::finish!("portal.GetUserInfo", async {
+            #[cfg(any(test, feature = "test-support"))]
+            self.session.record_origin_input(&(), Some(&()));
             self.user_info_with_evidence(ctx, &mut Evidence::new())
                 .await
         })

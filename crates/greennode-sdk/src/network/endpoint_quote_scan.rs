@@ -47,6 +47,7 @@ pub(super) struct Scan<'a> {
     pub(super) query: &'a [(&'a str, &'a str)],
     pub(super) required: &'a [&'a str],
     pub(super) require_paging: bool,
+    pub(super) delete_projection: bool,
 }
 
 impl<'a> Scan<'a> {
@@ -58,6 +59,7 @@ impl<'a> Scan<'a> {
             query: &[],
             required,
             require_paging: false,
+            delete_projection: false,
         }
     }
 }
@@ -182,7 +184,10 @@ impl EndpointQuote<'_> {
                         {
                             return Err(invalid());
                         }
-                        operands.push(project_row(&row, spec.required).map_err(|()| invalid())?);
+                        operands.push(
+                            project_row(&row, spec.required, spec.delete_projection)
+                                .map_err(|()| invalid())?,
+                        );
                         retained = retained.saturating_add(128);
                         if retained > 4 << 20 {
                             return Err(invalid());
@@ -203,8 +208,10 @@ impl EndpointQuote<'_> {
     }
 }
 
-fn project_row(row: &Fields<'_>, required: &[&str]) -> Result<Value, ()> {
-    let fields = if required.is_empty() {
+fn project_row(row: &Fields<'_>, required: &[&str], delete: bool) -> Result<Value, ()> {
+    let fields = if required.is_empty() && delete {
+        &["uuid", "vpcId", "status", "endpointType", "enableDnsName"][..]
+    } else if required.is_empty() {
         &[
             "uuid",
             "vpcId",
@@ -237,8 +244,16 @@ fn project_row(row: &Fields<'_>, required: &[&str]) -> Result<Value, ()> {
             ("packageId", &["uuid"][..]),
             ("service", &["uuid", "name"][..]),
         ] {
+            if delete && matches!(parent, "subnet" | "packageId") {
+                continue;
+            }
             if let Ok(Some(nested)) = row.optional::<Fields<'_>>(parent) {
-                result.insert(parent.into(), project_row(&nested, children)?);
+                let children = if delete && parent == "service" {
+                    &["uuid"][..]
+                } else {
+                    children
+                };
+                result.insert(parent.into(), project_row(&nested, children, false)?);
             }
         }
     }

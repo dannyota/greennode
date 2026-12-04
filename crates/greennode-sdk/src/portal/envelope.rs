@@ -14,6 +14,7 @@ use std::collections::BTreeMap;
 const ENVELOPES: &[&str] = &["data", "user", "userInfo", "quota"];
 
 #[derive(Default)]
+#[cfg_attr(any(test, feature = "test-support"), derive(serde::Serialize))]
 pub(super) struct Envelope(pub(super) UserInfo);
 
 impl<'de> Deserialize<'de> for Envelope {

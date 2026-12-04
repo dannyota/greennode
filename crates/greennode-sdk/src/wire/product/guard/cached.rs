@@ -48,9 +48,18 @@ impl<T> CachedValue<T> {
         Self { value, proof }
     }
 
-    pub(crate) fn get(&self) -> (&T, &CachedProof) {
+    pub(crate) fn get(&self) -> (&T, &CachedProof)
+    where
+        T: crate::wire::product::operation::FlowOutput,
+    {
         #[cfg(any(test, feature = "test-support"))]
-        self.proof.register_flow();
+        if crate::wire::product::exit::flow::active() {
+            crate::wire::product::exit::flow::record_cached_projection(
+                self.proof.0.proof().request(),
+                &self.value,
+            );
+            self.proof.register_flow();
+        }
         (&self.value, &self.proof)
     }
 }

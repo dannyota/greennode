@@ -178,6 +178,7 @@ impl Client {
         input: AttachVolumeInput,
     ) -> Result<AttachVolumeOutput, Failure<AttachVolumeOutput>> {
         crate::wire::product::exit::finish!("volume.AttachVolume", async {
+            crate::wire::product::exit::record_origins!(self.session, input, AttachVolumeInput; volume_id, server_id, no_wait);
             self.change_attachment(
                 ctx,
                 Attachment {
@@ -198,6 +199,7 @@ impl Client {
         input: DetachVolumeInput,
     ) -> Result<DetachVolumeOutput, Failure<DetachVolumeOutput>> {
         crate::wire::product::exit::finish!("volume.DetachVolume", async {
+            crate::wire::product::exit::record_origins!(self.session, input, DetachVolumeInput; volume_id, server_id, allow_running, no_wait);
             self.change_attachment(
                 ctx,
                 Attachment {
@@ -399,6 +401,7 @@ impl Client {
         input: DeleteVolumeInput,
     ) -> Result<DeleteVolumeOutput, Failure<DeleteVolumeOutput>> {
         crate::wire::product::exit::finish!("volume.DeleteVolume", async {
+            crate::wire::product::exit::record_origins!(self.session, input, DeleteVolumeInput; volume_id, no_wait);
             let mut evidence = Evidence::for_write();
             let id = &input.volume_id;
             path_id(DELETE.id, "VolumeID", id).map_err(not_sent)?;

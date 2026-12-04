@@ -93,9 +93,11 @@ impl QuoteRequest {
                 )
                 .await?
         };
-        let output = decode::estimate(OP, &catalog::value(OP, &raw)?, self.storage.is_some())?;
-        catalog.rows(output.breakdown.len())?;
-        Ok(output)
+        raw.decode(|raw| {
+            let output = decode::estimate(OP, &catalog::value(OP, raw)?, self.storage.is_some())?;
+            catalog.rows(output.breakdown.len())?;
+            Ok(output)
+        })
     }
 }
 
@@ -112,6 +114,7 @@ impl Client {
         input: EstimateInput,
     ) -> Result<EstimateOutput, Failure<EstimateOutput>> {
         crate::wire::product::exit::finish!("pricing.Estimate", async {
+            crate::wire::product::exit::record_origins!(self.session, input, EstimateInput; servers, volumes, public_ips, storage, max_requests, allow_partial);
             let failure = |error| Failure::new(error, None, WriteDispatch::NotAWrite);
             super::validate::setup(&input, &self.region)
                 .map_err(|field| failure(invalid_input(field)))?;

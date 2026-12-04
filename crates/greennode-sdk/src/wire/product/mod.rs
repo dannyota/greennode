@@ -51,6 +51,7 @@ pub(crate) fn screened_discovery_stream<'a>(
 }
 
 #[derive(Default, Deserialize)]
+#[cfg_attr(any(test, feature = "test-support"), derive(serde::Serialize))]
 pub(crate) struct DiscoveryDocument {
     pub(crate) raw: Option<Box<RawValue>>,
     #[serde(skip)]

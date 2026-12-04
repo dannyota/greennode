@@ -222,7 +222,7 @@ impl fmt::Debug for ChannelHeader {
 crate::wire::product::output::public_fields!(custom_debug ChannelHeader { key, value });
 crate::wire::product::output::public_fields!(custom_debug Channel { id, name, address, r#type, headers, metric_mapping_id, created_date, updated_date; masked_address, raw_header });
 
-model! { @ true; struct ChannelWire {
+model! { @ private; @ true; struct ChannelWire {
     id: String => "id", "ID";
     name: String => "name", "Name";
     address: String => "address", "Address";
@@ -232,8 +232,8 @@ model! { @ true; struct ChannelWire {
     created: String => "createdDate", "CreatedDate";
     updated: String => "updatedDate", "UpdatedDate";
 }}
-model! { @ true; struct HeaderWire {key:String=>"key","Key"; value:String=>"value","Value";} }
-model! { @ true; struct TypesWire {items:Vec<ChannelType> =>"lstData","Items";} }
+model! { @ private; @ true; struct HeaderWire {key:String=>"key","Key"; value:String=>"value","Value";} }
+model! { @ private; @ true; struct TypesWire {items:Vec<ChannelType> =>"lstData","Items";} }
 
 impl<'de> Deserialize<'de> for Channel {
     fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
@@ -390,21 +390,16 @@ impl Client {
         _: ListChannelTypesInput,
     ) -> Result<ListChannelTypesOutput, Failure<ListChannelTypesOutput>> {
         crate::wire::product::exit::finish!("monitor.ListChannelTypes", async {
+            #[cfg(any(test, feature = "test-support"))]
+            self.session.record_origin_input(&(), Some(&()));
             let mut evidence = Evidence::new();
-            let raw = self
-                .read(ctx, &TYPES, &[], &[], &mut evidence)
-                .await
-                .map_err(failure)?;
-            let Field(mut wire): Field<TypesWire> =
-                output(&raw, &TYPE_LIST, &TYPES, &evidence).map_err(failure)?;
-            if !wire
-                .items
-                .iter_mut()
-                .all(|item| id(&mut item.id, &evidence) && item.redact(&evidence))
-            {
-                return Err(failure(TYPES.invalid(&evidence)));
-            }
-            Ok(List { items: wire.items })
+            self.read_projected(ctx, &TYPES, &[], &[], &mut evidence, |raw, evidence| {
+                let Field(mut wire): Field<TypesWire> = output(&raw, &TYPE_LIST, &TYPES, evidence)?;
+                if !wire.items.iter_mut().all(|item| id(&mut item.id, evidence) && item.redact(evidence)) {
+                    return Err(TYPES.invalid(evidence));
+                }
+                Ok(List { items: wire.items })
+            }).await.map_err(failure)
         }; monitor)
     }
     /// Lists one page of notification channels.
@@ -414,6 +409,7 @@ impl Client {
         input: ListChannelsInput,
     ) -> Result<ListChannelsOutput, Failure<ListChannelsOutput>> {
         crate::wire::product::exit::finish!("monitor.ListChannels", async {
+            crate::wire::product::exit::record_origins!(self.session, input, ListChannelsInput; r#type, page, size);
             super::credit_inputs(&[&input.r#type]);
             let mut evidence = Evidence::new();
             let mut page = self
@@ -433,6 +429,8 @@ impl Client {
         input: GetChannelInput,
     ) -> Result<GetChannelOutput, Failure<GetChannelOutput>> {
         crate::wire::product::exit::finish!("monitor.GetChannel", async {
+            #[cfg(any(test, feature = "test-support"))]
+            self.session.record_origin_input(&input, None);
             super::credit_inputs(&[&input.channel_id]);
             const OP: &str = "monitor.GetChannel";
             if input.channel_id.is_empty() {
@@ -564,9 +562,11 @@ impl Client {
             ("page", page.as_str()),
             ("size", size.as_str()),
         ];
-        let raw = self.read(ctx, &LIST, &[], &query, evidence).await?;
-        let wire: Option<Page<Channel>> = output(&raw, &PAGE, &LIST, evidence)?;
-        wire.unwrap_or_default().into_page(false, &LIST, evidence)
+        self.read_projected(ctx, &LIST, &[], &query, evidence, |raw, evidence| {
+            let wire: Option<Page<Channel>> = output(&raw, &PAGE, &LIST, evidence)?;
+            wire.unwrap_or_default().into_page(false, &LIST, evidence)
+        })
+        .await
     }
 }
 

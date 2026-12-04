@@ -62,7 +62,7 @@ const ENCRYPTION_UNCONFIRMED: &str =
     "vngcloud: write outcome not confirmed: storage.PutBucketEncryption";
 
 crate::model::wire::model! {
-    @ true;
+    @ private; @ true;
     struct CORSReply {
         rules: Vec<CORSReplyRule> => "rules", "Rules";
     }
@@ -96,7 +96,7 @@ impl From<CORSReplyRule> for CORSRule {
 }
 
 crate::model::wire::model! {
-    @ true;
+    @ private; @ true;
     struct VersioningState {
         enabled: bool => "versioning", "Enabled";
         status: String => "versioningStatus", "Status";
@@ -104,7 +104,7 @@ crate::model::wire::model! {
 }
 
 crate::model::wire::model! {
-    @ true;
+    @ private; @ true;
     struct EncryptionState {
         enabled: Option<bool> => "encryption", "Enabled";
     }
@@ -126,7 +126,7 @@ pub(super) struct EncryptionMismatch;
 impl crate::error::DetailValue for EncryptionMismatch {}
 
 macro_rules! change_setting {
-    ($(#[$doc:meta])* $method:ident, $public_name:literal, $input:ty, $output:ident, $read:ident, $method_verb:ident, $body:expr) => {
+    ($(#[$doc:meta])* $method:ident, $public_name:literal, $input:ty, $output:ident, $read:ident, $method_verb:ident, $body:expr $(, $extra:ident)*) => {
         $(#[$doc])*
         pub async fn $method(
             &self,
@@ -134,6 +134,7 @@ macro_rules! change_setting {
             input: $input,
         ) -> Result<$output, Failure<$output>> {
             crate::wire::product::exit::finish!($public_name, async {
+                crate::wire::product::exit::record_origins!(self.session, input, $input; region, project_id, bucket $(, $extra)*);
                 let operation = change($public_name, $read, &Method::$method_verb, Retry::Repeatable);
                 let (input, body) = $body(input).map_err(|error| not_sent(*error))?;
                 let mut evidence = self.write_evidence();
@@ -175,6 +176,7 @@ impl Client {
         input: GetBucketCORSInput,
     ) -> Result<GetBucketCORSOutput, Failure<GetBucketCORSOutput>> {
         crate::wire::product::exit::finish!("storage.GetBucketCORS", async {
+            crate::wire::product::exit::record_origins!(self.session, input, GetBucketCORSInput; region, project_id, bucket);
             self.get_bucket_setting(
                 ctx,
                 GET_CORS,
@@ -192,6 +194,7 @@ impl Client {
         input: GetBucketPolicyInput,
     ) -> Result<GetBucketPolicyOutput, Failure<GetBucketPolicyOutput>> {
         crate::wire::product::exit::finish!("storage.GetBucketPolicy", async {
+            crate::wire::product::exit::record_origins!(self.session, input, GetBucketPolicyInput; region, project_id, bucket);
             self.get_bucket_setting(
                 ctx,
                 GET_POLICY,
@@ -209,6 +212,7 @@ impl Client {
         input: GetBucketVersioningInput,
     ) -> Result<GetBucketVersioningOutput, Failure<GetBucketVersioningOutput>> {
         crate::wire::product::exit::finish!("storage.GetBucketVersioning", async {
+            crate::wire::product::exit::record_origins!(self.session, input, GetBucketVersioningInput; region, project_id, bucket);
             self.get_bucket_setting(
                 ctx,
                 GET_VERSIONING,
@@ -226,6 +230,7 @@ impl Client {
         input: GetBucketEncryptionInput,
     ) -> Result<GetBucketEncryptionOutput, Failure<GetBucketEncryptionOutput>> {
         crate::wire::product::exit::finish!("storage.GetBucketEncryption", async {
+            crate::wire::product::exit::record_origins!(self.session, input, GetBucketEncryptionInput; region, project_id, bucket_name);
             self.get_bucket_setting(
                 ctx,
                 GET_ENCRYPTION,
@@ -269,7 +274,8 @@ impl Client {
                 .enabled
                 .ok_or_else(|| invalid_input("storage.PutBucketVersioning requires Enabled"))?;
             Ok::<_, Box<Error>>((input, Some(Enabled { enable })))
-        }
+        },
+        enabled
     );
 
     /// Replaces the bucket CORS rules.
@@ -279,6 +285,7 @@ impl Client {
         input: PutBucketCORSInput,
     ) -> Result<PutBucketCORSOutput, Failure<PutBucketCORSOutput>> {
         crate::wire::product::exit::finish!("storage.PutBucketCORS", async {
+            crate::wire::product::exit::record_origins!(self.session, input, PutBucketCORSInput; region, project_id, bucket, rules);
             let body = cors_body(&input.rules).map_err(|error| not_sent(*error))?;
             let mut evidence = self.write_evidence();
             self.put_bucket_setting(
@@ -301,6 +308,16 @@ impl Client {
         input: PutBucketPolicyInput,
     ) -> Result<PutBucketPolicyOutput, Failure<PutBucketPolicyOutput>> {
         crate::wire::product::exit::finish!("storage.PutBucketPolicy", async {
+            #[cfg(any(test, feature = "test-support"))]
+            self.session.record_origin_input(
+                &(
+                    &input.region,
+                    &input.project_id,
+                    &input.bucket,
+                    policy::origin_values(&input.policy),
+                ),
+                None,
+            );
             policy::check_policy(PUT_POLICY.op, &input.policy).map_err(|error| not_sent(*error))?;
             let mut evidence = self.write_evidence();
             self.put_bucket_setting(
@@ -325,6 +342,7 @@ impl Client {
         input: PutBucketEncryptionInput,
     ) -> Result<PutBucketEncryptionOutput, Failure<PutBucketEncryptionOutput>> {
         crate::wire::product::exit::finish!("storage.PutBucketEncryption", async {
+            crate::wire::product::exit::record_origins!(self.session, input, PutBucketEncryptionInput; region, project_id, bucket_name, enabled);
             let enabled = input.enabled.ok_or_else(|| {
                 not_sent(*invalid_input(
                     "storage.PutBucketEncryption requires Enabled",
@@ -355,7 +373,7 @@ impl Client {
         })
     }
 
-    async fn get_bucket_setting<T>(
+    async fn get_bucket_setting<T: serde::Serialize>(
         &self,
         ctx: &RequestContext,
         read: Read,

@@ -160,6 +160,7 @@ crate::wire::product::output::public_fields!(DeleteRepositoryOutput {});
 
 #[derive(Default, Deserialize)]
 #[serde(transparent)]
+#[cfg_attr(any(test, feature = "test-support"), derive(serde::Serialize))]
 struct RepositoryWrite(Repository);
 
 impl Output for RepositoryWrite {
@@ -179,6 +180,7 @@ impl Client {
         input: CreateRepositoryInput,
     ) -> Result<CreateRepositoryOutput, Failure<CreateRepositoryOutput>> {
         crate::wire::product::exit::finish!("containerregistry.CreateRepository", async {
+            crate::wire::product::exit::record_origins_unset!(self.session, input; name, quota_limit_gb, no_wait);
             if input.name.is_empty() {
                 return Err(invalid_input(
                     "containerregistry.CreateRepository requires Name",
@@ -261,6 +263,7 @@ impl Client {
         input: DeleteRepositoryInput,
     ) -> Result<DeleteRepositoryOutput, Failure<DeleteRepositoryOutput>> {
         crate::wire::product::exit::finish!("containerregistry.DeleteRepository", async {
+            crate::wire::product::exit::record_origins_unset!(self.session, input; repository_id, no_wait);
             let id = &input.repository_id;
             if !valid_id(id) {
                 return Err(invalid_input(

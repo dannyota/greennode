@@ -219,11 +219,11 @@ impl WireField for TextMap {
     }
 }
 
-model! { @ true; struct RequestWire {
+model! { @ private; @ true; struct RequestWire {
     url:String=>"url","URL"; method:String=>"method","Method"; headers:Option<TextMap> =>"headers","Headers"; query:Option<TextMap> =>"query","Query";
     body:String=>"body","Body"; timeout:Whole=>"timeout","Timeout"; verified_ssl:bool=>"verified_ssl","VerifiedSSL";
 }}
-model! { @ true; struct OptionsWire {
+model! { @ private; @ true; struct OptionsWire {
     test_frequency:Whole=>"test_frequency","TestFrequency"; tests:Whole=>"tests","Tests"; failed_locations:Whole=>"failed_locations","FailedLocations";
 }}
 impl<'de> Deserialize<'de> for CheckRequest {
@@ -303,20 +303,19 @@ impl Client {
         input: GetCheckInput,
     ) -> Result<GetCheckOutput, Failure<GetCheckOutput>> {
         crate::wire::product::exit::finish!("monitor.GetCheck", async {
+            #[cfg(any(test, feature = "test-support"))]
+            self.session.record_origin_input(&input, None);
             super::credit_inputs(&[&input.check_id]);
             check_path_id(GET.id, "CheckID", &input.check_id)?;
             let mut evidence = Evidence::new();
-            let raw = self
-                .read(ctx, &GET, &[&input.check_id], &[], &mut evidence)
-                .await
-                .map_err(failure)?;
-            let mut check: Option<Check> =
-                output(&raw, &Shape::Any, &GET, &evidence).map_err(failure)?;
-            let mut check = check.take().unwrap_or_default();
-            if !screen_check(&mut check, &evidence) {
-                return Err(failure(GET.invalid(&evidence)));
-            }
-            Ok(GetCheckOutput { check })
+            self.read_projected(ctx, &GET, &[&input.check_id], &[], &mut evidence, |raw, evidence| {
+                let mut check: Option<Check> = output(&raw, &Shape::Any, &GET, evidence)?;
+                let mut check = check.take().unwrap_or_default();
+                if !screen_check(&mut check, evidence) {
+                    return Err(GET.invalid(evidence));
+                }
+                Ok(GetCheckOutput { check })
+            }).await.map_err(failure)
         }; monitor)
     }
     /// Lists synthetic checks in provider order.
@@ -326,18 +325,16 @@ impl Client {
         _: ListChecksInput,
     ) -> Result<ListChecksOutput, Failure<ListChecksOutput>> {
         crate::wire::product::exit::finish!("monitor.ListChecks", async {
+            #[cfg(any(test, feature = "test-support"))]
+            self.session.record_origin_input(&(), Some(&()));
             let mut evidence = Evidence::new();
-            let raw = self
-                .read(ctx, &LIST, &[], &[], &mut evidence)
-                .await
-                .map_err(failure)?;
-            let mut items = output::<Field<Vec<Check>>>(&raw, &Shape::Any, &LIST, &evidence)
-                .map_err(failure)?
-                .0;
-            if !items.iter_mut().all(|item| screen_check(item, &evidence)) {
-                return Err(failure(LIST.invalid(&evidence)));
-            }
-            Ok(List { items })
+            self.read_projected(ctx, &LIST, &[], &[], &mut evidence, |raw, evidence| {
+                let mut items = output::<Field<Vec<Check>>>(&raw, &Shape::Any, &LIST, evidence)?.0;
+                if !items.iter_mut().all(|item| screen_check(item, evidence)) {
+                    return Err(LIST.invalid(evidence));
+                }
+                Ok(List { items })
+            }).await.map_err(failure)
         }; monitor)
     }
     /// Lists probe locations.
@@ -347,22 +344,16 @@ impl Client {
         _: ListLocationsInput,
     ) -> Result<ListLocationsOutput, Failure<ListLocationsOutput>> {
         crate::wire::product::exit::finish!("monitor.ListLocations", async {
+            #[cfg(any(test, feature = "test-support"))]
+            self.session.record_origin_input(&(), Some(&()));
             let mut evidence = Evidence::new();
-            let raw = self
-                .read(ctx, &LOCATIONS, &[], &[], &mut evidence)
-                .await
-                .map_err(failure)?;
-            let mut items =
-                output::<Field<Vec<Location>>>(&raw, &Shape::Any, &LOCATIONS, &evidence)
-                    .map_err(failure)?
-                    .0;
-            if !items
-                .iter_mut()
-                .all(|item| id(&mut item.id, &evidence) && item.redact(&evidence))
-            {
-                return Err(failure(LOCATIONS.invalid(&evidence)));
-            }
-            Ok(List { items })
+            self.read_projected(ctx, &LOCATIONS, &[], &[], &mut evidence, |raw, evidence| {
+                let mut items = output::<Field<Vec<Location>>>(&raw, &Shape::Any, &LOCATIONS, evidence)?.0;
+                if !items.iter_mut().all(|item| id(&mut item.id, evidence) && item.redact(evidence)) {
+                    return Err(LOCATIONS.invalid(evidence));
+                }
+                Ok(List { items })
+            }).await.map_err(failure)
         }; monitor)
     }
 }

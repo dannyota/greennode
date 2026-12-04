@@ -196,16 +196,31 @@ impl Client {
         _: ListWebAcceleratorsInput,
     ) -> Result<ListWebAcceleratorsOutput, Failure<ListWebAcceleratorsOutput>> {
         crate::wire::product::exit::finish!("cdn.ListWebAccelerators", async {
-            let answer = self
-                .call(ctx, &LIST_WEB, &[], Bytes::new())
+            #[cfg(any(test, feature = "test-support"))]
+            self.session.record_origin_input(&(), Some(&()));
+            let mut evidence = Evidence::new();
+            let items = self
+                .call_with_policy(
+                    ctx,
+                    &LIST_WEB,
+                    (&[], Bytes::new()),
+                    &SourceSet::default(),
+                    &mut evidence,
+                    |data, evidence, _reply| {
+                        let mut items =
+                            list::<WebAcceleratorSummary>(&LIST_WEB, data.as_deref(), true)
+                                .map_err(|failure| Box::new(failure.into_parts().0))?;
+                        for item in &mut items {
+                            item.redact(evidence);
+                        }
+                        #[cfg(any(test, feature = "test-support"))]
+                        _reply.record_projection(&items);
+                        Ok(items)
+                    },
+                )
                 .await
                 .map_err(convert)?;
-            let mut items = list::<WebAcceleratorSummary>(&LIST_WEB, answer.data.as_deref(), true)
-                .map_err(convert)?;
-            for item in &mut items {
-                item.redact(&answer.evidence);
-            }
-            screened(List { items }, &LIST_WEB, &answer.evidence)
+            screened(List { items }, &LIST_WEB, &evidence)
         })
     }
 
@@ -216,6 +231,7 @@ impl Client {
         input: GetWebAcceleratorInput,
     ) -> Result<GetWebAcceleratorOutput, Failure<GetWebAcceleratorOutput>> {
         crate::wire::product::exit::finish!("cdn.GetWebAccelerator", async {
+            crate::wire::product::exit::record_origins_unset!(self.session, input; cdn_id);
             if !PathIds::Strict.allows(&input.cdn_id) {
                 return Err(invalid());
             }
@@ -243,20 +259,28 @@ impl Client {
         evidence: &mut Evidence,
     ) -> Result<WebDetail, Failure<()>> {
         let call = Call { id, ..GET_WEB };
-        let data = self
-            .call_with_evidence(
+        let mut user_uuids = Vec::new();
+        let detail = self
+            .call_with_policy(
                 ctx,
                 &call,
-                &[cdn_id],
-                Bytes::new(),
+                (&[cdn_id], Bytes::new()),
                 &SourceSet::default(),
                 evidence,
+                |data, evidence, _reply| {
+                    let detail = decode_web_detail(
+                        &call,
+                        cdn_id,
+                        data,
+                        evidence.field_names(),
+                        &mut user_uuids,
+                    )?;
+                    #[cfg(any(test, feature = "test-support"))]
+                    _reply.record_projection(&detail.model);
+                    Ok(detail)
+                },
             )
             .await?;
-        let mut user_uuids = Vec::new();
-        let detail =
-            decode_web_detail(&call, cdn_id, data, evidence.field_names(), &mut user_uuids)
-                .map_err(|error| read_failure(*error))?;
         for uuid in user_uuids {
             evidence.add_received_redaction(&uuid);
         }
@@ -297,29 +321,41 @@ impl Client {
         _: ListCertificatesInput,
     ) -> Result<ListCertificatesOutput, Failure<ListCertificatesOutput>> {
         crate::wire::product::exit::finish!("cdn.ListCertificates", async {
-            let mut answer = self
-                .call(ctx, &LIST_CERTIFICATES, &[], Bytes::new())
+            #[cfg(any(test, feature = "test-support"))]
+            self.session.record_origin_input(&(), Some(&()));
+            let mut evidence = Evidence::new();
+            let items = self
+                .call_with_policy(
+                    ctx,
+                    &LIST_CERTIFICATES,
+                    (&[], Bytes::new()),
+                    &SourceSet::default(),
+                    &mut evidence,
+                    |data, evidence, _reply| {
+                        let rows =
+                            list::<CertificateWire>(&LIST_CERTIFICATES, data.as_deref(), true)
+                                .map_err(|failure| Box::new(failure.into_parts().0))?;
+                        let mut items = Vec::with_capacity(rows.len());
+                        for row in rows {
+                            if !evidence.add_issued_secret(&Secret::new(row.private_key)) {
+                                return Err(Box::new(Error::new(ErrorClass::InvalidInput)));
+                            }
+                            let mut certificate = row.certificate;
+                            certificate.certificate.clear();
+                            certificate.ca_root.clear();
+                            items.push(certificate);
+                        }
+                        for certificate in &mut items {
+                            certificate.redact(evidence);
+                        }
+                        #[cfg(any(test, feature = "test-support"))]
+                        _reply.record_projection(&items);
+                        Ok(items)
+                    },
+                )
                 .await
                 .map_err(convert)?;
-            let rows = list::<CertificateWire>(&LIST_CERTIFICATES, answer.data.as_deref(), true)
-                .map_err(convert)?;
-            let mut items = Vec::with_capacity(rows.len());
-            for row in rows {
-                if !answer
-                    .evidence
-                    .add_issued_secret(&Secret::new(row.private_key))
-                {
-                    return Err(invalid());
-                }
-                let mut certificate = row.certificate;
-                certificate.certificate.clear();
-                certificate.ca_root.clear();
-                items.push(certificate);
-            }
-            for certificate in &mut items {
-                certificate.redact(&answer.evidence);
-            }
-            screened(List { items }, &LIST_CERTIFICATES, &answer.evidence)
+            screened(List { items }, &LIST_CERTIFICATES, &evidence)
         })
     }
 
@@ -330,35 +366,39 @@ impl Client {
         input: GetCertificateInput,
     ) -> Result<GetCertificateOutput, Failure<GetCertificateOutput>> {
         crate::wire::product::exit::finish!("cdn.GetCertificate", async {
+            crate::wire::product::exit::record_origins_unset!(self.session, input; certificate_id);
             if !PathIds::Strict.allows(&input.certificate_id) {
                 return Err(invalid());
             }
-            let mut answer = self
-                .call(
+            let mut evidence = Evidence::new();
+            let certificate = self
+                .call_with_policy(
                     ctx,
                     &GET_CERTIFICATE,
-                    &[&input.certificate_id],
-                    Bytes::new(),
+                    (&[&input.certificate_id], Bytes::new()),
+                    &SourceSet::default(),
+                    &mut evidence,
+                    |data, evidence, _reply| {
+                        let row: CertificateWire = data
+                            .as_deref()
+                            .and_then(|data| lossy::from_slice(data.get().as_bytes()).ok())
+                            .ok_or_else(|| Box::new(GET_CERTIFICATE.unexpected(200)))?;
+                        if !evidence.add_issued_secret(&Secret::new(row.private_key)) {
+                            return Err(Box::new(Error::new(ErrorClass::InvalidInput)));
+                        }
+                        let mut certificate = row.certificate;
+                        certificate.redact(evidence);
+                        #[cfg(any(test, feature = "test-support"))]
+                        _reply.record_projection(&certificate);
+                        Ok(certificate)
+                    },
                 )
                 .await
                 .map_err(convert)?;
-            let row: CertificateWire = answer
-                .data
-                .as_deref()
-                .and_then(|data| lossy::from_slice(data.get().as_bytes()).ok())
-                .ok_or_else(|| read_failure(GET_CERTIFICATE.unexpected(200)))?;
-            if !answer
-                .evidence
-                .add_issued_secret(&Secret::new(row.private_key))
-            {
-                return Err(invalid());
-            }
-            let mut certificate = row.certificate;
-            certificate.redact(&answer.evidence);
             screened(
                 GetCertificateOutput { certificate },
                 &GET_CERTIFICATE,
-                &answer.evidence,
+                &evidence,
             )
         })
     }
@@ -370,43 +410,57 @@ impl Client {
         _: ListApiKeysInput,
     ) -> Result<ListApiKeysOutput, Failure<ListApiKeysOutput>> {
         crate::wire::product::exit::finish!("cdn.ListAPIKeys", async {
-            let mut answer = self
-                .call(ctx, &LIST_KEYS, &[], Bytes::new())
+            #[cfg(any(test, feature = "test-support"))]
+            self.session.record_origin_input(&(), Some(&()));
+            let mut evidence = Evidence::new();
+            let items = self
+                .call_with_policy(
+                    ctx,
+                    &LIST_KEYS,
+                    (&[], Bytes::new()),
+                    &SourceSet::default(),
+                    &mut evidence,
+                    |data, evidence, _reply| {
+                        let rows = list::<ApiKeyWire>(&LIST_KEYS, data.as_deref(), false)
+                            .map_err(|failure| Box::new(failure.into_parts().0))?;
+                        let key = self
+                            .session
+                            .cdn_key()
+                            .ok_or_else(|| Box::new(Error::new(ErrorClass::NoCredentials)))?;
+                        let comparator = {
+                            let mut comparison_key = Zeroizing::new([0; 32]);
+                            getrandom::fill(comparison_key.as_mut())
+                                .map_err(|_| Box::new(Error::new(ErrorClass::Api)))?;
+                            Hmac::<Sha256>::new_from_slice(comparison_key.as_ref())
+                                .map_err(|_| Box::new(Error::new(ErrorClass::Api)))?
+                        };
+                        let mut expected = comparator.clone();
+                        expected.update(key.expose_secret().as_bytes());
+                        let expected = expected.finalize().into_bytes();
+                        let mut items = Vec::with_capacity(rows.len());
+                        for row in rows {
+                            let mut metadata = row.metadata;
+                            let token = Secret::new(row.token);
+                            if !evidence.add_issued_secret(&token) {
+                                return Err(Box::new(Error::new(ErrorClass::InvalidInput)));
+                            }
+                            let mut tag = comparator.clone();
+                            tag.update(token.expose_secret().as_bytes());
+                            metadata.current = !token.expose_secret().is_empty()
+                                && tag.verify_slice(&expected).is_ok();
+                            items.push(metadata);
+                        }
+                        for metadata in &mut items {
+                            metadata.redact(evidence);
+                        }
+                        #[cfg(any(test, feature = "test-support"))]
+                        _reply.record_projection(&items);
+                        Ok(items)
+                    },
+                )
                 .await
                 .map_err(convert)?;
-            let rows =
-                list::<ApiKeyWire>(&LIST_KEYS, answer.data.as_deref(), false).map_err(convert)?;
-            let key = self
-                .session
-                .cdn_key()
-                .ok_or_else(|| read_failure(Error::new(ErrorClass::NoCredentials)))?;
-            let comparator = {
-                let mut comparison_key = Zeroizing::new([0; 32]);
-                getrandom::fill(comparison_key.as_mut())
-                    .map_err(|_| read_failure(Error::new(ErrorClass::Api)))?;
-                Hmac::<Sha256>::new_from_slice(comparison_key.as_ref())
-                    .map_err(|_| read_failure(Error::new(ErrorClass::Api)))?
-            };
-            let mut expected = comparator.clone();
-            expected.update(key.expose_secret().as_bytes());
-            let expected = expected.finalize().into_bytes();
-            let mut items = Vec::with_capacity(rows.len());
-            for row in rows {
-                let mut metadata = row.metadata;
-                let token = Secret::new(row.token);
-                if !answer.evidence.add_issued_secret(&token) {
-                    return Err(invalid());
-                }
-                let mut tag = comparator.clone();
-                tag.update(token.expose_secret().as_bytes());
-                metadata.current =
-                    !token.expose_secret().is_empty() && tag.verify_slice(&expected).is_ok();
-                items.push(metadata);
-            }
-            for metadata in &mut items {
-                metadata.redact(&answer.evidence);
-            }
-            screened(List { items }, &LIST_KEYS, &answer.evidence)
+            screened(List { items }, &LIST_KEYS, &evidence)
         })
     }
 }

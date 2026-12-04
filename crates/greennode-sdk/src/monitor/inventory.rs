@@ -156,6 +156,7 @@ macro_rules! get_input {
     ($(#[$meta:meta])* $name:ident, $(#[$field_meta:meta])* $field:ident) => {
         $(#[$meta])*
         #[derive(Clone)]
+        #[cfg_attr(any(test, feature = "test-support"), derive(serde::Serialize))]
         pub struct $name { $(#[$field_meta])* pub $field: String }
         crate::error::debug_record!($name { $field });
         impl $name {
@@ -170,6 +171,7 @@ macro_rules! list_input {
     ($(#[$meta:meta])* $name:ident) => {
         $(#[$meta])*
         #[derive(Clone, Copy, Default)]
+        #[cfg_attr(any(test, feature = "test-support"), derive(serde::Serialize))]
         pub struct $name;
         crate::error::debug_record!($name unit);
     };

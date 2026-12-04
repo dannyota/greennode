@@ -210,7 +210,7 @@ pub struct SystemSecurityGroup;
 pub struct SecurityGroupInUse;
 
 model! {
-    struct CreatedGroup {
+    @ private; struct CreatedGroup {
         numeric_id: i64 => "id", "id";
         uuid: String => "uuid", "uuid";
         name: String => "secgroupName", "secgroupName";
@@ -218,7 +218,7 @@ model! {
 }
 
 model! {
-    struct CreatedRule {
+    @ private; struct CreatedRule {
         uuid: String => "uuid", "uuid";
         group_uuid: String => "secgroupUuid", "secgroupUuid";
         rule_id: i64 => "ruleId", "ruleId";
@@ -237,6 +237,7 @@ impl Client {
         input: CreateSecurityGroupInput,
     ) -> Result<CreateSecurityGroupOutput, Failure<CreateSecurityGroupOutput>> {
         crate::wire::product::exit::finish!("network.CreateSecurityGroup", async {
+            crate::wire::product::exit::record_origins_unset!(self.session, input; name, description, no_wait);
             let op = &CREATE_GROUP;
             let mut evidence = self
                 .request_evidence_from(ctx, Evidence::for_write())
@@ -321,6 +322,7 @@ impl Client {
         input: UpdateSecurityGroupInput,
     ) -> Result<UpdateSecurityGroupOutput, Failure<UpdateSecurityGroupOutput>> {
         crate::wire::product::exit::finish!("network.UpdateSecurityGroup", async {
+            crate::wire::product::exit::record_origins_unset!(self.session, input; security_group_id, name, description);
             let op = &UPDATE_GROUP;
             let id = input.security_group_id.as_str();
             path_id(op.id, "SecurityGroupID", id).map_err(not_sent)?;
@@ -400,6 +402,7 @@ impl Client {
         input: DeleteSecurityGroupInput,
     ) -> Result<DeleteSecurityGroupOutput, Failure<DeleteSecurityGroupOutput>> {
         crate::wire::product::exit::finish!("network.DeleteSecurityGroup", async {
+            crate::wire::product::exit::record_origins_unset!(self.session, input; security_group_id);
             let op = &DELETE_GROUP;
             let id = input.security_group_id.as_str();
             path_id(op.id, "SecurityGroupID", id).map_err(not_sent)?;
@@ -469,6 +472,7 @@ impl Client {
         input: CreateSecurityGroupRuleInput,
     ) -> Result<CreateSecurityGroupRuleOutput, Failure<CreateSecurityGroupRuleOutput>> {
         crate::wire::product::exit::finish!("network.CreateSecurityGroupRule", async {
+            crate::wire::product::exit::record_origins_unset!(self.session, input; security_group_id, direction, protocol, remote_ip_prefix, ether_type, port_range_min, port_range_max, description);
             let op = &CREATE_RULE;
             let mut evidence = self
                 .request_evidence_from(ctx, Evidence::for_write())
@@ -531,6 +535,7 @@ impl Client {
         input: DeleteSecurityGroupRuleInput,
     ) -> Result<DeleteSecurityGroupRuleOutput, Failure<DeleteSecurityGroupRuleOutput>> {
         crate::wire::product::exit::finish!("network.DeleteSecurityGroupRule", async {
+            crate::wire::product::exit::record_origins_unset!(self.session, input; security_group_id, security_group_rule_id);
             let op = &DELETE_RULE;
             let (group, rule) = (
                 input.security_group_id.as_str(),

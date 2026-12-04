@@ -176,20 +176,60 @@ In SDK unit and test-support builds, the sender checks a test-only ledger before
 handoff, within the outer response-screening scope that
 `RequestContext::with_response_screening` sets for an in-process CLI command;
 nested SDK calls share it. Every accepted decoded response gets a producer
-identity, and its normalized, schema-accepted values are registered at the
-shared typed, raw and catalogue decode boundaries as part of consuming the
-response; a refused or discarded response records an explicit disposition. A
-decoder that consumes a response without recording its disposition fails the
-test before the next send or at scope exit. Every declared decoded source must
-have a producer entry in the current scope; a classified error source, such as a
-5xx fallback trigger, needs none. The scope is task-local, so a command that
-starts another task propagates it explicitly. Cached values sit behind a private
-accessor that registers the cached producer and operands in the current scope
+identity, and the values its decoder kept are registered at the shared typed,
+raw and catalogue decode boundaries as part of consuming the response, never the
+raw reply, so a field the decoder drops cannot block a later request. A typed
+decode serializes its decoded output. Public output models keep their existing
+`Serialize`; private wire types derive it only in builds that have the check.
+Serialization skips receipt and evidence handles but includes the values inside
+`Guarded<T>` and `AcknowledgedId`, and skips every secret-bearing field, whether
+a `Secret`, a token or a plain string that holds a secret before it is wrapped.
+The ledger maps both wire names and Go output names to operand and identifier
+roles and static labels, and ignores redaction markers. A raw or catalogue
+decode registers its final decoded projection. An accepted decode that keeps no
+operands records an empty accepted entry, distinct from a discarded response, so
+a later request can declare it. A refused or discarded response records an
+explicit disposition. A decoder that consumes a response without recording its
+disposition fails the test before the next send or at scope exit. Every declared
+decoded source must have a producer entry in the current scope; a classified
+error source, such as a 5xx fallback trigger, needs none. The scope is
+task-local, so a command that starts another task propagates it explicitly.
+Cached values sit behind a private accessor that registers the cached producer
+and its cached decoded value, never the raw receipt body, in the current scope
 before returning the value with its proof, even when a request declares no
-sources. Production builds compile all of this out. Until the flow check covers
-the full suite, a fixture opts into the scope; a raw projection registers its
-accepted JSON at the shared boundary, and service-specific schema filtering
-moves to the final decode as each producer moves to decoded registration.
+sources. Production builds compile all of this out. The check covers the full
+SDK and CLI test suites.
+
+Values the caller supplies are origin inputs. They are the non-secret leaf
+scalars the caller actually set, registered by the phase that already parses or
+reads them, before the first request: CLI arguments and flags, non-secret
+`--cli-input-json` and data files after their guards allow reading them, and the
+region and project ID that `Config` selected offline. A public SDK call made
+while the outer scope is unsealed registers its non-secret input scalars and its
+client's offline-selected region and project ID, so SDK tests need no extra
+fixture code. Public inputs do not record which fields the caller set, so an SDK
+input field equal to its type's default value counts as unset. Credentials,
+secret-bearing files or stdin such as passwords and private keys, environment
+and profile entries that `Config` did not select, flag names, unset defaults,
+and session or discovered state are never origin inputs; public data read from
+stdin, such as a certificate, is one. Fields of free-form inputs, such as quote
+JSON, IAM conditions and monitor filters, carry no secret classification, so
+they are not origin inputs and tests keep them distinct from response values.
+Text and JSON inputs are normalized as `go_json` decodes them, and outbound JSON
+query values and request bodies are normalized the same way before comparison. A
+decimal integer and its decimal string form match each other in both directions.
+Origin inputs are sealed when the outer scope sends its first request, so a
+later or nested call cannot add any; a CLI value copied from one call's output
+into the next therefore stays unexplained.
+
+An outgoing operand equal to an origin input is explained even when an earlier
+response held the same value: bytes the caller supplied before any request
+cannot carry anything from that response. Origin inputs explain only their own
+values, so a request that uses an earlier response still declares it. The check
+cannot see a decision-only source, such as an eligibility, readiness or poll
+read on a caller-supplied target whose operands are all origin inputs; the
+per-parent late-credential tests prove those declarations. Dependency and
+two-call tests keep response-derived values distinct from every origin input.
 
 The ledger records declared operand fields at any length, identifier-role values
 in nested fields, array members and nonstandard ID names, and other strings of

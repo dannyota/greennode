@@ -28,10 +28,11 @@ pub(super) enum Outcome {
 }
 
 #[derive(Default, Deserialize)]
+#[cfg_attr(any(test, feature = "test-support"), derive(serde::Serialize))]
 pub(super) struct CreateReply {
     #[serde(skip)]
     pub(super) outcome: Outcome,
-    #[serde(skip)]
+    #[serde(skip_deserializing)]
     pub(super) acknowledged: Option<crate::wire::product::guard::AcknowledgedId>,
 }
 

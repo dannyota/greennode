@@ -58,6 +58,8 @@ pub(crate) trait WireField: Default + DeserializeOwned {
     }
 }
 
+#[cfg_attr(any(test, feature = "test-support"), derive(Serialize))]
+#[cfg_attr(any(test, feature = "test-support"), serde(transparent))]
 pub(crate) struct Field<T>(pub(crate) T);
 
 impl<'de, T: WireField> Deserialize<'de> for Field<T> {
@@ -336,23 +338,24 @@ fn go_utf8(bytes: &[u8]) -> Cow<'_, str> {
 }
 
 macro_rules! model {
-    ($(@ $ignore:literal;)? $(#[$model_meta:meta])* $vis:vis struct $model:ident {
+    (@internal [$enabled:meta] $(@ $ignore:literal;)? $(#[$model_meta:meta])* $vis:vis struct $model:ident {
         $($(#[$field_meta:meta])* $field:ident: $type:ty => $wire:literal, $go:literal;)*
     } $(derive {
         $(#[$derived_meta:meta])* $derived:ident: $derived_type:ty => $derived_go:literal, $derive:expr;
     })?) => {
         $(#[$model_meta])*
-        #[derive(Clone, Default, PartialEq, serde::Serialize)]
-        #[serde(remote = "Self")]
+        #[derive(Clone, Default, PartialEq)]
+        #[cfg_attr($enabled, derive(serde::Serialize))]
+        #[cfg_attr($enabled, serde(remote = "Self"))]
         $vis struct $model {
             $(
                 $(#[$field_meta])*
-                #[serde(rename = $go)]
+                #[cfg_attr($enabled, serde(rename = $go))]
                 pub $field: $type,
             )*
             $(
                 $(#[$derived_meta])*
-                #[serde(rename = $derived_go)]
+                #[cfg_attr($enabled, serde(rename = $derived_go))]
                 pub $derived: $derived_type,
             )?
         }
@@ -365,6 +368,7 @@ macro_rules! model {
             }
         }
 
+        #[cfg($enabled)]
         impl serde::Serialize for $model {
             fn serialize<S: serde::Serializer>(&self, output: S) -> Result<S::Ok, S::Error> {
                 $(if $crate::wire::product::identifier::declared($wire, $go) {
@@ -441,6 +445,12 @@ macro_rules! model {
                     || self.$field.identifiers_reflect(evidence) ||)* false
             }
         }
+    };
+    (@ private; $($tokens:tt)*) => {
+        $crate::model::wire::model!(@internal [any(test, feature = "test-support")] $($tokens)*);
+    };
+    ($($tokens:tt)*) => {
+        $crate::model::wire::model!(@internal [all()] $($tokens)*);
     };
 }
 

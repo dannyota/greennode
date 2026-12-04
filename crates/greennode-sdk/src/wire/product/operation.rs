@@ -101,6 +101,33 @@ pub(crate) async fn execute_with_evidence<T: Output>(
     body: bytes::Bytes,
     evidence: &mut Evidence,
 ) -> Result<(StatusCode, T), crate::Failure<T>> {
+    let (status, output, response) = execute_deferred_with_evidence(
+        runtime, base, operation, options, path, query, source, body, evidence,
+    )
+    .await?;
+    #[cfg(any(test, feature = "test-support"))]
+    if operation.allow_empty && response.empty_body() {
+        response.record_projection(&());
+    } else {
+        response.record_projection(&output);
+    }
+    #[cfg(not(any(test, feature = "test-support")))]
+    let _ = response;
+    Ok((status, output))
+}
+
+#[allow(clippy::result_large_err, clippy::too_many_arguments)]
+pub(crate) async fn execute_deferred_with_evidence<T: Output>(
+    runtime: sender::Runtime<'_>,
+    base: &crate::endpoint::Base,
+    operation: &Operation,
+    options: &Options<'_>,
+    path: &[&str],
+    query: &[(&str, &str)],
+    source: &dyn sender::BearerSource,
+    body: bytes::Bytes,
+    evidence: &mut Evidence,
+) -> Result<(StatusCode, T, sender::Response), crate::Failure<T>> {
     let options = Options {
         response_guard: options.response_guard.or(T::RESPONSE_GUARD),
         ..*options
@@ -183,10 +210,7 @@ pub(crate) async fn execute_with_evidence<T: Output>(
         let error = response.with_absence(*error);
         crate::Failure::new(evidence.screen_error(error), None, dispatch)
     })?;
-    #[cfg(any(test, feature = "test-support"))]
-    response.record_flow(&T::SCHEMA);
-    response.accept_read();
-    Ok((status, output))
+    Ok((status, output, response))
 }
 
 #[derive(Clone, Copy)]
@@ -575,7 +599,16 @@ pub(crate) fn go_decode_failure(id: &'static str, sensitive: bool) -> crate::Err
     request_failure(id, None, diagnostic, false, None).with_outer_detail(DecodeFailure)
 }
 
-pub(crate) trait Output: DeserializeOwned + Default {
+#[cfg(any(test, feature = "test-support"))]
+pub(crate) trait FlowOutput: serde::Serialize {}
+#[cfg(any(test, feature = "test-support"))]
+impl<T: serde::Serialize> FlowOutput for T {}
+#[cfg(not(any(test, feature = "test-support")))]
+pub(crate) trait FlowOutput {}
+#[cfg(not(any(test, feature = "test-support")))]
+impl<T> FlowOutput for T {}
+
+pub(crate) trait Output: DeserializeOwned + Default + FlowOutput {
     const SCHEMA: Shape<'static>;
     const RESPONSE_GUARD: Option<sender::ResponseGuard> = None;
 
@@ -859,6 +892,7 @@ mod tests {
     }
 
     #[derive(Debug, Default, serde::Deserialize, PartialEq)]
+    #[cfg_attr(any(test, feature = "test-support"), derive(serde::Serialize))]
     struct Example {
         id: String,
         status: Option<String>,
@@ -1223,6 +1257,7 @@ mod tests {
     }
 
     #[derive(Default, serde::Deserialize)]
+    #[cfg_attr(any(test, feature = "test-support"), derive(serde::Serialize))]
     struct Wrapped {
         inner: Example,
     }

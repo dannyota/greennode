@@ -155,6 +155,7 @@ impl Client {
         input: ListCheckAlarmHistoryInput,
     ) -> Result<ListCheckAlarmHistoryOutput, Failure<ListCheckAlarmHistoryOutput>> {
         crate::wire::product::exit::finish!("monitor.ListCheckAlarmHistory", async {
+            crate::wire::product::exit::record_origins_unset!(self.session, input; check_id, start, end, location_id);
             super::credit_inputs(&[&input.check_id, &input.location_id, &input.start, &input.end]);
             check_path_id(HISTORY.id, "CheckID", &input.check_id)?;
             if !input.location_id.is_empty() {
@@ -240,32 +241,36 @@ impl Client {
                 limit: HISTORY.limit.min(remaining),
                 ..HISTORY
             };
-            let (_, raw, _, original_len) = self
-                .read_status_guarded(
+            let alarm_id: Arc<str> = Arc::from(location.alarm_id.as_str());
+            let location_id: Arc<str> = Arc::from(location.location_id.as_str());
+            let (_, rows, _, original_len) = self
+                .read_status_projected(
                     ctx,
                     &read,
-                    &[&location.alarm_id],
-                    &query,
+                    (&[&location.alarm_id], &query),
                     &mut evidence,
                     ReadGuards {
                         sources: Some(&sources),
                         ..ReadGuards::default()
                     },
+                    |raw, evidence| {
+                        let rows =
+                            decode_typed::<Option<History>>(&raw, &HISTORY_SHAPE, &read, evidence)?
+                                .and_then(|history| history.data)
+                                .ok_or_else(|| read.invalid(evidence))?;
+                        rows.into_iter()
+                            .map(|row| {
+                                transition(row, &alarm_id, &location_id, evidence)
+                                    .ok_or_else(|| read.invalid(evidence))
+                            })
+                            .collect::<Result<Vec<_>, _>>()
+                    },
                 )
                 .await?;
             remaining = remaining.saturating_sub(original_len);
-            let rows = decode_typed::<Option<History>>(&raw, &HISTORY_SHAPE, &read, &evidence)?
-                .and_then(|history| history.data)
-                .ok_or_else(|| read.invalid(&evidence))?;
-            let alarm_id: Arc<str> = location.alarm_id.into();
-            let location_id: Arc<str> = location.location_id.into();
             let name_index = names.len();
             names.push(location.location_name);
-            for row in rows {
-                let item = transition(row, &alarm_id, &location_id, &evidence)
-                    .ok_or_else(|| read.invalid(&evidence))?;
-                items.push((name_index, item));
-            }
+            items.extend(rows.into_iter().map(|item| (name_index, item)));
         }
         if evidence.id_reflects(&input.check_id)
             || !safe_time(start, &evidence)

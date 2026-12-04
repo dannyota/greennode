@@ -125,6 +125,8 @@ impl Client {
         _input: ListBackendsInput,
     ) -> Result<ListBackendsOutput, Failure<ListBackendsOutput>> {
         crate::wire::product::exit::finish!("backup.ListBackends", async {
+            #[cfg(any(test, feature = "test-support"))]
+            self.session.record_origin_input(&(), Some(&()));
             let base = self.base(
                 "vngcloud: invalid config: backup.ListBackends: requires a supported Backup Center region",
             )?;
@@ -154,6 +156,7 @@ impl Client {
         input: ListPoliciesInput,
     ) -> Result<ListPoliciesOutput, Failure<ListPoliciesOutput>> {
         crate::wire::product::exit::finish!("backup.ListPolicies", async {
+            crate::wire::product::exit::record_origins!(self.session, input, ListPoliciesInput; page, size);
             let base = self.base(
                 "vngcloud: invalid config: backup.ListPolicies: requires a supported Backup Center region",
             )?;
@@ -190,6 +193,7 @@ impl Client {
         input: GetPolicyInput,
     ) -> Result<GetPolicyOutput, Failure<GetPolicyOutput>> {
         crate::wire::product::exit::finish!("backup.GetPolicy", async {
+            crate::wire::product::exit::record_origins_unset!(self.session, input; policy_id);
             let base = self.base(
                 "vngcloud: invalid config: backup.GetPolicy: requires a supported Backup Center region",
             )?;

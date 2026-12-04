@@ -119,12 +119,10 @@ enum Operand<'a> {
 }
 
 fn producer_proof(reply: &sender::Response, evidence: &Evidence) -> Guarded<String> {
-    let id = reply
-        .decode_projection(|body| {
-            let value: serde_json::Value = serde_json::from_slice(body).unwrap();
-            Ok(value["id"].as_str().unwrap().to_owned())
-        })
+    let value: serde_json::Value = reply
+        .decode_accepted_projection(|body| Ok(serde_json::from_slice(body).unwrap()))
         .unwrap();
+    let id = value["id"].as_str().unwrap().to_owned();
     reply
         .clean_receipt()
         .unwrap()
@@ -215,7 +213,58 @@ async fn flow_check_rejects_skipped_raw_decode_record() {
     assert!(diagnostic.contains("test.ListDatabaseEngineVersions has no response disposition"));
 }
 
+#[tokio::test]
+async fn flow_check_rejects_unrecorded_projection_decode() {
+    let peer = Fixture::new(&[br#"{"id":"zone-493"}"#]);
+    let task = tokio::spawn(flow_check_scope(
+        "unrecorded_projection_decode",
+        &[],
+        None,
+        async move {
+            crate::RequestContext::with_response_screening(async {
+                let mut evidence = Evidence::new();
+                let reply = peer.producer(&mut evidence).await;
+                reply.decode_projection(|_| Ok(())).unwrap();
+                assert_eq!(peer.server.requests(), 1);
+            })
+            .await;
+        },
+    ));
+    let failure = task
+        .await
+        .expect_err("unrecorded projection must fail the scope");
+    let panic = failure.into_panic();
+    let diagnostic = panic.downcast_ref::<String>().unwrap();
+    assert!(diagnostic.contains("test.ListDatabaseEngineVersions has no response disposition"));
+}
+
+#[tokio::test]
+async fn flow_check_rejects_unfinished_deferred_decode() {
+    let peer = Fixture::new(&[br#"{"id":"zone-493"}"#]);
+    let task = tokio::spawn(flow_check_scope(
+        "unfinished_deferred_decode",
+        &[],
+        None,
+        async move {
+            crate::RequestContext::with_response_screening(async {
+                let mut evidence = Evidence::new();
+                let reply = peer.producer(&mut evidence).await;
+                reply.decode_deferred(|_| Ok(())).unwrap();
+                assert_eq!(peer.server.requests(), 1);
+            })
+            .await;
+        },
+    ));
+    let failure = task
+        .await
+        .expect_err("unfinished decode must fail the scope");
+    let panic = failure.into_panic();
+    let diagnostic = panic.downcast_ref::<String>().unwrap();
+    assert!(diagnostic.contains("test.ListDatabaseEngineVersions has no response disposition"));
+}
+
 #[derive(Default, serde::Deserialize)]
+#[cfg_attr(any(test, feature = "test-support"), derive(serde::Serialize))]
 struct Typed {
     id: String,
     format: String,
@@ -232,6 +281,77 @@ impl Output for Typed {
             shape: Shape::Any,
         },
     ]);
+}
+
+#[derive(Default, serde::Deserialize, serde::Serialize)]
+struct TypedDrop {
+    id: String,
+}
+
+impl Output for TypedDrop {
+    const SCHEMA: Shape<'static> = Shape::Object(&[
+        ShapeField {
+            name: "id",
+            shape: Shape::Any,
+        },
+        ShapeField {
+            name: "ignored",
+            shape: Shape::Any,
+        },
+    ]);
+}
+
+#[tokio::test]
+async fn typed_decode_ignores_schema_fields_dropped_by_decoder() {
+    let peer = Fixture::new(&[
+        br#"{"id":"zone-493","ignored":"independent-value"}"#,
+        br#"{"id":"final"}"#,
+        br#"{"id":"final"}"#,
+    ]);
+    let (independent, known) = flow_check_scope(
+        "typed decoded projection",
+        &[],
+        None,
+        crate::RequestContext::with_response_screening(async {
+            let mut evidence = Evidence::new();
+            let (_, value) = execute_with_evidence::<TypedDrop>(
+                peer.runtime(&mut || 0),
+                &peer.base,
+                &declaration(),
+                &Options::with_sources(&SourceSet::default()),
+                &["producer"],
+                &[],
+                &Source(false, "toy-bearer"),
+                bytes::Bytes::new(),
+                &mut evidence,
+            )
+            .await
+            .unwrap_or_else(|_| panic!("typed producer failed"));
+            assert!(value.id == "zone-493");
+            let independent = peer
+                .consumer(
+                    Operand::Path("independent-value"),
+                    &SourceSet::default(),
+                    &mut evidence,
+                )
+                .await;
+            let known = peer
+                .consumer(
+                    Operand::Path("zone-493"),
+                    &SourceSet::default(),
+                    &mut evidence,
+                )
+                .await;
+            (independent, known)
+        }),
+    )
+    .await;
+    assert_eq!(peer.server.requests(), 2);
+    assert!(independent.is_ok());
+    assert_eq!(
+        known.unwrap_err().error().api_error().unwrap().code(),
+        "ResponseSourceCheck"
+    );
 }
 
 #[tokio::test]
@@ -317,18 +437,16 @@ async fn flow_check_exempts_one_independent_operand() {
 #[tokio::test]
 async fn cache_flow_limits_apply_only_during_scoped_access() {
     use crate::wire::product::guard::CachedValue;
-    use std::fmt::Write;
 
-    let mut reply = String::from("{\"ids\":[\"first\"");
-    for index in 0..131_072 {
-        write!(reply, ",\"n-{index}\"").unwrap();
-    }
-    reply.push_str("]}");
-    let peer = Fixture::new(&[reply.as_bytes()]);
+    let peer = Fixture::new(&[br#"{"ids":["first"]}"#]);
     let cache = crate::RequestContext::with_response_screening(async {
         let mut evidence = Evidence::new();
         let reply = peer.producer(&mut evidence).await;
-        reply.decode_projection(|_| Ok(())).unwrap();
+        reply
+            .decode_accepted_projection(|body| {
+                Ok(serde_json::from_slice::<serde_json::Value>(body).unwrap())
+            })
+            .unwrap();
         let proof = reply
             .clean_receipt()
             .unwrap()
@@ -336,10 +454,15 @@ async fn cache_flow_limits_apply_only_during_scoped_access() {
             .unwrap()
             .into_cached_proof()
             .unwrap();
-        CachedValue::new("cached", proof)
+        CachedValue::new(
+            (0..131_073)
+                .map(|index| format!("item-value-{index}"))
+                .collect::<Vec<_>>(),
+            proof,
+        )
     })
     .await;
-    assert!(*cache.get().0 == "cached");
+    assert_eq!(cache.get().0.len(), 131_073);
     assert_eq!(peer.server.requests(), 1);
     let task = tokio::spawn(flow_check_scope(
         "cache_flow_limit",
@@ -362,6 +485,111 @@ async fn cache_flow_limits_apply_only_during_scoped_access() {
         .or_else(|| panic.downcast_ref::<String>().map(String::as_str))
         .unwrap();
     assert!(diagnostic.contains("flow check response operand limit exceeded"));
+}
+
+#[tokio::test]
+async fn clean_receipt_records_only_decoded_operands() {
+    let peer = Fixture::new(&[
+        br#"{"id":"zone-493","unused":"independent-value"}"#,
+        br#"{"id":"final"}"#,
+        br#"{"id":"final"}"#,
+    ]);
+    let observed = flow_check_scope("receipt projection", &[], None, async {
+        crate::RequestContext::with_response_screening(async {
+            let mut evidence = Evidence::new();
+            let reply = peer.producer(&mut evidence).await;
+            let receipt = reply.clean_receipt().unwrap();
+            let id = receipt
+                .decode(|body| {
+                    let value: serde_json::Value = serde_json::from_slice(body).unwrap();
+                    Ok::<_, Box<crate::Error>>(value["id"].as_str().unwrap().to_owned())
+                })
+                .unwrap();
+            let proof = receipt
+                .guard_source(id, ReceiptClass::Ordinary, &evidence)
+                .unwrap();
+            let independent = peer
+                .consumer(
+                    Operand::Path("independent-value"),
+                    &SourceSet::default(),
+                    &mut evidence,
+                )
+                .await;
+            let declared = peer
+                .consumer(
+                    Operand::Path("zone-493"),
+                    proof.sources().unwrap(),
+                    &mut evidence,
+                )
+                .await;
+            (
+                independent.is_ok(),
+                declared.is_ok(),
+                peer.server.requests(),
+            )
+        })
+        .await
+    })
+    .await;
+    assert_eq!(observed, (true, true, 3));
+}
+
+#[tokio::test]
+async fn cached_projection_registers_only_decoded_value_in_fresh_scope() {
+    let peer = Fixture::new(&[
+        br#"{"id":"z-1","unused":"independent-value"}"#,
+        br#"{"id":"final"}"#,
+        br#"{"id":"final"}"#,
+    ]);
+    let cache = crate::RequestContext::with_response_screening(async {
+        let mut evidence = Evidence::new();
+        let reply = peer.producer(&mut evidence).await;
+        let decoded = reply
+            .decode_accepted_projection(|body| {
+                Ok(serde_json::from_slice::<serde_json::Value>(body).unwrap())
+            })
+            .unwrap();
+        let id = decoded["id"].as_str().unwrap().to_owned();
+        reply
+            .clean_receipt()
+            .unwrap()
+            .guard_source(id, ReceiptClass::Ordinary, &evidence)
+            .unwrap()
+            .into_cached()
+            .unwrap()
+    })
+    .await;
+    let observed = flow_check_scope("cached projection", &[], None, async {
+        crate::RequestContext::with_response_screening(async {
+            let mut evidence = Evidence::new();
+            let (id, proof) = cache.get();
+            let missing = peer
+                .consumer(Operand::Path(id), &SourceSet::default(), &mut evidence)
+                .await;
+            let after_missing = peer.server.requests();
+            let independent = peer
+                .consumer(
+                    Operand::Path("independent-value"),
+                    &SourceSet::default(),
+                    &mut evidence,
+                )
+                .await;
+            let sources = proof.sources(&evidence).unwrap();
+            let declared = peer
+                .consumer(Operand::Path(id), &sources, &mut evidence)
+                .await;
+            (
+                missing.is_err(),
+                after_missing,
+                independent.is_ok(),
+                declared.is_ok(),
+                peer.server.requests(),
+            )
+        })
+        .await
+    })
+    .await;
+    assert_eq!(observed, (true, 1, true, true, 3));
 }
 
 #[tokio::test]
@@ -414,4 +642,31 @@ async fn missing_sources_are_detected_in_test_build() {
     )
     .await;
     assert_eq!(observed, (true, true, 1, true, 2));
+}
+
+mod origin_tests;
+
+#[tokio::test]
+async fn secret_acknowledgement_serialization_does_not_expose_the_identifier() {
+    let peer = Fixture::new(&[br#"{}"#]);
+    crate::RequestContext::with_response_screening(async {
+        let mut evidence = Evidence::new();
+        let reply = peer.producer(&mut evidence).await;
+        let _: serde_json::Value = reply
+            .decode_accepted_projection(|body| Ok(serde_json::from_slice(body).unwrap()))
+            .unwrap();
+        let secret = crate::Secret::new("toy-ack-secret");
+        let acknowledgement = reply
+            .clean_receipt()
+            .unwrap()
+            .bind_secret_id(&secret)
+            .unwrap();
+        let serialized = serde_json::to_value(&acknowledgement).unwrap();
+        assert!(serialized.get("id").is_none());
+        let detached = acknowledgement.detach().unwrap();
+        let attached = detached.attach(&evidence).unwrap();
+        let serialized = serde_json::to_value(&attached).unwrap();
+        assert!(serialized.get("id").is_none());
+    })
+    .await;
 }

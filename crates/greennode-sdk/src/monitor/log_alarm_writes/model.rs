@@ -9,6 +9,7 @@ use serde::Serialize;
 
 /// Selects the settings for a new log alarm.
 #[derive(Clone)]
+#[cfg_attr(any(test, feature = "test-support"), derive(serde::Serialize))]
 pub struct CreateLogAlarmInput {
     /// Name of the new alarm.
     pub name: String,
@@ -21,8 +22,10 @@ pub struct CreateLogAlarmInput {
     /// Severity. Empty selects LOW.
     pub severity: String,
     /// Search query, paired with the filter.
+    #[cfg_attr(any(test, feature = "test-support"), serde(skip_serializing))]
     pub query_string: String,
     /// Provider filter, paired with the query.
+    #[cfg_attr(any(test, feature = "test-support"), serde(skip_serializing))]
     pub filter: AlarmFilter,
     /// Threshold type. Empty selects frequency.
     pub threshold_type: String,
@@ -78,6 +81,7 @@ impl CreateLogAlarmInput {
 
 /// Settings to replace on an existing log alarm.
 #[derive(Clone)]
+#[cfg_attr(any(test, feature = "test-support"), derive(serde::Serialize))]
 pub struct UpdateLogAlarmInput {
     /// Alarm identifier.
     pub alarm_id: String,
@@ -92,8 +96,10 @@ pub struct UpdateLogAlarmInput {
     /// Replacement log project identifier.
     pub log_project_id: Option<String>,
     /// Replacement search query, paired with the filter.
+    #[cfg_attr(any(test, feature = "test-support"), serde(skip_serializing))]
     pub query_string: Option<String>,
     /// Replacement filter, paired with the query.
+    #[cfg_attr(any(test, feature = "test-support"), serde(skip_serializing))]
     pub filter: Option<AlarmFilter>,
     /// Replacement threshold type.
     pub threshold_type: Option<String>,

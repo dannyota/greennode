@@ -126,8 +126,12 @@ impl<'a> Poll<'a> {
         Err(last)
     }
 
-    pub(super) async fn read_once(&mut self, last: WebDetail) -> (WebDetail, Option<Error>) {
-        match self.detail(&SourceSet::default()).await {
+    pub(super) async fn read_once(
+        &mut self,
+        last: WebDetail,
+        sources: &SourceSet,
+    ) -> (WebDetail, Option<Error>) {
+        match self.detail(sources).await {
             Ok(detail) => match detail.into_checked(self.evidence) {
                 Ok(detail) => (detail, None),
                 Err(cause) => {
@@ -147,9 +151,10 @@ impl<'a> Poll<'a> {
         target: Target,
         mut last: WebDetail,
         initial_proof: Option<SourceSet>,
+        initial_sources: SourceSet,
     ) -> (WebDetail, Option<Error>) {
         let mut observed = initial_proof.is_some();
-        let mut continuation = initial_proof.unwrap_or_default();
+        let mut continuation = initial_proof.unwrap_or(initial_sources);
         guarded_poll!(self.evidence, {
             let mut cause = None;
             if !observed {
@@ -321,7 +326,12 @@ impl Client {
             return Ok(output(redact(confirmed, &evidence), true));
         }
         let (last, error) = poll
-            .settle(target, confirmed, Some(confirmed_sources))
+            .settle(
+                target,
+                confirmed,
+                Some(confirmed_sources),
+                SourceSet::default(),
+            )
             .await;
         finish(last, error, &evidence, |model| output(model, true))
     }

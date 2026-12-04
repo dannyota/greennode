@@ -52,6 +52,7 @@ impl Client {
         input: CreateDhcpOptionsInput,
     ) -> Result<CreateDhcpOptionsOutput, Failure<CreateDhcpOptionsOutput>> {
         crate::wire::product::exit::finish!("network.CreateDHCPOptions", async {
+            crate::wire::product::exit::record_origins_unset!(self.session, input; name, dns_servers, mtu);
             let mut write = Write::new(
                 self,
                 ctx,
@@ -110,6 +111,7 @@ impl Client {
         input: DeleteDhcpOptionsInput,
     ) -> Result<DeleteDhcpOptionsOutput, Failure<DeleteDhcpOptionsOutput>> {
         crate::wire::product::exit::finish!("network.DeleteDHCPOptions", async {
+            crate::wire::product::exit::record_origins_unset!(self.session, input; dhcp_options_id);
             let mut write = Write::new(
                 self,
                 ctx,
@@ -139,6 +141,7 @@ impl Client {
         input: SetVpcDhcpOptionsInput,
     ) -> Result<SetVpcDhcpOptionsOutput, Failure<SetVpcDhcpOptionsOutput>> {
         crate::wire::product::exit::finish!("network.SetVPCDHCPOptions", async {
+            crate::wire::product::exit::record_origins_unset!(self.session, input; vpc_id, dhcp_options_id);
             let mut write = Write::new(
                 self,
                 ctx,
@@ -170,6 +173,7 @@ impl Client {
         input: ClearVpcDhcpOptionsInput,
     ) -> Result<ClearVpcDhcpOptionsOutput, Failure<ClearVpcDhcpOptionsOutput>> {
         crate::wire::product::exit::finish!("network.ClearVPCDHCPOptions", async {
+            crate::wire::product::exit::record_origins_unset!(self.session, input; vpc_id);
             let mut write = Write::new(
                 self,
                 ctx,

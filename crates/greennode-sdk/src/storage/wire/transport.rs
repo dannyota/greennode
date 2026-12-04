@@ -27,7 +27,7 @@ struct ReadRoute<'a> {
 }
 
 impl Read {
-    pub(in crate::storage) async fn send<T>(
+    pub(in crate::storage) async fn send<T: Serialize>(
         self,
         client: &Client,
         ctx: &RequestContext,
@@ -76,7 +76,7 @@ impl Read {
             .await
     }
 
-    pub(in crate::storage) async fn bucket<T>(
+    pub(in crate::storage) async fn bucket<T: Serialize>(
         self,
         client: &Client,
         ctx: &RequestContext,
@@ -182,7 +182,7 @@ impl Read {
         }
     }
 
-    async fn exchange<T>(
+    async fn exchange<T: Serialize>(
         self,
         client: &Client,
         ctx: &RequestContext,
@@ -195,7 +195,7 @@ impl Read {
         let response = self
             .receive(client, ctx, &target, body, guard, evidence)
             .await?;
-        let result = response.decode_projection(|body| {
+        let result = response.decode_accepted_projection(|body| {
             let envelope = self.decode_envelope(body, &response, &target, guard, evidence)?;
             if guard {
                 crate::model::wire::decode_guarded(|| project(envelope, evidence))

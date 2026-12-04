@@ -83,6 +83,7 @@ impl Client {
         input: ListBucketsInput,
     ) -> Result<ListBucketsOutput, Failure<ListBucketsOutput>> {
         crate::wire::product::exit::finish!("storage.ListBuckets", async {
+            crate::wire::product::exit::record_origins!(self.session, input, ListBucketsInput; region, project_id);
             self.read_buckets(ctx, &input)
                 .await
                 .map_err(|error| read_failure(*error))
@@ -151,6 +152,7 @@ impl Client {
         input: GetBucketInput,
     ) -> Result<GetBucketOutput, Failure<GetBucketOutput>> {
         crate::wire::product::exit::finish!("storage.GetBucket", async {
+            crate::wire::product::exit::record_origins!(self.session, input, GetBucketInput; region, project_id, bucket);
             self.get_bucket_in_region(ctx, &input)
                 .await
                 .map_err(|error| read_failure(*error))
@@ -261,7 +263,7 @@ impl Client {
         decide_with_sources(evidence, &sources, |_| (*absence).with_api_operation(op)).ok()
     }
 
-    async fn read_bucket_setting<T>(
+    async fn read_bucket_setting<T: serde::Serialize>(
         &self,
         ctx: &RequestContext,
         request: Read,

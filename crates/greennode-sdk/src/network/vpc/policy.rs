@@ -60,6 +60,9 @@ impl Client {
         input: ListNetworkAclsInput,
     ) -> Result<ListNetworkAclsOutput, Failure<ListNetworkAclsOutput>> {
         crate::wire::product::exit::finish!("network.ListNetworkACLs", async {
+            #[cfg(any(test, feature = "test-support"))]
+            self.session
+                .record_origin_input(&input, Some(&ListNetworkAclsInput::default()));
             let mut reads = Reads::new(self, ctx).map_err(failure)?;
             let page = reads
                 .page(LIST_ACLS, &input.name, input.page, input.size)
@@ -76,6 +79,8 @@ impl Client {
         input: GetNetworkAclInput,
     ) -> Result<GetNetworkAclOutput, Failure<GetNetworkAclOutput>> {
         crate::wire::product::exit::finish!("network.GetNetworkACL", async {
+            #[cfg(any(test, feature = "test-support"))]
+            self.session.record_origin_input(&input, None);
             let id = &input.network_acl_id;
             GET_ACL.path("NetworkACLID", id).map_err(failure)?;
             let mut reads = Reads::new(self, ctx).map_err(failure)?;
@@ -133,6 +138,9 @@ impl Client {
         input: ListSecurityGroupsInput,
     ) -> Result<ListSecurityGroupsOutput, Failure<ListSecurityGroupsOutput>> {
         crate::wire::product::exit::finish!("network.ListSecurityGroups", async {
+            #[cfg(any(test, feature = "test-support"))]
+            self.session
+                .record_origin_input(&input, Some(&ListSecurityGroupsInput::default()));
             let mut reads = Reads::new(self, ctx).map_err(failure)?;
             let page = reads
                 .page(LIST_GROUPS, &input.name, input.page, input.size)
@@ -149,6 +157,8 @@ impl Client {
         input: GetSecurityGroupInput,
     ) -> Result<GetSecurityGroupOutput, Failure<GetSecurityGroupOutput>> {
         crate::wire::product::exit::finish!("network.GetSecurityGroup", async {
+            #[cfg(any(test, feature = "test-support"))]
+            self.session.record_origin_input(&input, None);
             GET_GROUP
                 .path("SecurityGroupID", &input.security_group_id)
                 .map_err(failure)?;
@@ -171,6 +181,8 @@ impl Client {
         input: ListSecurityGroupRulesInput,
     ) -> Result<ListSecurityGroupRulesOutput, Failure<ListSecurityGroupRulesOutput>> {
         crate::wire::product::exit::finish!("network.ListSecurityGroupRules", async {
+            #[cfg(any(test, feature = "test-support"))]
+            self.session.record_origin_input(&input, None);
             LIST_RULES
                 .path("SecurityGroupID", &input.security_group_id)
                 .map_err(failure)?;
@@ -246,6 +258,8 @@ impl Client {
         _: ListAllSecurityGroupRulesInput,
     ) -> Result<ListAllSecurityGroupRulesOutput, Failure<ListAllSecurityGroupRulesOutput>> {
         crate::wire::product::exit::finish!("network.ListAllSecurityGroupRules", async {
+            #[cfg(any(test, feature = "test-support"))]
+            self.session.record_origin_input(&(), Some(&()));
             let ctx = ctx.child_with_deadline(
                 self.session.clock().monotonic_now() + super::wire::walk_deadline(),
             );

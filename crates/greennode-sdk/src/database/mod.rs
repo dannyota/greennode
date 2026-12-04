@@ -190,6 +190,8 @@ impl Client {
         _: ListDatabaseEngineVersionsInput,
     ) -> Result<ListDatabaseEngineVersionsOutput, Failure<ListDatabaseEngineVersionsOutput>> {
         crate::wire::product::exit::finish!("database.ListDatabaseEngineVersions", async {
+            #[cfg(any(test, feature = "test-support"))]
+            self.session.record_origin_input(&(), Some(&()));
             self.engine_versions(ctx, &mut Evidence::new()).await
         })
     }
@@ -218,6 +220,8 @@ impl Client {
         _: ListDatabaseZonesInput,
     ) -> Result<ListDatabaseZonesOutput, Failure<ListDatabaseZonesOutput>> {
         crate::wire::product::exit::finish!("database.ListDatabaseZones", async {
+            #[cfg(any(test, feature = "test-support"))]
+            self.session.record_origin_input(&(), Some(&()));
             self.zones(ctx, &mut Evidence::new()).await
         })
     }
@@ -262,6 +266,7 @@ impl Client {
         input: ListDatabaseFlavorsInput,
     ) -> Result<ListDatabaseFlavorsOutput, Failure<ListDatabaseFlavorsOutput>> {
         crate::wire::product::exit::finish!("database.ListDatabaseFlavors", async {
+            crate::wire::product::exit::record_origins!(self.session, input, ListDatabaseFlavorsInput; engine, engine_version, zone_id);
             self.flavors(ctx, input, &mut Evidence::new()).await
         })
     }
@@ -293,6 +298,7 @@ impl Client {
         input: ListDatabaseStorageTypesInput,
     ) -> Result<ListDatabaseStorageTypesOutput, Failure<ListDatabaseStorageTypesOutput>> {
         crate::wire::product::exit::finish!("database.ListDatabaseStorageTypes", async {
+            crate::wire::product::exit::record_origins!(self.session, input, ListDatabaseStorageTypesInput; zone_id);
             self.storage_types(ctx, input, &mut Evidence::new()).await
         })
     }
@@ -327,6 +333,7 @@ impl Client {
         input: ListDatabaseNetworksInput,
     ) -> Result<ListDatabaseNetworksOutput, Failure<ListDatabaseNetworksOutput>> {
         crate::wire::product::exit::finish!("database.ListDatabaseNetworks", async {
+            crate::wire::product::exit::record_origins!(self.session, input, ListDatabaseNetworksInput; zone_id);
             self.networks(ctx, input, &mut Evidence::new()).await
         })
     }
@@ -359,6 +366,7 @@ impl Client {
         input: ListDatabaseInstancesInput,
     ) -> Result<ListDatabaseInstancesOutput, Failure<ListDatabaseInstancesOutput>> {
         crate::wire::product::exit::finish!("database.ListDatabaseInstances", async {
+            crate::wire::product::exit::record_origins!(self.session, input, ListDatabaseInstancesInput; page_number, page_size);
             self.instances(ctx, input, &mut Evidence::new()).await
         })
     }
@@ -428,6 +436,7 @@ impl Client {
         input: GetDatabaseInstanceInput,
     ) -> Result<GetDatabaseInstanceOutput, Failure<GetDatabaseInstanceOutput>> {
         crate::wire::product::exit::finish!("database.GetDatabaseInstance", async {
+            crate::wire::product::exit::record_origins!(self.session, input, GetDatabaseInstanceInput; id);
             let instance = self
                 .get_instance(ctx, &input.id, &mut Evidence::new())
                 .await?;

@@ -86,6 +86,7 @@ impl Client {
         input: ListNetworkPricesInput,
     ) -> Result<ListNetworkPricesOutput, Failure<ListNetworkPricesOutput>> {
         crate::wire::product::exit::finish!("network.ListNetworkPrices", async {
+            crate::wire::product::exit::record_origins!(self.session, input, ListNetworkPricesInput; max_requests, allow_partial);
             if !(0..=2000).contains(&input.max_requests) {
                 let api = request::api(
                     "",
@@ -239,16 +240,18 @@ async fn public_ip_price(
             body: Some(body),
         })
         .await?;
-    let value = catalog::value(QUOTE, &raw)?;
-    let price = decode::network_monthly(QUOTE, &value)?;
-    if price
-        .monthly_price
-        .is_some_and(|amount| catalog.evidence.reflects_fixed_two(amount))
-    {
-        return Err(request::invalid(QUOTE, 200));
-    }
-    catalog.rows(1)?;
-    Ok(price)
+    raw.decode(|raw| {
+        let value = catalog::value(QUOTE, raw)?;
+        let price = decode::network_monthly(QUOTE, &value)?;
+        if price
+            .monthly_price
+            .is_some_and(|amount| catalog.evidence.reflects_fixed_two(amount))
+        {
+            return Err(request::invalid(QUOTE, 200));
+        }
+        catalog.rows(1)?;
+        Ok(price)
+    })
 }
 
 fn notes() -> Vec<PricingNote> {

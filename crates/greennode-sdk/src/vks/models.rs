@@ -106,6 +106,7 @@ crate::wire::product::output::public_fields!(Quota {
 
 #[derive(Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
+#[cfg_attr(any(test, feature = "test-support"), derive(serde::Serialize))]
 pub(super) struct ClusterPage {
     pub(super) items: Vec<Cluster>,
     pub(super) total: i64,
@@ -169,6 +170,7 @@ impl Output for ClusterPage {
 }
 
 #[derive(Default, Deserialize)]
+#[cfg_attr(any(test, feature = "test-support"), derive(serde::Serialize))]
 pub(super) struct Versions(pub(super) Vec<ClusterVersion>);
 
 impl Output for Versions {
@@ -196,6 +198,7 @@ impl Output for Versions {
 
 #[derive(Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
+#[cfg_attr(any(test, feature = "test-support"), derive(serde::Serialize))]
 pub(super) struct QuotaResponse {
     max_clusters: i32,
     num_clusters: i32,

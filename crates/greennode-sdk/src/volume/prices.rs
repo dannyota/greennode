@@ -185,6 +185,7 @@ impl Client {
         input: ListVolumePricesInput,
     ) -> Result<ListVolumePricesOutput, Failure<ListVolumePricesOutput>> {
         crate::wire::product::exit::finish!("volume.ListVolumePrices", async {
+            crate::wire::product::exit::record_origins!(self.session, input, ListVolumePricesInput; zone_id, volume_type_id, iops, size, encryption, max_requests, allow_partial);
             validate(&input).map_err(failure)?;
             let mut notes = discovery_notes();
             notes.retain(|note| {
@@ -485,18 +486,20 @@ impl Discovery<'_> {
                 sources,
             )
             .await?;
-        let data = catalog::value(QUOTE, &raw)?;
-        let price = decode::monthly(QUOTE, &data)?;
-        if serde_json::to_value(&price)
-            .map_or(true, |value| self.catalog.evidence.output_reflects(&value))
-            || price
-                .monthly_price
-                .is_some_and(|amount| self.catalog.evidence.reflects_fixed_two(amount))
-        {
-            return Err(request::invalid(QUOTE, 200));
-        }
-        self.catalog.rows(0)?;
-        Ok(price)
+        raw.decode(|raw| {
+            let data = catalog::value(QUOTE, raw)?;
+            let price = decode::monthly(QUOTE, &data)?;
+            if serde_json::to_value(&price)
+                .map_or(true, |value| self.catalog.evidence.output_reflects(&value))
+                || price
+                    .monthly_price
+                    .is_some_and(|amount| self.catalog.evidence.reflects_fixed_two(amount))
+            {
+                return Err(request::invalid(QUOTE, 200));
+            }
+            self.catalog.rows(0)?;
+            Ok(price)
+        })
     }
 
     fn record(

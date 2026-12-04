@@ -68,12 +68,14 @@ impl<'a> CleanReceipt<'a> {
         self.body
     }
 
-    pub(crate) fn decode<T, E>(&self, decode: impl FnOnce(&[u8]) -> Result<T, E>) -> Result<T, E> {
+    pub(crate) fn decode<T: super::super::operation::FlowOutput, E>(
+        &self,
+        decode: impl FnOnce(&[u8]) -> Result<T, E>,
+    ) -> Result<T, E> {
         let result = decode(self.body());
         #[cfg(any(test, feature = "test-support"))]
-        if result.is_ok() {
-            self.request
-                .record_flow(self.body, &crate::wire::strict_json::Shape::Any);
+        if let Ok(value) = &result {
+            super::super::exit::flow::record_projection(Some(&self.request), value);
         } else if let Some(producer) = self.request.flow_producer() {
             producer.discard();
         }
@@ -234,6 +236,16 @@ impl<'a> CleanReceipt<'a> {
             PendingOperands::Acknowledged(id),
         )?;
         AcknowledgedId::new(id, proof)
+    }
+
+    pub(crate) fn bind_secret_id(self, id: &crate::Secret) -> Result<AcknowledgedId, Box<Error>> {
+        let value = id.expose_secret();
+        let proof = self.retain_with(
+            self.direct_pool()?,
+            self.class(),
+            PendingOperands::Acknowledged(value),
+        )?;
+        AcknowledgedId::new_secret(value, proof)
     }
 }
 

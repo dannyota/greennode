@@ -234,6 +234,7 @@ impl Client {
         input: GetCheckAlarmInput,
     ) -> Result<GetCheckAlarmOutput, Failure<GetCheckAlarmOutput>> {
         crate::wire::product::exit::finish!("monitor.GetCheckAlarm", async {
+            crate::wire::product::exit::record_origins_unset!(self.session, input; check_id);
             super::credit_inputs(&[&input.check_id]);
             check_path_id(UPTIME.id, "CheckID", &input.check_id)?;
             let (alarm, _, _) = self

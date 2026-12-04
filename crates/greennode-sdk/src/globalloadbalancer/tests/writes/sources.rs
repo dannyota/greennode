@@ -258,7 +258,7 @@ async fn empty_declaration_glb_write_is_not_blocked_by_unrelated_dirty_receipt()
         )
         .await
         .unwrap();
-    reply.accept_read();
+    reply.decode_accepted_projection(|_| Ok(())).unwrap();
     let body = json!({
         "name": "demo",
         "package": "pkg-1",

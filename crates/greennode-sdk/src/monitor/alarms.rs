@@ -312,7 +312,7 @@ impl WireField for FlexibleNumber {
     }
 }
 
-model! { struct AlarmWire {
+model! { @ private; struct AlarmWire {
     id: ScalarText => "id", "ID";
     name: String => "name", "Name";
     description: String => "description", "Description";
@@ -346,7 +346,7 @@ model! { struct LogWire {
     resend_period: FlexibleNumber => "resendPeriod", "ResendPeriod";
     resend_times: FlexibleNumber => "resendTimes", "ResendTimes";
 }}
-model! { struct AlarmEnvelope {data: Alarm => "data", "Alarm";} }
+model! { @ private; struct AlarmEnvelope {data: Alarm => "data", "Alarm";} }
 
 impl<'de> Deserialize<'de> for Alarm {
     fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
@@ -475,6 +475,8 @@ impl Client {
         input: GetAlarmInput,
     ) -> Result<GetAlarmOutput, Failure<GetAlarmOutput>> {
         crate::wire::product::exit::finish!("monitor.GetAlarm", async {
+            #[cfg(any(test, feature = "test-support"))]
+            self.session.record_origin_input(&input, None);
             super::credit_inputs(&[&input.alarm_id]);
             check_path_id(GET.id, "AlarmID", &input.alarm_id)?;
             let mut evidence = Evidence::new();
@@ -507,6 +509,7 @@ impl Client {
         input: ListAlarmsInput,
     ) -> Result<ListAlarmsOutput, Failure<ListAlarmsOutput>> {
         crate::wire::product::exit::finish!("monitor.ListAlarms", async {
+            crate::wire::product::exit::record_origins_unset!(self.session, input; kind, name, status, severity, page, size);
             super::credit_inputs(&[&input.kind, &input.name, &input.status, &input.severity]);
             if input.kind.is_empty() {
                 return Err(requires_failure(LIST.id, "Kind"));

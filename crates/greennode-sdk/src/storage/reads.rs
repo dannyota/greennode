@@ -81,6 +81,8 @@ impl Client {
         _: ListRegionsInput,
     ) -> Result<ListRegionsOutput, Failure<ListRegionsOutput>> {
         crate::wire::product::exit::finish!("storage.ListRegions", async {
+            #[cfg(any(test, feature = "test-support"))]
+            self.session.record_origin_input(&(), Some(&()));
             let mut evidence = Evidence::new();
             REGIONS
                 .send(self, ctx, None, &[], &mut evidence, |found, evidence| {
@@ -108,6 +110,7 @@ impl Client {
         input: ListProjectsInput,
     ) -> Result<ListProjectsOutput, Failure<ListProjectsOutput>> {
         crate::wire::product::exit::finish!("storage.ListProjects", async {
+            crate::wire::product::exit::record_origins!(self.session, input, ListProjectsInput; region);
             let mut evidence = Evidence::new();
             let region = self
                 .resolve_region(ctx, PROJECTS.id, &input.region, &mut evidence)
@@ -143,6 +146,7 @@ impl Client {
         input: ListS3KeysInput,
     ) -> Result<ListS3KeysOutput, Failure<ListS3KeysOutput>> {
         crate::wire::product::exit::finish!("storage.ListS3Keys", async {
+            crate::wire::product::exit::record_origins_unset!(self.session, input; region, project_id);
             self.read_s3_keys(ctx, input)
                 .await
                 .map_err(|error| read_failure(*error))

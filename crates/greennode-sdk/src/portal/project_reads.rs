@@ -118,6 +118,7 @@ const LIST_KEYS: &[&str] = &[
     "volumeTypeZones",
 ];
 
+#[cfg_attr(any(test, feature = "test-support"), derive(serde::Serialize))]
 struct Collection<T>(Vec<T>);
 impl<T> Default for Collection<T> {
     fn default() -> Self {
@@ -282,6 +283,8 @@ impl Client {
         _: ListZonesInput,
     ) -> Result<ListZonesOutput, Failure<ListZonesOutput>> {
         crate::wire::product::exit::finish!("portal.ListZones", async {
+            #[cfg(any(test, feature = "test-support"))]
+            self.session.record_origin_input(&(), Some(&()));
             let items = self
                 .project_read::<Collection<Zone>, _>(ctx, "portal.ListZones", "v1/{}/zones")
                 .await?
@@ -296,6 +299,8 @@ impl Client {
         _: ListQuotaUsedInput,
     ) -> Result<ListQuotaUsedOutput, Failure<ListQuotaUsedOutput>> {
         crate::wire::product::exit::finish!("portal.ListQuotaUsed", async {
+            #[cfg(any(test, feature = "test-support"))]
+            self.session.record_origin_input(&(), Some(&()));
             let items = self
                 .project_read::<Collection<QuotaRow>, _>(
                     ctx,
@@ -316,6 +321,7 @@ impl Client {
         input: GetQuotaInput,
     ) -> Result<GetQuotaOutput, Failure<GetQuotaOutput>> {
         crate::wire::product::exit::finish!("portal.GetQuota", async {
+            crate::wire::product::exit::record_origins!(self.session, input, GetQuotaInput; name);
             if input.name.is_empty() {
                 return Err(Failure::new(
                     Error::new(ErrorClass::InvalidInput),
@@ -365,6 +371,8 @@ impl Client {
         _: GetTagQuotaInput,
     ) -> Result<GetTagQuotaOutput, Failure<GetTagQuotaOutput>> {
         crate::wire::product::exit::finish!("portal.GetTagQuota", async {
+            #[cfg(any(test, feature = "test-support"))]
+            self.session.record_origin_input(&(), Some(&()));
             let envelope = self
                 .project_read::<Envelope, _>(ctx, "portal.GetTagQuota", "v2/{}/tag/quota")
                 .await?;

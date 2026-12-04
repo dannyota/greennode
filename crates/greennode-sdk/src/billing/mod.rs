@@ -118,6 +118,7 @@ impl Client {
         input: ListBudgetsInput,
     ) -> Result<ListBudgetsOutput, Failure<ListBudgetsOutput>> {
         crate::wire::product::exit::finish!("billing.ListBudgets", async {
+            crate::wire::product::exit::record_origins!(self.session, input, ListBudgetsInput; status);
             let mut query = vec![("view", "summary")];
             if !input.status.is_empty() {
                 query.push(("status", input.status.as_str()));
@@ -141,6 +142,7 @@ impl Client {
         input: GetBudgetInput,
     ) -> Result<GetBudgetOutput, Failure<GetBudgetOutput>> {
         crate::wire::product::exit::finish!("billing.GetBudget", async {
+            crate::wire::product::exit::record_origins_unset!(self.session, input; budget_uuid);
             let budget = self
                 .read(
                     ctx,

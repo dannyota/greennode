@@ -365,7 +365,7 @@ model! {
 }
 
 model! {
-    @ true;
+    @ private; @ true;
     struct LoadBalancerZone {
         zone: ZoneRef => "zone", "Zone";
     }

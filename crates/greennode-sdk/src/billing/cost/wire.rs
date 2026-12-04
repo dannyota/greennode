@@ -19,6 +19,7 @@ use crate::{Error, output_number};
 
 #[derive(Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
+#[cfg_attr(any(test, feature = "test-support"), derive(serde::Serialize))]
 pub(super) struct OverviewData {
     pub(super) summary: CostSummary,
     pub(super) series: Option<Vec<SeriesItem>>,
@@ -32,6 +33,8 @@ pub(super) struct OverviewData {
     pub(super) group_by: String,
 }
 
+#[cfg_attr(any(test, feature = "test-support"), derive(serde::Serialize))]
+#[cfg_attr(any(test, feature = "test-support"), serde(untagged))]
 pub(super) enum SeriesItem {
     Group(CostSeriesGroup),
     Flat(CostSeries),
@@ -72,6 +75,7 @@ impl<'de> Deserialize<'de> for SeriesItem {
 }
 
 #[derive(Default, Deserialize)]
+#[cfg_attr(any(test, feature = "test-support"), derive(serde::Serialize))]
 pub(super) struct ResourcesData {
     pub(super) items: Vec<CostResource>,
     pub(super) pagination: ResourcePage,
@@ -80,6 +84,7 @@ pub(super) struct ResourcesData {
 
 #[derive(Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
+#[cfg_attr(any(test, feature = "test-support"), derive(serde::Serialize))]
 pub(super) struct ResourcePage {
     pub(super) page: i64,
     pub(super) size: i64,
@@ -88,6 +93,7 @@ pub(super) struct ResourcePage {
 }
 
 #[derive(Default, Deserialize)]
+#[cfg_attr(any(test, feature = "test-support"), derive(serde::Serialize))]
 pub(super) struct BalancesResponse(pub(super) Balances);
 
 impl Output for BalancesResponse {

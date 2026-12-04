@@ -51,6 +51,7 @@ pub struct DeleteClusterOutput {
 crate::wire::product::output::public_fields!(DeleteClusterOutput { deleted });
 
 #[derive(Default, Deserialize)]
+#[cfg_attr(any(test, feature = "test-support"), derive(serde::Serialize))]
 struct Acknowledgement {}
 
 impl Output for Acknowledgement {
@@ -70,6 +71,7 @@ impl Client {
         input: DeleteClusterInput,
     ) -> Result<DeleteClusterOutput, Failure<DeleteClusterOutput>> {
         crate::wire::product::exit::finish!("vks.DeleteCluster", async {
+            crate::wire::product::exit::record_origins_unset!(self.session, input; cluster_id, no_wait);
             self.write_base()?;
             self.delete_cluster_inner(ctx, input).await
         })

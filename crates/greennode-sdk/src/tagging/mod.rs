@@ -135,6 +135,7 @@ pub struct Client {
 }
 
 #[derive(Default, Deserialize)]
+#[cfg_attr(any(test, feature = "test-support"), derive(serde::Serialize))]
 struct Snapshot(#[serde(default)] Vec<Tag>);
 
 #[derive(Deserialize)]
@@ -243,6 +244,7 @@ impl Client {
         input: ListResourceTagsInput,
     ) -> Result<ListResourceTagsOutput, Failure<ListResourceTagsOutput>> {
         crate::wire::product::exit::finish!("tagging.ListResourceTags", async {
+            crate::wire::product::exit::record_origins_unset!(self.session, input; resource_id);
             let mut evidence = crate::wire::product::evidence::Evidence::new();
             self.list_resource_tags_with_evidence(ctx, input, &mut evidence)
                 .await

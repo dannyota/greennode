@@ -132,6 +132,7 @@ impl Client {
         input: ListTransactionsInput,
     ) -> Result<ListTransactionsOutput, Failure<ListTransactionsOutput>> {
         crate::wire::product::exit::finish!("billing.ListTransactions", async {
+            crate::wire::product::exit::record_origins_unset!(self.session, input; start_date, end_date, page, size, all);
             self.list_history::<Transaction>(
                 ctx,
                 &history_operation("billing.ListTransactions", "gateway/api/v1/transactions"),
@@ -149,6 +150,7 @@ impl Client {
         input: ListPaymentsInput,
     ) -> Result<ListPaymentsOutput, Failure<ListPaymentsOutput>> {
         crate::wire::product::exit::finish!("billing.ListPayments", async {
+            crate::wire::product::exit::record_origins_unset!(self.session, input; start_date, end_date, page, size, all);
             self.list_history::<Payment>(
                 ctx,
                 &history_operation("billing.ListPayments", "gateway/api/v1/payments"),
@@ -437,7 +439,6 @@ impl Client {
 fn failure<T>(error: Error) -> Failure<T> {
     Failure::new(error, None, WriteDispatch::NotAWrite)
 }
-
 fn history_operation(id: &'static str, route: &'static str) -> Operation {
     Operation {
         sensitive: true,

@@ -228,51 +228,7 @@ impl ReadGuards<'_> {
 }
 
 impl Client {
-    pub(super) async fn read(
-        &self,
-        ctx: &RequestContext,
-        read: &Read,
-        path: &[&str],
-        query: &[(&str, &str)],
-        evidence: &mut Evidence,
-    ) -> Result<Box<RawValue>, Error> {
-        self.read_status(ctx, read, path, query, evidence, false)
-            .await
-            .map(|(_, raw, _, _)| raw)
-    }
-
-    pub(super) async fn read_status(
-        &self,
-        ctx: &RequestContext,
-        read: &Read,
-        path: &[&str],
-        query: &[(&str, &str)],
-        evidence: &mut Evidence,
-        accept_not_found: bool,
-    ) -> Result<
-        (
-            StatusCode,
-            Box<RawValue>,
-            Option<crate::wire::product::absence::CleanAbsence>,
-            usize,
-        ),
-        Error,
-    > {
-        self.read_status_projected(
-            ctx,
-            read,
-            (path, query),
-            evidence,
-            ReadGuards {
-                accept_not_found,
-                ..ReadGuards::default()
-            },
-            |raw, _| Ok(raw),
-        )
-        .await
-    }
-
-    pub(super) async fn read_projected<T>(
+    pub(super) async fn read_projected<T: crate::wire::product::operation::FlowOutput>(
         &self,
         ctx: &RequestContext,
         read: &Read,
@@ -293,28 +249,7 @@ impl Client {
         .map(|(_, value, _, _)| value)
     }
 
-    pub(super) async fn read_status_guarded(
-        &self,
-        ctx: &RequestContext,
-        read: &Read,
-        path: &[&str],
-        query: &[(&str, &str)],
-        evidence: &mut Evidence,
-        guards: ReadGuards<'_>,
-    ) -> Result<
-        (
-            StatusCode,
-            Box<RawValue>,
-            Option<crate::wire::product::absence::CleanAbsence>,
-            usize,
-        ),
-        Error,
-    > {
-        self.read_status_projected(ctx, read, (path, query), evidence, guards, |raw, _| Ok(raw))
-            .await
-    }
-
-    pub(super) async fn read_status_projected<T>(
+    pub(super) async fn read_status_projected<T: crate::wire::product::operation::FlowOutput>(
         &self,
         ctx: &RequestContext,
         read: &Read,
@@ -331,13 +266,50 @@ impl Client {
         ),
         Error,
     > {
+        self.read_status_projected_body(
+            ctx,
+            read,
+            (path, query),
+            evidence,
+            guards,
+            |raw, evidence, _| project(raw, evidence),
+        )
+        .await
+    }
+
+    pub(super) async fn read_status_projected_body<
+        T: crate::wire::product::operation::FlowOutput,
+    >(
+        &self,
+        ctx: &RequestContext,
+        read: &Read,
+        (path, query): (&[&str], &[(&str, &str)]),
+        evidence: &mut Evidence,
+        guards: ReadGuards<'_>,
+        project: impl FnOnce(Box<RawValue>, &Evidence, ReadBody) -> Result<T, Error>,
+    ) -> Result<
+        (
+            StatusCode,
+            T,
+            Option<crate::wire::product::absence::CleanAbsence>,
+            usize,
+        ),
+        Error,
+    > {
         let (reply, absence) = self
             .read_response(ctx, read, (path, query), evidence, guards)
             .await?;
         let (value, value_len) = reply
             .decode_projection(|body| {
                 let raw = raw_document(body, read, evidence, reply.status, absence.as_ref())?;
-                let value = project(raw, evidence).map_err(Box::new)?;
+                let kind = if absence.is_some() {
+                    ReadBody::Absent(reply.status)
+                } else {
+                    ReadBody::Present(reply.status)
+                };
+                let value = project(raw, evidence, kind).map_err(Box::new)?;
+                #[cfg(any(test, feature = "test-support"))]
+                reply.record_projection(&value);
                 Ok((value, body.trim_ascii().len()))
             })
             .map_err(|error| *error)?;

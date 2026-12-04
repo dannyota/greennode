@@ -244,26 +244,7 @@ const ENVELOPE: Shape<'static> = Shape::Object(&[
     },
 ]);
 
-pub(super) struct Answer {
-    pub(super) data: Option<Box<RawValue>>,
-    pub(super) evidence: Evidence,
-}
-
 impl Client {
-    pub(super) async fn call(
-        &self,
-        ctx: &RequestContext,
-        call: &Call,
-        path: &[&str],
-        body: Bytes,
-    ) -> Result<Answer, Failure<()>> {
-        let mut evidence = Evidence::new();
-        let data = self
-            .call_with_evidence(ctx, call, path, body, &SourceSet::default(), &mut evidence)
-            .await?;
-        Ok(Answer { data, evidence })
-    }
-
     pub(super) async fn call_with_evidence(
         &self,
         ctx: &RequestContext,
@@ -272,9 +253,20 @@ impl Client {
         body: Bytes,
         sources: &SourceSet,
         evidence: &mut Evidence,
-    ) -> Result<Option<Box<RawValue>>, Failure<()>> {
-        self.call_with_policy(ctx, call, path, body, sources, evidence)
-            .await
+    ) -> Result<(), Failure<()>> {
+        self.call_with_policy(
+            ctx,
+            call,
+            (path, body),
+            sources,
+            evidence,
+            |_, _, _reply| {
+                #[cfg(any(test, feature = "test-support"))]
+                _reply.record_projection(&());
+                Ok(())
+            },
+        )
+        .await
     }
 
     pub(super) async fn call_guard_source<T, F>(
@@ -400,15 +392,19 @@ impl Client {
         Ok(reply)
     }
 
-    async fn call_with_policy(
+    pub(super) async fn call_with_policy<T>(
         &self,
         ctx: &RequestContext,
         call: &Call,
-        path: &[&str],
-        body: Bytes,
+        (path, body): (&[&str], Bytes),
         sources: &SourceSet,
         evidence: &mut Evidence,
-    ) -> Result<Option<Box<RawValue>>, Failure<()>> {
+        project: impl FnOnce(
+            Option<Box<RawValue>>,
+            &mut Evidence,
+            &crate::wire::product::sender::Response,
+        ) -> Result<T, Box<Error>>,
+    ) -> Result<T, Failure<()>> {
         let reply = self
             .send_call(ctx, call, (path, body), sources, evidence, false)
             .await?;
@@ -443,7 +439,7 @@ impl Client {
                     .ok_or_else(|| Box::new(call.unexpected(status)))?;
                     return Err(Box::new(call.refused(status, checked, evidence, None)));
                 }
-                Ok(envelope.data)
+                project(envelope.data, evidence, &reply)
             })
             .map_err(|error| Failure::new(*error, None, call.dispatch(true)))
     }

@@ -32,8 +32,9 @@ pub(super) struct Mutation {
 }
 
 #[derive(Default, Deserialize)]
+#[cfg_attr(any(test, feature = "test-support"), derive(serde::Serialize))]
 pub(super) struct Acknowledgement {
-    #[serde(skip)]
+    #[serde(skip_deserializing)]
     pub(super) receipt: Option<AcknowledgedId>,
 }
 

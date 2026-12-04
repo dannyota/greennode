@@ -60,6 +60,7 @@ crate::wire::product::output::public_fields!(Page<T> { items, page, page_size, t
 
 #[derive(Default, Deserialize)]
 #[serde(transparent)]
+#[cfg_attr(any(test, feature = "test-support"), derive(serde::Serialize))]
 pub(super) struct PageResponse<T: DeserializeOwned + Resource> {
     #[serde(bound(deserialize = "T: DeserializeOwned"))]
     pub(super) page: Page<T>,
@@ -100,6 +101,7 @@ impl<T: DeserializeOwned + Resource + Serialize> Output for PageResponse<T> {
 
 #[derive(Default, Deserialize)]
 #[serde(default, bound(deserialize = "T: DeserializeOwned"))]
+#[cfg_attr(any(test, feature = "test-support"), derive(serde::Serialize))]
 pub(super) struct Detail<T: DeserializeOwned + Resource> {
     #[serde(deserialize_with = "null_default")]
     pub(super) data: T,

@@ -76,6 +76,8 @@ impl Client {
         input: GetVpcInput,
     ) -> Result<GetVpcOutput, Failure<GetVpcOutput>> {
         crate::wire::product::exit::finish!("network.GetVPC", async {
+            #[cfg(any(test, feature = "test-support"))]
+            self.session.record_origin_input(&input, None);
             GET_VPC.path("VPCID", &input.vpc_id).map_err(failure)?;
             let mut reads = Reads::new(self, ctx).map_err(failure)?;
             let mut row: Vpc = reads
@@ -95,6 +97,9 @@ impl Client {
         input: ListVpcsInput,
     ) -> Result<ListVpcsOutput, Failure<ListVpcsOutput>> {
         crate::wire::product::exit::finish!("network.ListVPCs", async {
+            #[cfg(any(test, feature = "test-support"))]
+            self.session
+                .record_origin_input(&input, Some(&ListVpcsInput::default()));
             let mut reads = Reads::new(self, ctx).map_err(failure)?;
             let mut page: crate::PagedList<Vpc> = reads
                 .page(LIST_VPCS, &input.name, input.page, input.size)
@@ -114,6 +119,8 @@ impl Client {
         input: GetSubnetInput,
     ) -> Result<GetSubnetOutput, Failure<GetSubnetOutput>> {
         crate::wire::product::exit::finish!("network.GetSubnet", async {
+            #[cfg(any(test, feature = "test-support"))]
+            self.session.record_origin_input(&input, None);
             if !input.vpc_id.is_empty() && input.subnet_id.is_empty() {
                 GET_SUBNET
                     .path("SubnetID", &input.subnet_id)
@@ -142,6 +149,8 @@ impl Client {
         input: ListSubnetsByVpcInput,
     ) -> Result<ListSubnetsByVpcOutput, Failure<ListSubnetsByVpcOutput>> {
         crate::wire::product::exit::finish!("network.ListSubnetsByVPC", async {
+            #[cfg(any(test, feature = "test-support"))]
+            self.session.record_origin_input(&input, None);
             BY_VPC.path("VPCID", &input.vpc_id).map_err(failure)?;
             let mut reads = Reads::new(self, ctx).map_err(failure)?;
             let rows: Vec<SubnetWire> =
@@ -163,6 +172,8 @@ impl Client {
         _: ListSubnetsInput,
     ) -> Result<ListSubnetsOutput, Failure<ListSubnetsOutput>> {
         crate::wire::product::exit::finish!("network.ListSubnets", async {
+            #[cfg(any(test, feature = "test-support"))]
+            self.session.record_origin_input(&(), Some(&()));
             let mut reads = Reads::new(self, ctx).map_err(failure)?;
             let (vpcs, sources) = reads
                 .guarded_page::<Vpc>(

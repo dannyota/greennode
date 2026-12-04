@@ -152,7 +152,10 @@ async fn unrelated_dirty_receipt_does_not_block_empty_vks_operations() {
         response("200 OK", "[]"),
         response("200 OK", r#"{"items":[],"total":0,"page":0,"pageSize":10}"#),
         response("202 Accepted", r#"{"id":"cluster-1","status":"CREATING"}"#),
-        response("200 OK", r#"{"id":"cluster-1","status":"ACTIVE"}"#),
+        response(
+            "200 OK",
+            r#"{"id":"independent-cluster","status":"ACTIVE"}"#,
+        ),
     ]);
     let client = client_with_tokens(&server, vec![LATE; 5]);
     let base = crate::endpoint::Base::parse(&format!("{}/vks-api/", server.origin)).unwrap();
@@ -196,7 +199,7 @@ async fn unrelated_dirty_receipt_does_not_block_empty_vks_operations() {
         let state = client
             .cluster_state(
                 &ctx,
-                "cluster-1",
+                "independent-cluster",
                 &crate::wire::product::guard::SourceSet::default(),
                 &mut evidence,
             )

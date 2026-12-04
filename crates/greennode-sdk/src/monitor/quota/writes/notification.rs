@@ -40,6 +40,7 @@ impl Client {
         input: CreateNotificationQuotaInput,
     ) -> Result<CreateNotificationQuotaOutput, Failure<CreateNotificationQuotaOutput>> {
         crate::wire::product::exit::finish!("monitor.CreateNotificationQuota", async {
+            crate::wire::product::exit::record_origins_unset!(self.session, input; kind, package_id, max_price, no_wait);
             let kind = Kind::from(notification_kind(CREATE, &input.kind).map_err(not_sent)?);
             validate_cap(CREATE, input.max_price).map_err(not_sent)?;
             let _gate = self

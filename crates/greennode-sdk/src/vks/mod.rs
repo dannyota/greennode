@@ -101,6 +101,7 @@ impl Client {
         input: ListClustersInput,
     ) -> Result<ListClustersOutput, Failure<ListClustersOutput>> {
         crate::wire::product::exit::finish!("vks.ListClusters", async {
+            crate::wire::product::exit::record_origins!(self.session, input, ListClustersInput; page, size);
             self.base()?;
             let max = i64::from(i32::MAX);
             if !(0..=max).contains(&input.page) {
@@ -148,6 +149,8 @@ impl Client {
         _input: ListClusterVersionsInput,
     ) -> Result<ListClusterVersionsOutput, Failure<ListClusterVersionsOutput>> {
         crate::wire::product::exit::finish!("vks.ListClusterVersions", async {
+            #[cfg(any(test, feature = "test-support"))]
+            self.session.record_origin_input(&(), Some(&()));
             let Versions(items) = self
                 .read(ctx, &read_operation(VERSIONS, "v1/cluster-versions"), &[])
                 .await?;
@@ -162,6 +165,8 @@ impl Client {
         _input: GetQuotaInput,
     ) -> Result<GetQuotaOutput, Failure<GetQuotaOutput>> {
         crate::wire::product::exit::finish!("vks.GetQuota", async {
+            #[cfg(any(test, feature = "test-support"))]
+            self.session.record_origin_input(&(), Some(&()));
             let quota: QuotaResponse = self
                 .read(ctx, &read_operation(QUOTA, "v1/quota"), &[])
                 .await?;

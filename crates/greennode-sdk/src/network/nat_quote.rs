@@ -184,6 +184,7 @@ impl Client {
         input: QuoteCreateNatInstanceInput,
     ) -> Result<QuoteCreateNatInstanceOutput, Failure<QuoteCreateNatInstanceOutput>> {
         crate::wire::product::exit::finish!("network.QuoteCreateNATInstance", async {
+            crate::wire::product::exit::record_origins_unset!(self.session, input; name, zone_id, availability_zone_id, package_id, vpc_id, max_price);
             let mut evidence = self.request_evidence(ctx).map_err(failure)?;
             check_input(&input, &evidence).map_err(failure)?;
             let mut scope = self

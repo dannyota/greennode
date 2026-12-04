@@ -23,6 +23,7 @@ const USER_POLICIES: &str = "policies-api/v1/user-attachments/iam-users/{}/polic
 const USER_GROUPS: &str = "policies-api/v1/user-attachments/iam-users/{}/groups";
 
 #[derive(Default)]
+#[cfg_attr(any(test, feature = "test-support"), derive(serde::Serialize))]
 pub(super) enum CreateAck {
     #[default]
     Empty,

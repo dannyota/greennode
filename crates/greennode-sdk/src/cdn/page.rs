@@ -40,6 +40,8 @@ impl Client {
         _: ListIpRangesInput,
     ) -> Result<ListIpRangesOutput, Failure<ListIpRangesOutput>> {
         crate::wire::product::exit::finish!("cdn.ListIPRanges", async {
+            #[cfg(any(test, feature = "test-support"))]
+            self.session.record_origin_input(&(), Some(&()));
             let mut source = self
                 .session
                 .endpoints()
@@ -89,13 +91,17 @@ impl Client {
                 };
                 return Err(page_format(&reason, &evidence));
             }
-            let mut items = reply
-                .decode_projection(|body| Ok(ranges(&String::from_utf8_lossy(body))))
-                .map_err(|error| read_failure(*error))?
-                .map_err(|reason| page_format(&reason, &evidence))?;
-            for range in &mut items {
-                redact_text(range, &evidence);
-            }
+            let items = reply
+                .decode_accepted_projection(|body| {
+                    let mut items = ranges(&String::from_utf8_lossy(body)).map_err(|reason| {
+                        Box::new(page_format::<()>(&reason, &evidence).into_parts().0)
+                    })?;
+                    for range in &mut items {
+                        redact_text(range, &evidence);
+                    }
+                    Ok(items)
+                })
+                .map_err(|error| read_failure(*error))?;
             redact_text(&mut source, &evidence);
             Ok(ListIpRangesOutput { items, source })
         })

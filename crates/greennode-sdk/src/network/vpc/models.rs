@@ -262,6 +262,7 @@ macro_rules! page_input {
     ($(#[$doc:meta])* $name:ident) => {
         $(#[$doc])*
         #[derive(Clone, Default)]
+        #[cfg_attr(any(test, feature = "test-support"), derive(serde::Serialize))]
         #[non_exhaustive]
         pub struct $name {
             /// Resource name filter.
@@ -297,6 +298,7 @@ macro_rules! id_input {
     ($(#[$doc:meta])* $name:ident { $($(#[$field_doc:meta])* $field:ident),+ $(,)? }) => {
         $(#[$doc])*
         #[derive(Clone)]
+        #[cfg_attr(any(test, feature = "test-support"), derive(serde::Serialize))]
         #[non_exhaustive]
         pub struct $name {
             $($(#[$field_doc])* pub $field: String,)+

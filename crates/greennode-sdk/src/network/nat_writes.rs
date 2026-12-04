@@ -76,6 +76,7 @@ impl Client {
         input: DeleteNatInstanceInput,
     ) -> Result<DeleteNatInstanceOutput, Failure<DeleteNatInstanceOutput>> {
         crate::wire::product::exit::finish!("network.DeleteNATInstance", async {
+            crate::wire::product::exit::record_origins_unset!(self.session, input; zone_id, vpc_id, nat_id, no_wait);
             let op = DELETE.id;
             let mut evidence = self
                 .request_evidence_from(ctx, Evidence::for_write())

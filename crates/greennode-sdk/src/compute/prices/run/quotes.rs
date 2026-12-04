@@ -70,13 +70,15 @@ impl Run<'_> {
                 )
                 .await
                 .and_then(|raw| {
-                    let value = catalog::value(QUOTE, &raw)?;
-                    let price = decode::instance(QUOTE, &value)?;
-                    if custom && !valid_root_quote(&value) {
-                        return Err(request::invalid(QUOTE, 200));
-                    }
-                    self.catalog.rows(0)?;
-                    Ok(price)
+                    raw.decode(|raw| {
+                        let value = catalog::value(QUOTE, raw)?;
+                        let price = decode::instance(QUOTE, &value)?;
+                        if custom && !valid_root_quote(&value) {
+                            return Err(request::invalid(QUOTE, 200));
+                        }
+                        self.catalog.rows(0)?;
+                        Ok(price)
+                    })
                 });
             match result {
                 Ok(price) => {

@@ -1,4 +1,3 @@
-use crate::model::wire::WireField;
 use crate::wire::product::{
     evidence::Evidence,
     guard::{Guarded, ReceiptClass, SourceSet},
@@ -12,6 +11,10 @@ use crate::{
 use super::models::Policy;
 use super::wire::{Envelope, EnvelopeDecode, Read, ReadStyle, api};
 use super::*;
+
+mod page;
+pub(super) use page::parse_page;
+use page::{incomplete_server_inventory, retain_page};
 
 pub(super) const LIST_SERVERS: Read =
     Read::new("compute.ListServers", "v2/{}/servers", ReadStyle::Server);
@@ -74,6 +77,7 @@ impl Client {
         input: ListServersInput,
     ) -> Result<ListServersOutput, Failure<ListServersOutput>> {
         crate::wire::product::exit::finish!("compute.ListServers", async {
+            crate::wire::product::exit::record_origins!(self.session, input, ListServersInput; page, size);
             let mut evidence = Evidence::new();
             let page = self
                 .server_page(ctx, input.page, input.size, &mut evidence)
@@ -91,16 +95,15 @@ impl Client {
     ) -> Result<PagedList<Server>, Failure<O>> {
         let ctx = self.server_deadline(ctx);
         let [page, size] = page_query(page, size);
-        let envelope = self
-            .read(
-                &ctx,
-                &LIST_SERVERS,
-                &[],
-                &[("page", &page), ("size", &size)],
-                evidence,
-            )
-            .await?;
-        parse_page(envelope, &LIST_SERVERS, evidence, true, false)
+        self.read_projected(
+            &ctx,
+            &LIST_SERVERS,
+            &[],
+            &[("page", &page), ("size", &size)],
+            evidence,
+            |envelope, evidence| parse_page(envelope, &LIST_SERVERS, evidence, true, false),
+        )
+        .await
     }
 
     pub(super) async fn server_page_source<O>(
@@ -139,6 +142,7 @@ impl Client {
         input: GetServerInput,
     ) -> Result<GetServerOutput, Failure<GetServerOutput>> {
         crate::wire::product::exit::finish!("compute.GetServer", async {
+            crate::wire::product::exit::record_origins_unset!(self.session, input; server_id);
             let mut evidence = Evidence::new();
             let server = self
                 .server_detail(ctx, &input.server_id, &mut evidence)
@@ -157,8 +161,16 @@ impl Client {
     ) -> Result<Server, Failure<O>> {
         GET_SERVER.path("ServerID", id).map_err(failure)?;
         let ctx = self.server_deadline(ctx);
-        let envelope = self.read(&ctx, &GET_SERVER, &[id], &[], evidence).await?;
-        let server: Server = envelope.field("data", &GET_SERVER, evidence)?;
+        let server: Server = self
+            .read_with_sources(
+                &ctx,
+                &GET_SERVER,
+                &[id],
+                "data",
+                evidence,
+                &SourceSet::default(),
+            )
+            .await?;
         if server.uuid != id {
             return Err(failure(GET_SERVER.invalid(evidence)));
         }
@@ -199,18 +211,28 @@ impl Client {
         input: GetServerConsoleLogInput,
     ) -> Result<GetServerConsoleLogOutput, Failure<GetServerConsoleLogOutput>> {
         crate::wire::product::exit::finish!("compute.GetServerConsoleLog", async {
+            crate::wire::product::exit::record_origins_unset!(self.session, input; server_id);
             CONSOLE
                 .path("ServerID", &input.server_id)
                 .map_err(failure)?;
             let mut evidence = Evidence::new();
-            let envelope = self
-                .read(ctx, &CONSOLE, &[&input.server_id], &[], &mut evidence)
+            let log: Option<Secret> = self
+                .read_projected(
+                    ctx,
+                    &CONSOLE,
+                    &[&input.server_id],
+                    &[],
+                    &mut evidence,
+                    |envelope, evidence| {
+                        envelope
+                            .field::<Option<String>, _>("data", &CONSOLE, evidence)?
+                            .map(|log| CONSOLE.retain(log, evidence).map(Secret::new))
+                            .transpose()
+                    },
+                )
                 .await?;
-            let log: Option<String> = envelope.field("data", &CONSOLE, &evidence)?;
             let log = log.ok_or_else(|| failure(CONSOLE.invalid(&evidence)))?;
-            Ok(GetServerConsoleLogOutput {
-                log: Secret::new(CONSOLE.retain(log, &evidence)?),
-            })
+            Ok(GetServerConsoleLogOutput { log })
         })
     }
 
@@ -221,18 +243,19 @@ impl Client {
         input: ListSshKeysInput,
     ) -> Result<ListSshKeysOutput, Failure<ListSshKeysOutput>> {
         crate::wire::product::exit::finish!("compute.ListSSHKeys", async {
+            crate::wire::product::exit::record_origins!(self.session, input, ListSshKeysInput; name, page, size);
             let [page, size] = page_query(input.page, input.size);
             let mut evidence = Evidence::new();
-            let envelope = self
-                .read(
+            let page = self
+                .read_projected(
                     ctx,
                     &LIST_KEYS,
                     &[],
                     &[("name", &input.name), ("page", &page), ("size", &size)],
                     &mut evidence,
+                    |envelope, evidence| parse_page(envelope, &LIST_KEYS, evidence, false, false),
                 )
                 .await?;
-            let page = parse_page(envelope, &LIST_KEYS, &evidence, false, false)?;
             retain_page(page, &LIST_KEYS, &evidence)
         })
     }
@@ -244,14 +267,21 @@ impl Client {
         input: GetSshKeyInput,
     ) -> Result<GetSshKeyOutput, Failure<GetSshKeyOutput>> {
         crate::wire::product::exit::finish!("compute.GetSSHKey", async {
+            crate::wire::product::exit::record_origins_unset!(self.session, input; ssh_key_id);
             GET_KEY
                 .path("SSHKeyID", &input.ssh_key_id)
                 .map_err(failure)?;
             let mut evidence = Evidence::new();
-            let envelope = self
-                .read(ctx, &GET_KEY, &[&input.ssh_key_id], &[], &mut evidence)
+            let ssh_key: SshKey = self
+                .read_with_sources(
+                    ctx,
+                    &GET_KEY,
+                    &[&input.ssh_key_id],
+                    "data",
+                    &mut evidence,
+                    &SourceSet::default(),
+                )
                 .await?;
-            let ssh_key: SshKey = envelope.field("data", &GET_KEY, &evidence)?;
             if ssh_key.id.is_empty() {
                 return Err(failure(not_found(
                     &GET_KEY,
@@ -273,6 +303,7 @@ impl Client {
         input: ListServerGroupsInput,
     ) -> Result<ListServerGroupsOutput, Failure<ListServerGroupsOutput>> {
         crate::wire::product::exit::finish!("compute.ListServerGroups", async {
+            crate::wire::product::exit::record_origins!(self.session, input, ListServerGroupsInput; name, offset, limit);
             let mut evidence = Evidence::new();
             let page = self.group_page(ctx, &input, &mut evidence).await?;
             retain_page(page, &LIST_GROUPS, &evidence)
@@ -287,20 +318,19 @@ impl Client {
     ) -> Result<PagedList<ServerGroup>, Failure<O>> {
         let offset = input.offset.max(0).to_string();
         let limit = positive_or(input.limit, DEFAULT_PAGE_SIZE).to_string();
-        let envelope = self
-            .read(
-                ctx,
-                &LIST_GROUPS,
-                &[],
-                &[
-                    ("limit", &limit),
-                    ("name", &input.name),
-                    ("offset", &offset),
-                ],
-                evidence,
-            )
-            .await?;
-        parse_page(envelope, &LIST_GROUPS, evidence, true, false)
+        self.read_projected(
+            ctx,
+            &LIST_GROUPS,
+            &[],
+            &[
+                ("limit", &limit),
+                ("name", &input.name),
+                ("offset", &offset),
+            ],
+            evidence,
+            |envelope, evidence| parse_page(envelope, &LIST_GROUPS, evidence, true, false),
+        )
+        .await
     }
 
     pub(super) async fn group_page_source<O>(
@@ -337,6 +367,7 @@ impl Client {
         input: GetServerGroupInput,
     ) -> Result<GetServerGroupOutput, Failure<GetServerGroupOutput>> {
         crate::wire::product::exit::finish!("compute.GetServerGroup", async {
+            crate::wire::product::exit::record_origins_unset!(self.session, input; server_group_id);
             let mut evidence = Evidence::new();
             let group = self
                 .group_detail(ctx, &input.server_group_id, &mut evidence)
@@ -354,8 +385,16 @@ impl Client {
         evidence: &mut Evidence,
     ) -> Result<ServerGroup, Failure<O>> {
         GET_GROUP.path("ServerGroupID", id).map_err(failure)?;
-        let envelope = self.read(ctx, &GET_GROUP, &[id], &[], evidence).await?;
-        let group: ServerGroup = envelope.field("data", &GET_GROUP, evidence)?;
+        let group: ServerGroup = self
+            .read_with_sources(
+                ctx,
+                &GET_GROUP,
+                &[id],
+                "data",
+                evidence,
+                &SourceSet::default(),
+            )
+            .await?;
         if group.uuid.is_empty() {
             return Err(failure(not_found(&GET_GROUP, "server group", id, evidence)));
         }
@@ -394,11 +433,19 @@ impl Client {
         _: ListServerGroupPoliciesInput,
     ) -> Result<ListServerGroupPoliciesOutput, Failure<ListServerGroupPoliciesOutput>> {
         crate::wire::product::exit::finish!("compute.ListServerGroupPolicies", async {
+            #[cfg(any(test, feature = "test-support"))]
+            self.session.record_origin_input(&(), Some(&()));
             let mut evidence = Evidence::new();
-            let envelope = self
-                .read(ctx, &LIST_POLICIES, &[], &[], &mut evidence)
+            let rows: Vec<Policy> = self
+                .read_with_sources(
+                    ctx,
+                    &LIST_POLICIES,
+                    &[],
+                    "data",
+                    &mut evidence,
+                    &SourceSet::default(),
+                )
                 .await?;
-            let rows: Vec<Policy> = envelope.field("data", &LIST_POLICIES, &evidence)?;
             let rows = LIST_POLICIES.retain(rows, &evidence)?;
             let items = rows
                 .into_iter()
@@ -426,6 +473,7 @@ impl Client {
         input: ListOsImagesInput,
     ) -> Result<ListOsImagesOutput, Failure<ListOsImagesOutput>> {
         crate::wire::product::exit::finish!("compute.ListOSImages", async {
+            crate::wire::product::exit::record_origins!(self.session, input, ListOsImagesInput; zone_id);
             let query = [("zoneId", input.zone_id.as_str())];
             self.images(
                 ctx,
@@ -447,6 +495,8 @@ impl Client {
         _: ListGpuImagesInput,
     ) -> Result<ListGpuImagesOutput, Failure<ListGpuImagesOutput>> {
         crate::wire::product::exit::finish!("compute.ListGPUImages", async {
+            #[cfg(any(test, feature = "test-support"))]
+            self.session.record_origin_input(&(), Some(&()));
             self.images(ctx, &LIST_GPU_IMAGES, &[]).await
         })
     }
@@ -458,8 +508,16 @@ impl Client {
         query: &[(&str, &str)],
     ) -> Result<List<OsImage>, Failure<List<OsImage>>> {
         let mut evidence = Evidence::new();
-        let envelope = self.read(ctx, read, &[], query, &mut evidence).await?;
-        let items = envelope.field("images", read, &evidence)?;
+        let items: Vec<OsImage> = self
+            .read_projected(
+                ctx,
+                read,
+                &[],
+                query,
+                &mut evidence,
+                |envelope, evidence| envelope.field("images", read, evidence),
+            )
+            .await?;
         Ok(List {
             items: read.retain(items, &evidence)?,
         })
@@ -472,18 +530,21 @@ impl Client {
         input: ListUserImagesInput,
     ) -> Result<ListUserImagesOutput, Failure<ListUserImagesOutput>> {
         crate::wire::product::exit::finish!("compute.ListUserImages", async {
+            crate::wire::product::exit::record_origins!(self.session, input, ListUserImagesInput; page, size);
             let [page, size] = page_query(input.page, input.size);
             let mut evidence = Evidence::new();
-            let envelope = self
-                .read(
+            let page = self
+                .read_projected(
                     ctx,
                     &LIST_USER_IMAGES,
                     &[],
                     &[("page", &page), ("size", &size)],
                     &mut evidence,
+                    |envelope, evidence| {
+                        parse_page(envelope, &LIST_USER_IMAGES, evidence, false, false)
+                    },
                 )
                 .await?;
-            let page = parse_page(envelope, &LIST_USER_IMAGES, &evidence, false, false)?;
             retain_page(page, &LIST_USER_IMAGES, &evidence)
         })
     }
@@ -513,137 +574,4 @@ fn page_query(page: i64, size: i64) -> [String; 2] {
 
 fn positive_or(value: i64, default: i64) -> i64 {
     if value > 0 { value } else { default }
-}
-
-fn incomplete_server_inventory<O>(evidence: &Evidence) -> Failure<O> {
-    failure(evidence.screen_error(super::wire::invalid_input(
-        "compute.CreateServer: incomplete server inventory",
-    )))
-}
-
-#[expect(
-    clippy::result_large_err,
-    reason = "The public API returns Failure by value"
-)]
-pub(super) fn parse_page<T: WireField, O>(
-    envelope: Envelope,
-    read: &Read,
-    evidence: &Evidence,
-    strict: bool,
-    guard: bool,
-) -> Result<PagedList<T>, Failure<O>> {
-    let incomplete = || incomplete_server_inventory(evidence);
-    if guard
-        && envelope.has_multiple_fields(&[
-            "listData",
-            "data",
-            "items",
-            "content",
-            "results",
-            "projects",
-            "regions",
-            "zones",
-            "quotas",
-            "quotaUsed",
-            "volumeTypes",
-            "volumeTypeZones",
-        ])
-    {
-        return Err(incomplete());
-    }
-    let decode_error = |error: Failure<O>| {
-        if guard
-            && error
-                .error()
-                .detail::<crate::wire::product::operation::RefusedGuard>()
-                .is_none()
-        {
-            incomplete()
-        } else {
-            error
-        }
-    };
-    let items: Option<Vec<T>> = envelope
-        .field("listData", read, evidence)
-        .map_err(decode_error)?;
-    let metadata = |name| {
-        envelope
-            .field::<Option<i64>, O>(name, read, evidence)
-            .map_err(decode_error)
-    };
-    let page = metadata("page")?;
-    let page_size = metadata("pageSize")?;
-    let total_page = metadata("totalPage")?;
-    let total_item = metadata("totalItem")?;
-    if guard {
-        for (alias, canonical) in [
-            ("size", page_size),
-            ("totalPages", total_page),
-            ("totalItems", total_item),
-            ("total", total_item),
-        ] {
-            let value = metadata(alias)?;
-            if envelope.has_field(alias) && (value.is_none() || value != canonical) {
-                return Err(incomplete());
-            }
-        }
-    }
-    if guard
-        && (items.is_none()
-            || page.is_none_or(|page| page < 1)
-            || page_size.is_none_or(|size| size < 1)
-            || total_page.is_none_or(|pages| pages < 0)
-            || total_item.is_none_or(|total| total < 0))
-    {
-        return Err(incomplete());
-    }
-    if strict && !guard && !valid_page(items.as_deref(), page, page_size, total_page, total_item) {
-        return Err(failure(read.invalid(evidence)));
-    }
-    Ok(PagedList {
-        items: items.unwrap_or_default(),
-        page: page.unwrap_or_default(),
-        page_size: page_size.unwrap_or_default(),
-        total_page: total_page.unwrap_or_default(),
-        total_item: total_item.unwrap_or_default(),
-    })
-}
-
-fn valid_page<T>(
-    items: Option<&[T]>,
-    page: Option<i64>,
-    size: Option<i64>,
-    pages: Option<i64>,
-    total: Option<i64>,
-) -> bool {
-    let (Some(items), Some(page), Some(size), Some(pages), Some(total)) =
-        (items, page, size, pages, total)
-    else {
-        return false;
-    };
-    let count = i64::try_from(items.len()).unwrap_or(i64::MAX);
-    (page > 0 || (page == 0 && pages == 0 && total == 0))
-        && size > 0
-        && pages >= 0
-        && total >= count
-        && count <= size
-        && (count == 0 || pages >= page)
-        && (total != 0 || pages <= 1)
-}
-
-#[expect(
-    clippy::result_large_err,
-    reason = "The public API returns Failure by value"
-)]
-fn retain_page<T: WireField, O>(
-    mut page: PagedList<T>,
-    read: &Read,
-    evidence: &Evidence,
-) -> Result<PagedList<T>, Failure<O>> {
-    read.retain(page.page, evidence)?;
-    read.retain(page.page_size, evidence)?;
-    read.retain(page.total_page, evidence)?;
-    read.retain(page.total_item, evidence)?;
-    page.items = read.retain(page.items, evidence)?;
-    Ok(page)
 }

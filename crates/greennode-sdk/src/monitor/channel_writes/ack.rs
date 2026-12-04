@@ -10,11 +10,14 @@ use serde::Deserialize;
 use time::OffsetDateTime;
 
 #[derive(Default, Deserialize)]
+#[cfg_attr(any(test, feature = "test-support"), derive(serde::Serialize))]
 #[serde(default, rename_all = "camelCase")]
 pub(super) struct CreateFields {
     id: Option<Field<String>>,
     name: Option<Field<String>>,
+    #[cfg_attr(any(test, feature = "test-support"), serde(skip_serializing))]
     address: Option<Field<String>>,
+    #[cfg_attr(any(test, feature = "test-support"), serde(skip_serializing))]
     header: Option<Field<String>>,
     created_date: Option<Field<String>>,
 }
@@ -78,8 +81,10 @@ pub(super) fn challenge(
     privacy: &Evidence,
 ) -> Result<SendChannelOtpOutput, Error> {
     #[derive(Deserialize)]
+    #[cfg_attr(any(test, feature = "test-support"), derive(serde::Serialize))]
     struct ChallengeReply {
         #[serde(rename = "ref", default)]
+        #[cfg_attr(any(test, feature = "test-support"), serde(skip_serializing))]
         reference: Option<String>,
         #[serde(rename = "expiredAt", default)]
         expired: Option<Field<f64>>,
@@ -116,7 +121,7 @@ pub(super) fn challenge(
     }
     receipt
         .ok_or_else(invalid)?
-        .bind_id(&reference)
+        .bind_secret_id(&Secret::new(reference.as_str()))
         .map_err(|error| *error)?
         .recheck(evidence)
         .map_err(|error| *error)?;
@@ -133,7 +138,9 @@ pub(super) fn validation(
     privacy: &mut Evidence,
 ) -> Result<(Secret, crate::wire::product::guard::SourceSet), Error> {
     #[derive(Deserialize)]
+    #[cfg_attr(any(test, feature = "test-support"), derive(serde::Serialize))]
     struct Validation {
+        #[cfg_attr(any(test, feature = "test-support"), serde(skip_serializing))]
         code: Option<String>,
     }
     let receipt = reply.clean_receipt();
@@ -155,7 +162,7 @@ pub(super) fn validation(
     }
     let id = receipt
         .ok_or_else(invalid)?
-        .bind_id(code.expose_secret())
+        .bind_secret_id(&code)
         .map_err(|error| *error)?;
     id.recheck(evidence).map_err(|error| *error)?;
     Ok((code, id.sources()))

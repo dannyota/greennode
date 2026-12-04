@@ -163,8 +163,66 @@ fn prepare<'a>(
             };
             let text =
                 password::read_input(ctx, clock, Path::new(path), stdin, terminal, mode).await?;
+            #[cfg(any(test, feature = "test-support"))]
+            if matches!(field, CERT | CHAIN) {
+                greennode_sdk::testing::flow_origin_text(text.expose_secret());
+            }
             bind(input, text);
         }
         Ok(())
     })
+}
+
+#[cfg(test)]
+mod origin_tests {
+    use super::*;
+    use clap::{Arg, Command};
+
+    fn matches(flag: &'static str) -> ArgMatches {
+        let command = FILES.iter().fold(Command::new("test"), |command, field| {
+            command.arg(Arg::new(field.name).long(field.name))
+        });
+        command.try_get_matches_from(["test", flag, "-"]).unwrap()
+    }
+
+    #[tokio::test]
+    async fn public_certificate_stdin_is_an_origin_but_private_key_stdin_is_not() {
+        greennode_sdk::testing::flow_check_composite_scope("certificate stdin", &[], None, async {
+            let ctx = RequestContext::new().0;
+            let clock = greennode_sdk::SystemClock;
+            let mut input = Input::new("test", "CA", "");
+            let mut public: &[u8] = b"toy-public-certificate";
+            assert!(
+                prepare(
+                    &ctx,
+                    &clock,
+                    &matches("--certificate-file"),
+                    &mut public,
+                    false,
+                    &mut input
+                )
+                .await
+                .is_ok()
+            );
+            assert!(greennode_sdk::testing::flow_origin_contains(
+                "toy-public-certificate"
+            ));
+            let secret = "toy-private-key";
+            let mut private: &[u8] = secret.as_bytes();
+            assert!(
+                prepare(
+                    &ctx,
+                    &clock,
+                    &matches("--private-key-file"),
+                    &mut private,
+                    false,
+                    &mut input
+                )
+                .await
+                .is_ok()
+            );
+            assert!(!greennode_sdk::testing::flow_origin_contains(secret));
+        })
+        .await;
+    }
 }

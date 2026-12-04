@@ -226,17 +226,34 @@ impl Client {
         ctx.child_with_deadline(self.session.clock().monotonic_now() + Duration::from_secs(30))
     }
 
-    pub(super) async fn read<O>(
+    pub(super) async fn read_projected<T: Serialize, O>(
         &self,
         ctx: &RequestContext,
         read: &Read,
         ids: &[&str],
         query: &[(&str, &str)],
         evidence: &mut Evidence,
-    ) -> Result<Envelope, Failure<O>> {
+        decode: impl FnOnce(Envelope, &Evidence) -> Result<T, Failure<O>>,
+    ) -> Result<T, Failure<O>> {
         let empty = SourceSet::default();
-        self.read_with_policy(ctx, read, ids, query, evidence, ReadPolicy::plain(&empty))
-            .await
+        let policy = ReadPolicy::plain(&empty);
+        let response = self
+            .read_response(ctx, read, ids, query, evidence, policy)
+            .await?;
+        let mut failure_parts = None;
+        response
+            .decode_accepted_projection(|body| {
+                let envelope = decode_envelope(body, read, evidence, policy)?;
+                decode(envelope, evidence).map_err(|failure| {
+                    let (error, partial, dispatch) = failure.into_parts();
+                    failure_parts = Some((partial, dispatch));
+                    Box::new(error)
+                })
+            })
+            .map_err(|error| match failure_parts {
+                Some((partial, dispatch)) => Failure::new(*error, partial, dispatch),
+                None => failure(*error),
+            })
     }
 
     pub(super) async fn read_with_sources<T: WireField + Serialize, O>(
@@ -308,23 +325,6 @@ impl Client {
                 let envelope = decode_envelope(body, read, evidence, policy)?;
                 decode(envelope, evidence).map_err(|failure| Box::new(failure.into_parts().0))
             })
-            .map_err(|error| failure(*error))
-    }
-
-    async fn read_with_policy<O>(
-        &self,
-        ctx: &RequestContext,
-        read: &Read,
-        ids: &[&str],
-        query: &[(&str, &str)],
-        evidence: &mut Evidence,
-        policy: ReadPolicy<'_>,
-    ) -> Result<Envelope, Failure<O>> {
-        let response = self
-            .read_response(ctx, read, ids, query, evidence, policy)
-            .await?;
-        response
-            .decode_projection(|body| decode_envelope(body, read, evidence, policy))
             .map_err(|error| failure(*error))
     }
 

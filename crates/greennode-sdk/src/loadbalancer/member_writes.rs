@@ -203,6 +203,11 @@ macro_rules! member_method {
         $(#[$meta])*
         pub async fn $method(&self, ctx: &RequestContext, input: $input) -> WriteResult<$output> {
             crate::wire::product::exit::finish!($public_name, async {
+                #[cfg(any(test, feature = "test-support"))]
+                self.session.record_origin_input(
+                    &(&input, &input.load_balancer_id, &input.pool_id, input.no_wait),
+                    Some(&(&<$input>::default(), &String::new(), &String::new(), false)),
+                );
                 let selection = Selection {
                     load_balancer: &input.load_balancer_id, pool: &input.pool_id, address: &input.address,
                     port: input.port, no_wait: input.no_wait,

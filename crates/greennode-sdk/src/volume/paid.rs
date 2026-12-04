@@ -87,6 +87,7 @@ impl Client {
         input: CreateVolumeInput,
     ) -> Result<CreateVolumeOutput, Failure<CreateVolumeOutput>> {
         crate::wire::product::exit::finish!("volume.CreateVolume", async {
+            crate::wire::product::exit::record_origins!(self.session, input, CreateVolumeInput; name, zone_id, size, volume_type_id, encryption_type_id, auto_renew, max_price, no_wait);
             let mut evidence = Evidence::for_write();
             if input.name.is_empty() {
                 return Err(not_sent(invalid(
@@ -230,6 +231,7 @@ impl Client {
         input: ResizeVolumeInput,
     ) -> Result<ResizeVolumeOutput, Failure<ResizeVolumeOutput>> {
         crate::wire::product::exit::finish!("volume.ResizeVolume", async {
+            crate::wire::product::exit::record_origins!(self.session, input, ResizeVolumeInput; volume_id, size, max_price, no_wait);
             let mut evidence = Evidence::for_write();
             path_id(RESIZE.id, "VolumeID", &input.volume_id).map_err(not_sent)?;
             if input.size == 0 {

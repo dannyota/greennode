@@ -4,6 +4,7 @@ use serde::Serialize;
 
 /// Parameters for ListLoadBalancers.
 #[derive(Clone, Default)]
+#[cfg_attr(any(test, feature = "test-support"), derive(Serialize))]
 pub struct ListLoadBalancersInput {
     /// Name filter sent to the API.
     pub name: String,
@@ -17,6 +18,7 @@ crate::error::debug_record!(ListLoadBalancersInput { name, page, size });
 
 /// Parameters for GetLoadBalancer.
 #[derive(Clone, Default)]
+#[cfg_attr(any(test, feature = "test-support"), derive(Serialize))]
 pub struct GetLoadBalancerInput {
     /// Identifier of the load balancer.
     pub load_balancer_id: String,
@@ -26,6 +28,7 @@ crate::error::debug_record!(GetLoadBalancerInput { load_balancer_id });
 
 /// Parameters for ListPackages.
 #[derive(Clone, Default)]
+#[cfg_attr(any(test, feature = "test-support"), derive(Serialize))]
 pub struct ListPackagesInput {
     /// Optional zone filter.
     pub zone_id: String,
@@ -35,6 +38,7 @@ crate::error::debug_record!(ListPackagesInput { zone_id });
 
 /// Parameters for ListCertificates.
 #[derive(Clone, Default)]
+#[cfg_attr(any(test, feature = "test-support"), derive(Serialize))]
 pub struct ListCertificatesInput {
     /// Name filter sent to the API.
     pub name: String,
@@ -48,6 +52,7 @@ crate::error::debug_record!(ListCertificatesInput { name, page, size });
 
 /// Parameters for ListListeners.
 #[derive(Clone, Default)]
+#[cfg_attr(any(test, feature = "test-support"), derive(Serialize))]
 pub struct ListListenersInput {
     /// Identifier of the load balancer.
     pub load_balancer_id: String,
@@ -57,6 +62,7 @@ crate::error::debug_record!(ListListenersInput { load_balancer_id });
 
 /// Parameters for GetListener.
 #[derive(Clone, Default)]
+#[cfg_attr(any(test, feature = "test-support"), derive(Serialize))]
 pub struct GetListenerInput {
     /// Identifier of the load balancer.
     pub load_balancer_id: String,
@@ -71,6 +77,7 @@ crate::error::debug_record!(GetListenerInput {
 
 /// Parameters for ListPools.
 #[derive(Clone, Default)]
+#[cfg_attr(any(test, feature = "test-support"), derive(Serialize))]
 pub struct ListPoolsInput {
     /// Identifier of the load balancer.
     pub load_balancer_id: String,
@@ -80,6 +87,7 @@ crate::error::debug_record!(ListPoolsInput { load_balancer_id });
 
 /// Parameters for GetPool.
 #[derive(Clone, Default)]
+#[cfg_attr(any(test, feature = "test-support"), derive(Serialize))]
 pub struct GetPoolInput {
     /// Identifier of the load balancer.
     pub load_balancer_id: String,
@@ -94,6 +102,7 @@ crate::error::debug_record!(GetPoolInput {
 
 /// Parameters for GetPoolHealthMonitor.
 #[derive(Clone, Default)]
+#[cfg_attr(any(test, feature = "test-support"), derive(Serialize))]
 pub struct GetPoolHealthMonitorInput {
     /// Identifier of the load balancer.
     pub load_balancer_id: String,
@@ -108,6 +117,7 @@ crate::error::debug_record!(GetPoolHealthMonitorInput {
 
 /// Parameters for ListPoolMembers.
 #[derive(Clone, Default)]
+#[cfg_attr(any(test, feature = "test-support"), derive(Serialize))]
 pub struct ListPoolMembersInput {
     /// Identifier of the load balancer.
     pub load_balancer_id: String,
@@ -122,6 +132,7 @@ crate::error::debug_record!(ListPoolMembersInput {
 
 /// Parameters for ListPolicies.
 #[derive(Clone, Default)]
+#[cfg_attr(any(test, feature = "test-support"), derive(Serialize))]
 pub struct ListPoliciesInput {
     /// Identifier of the load balancer.
     pub load_balancer_id: String,
@@ -136,6 +147,7 @@ crate::error::debug_record!(ListPoliciesInput {
 
 /// Parameters for GetPolicy.
 #[derive(Clone, Default)]
+#[cfg_attr(any(test, feature = "test-support"), derive(Serialize))]
 pub struct GetPolicyInput {
     /// Identifier of the load balancer.
     pub load_balancer_id: String,
@@ -153,6 +165,7 @@ crate::error::debug_record!(GetPolicyInput {
 
 /// Parameters for ListTags.
 #[derive(Clone, Default)]
+#[cfg_attr(any(test, feature = "test-support"), derive(Serialize))]
 pub struct ListTagsInput {
     /// Identifier of the load balancer.
     pub load_balancer_id: String,
@@ -162,6 +175,7 @@ crate::error::debug_record!(ListTagsInput { load_balancer_id });
 
 /// Parameters for GetCertificate.
 #[derive(Clone, Default)]
+#[cfg_attr(any(test, feature = "test-support"), derive(Serialize))]
 pub struct GetCertificateInput {
     /// Identifier of the certificate.
     pub certificate_id: String,

@@ -194,7 +194,7 @@ async fn unrelated_dirty_receipt_does_not_block_empty_volume_reads() {
             .read_value(
                 &ctx,
                 read,
-                &["project-1", "type-1"],
+                &["project-1", "independent-type"],
                 &[],
                 &mut evidence,
                 |raw, names| wire::Object::parse(raw, names)?.value("volumeTypes"),
@@ -207,8 +207,8 @@ async fn unrelated_dirty_receipt_does_not_block_empty_volume_reads() {
         let quote = super::quotes::create_quote(
             "volume.QuoteCreateVolume",
             &CreateVolumeInput {
-                zone_id: "zone-1".into(),
-                volume_type_id: "type-1".into(),
+                zone_id: "zone-independent".into(),
+                volume_type_id: "type-independent".into(),
                 size: 1,
                 ..Default::default()
             },

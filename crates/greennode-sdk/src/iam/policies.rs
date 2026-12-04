@@ -150,6 +150,8 @@ impl Client {
         _: ListActionsInput,
     ) -> Result<ListActionsOutput, Failure<ListActionsOutput>> {
         crate::wire::product::exit::finish!("iam.ListActions", async {
+            #[cfg(any(test, feature = "test-support"))]
+            self.session.record_origin_input(&(), Some(&()));
             let operation = read_operation(
                 "iam.ListActions",
                 "policies-api/v1/actions",
@@ -170,6 +172,9 @@ impl Client {
         input: ListPoliciesInput,
     ) -> Result<ListPoliciesOutput, Failure<ListPoliciesOutput>> {
         crate::wire::product::exit::finish!("iam.ListPolicies", async {
+            #[cfg(any(test, feature = "test-support"))]
+            self.session
+                .record_origin_input(&input, Some(&ListPoliciesInput::default()));
             let operation = read_operation(
                 "iam.ListPolicies",
                 "policies-api/v1/policies",
@@ -195,6 +200,8 @@ impl Client {
         input: GetPolicyInput,
     ) -> Result<GetPolicyOutput, Failure<GetPolicyOutput>> {
         crate::wire::product::exit::finish!("iam.GetPolicy", async {
+            #[cfg(any(test, feature = "test-support"))]
+            self.session.record_origin_input(&input, None);
             let operation = read_operation(
                 "iam.GetPolicy",
                 "policies-api/v1/policies/{}",
@@ -226,6 +233,8 @@ impl Client {
         input: ListPolicyAttachmentsInput,
     ) -> Result<ListPolicyAttachmentsOutput, Failure<ListPolicyAttachmentsOutput>> {
         crate::wire::product::exit::finish!("iam.ListPolicyAttachments", async {
+            #[cfg(any(test, feature = "test-support"))]
+            self.session.record_origin_input(&input, None);
             const OP: &str = "iam.ListPolicyAttachments";
             let mut evidence = Evidence::new();
             let ids = &[("PolicyID", input.policy_id.as_str())];
@@ -291,6 +300,8 @@ impl Client {
         _: ListGroupsInput,
     ) -> Result<ListGroupsOutput, Failure<ListGroupsOutput>> {
         crate::wire::product::exit::finish!("iam.ListGroups", async {
+            #[cfg(any(test, feature = "test-support"))]
+            self.session.record_origin_input(&(), Some(&()));
             let operation = read_operation(
                 "iam.ListGroups",
                 "policies-api/v1/groups",
@@ -309,6 +320,8 @@ impl Client {
         input: GetGroupInput,
     ) -> Result<GetGroupOutput, Failure<GetGroupOutput>> {
         crate::wire::product::exit::finish!("iam.GetGroup", async {
+            #[cfg(any(test, feature = "test-support"))]
+            self.session.record_origin_input(&input, None);
             let group = self
                 .fetch_group(ctx, &input.group_id, false, &mut Evidence::new())
                 .await?;
@@ -323,6 +336,8 @@ impl Client {
         input: ListUserGroupsInput,
     ) -> Result<ListUserGroupsOutput, Failure<ListUserGroupsOutput>> {
         crate::wire::product::exit::finish!("iam.ListUserGroups", async {
+            #[cfg(any(test, feature = "test-support"))]
+            self.session.record_origin_input(&input, None);
             let operation = read_operation(
                 "iam.ListUserGroups",
                 "policies-api/v1/user-attachments/iam-users/{}/groups",
@@ -349,6 +364,8 @@ impl Client {
         input: ListGroupPoliciesInput,
     ) -> Result<ListGroupPoliciesOutput, Failure<ListGroupPoliciesOutput>> {
         crate::wire::product::exit::finish!("iam.ListGroupPolicies", async {
+            #[cfg(any(test, feature = "test-support"))]
+            self.session.record_origin_input(&input, None);
             let operation = read_operation(
                 "iam.ListGroupPolicies",
                 "policies-api/v1/groups/{}/policies",
@@ -374,6 +391,8 @@ impl Client {
         input: ListUserPoliciesInput,
     ) -> Result<ListUserPoliciesOutput, Failure<ListUserPoliciesOutput>> {
         crate::wire::product::exit::finish!("iam.ListUserPolicies", async {
+            #[cfg(any(test, feature = "test-support"))]
+            self.session.record_origin_input(&input, None);
             let operation = read_operation(
                 "iam.ListUserPolicies",
                 "policies-api/v1/user-attachments/iam-users/{}/policies",
@@ -399,6 +418,8 @@ impl Client {
         input: ListServiceAccountPoliciesInput,
     ) -> Result<ListServiceAccountPoliciesOutput, Failure<ListServiceAccountPoliciesOutput>> {
         crate::wire::product::exit::finish!("iam.ListServiceAccountPolicies", async {
+            #[cfg(any(test, feature = "test-support"))]
+            self.session.record_origin_input(&input, None);
             let operation = read_operation(
                 "iam.ListServiceAccountPolicies",
                 "policies-api/v1/user-attachments/service-accounts/{}/policies",

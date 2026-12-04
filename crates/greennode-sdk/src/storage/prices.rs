@@ -106,6 +106,7 @@ impl Client {
         input: ListStoragePricesInput,
     ) -> Result<ListStoragePricesOutput, Failure<ListStoragePricesOutput>> {
         crate::wire::product::exit::finish!("storage.ListStoragePrices", async {
+            crate::wire::product::exit::record_origins!(self.session, input, ListStoragePricesInput; region, type_name, quota_gb, max_requests, allow_partial);
             if input.quota_gb < 0 {
                 return Err(read_failure(*invalid_input("QuotaGB must be nonnegative")));
             }
@@ -404,9 +405,11 @@ impl Run<'_> {
                 )
                 .await
                 .and_then(|raw| {
-                    let parsed = catalog::value(QUOTE, &raw)?;
-                    let data = catalog::storage_data(QUOTE, &parsed, false)?;
-                    decode::monthly(QUOTE, data)
+                    raw.decode(|raw| {
+                        let parsed = catalog::value(QUOTE, raw)?;
+                        let data = catalog::storage_data(QUOTE, &parsed, false)?;
+                        decode::monthly(QUOTE, data)
+                    })
                 })
                 .and_then(|price| self.catalog.rows(0).map(|()| price));
             match answer {

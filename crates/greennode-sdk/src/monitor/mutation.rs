@@ -102,10 +102,15 @@ pub(super) struct Reply {
 
 impl Reply {
     pub(super) fn is_empty(&self) -> bool {
-        self.response.empty_body()
+        let empty = self.response.empty_body();
+        #[cfg(any(test, feature = "test-support"))]
+        if empty {
+            self.response.record_projection(&());
+        }
+        empty
     }
 
-    pub(super) fn decode<T: DeserializeOwned>(
+    pub(super) fn decode<T: DeserializeOwned + crate::wire::product::operation::FlowOutput>(
         &self,
         mutation: &Mutation,
         shape: &Shape<'_>,
@@ -425,6 +430,92 @@ mod receipt_tests {
     use crate::{Config, ConfigOptions, EndpointOverrides, Secret};
 
     #[tokio::test]
+    async fn monitor_write_decode_ignores_dropped_fields() {
+        use crate::monitor::wire::{Family, Read, ReadGuards};
+        use crate::testing::{Product, flow_check_scope, with_write_loopback};
+        use crate::wire::strict_json::ShapeField;
+        #[derive(serde::Deserialize, serde::Serialize)]
+        struct Ack {
+            id: String,
+        }
+        const SHAPE: Shape<'static> = Shape::Object(&[ShapeField {
+            name: "id",
+            shape: Shape::Any,
+        }]);
+        let response = |status: &str, body: &str| Response::Http {
+            status: status.into(),
+            headers: vec![("Content-Length".into(), body.len().to_string())],
+            body: body.as_bytes().to_vec(),
+        };
+        let server = Server::start(vec![
+            response(
+                "200 OK",
+                r#"{"id":"accepted-value","ignored":"independent-value"}"#,
+            ),
+            response("200 OK", "{}"),
+            response("200 OK", "{}"),
+        ]);
+        let options = ConfigOptions::default()
+            .with_region("hcm-3".into())
+            .with_static_token(Secret::new("toy-monitor-token"));
+        let config = Config::new(with_write_loopback(Product::Monitor, options, &server)).unwrap();
+        let client = Client::new(&config);
+        let ctx = RequestContext::new().0;
+        let (independent, known) = flow_check_scope(
+            "monitor write projection",
+            &[],
+            None,
+            RequestContext::with_response_screening(async {
+                let mut evidence = Evidence::for_write();
+                let mutation = Mutation {
+                    retry: Retry::NonIdempotent,
+                    ..Mutation::standard("monitor.TestReceipt", "fixture", &Method::POST)
+                };
+                let body = serde_json::json!({});
+                let reply = client
+                    .mutate::<()>(&ctx, &mutation, &[], Some(&body), &mut evidence)
+                    .await
+                    .unwrap();
+                let _: Ack = reply.decode(&mutation, &SHAPE, &evidence).unwrap();
+                let read = Read {
+                    id: "monitor.TestRead",
+                    route: "fixture/{}",
+                    limit: 1024,
+                    family: Family::Plain { strict: true },
+                };
+                let independent = client
+                    .read_status_projected(
+                        &ctx,
+                        &read,
+                        (&["independent-value"], &[]),
+                        &mut evidence,
+                        ReadGuards::default(),
+                        |_, _| Ok(()),
+                    )
+                    .await;
+                let known = client
+                    .read_status_projected(
+                        &ctx,
+                        &read,
+                        (&["accepted-value"], &[]),
+                        &mut evidence,
+                        ReadGuards::default(),
+                        |_, _| Ok(()),
+                    )
+                    .await;
+                (independent, known)
+            }),
+        )
+        .await;
+        assert_eq!(server.requests(), 2);
+        assert!(independent.is_ok());
+        assert_eq!(
+            known.err().unwrap().api_error().unwrap().code(),
+            "ResponseSourceCheck"
+        );
+    }
+
+    #[tokio::test]
     async fn dispatch_observer_stays_quiet_when_order_sources_refuse_a_retry() {
         use crate::monitor::wire::{Read, ReadGuards};
         use crate::testing::{Product, with_write_loopback};
@@ -619,7 +710,7 @@ mod receipt_tests {
                 family: Family::Plain { strict: true },
             };
             client
-                .read(&ctx, &read, &["chk-1"], &[], &mut evidence)
+                .read_projected(&ctx, &read, &["chk-1"], &[], &mut evidence, |_, _| Ok(()))
                 .await
                 .unwrap();
             let delete = Mutation {

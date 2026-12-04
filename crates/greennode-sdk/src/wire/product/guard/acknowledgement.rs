@@ -8,6 +8,8 @@ use crate::wire::product::{evidence::Evidence, exit::CachedReceipt};
 pub(crate) struct DetachedAcknowledgement {
     id: Arc<BoundId>,
     proof: CachedReceipt,
+    #[cfg(any(test, feature = "test-support"))]
+    secret: bool,
 }
 
 impl DetachedAcknowledgement {
@@ -26,6 +28,8 @@ impl DetachedAcknowledgement {
         Ok(AcknowledgedId {
             id: self.id.clone(),
             proof,
+            #[cfg(any(test, feature = "test-support"))]
+            secret: self.secret,
         })
     }
 
@@ -50,6 +54,8 @@ impl AcknowledgedId {
         Some(DetachedAcknowledgement {
             id: self.id.clone(),
             proof: self.proof.detach()?,
+            #[cfg(any(test, feature = "test-support"))]
+            secret: self.secret,
         })
     }
 }

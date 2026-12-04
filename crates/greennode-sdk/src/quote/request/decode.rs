@@ -27,11 +27,13 @@ const PROPERTIES: &[&str] = &[
     "discountPercent",
 ];
 
+#[cfg_attr(any(test, feature = "test-support"), derive(serde::Serialize))]
 pub(crate) struct PriceLine {
     pub(crate) name: String,
     pub(crate) monthly_price: Option<f64>,
 }
 
+#[cfg_attr(any(test, feature = "test-support"), derive(serde::Serialize))]
 pub(crate) struct Quote {
     pub(crate) price: DiscoveryPrice,
     pub(crate) breakdown: Vec<PriceLine>,

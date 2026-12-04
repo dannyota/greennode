@@ -91,6 +91,7 @@ impl Client {
     ) -> Result<SetNotificationQuotaAutoRenewOutput, Failure<SetNotificationQuotaAutoRenewOutput>>
     {
         crate::wire::product::exit::finish!("monitor.SetNotificationQuotaAutoRenew", async {
+            crate::wire::product::exit::record_origins_unset!(self.session, input; kind, enabled, max_price, expected_quota_id);
             let kind = Kind::from(notification_kind(RENEW_NOTIFY, &input.kind).map_err(not_sent)?);
             self.quota_lifecycle(
                 ctx,
@@ -114,6 +115,7 @@ impl Client {
         input: SetSyntheticQuotaAutoRenewInput,
     ) -> Result<SetSyntheticQuotaAutoRenewOutput, Failure<SetSyntheticQuotaAutoRenewOutput>> {
         crate::wire::product::exit::finish!("monitor.SetSyntheticQuotaAutoRenew", async {
+            crate::wire::product::exit::record_origins_unset!(self.session, input; enabled, max_price, expected_quota_id);
             self.quota_lifecycle(
                 ctx,
                 Lifecycle {
@@ -136,6 +138,7 @@ impl Client {
         input: DeleteNotificationQuotaInput,
     ) -> Result<DeleteNotificationQuotaOutput, Failure<DeleteNotificationQuotaOutput>> {
         crate::wire::product::exit::finish!("monitor.DeleteNotificationQuota", async {
+            crate::wire::product::exit::record_origins_unset!(self.session, input; kind, purge, expected_quota_id);
             let kind = Kind::from(notification_kind(DELETE_NOTIFY, &input.kind).map_err(not_sent)?);
             self.quota_lifecycle(
                 ctx,
@@ -159,6 +162,7 @@ impl Client {
         input: DeleteSyntheticQuotaInput,
     ) -> Result<DeleteSyntheticQuotaOutput, Failure<DeleteSyntheticQuotaOutput>> {
         crate::wire::product::exit::finish!("monitor.DeleteSyntheticQuota", async {
+            crate::wire::product::exit::record_origins_unset!(self.session, input; expected_quota_id, purge);
             self.quota_lifecycle(
                 ctx,
                 Lifecycle {

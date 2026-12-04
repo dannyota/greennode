@@ -283,13 +283,14 @@ impl Envelope<'_> {
 }
 
 impl Client {
-    pub(super) async fn read(
+    pub(super) async fn read_projected<T: serde::Serialize>(
         &self,
         ctx: &RequestContext,
         read: &Read,
         ids: &[(&str, &str)],
         query: &[(&str, &str)],
-    ) -> Result<Document, Box<Error>> {
+        project: impl FnOnce(&Document) -> Result<T, Box<Error>>,
+    ) -> Result<T, Box<Error>> {
         let mut evidence = Evidence::new();
         let received = self
             .send_read(
@@ -302,8 +303,10 @@ impl Client {
                 false,
             )
             .await?;
-        let text = received.decode_projection(|body| decode_json_text(read, body, &evidence))?;
-        Ok(Document { text, evidence })
+        received.decode_accepted_projection(|body| {
+            let text = decode_json_text(read, body, &evidence)?;
+            project(&Document { text, evidence })
+        })
     }
 
     #[expect(

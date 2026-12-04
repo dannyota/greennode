@@ -113,6 +113,9 @@ pub(super) struct FlowRole {
     pub(super) label: &'static str,
     pub(super) declared: bool,
     pub(super) identifier: bool,
+    sensitive_request: bool,
+    sensitive_log: bool,
+    sensitive_rules: bool,
 }
 
 #[cfg(any(test, feature = "test-support"))]
@@ -122,6 +125,9 @@ impl FlowRole {
             label,
             declared: false,
             identifier: false,
+            sensitive_request: false,
+            sensitive_log: false,
+            sensitive_rules: false,
         }
     }
 
@@ -130,6 +136,9 @@ impl FlowRole {
             label,
             declared: true,
             identifier: true,
+            sensitive_request: false,
+            sensitive_log: false,
+            sensitive_rules: false,
         }
     }
 
@@ -139,6 +148,60 @@ impl FlowRole {
         name: &str,
         label: Option<&'static str>,
     ) -> Option<Self> {
+        if operation.starts_with("loadbalancer.")
+            && ["headerValue", "ruleValue", "redirectUrl"]
+                .iter()
+                .any(|field| crate::wire::strict_json::field_matches(field, name))
+        {
+            return None;
+        }
+        if operation == "billingresources.GetAccount"
+            && crate::wire::strict_json::field_matches("accountId", name)
+        {
+            return None;
+        }
+        if self.sensitive_request
+            && ["url", "headers", "query", "body"]
+                .iter()
+                .any(|field| crate::wire::strict_json::field_matches(field, name))
+        {
+            return None;
+        }
+        if self.sensitive_log
+            && ["queryString", "filter"]
+                .iter()
+                .any(|field| crate::wire::strict_json::field_matches(field, name))
+        {
+            return None;
+        }
+        if self.sensitive_rules
+            && [
+                "value",
+                "target",
+                "headerValue",
+                "headers",
+                "query",
+                "body",
+                "url",
+            ]
+            .iter()
+            .any(|field| crate::wire::strict_json::field_matches(field, name))
+        {
+            return None;
+        }
+        let sensitive_rules = self.sensitive_rules
+            || (operation.starts_with("monitor.")
+                && crate::wire::strict_json::field_matches("assertions", name))
+            || (operation.starts_with("cdn.")
+                && ["defaultRuleActions", "pageRules", "advancedRule"]
+                    .iter()
+                    .any(|field| crate::wire::strict_json::field_matches(field, name)));
+        let sensitive_log = self.sensitive_log
+            || (operation.starts_with("monitor.")
+                && crate::wire::strict_json::field_matches("log", name));
+        let sensitive_request = self.sensitive_request
+            || (operation.starts_with("monitor.")
+                && crate::wire::strict_json::field_matches("request", name));
         if [
             "authorization",
             "password",
@@ -163,15 +226,25 @@ impl FlowRole {
         }
         if self.identifier
             || super::identifier::declared_wire(name)
+            || matches!(
+                name,
+                "CDNID" | "DNSID" | "NATID" | "VPCID" | "ACLID" | "LBID"
+            )
+            || name.ends_with("ACLID")
+            || name.ends_with("LBID")
             || (operation == "volume.ListEncryptionTypes" && name == "key")
             || (operation.starts_with("iam.") && matches!(name, "root" | "policies" | "iamUsers"))
         {
-            return Some(Self::identifier(label.unwrap_or("identifier")));
+            let mut role = Self::identifier(label.unwrap_or("identifier"));
+            role.sensitive_request = sensitive_request;
+            role.sensitive_log = sensitive_log;
+            role.sensitive_rules = sensitive_rules;
+            return Some(role);
         }
         if operation.ends_with("ListDatabaseEngineVersions") {
             let label = match name {
-                "type" => Some("type"),
-                "version" => Some("version"),
+                "type" | "Type" => Some("type"),
+                "version" | "Version" => Some("version"),
                 _ => None,
             };
             if let Some(label) = label {
@@ -179,10 +252,17 @@ impl FlowRole {
                     label,
                     declared: true,
                     identifier: false,
+                    sensitive_request,
+                    sensitive_log,
+                    sensitive_rules,
                 });
             }
         }
-        Some(Self::ordinary(label.unwrap_or("value")))
+        let mut role = Self::ordinary(label.unwrap_or("value"));
+        role.sensitive_request = sensitive_request;
+        role.sensitive_log = sensitive_log;
+        role.sensitive_rules = sensitive_rules;
+        Some(role)
     }
 }
 

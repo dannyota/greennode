@@ -41,6 +41,7 @@ impl Client {
         input: CreateProjectInput,
     ) -> Result<CreateProjectOutput, Failure<CreateProjectOutput>> {
         crate::wire::product::exit::finish!("storage.CreateProject", async {
+            crate::wire::product::exit::record_origins_unset!(self.session, input; region, name, type_name, quota_gb, max_price, no_wait);
             validate_quote_input(CREATE, &input).map_err(|error| not_sent(*error))?;
             let mut evidence = self.write_evidence();
             if input.name.is_empty()
@@ -251,6 +252,7 @@ impl Client {
         input: DeleteProjectInput,
     ) -> Result<DeleteProjectOutput, Failure<DeleteProjectOutput>> {
         crate::wire::product::exit::finish!("storage.DeleteProject", async {
+            crate::wire::product::exit::record_origins_unset!(self.session, input; region, project_id, no_wait);
             let mut evidence = self.write_evidence();
             field_id(DELETE, "ProjectID", &input.project_id, &evidence)
                 .map_err(|error| not_sent(*error))?;

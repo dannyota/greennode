@@ -271,6 +271,7 @@ impl Client {
         input: CreateClusterInput,
     ) -> Result<CreateClusterOutput, Failure<CreateClusterOutput>> {
         crate::wire::product::exit::finish!("vks.CreateCluster", async {
+            crate::wire::product::exit::record_origins_unset!(self.session, input; name, version, vpc_id, subnet_id, pod_cidr, node_group_name, num_nodes, flavor_id, os, disk_size, disk_type_id, security_group_ids, ssh_key_id, no_wait);
             self.create_cluster_inner(ctx, input, self.write_base()?)
                 .await
         })

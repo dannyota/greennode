@@ -1,3 +1,6 @@
+mod defaults;
+
+use defaults::{default_int, default_string};
 use http::Method;
 use serde::{Serialize, Serializer, ser::SerializeStruct};
 
@@ -28,6 +31,7 @@ const GET_MONITOR: Read = Read {
 
 /// Creates a pool and its health monitor.
 #[derive(Clone, Default)]
+#[cfg_attr(any(test, feature = "test-support"), derive(Serialize))]
 pub struct CreatePoolInput {
     /// Parent load balancer identifier.
     pub load_balancer_id: String,
@@ -293,6 +297,9 @@ impl Client {
         input: CreatePoolInput,
     ) -> WriteResult<CreatePoolOutput> {
         crate::wire::product::exit::finish!("loadbalancer.CreatePool", async {
+            #[cfg(any(test, feature = "test-support"))]
+            self.session
+                .record_origin_input(&input, Some(&CreatePoolInput::default()));
             let CreatePoolInput {
                 load_balancer_id,
                 name,
@@ -434,6 +441,9 @@ impl Client {
         input: UpdatePoolInput,
     ) -> WriteResult<UpdatePoolOutput> {
         crate::wire::product::exit::finish!("loadbalancer.UpdatePool", async {
+            crate::wire::product::exit::record_origins_body!(
+                self.session, input, UpdatePoolInput; load_balancer_id, pool_id, no_wait
+            );
             let ids = [
                 ("LoadBalancerID", input.load_balancer_id.as_str()),
                 ("PoolID", input.pool_id.as_str()),
@@ -584,16 +594,6 @@ fn check_http_fields(operation: &str, protocol: &str, values: [&str; 5]) -> Resu
         )));
     }
     Ok(())
-}
-
-fn default_string(value: &mut String, fallback: &str) {
-    if value.is_empty() {
-        value.push_str(fallback);
-    }
-}
-
-fn default_int(value: i64, fallback: i64) -> i64 {
-    if value == 0 { fallback } else { value }
 }
 
 fn nonempty(value: String) -> Option<String> {

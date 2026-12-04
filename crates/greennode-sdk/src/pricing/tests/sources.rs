@@ -95,6 +95,7 @@ async fn quote_source_and_price_from_refuse_dirty_quote_and_allow_clean_write() 
     }
 
     #[derive(Default, serde::Deserialize)]
+    #[cfg_attr(any(test, feature = "test-support"), derive(serde::Serialize))]
     struct Ack {}
     impl Output for Ack {
         const SCHEMA: Shape<'static> = Shape::Any;

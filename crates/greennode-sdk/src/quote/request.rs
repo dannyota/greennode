@@ -55,19 +55,63 @@ pub(crate) struct Request<'a> {
 }
 
 #[derive(Default, Deserialize)]
+#[cfg_attr(any(test, feature = "test-support"), derive(serde::Serialize))]
 struct Document {
     raw: Option<Box<RawValue>>,
     #[serde(skip)]
     raw_len: usize,
 }
 
+pub(crate) struct Projection {
+    raw: Box<RawValue>,
+    #[cfg(any(test, feature = "test-support"))]
+    response: Option<Box<sender::Response>>,
+}
+
+impl std::fmt::Debug for Projection {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("Projection")
+    }
+}
+
+impl Projection {
+    pub(crate) fn new(raw: Box<RawValue>, response: Option<sender::Response>) -> Self {
+        #[cfg(not(any(test, feature = "test-support")))]
+        let _ = response;
+        Self {
+            raw,
+            #[cfg(any(test, feature = "test-support"))]
+            response: response.map(Box::new),
+        }
+    }
+
+    pub(crate) fn decode<T: operation::FlowOutput>(
+        self,
+        decode: impl FnOnce(&RawValue) -> Result<T, Box<Error>>,
+    ) -> Result<T, Box<Error>> {
+        let result = decode(&self.raw);
+        #[cfg(any(test, feature = "test-support"))]
+        if let Some(response) = &self.response {
+            response.finish_deferred(&result);
+        }
+        result
+    }
+}
+
+impl std::ops::Deref for Projection {
+    type Target = RawValue;
+    fn deref(&self) -> &Self::Target {
+        &self.raw
+    }
+}
+
 pub(super) enum ExchangeDocument {
-    Projection(Box<RawValue>, usize),
+    Projection(Projection, usize),
     Source(Box<sender::Response>),
 }
 
 impl ExchangeDocument {
-    pub(super) fn projection(self) -> Result<(Box<RawValue>, usize), Box<Error>> {
+    pub(super) fn projection(self) -> Result<(Projection, usize), Box<Error>> {
         match self {
             Self::Projection(raw, length) => Ok((raw, length)),
             Self::Source(_) => Err(Box::new(Error::new(ErrorClass::InvalidInput))),
@@ -189,7 +233,7 @@ pub(crate) async fn exchange_with_sources_and_attempt(
     req: Request<'_>,
     sources: &SourceSet,
     attempt_check: Option<AttemptCheck<'_>>,
-) -> Result<Box<RawValue>, Box<Error>> {
+) -> Result<Projection, Box<Error>> {
     let operation = req.operation;
     exchange_validated_with_attempt(
         session,
@@ -211,7 +255,7 @@ pub(crate) async fn exchange_with_sources(
     evidence: &mut Evidence,
     req: Request<'_>,
     sources: &SourceSet,
-) -> Result<Box<RawValue>, Box<Error>> {
+) -> Result<Projection, Box<Error>> {
     exchange_with_sources_and_attempt(session, ctx, evidence, req, sources, None).await
 }
 
@@ -440,7 +484,10 @@ async fn exchange_validated_with_attempt(
         .and_then(|raw| {
             let raw_len = raw.get().len();
             check_budget(raw_len)?;
-            Ok(ExchangeDocument::Projection(raw, raw_len))
+            Ok(ExchangeDocument::Projection(
+                Projection::new(raw, None),
+                raw_len,
+            ))
         });
     }
     let source = session.bearer_source();
@@ -466,34 +513,49 @@ async fn exchange_validated_with_attempt(
         )?;
         return Ok(ExchangeDocument::Source(Box::new(reply)));
     }
-    let (status, raw, raw_len) = if direct {
-        let (status, document) = operation::execute_with_evidence::<Document>(
+    let (status, raw, raw_len, response) = if direct {
+        let (status, document, response) = operation::execute_deferred_with_evidence::<Document>(
             runtime, base, &operation, &options, req.path, req.query, source, body, evidence,
         )
         .await
         .map_err(|failure| Box::new(failure.into_parts().0))?;
-        (status, document.raw, document.raw_len)
+        (status, document.raw, document.raw_len, response)
     } else {
-        let (status, document) = operation::execute_with_evidence::<DiscoveryDocument>(
-            runtime, base, &operation, &options, req.path, req.query, source, body, evidence,
-        )
-        .await
-        .map_err(|failure| Box::new(failure.into_parts().0))?;
-        (status, document.raw, document.raw_len)
+        let (status, document, response) =
+            operation::execute_deferred_with_evidence::<DiscoveryDocument>(
+                runtime, base, &operation, &options, req.path, req.query, source, body, evidence,
+            )
+            .await
+            .map_err(|failure| Box::new(failure.into_parts().0))?;
+        (status, document.raw, document.raw_len, response)
     };
-    check_budget(raw_len)?;
+    let budget = check_budget(raw_len);
+    #[cfg(any(test, feature = "test-support"))]
+    if budget.is_err() {
+        response.discard_flow();
+    }
+    budget?;
     let schema_error = || {
         Box::new(
             invalid(validation_op, status.as_u16())
                 .screen_api(&|text| evidence.text_reflects(text)),
         )
     };
-    let raw = raw.ok_or_else(schema_error)?;
+    let Some(raw) = raw else {
+        #[cfg(any(test, feature = "test-support"))]
+        response.discard_flow();
+        return Err(schema_error());
+    };
     if strict_json::validate(raw.get().as_bytes(), &[], raw.get().len()).is_err() {
+        #[cfg(any(test, feature = "test-support"))]
+        response.discard_flow();
         return Err(schema_error());
     }
 
-    Ok(ExchangeDocument::Projection(raw, raw_len))
+    Ok(ExchangeDocument::Projection(
+        Projection::new(raw, Some(response)),
+        raw_len,
+    ))
 }
 
 #[cfg(test)]
@@ -658,6 +720,135 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[tokio::test]
+    async fn quote_projection_ignores_dropped_fields_before_independent_request() {
+        use crate::quote::catalog::Catalog;
+        let server = Server::start(vec![
+            reply(
+                "200 OK",
+                r#"{"optimumPrice":1000,"ignored":"independent-value"}"#,
+            ),
+            reply("200 OK", r#"{"optimumPrice":2000}"#),
+        ]);
+        let config = catalogue_config(&server, Arc::new(Rotate(AtomicBool::new(false))));
+        let ctx = RequestContext::new().0;
+        let result = RequestContext::with_response_screening(async {
+            let mut catalog = Catalog::new(config.session(), &ctx, 2);
+            for path in [&[][..], &["independent-value"][..]] {
+                let raw = catalog
+                    .exchange(Request {
+                        operation: "pricing.GetQuote",
+                        template: if path.is_empty() {
+                            "v1/price"
+                        } else {
+                            "v1/price/{}"
+                        },
+                        product: Product::Regional,
+                        path,
+                        query: &[],
+                        body: None,
+                    })
+                    .await?;
+                raw.decode(|raw| {
+                    let value = crate::quote::catalog::value("pricing.GetQuote", raw)?;
+                    crate::quote::request::decode::monthly("pricing.GetQuote", &value)
+                })?;
+            }
+            Ok::<_, Box<Error>>(())
+        })
+        .await;
+        assert_eq!(server.requests(), 2);
+        assert!(result.is_ok());
+    }
+
+    #[tokio::test]
+    async fn direct_quote_projection_ignores_dropped_fields_before_independent_request() {
+        let server = Server::start(vec![
+            reply(
+                "200 OK",
+                r#"{"optimumPrice":1000,"ignored":"independent-value"}"#,
+            ),
+            reply("200 OK", r#"{"optimumPrice":2000}"#),
+        ]);
+        let config = catalogue_config(&server, Arc::new(Rotate(AtomicBool::new(false))));
+        let ctx = RequestContext::new().0;
+        let result = RequestContext::with_response_screening(async {
+            let mut evidence = Evidence::new();
+            for path in [&[][..], &["independent-value"][..]] {
+                let raw = exchange_with_sources(
+                    config.session(),
+                    &ctx,
+                    &mut evidence,
+                    Request {
+                        operation: "pricing.GetQuote",
+                        template: if path.is_empty() {
+                            "v1/price"
+                        } else {
+                            "v1/price/{}"
+                        },
+                        product: Product::Regional,
+                        path,
+                        query: &[],
+                        body: None,
+                    },
+                    &SourceSet::default(),
+                )
+                .await?;
+                raw.decode(|raw| {
+                    let value = crate::quote::catalog::value("pricing.GetQuote", raw)?;
+                    crate::quote::request::decode::monthly("pricing.GetQuote", &value)
+                })?;
+            }
+            Ok::<_, Box<Error>>(())
+        })
+        .await;
+        assert_eq!(server.requests(), 2);
+        assert!(result.is_ok());
+    }
+
+    #[tokio::test]
+    async fn catalogue_source_ignores_dropped_fields_in_later_request() {
+        use crate::quote::catalog::{Catalog, PARENTS};
+
+        let server = Server::start(vec![
+            reply(
+                "200 OK",
+                r#"{"volumeTypeZones":[{"id":"parent-1","ignored":"independent-value"}]}"#,
+            ),
+            reply("200 OK", r#"{"volumeTypeZones":[]}"#),
+        ]);
+        let config = catalogue_config(&server, Arc::new(Rotate(AtomicBool::new(false))));
+        let context = RequestContext::new().0;
+        let result = crate::testing::flow_check_scope(
+            "catalogue dropped field",
+            &[],
+            None,
+            RequestContext::with_response_screening(async {
+                let mut catalog = Catalog::new(config.session(), &context, 2);
+                catalog
+                    .guard_source(
+                        volume_parents_request(&["project-1"]),
+                        PARENTS,
+                        &SourceSet::default(),
+                        |raw| crate::quote::catalog::volume::decode_volume_parents(PARENTS, raw),
+                    )
+                    .await
+                    .unwrap();
+                catalog
+                    .guard_source(
+                        volume_parents_request(&["independent-value"]),
+                        PARENTS,
+                        &SourceSet::default(),
+                        |raw| crate::quote::catalog::volume::decode_volume_parents(PARENTS, raw),
+                    )
+                    .await
+            }),
+        )
+        .await;
+        assert_eq!(server.requests(), 2);
+        assert!(result.is_ok());
     }
 
     #[tokio::test]
@@ -884,7 +1075,13 @@ mod tests {
                 })
                 .await
                 .unwrap();
-            assert_eq!(raw.get(), r#"{"optimumPrice":1000}"#);
+            let price = raw
+                .decode(|raw| {
+                    let value = crate::quote::catalog::value("pricing.GetQuote", raw)?;
+                    crate::quote::request::decode::monthly("pricing.GetQuote", &value)
+                })
+                .unwrap();
+            assert_eq!(price.monthly_price, Some(1000.0));
         })
         .await;
         assert_eq!(server.requests(), 1);

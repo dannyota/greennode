@@ -80,20 +80,21 @@ macro_rules! child_read {
             input: $input,
         ) -> Result<$output, Failure<$output>> {
             crate::wire::product::exit::finish!($public_name, async {
+                #[cfg(any(test, feature = "test-support"))]
+                self.session.record_origin_input(&input, Some(&<$input>::default()));
                 let read = Read { id: $public_name, route: $route };
-                let document = self.read(ctx, &read, &[$(($name, &input.$id)),+], &[])
-                    .await
-                    .map_err(failure)?;
-                let envelope = document.object(&read).map_err(failure)?;
-                child_read!(@output envelope, read, document, $shape $(($output, $field))?)
+                self.read_projected(ctx, &read, &[$(($name, &input.$id)),+], &[], |document| {
+                    let envelope = document.object(&read)?;
+                    child_read!(@output envelope, read, document, $shape $(($output, $field))?)
+                }).await.map_err(failure)
             })
         }
     };
     (@output $envelope:ident, $read:ident, $document:ident, children) => {
-        $envelope.children(&$read, &$document.evidence).map(|items| List { items }).map_err(failure)
+        $envelope.children(&$read, &$document.evidence).map(|items| List { items })
     };
     (@output $envelope:ident, $read:ident, $document:ident, field($output:ident, $field:ident)) => {
-        $envelope.field(&$read, &$document.evidence, "data").map(|$field| $output { $field }).map_err(failure)
+        $envelope.field(&$read, &$document.evidence, "data").map(|$field| $output { $field })
     };
 }
 
@@ -118,24 +119,29 @@ impl Client {
         input: ListLoadBalancersInput,
     ) -> Result<ListLoadBalancersOutput, Failure<ListLoadBalancersOutput>> {
         crate::wire::product::exit::finish!("loadbalancer.ListLoadBalancers", async {
+            #[cfg(any(test, feature = "test-support"))]
+            self.session
+                .record_origin_input(&input, Some(&ListLoadBalancersInput::default()));
             let read = Read {
                 id: "loadbalancer.ListLoadBalancers",
                 route: "v2/{}/loadBalancers",
             };
             let query = page_query(&input.name, input.page, input.size);
             let query = query.each_ref().map(|(key, value)| (*key, value.as_str()));
-            let document = self.read(ctx, &read, &[], &query).await.map_err(failure)?;
-            let page = document
-                .object(&read)
-                .and_then(|data| data.page::<ZonedLoadBalancer>(&read, &document.evidence))
-                .map_err(failure)?;
-            Ok(crate::PagedList {
-                items: page.items.into_iter().map(|row| row.0).collect(),
-                page: page.page,
-                page_size: page.page_size,
-                total_page: page.total_page,
-                total_item: page.total_item,
+            self.read_projected(ctx, &read, &[], &query, |document| {
+                let page = document
+                    .object(&read)
+                    .and_then(|data| data.page::<ZonedLoadBalancer>(&read, &document.evidence))?;
+                Ok(crate::PagedList {
+                    items: page.items.into_iter().map(|row| row.0).collect(),
+                    page: page.page,
+                    page_size: page.page_size,
+                    total_page: page.total_page,
+                    total_item: page.total_item,
+                })
             })
+            .await
+            .map_err(failure)
         })
     }
 
@@ -146,24 +152,27 @@ impl Client {
         input: GetLoadBalancerInput,
     ) -> Result<GetLoadBalancerOutput, Failure<GetLoadBalancerOutput>> {
         crate::wire::product::exit::finish!("loadbalancer.GetLoadBalancer", async {
+            #[cfg(any(test, feature = "test-support"))]
+            self.session
+                .record_origin_input(&input, Some(&GetLoadBalancerInput::default()));
             let read = Read {
                 id: "loadbalancer.GetLoadBalancer",
                 route: "v2/{}/loadBalancers/{}",
             };
-            let document = self
-                .read(
-                    ctx,
-                    &read,
-                    &[("LoadBalancerID", &input.load_balancer_id)],
-                    &[],
-                )
-                .await
-                .map_err(failure)?;
-            let ZonedLoadBalancer(load_balancer) = document
-                .object(&read)
-                .and_then(|data| data.field(&read, &document.evidence, "data"))
-                .map_err(failure)?;
-            Ok(GetLoadBalancerOutput { load_balancer })
+            self.read_projected(
+                ctx,
+                &read,
+                &[("LoadBalancerID", &input.load_balancer_id)],
+                &[],
+                |document| {
+                    let ZonedLoadBalancer(load_balancer) = document
+                        .object(&read)
+                        .and_then(|data| data.field(&read, &document.evidence, "data"))?;
+                    Ok(GetLoadBalancerOutput { load_balancer })
+                },
+            )
+            .await
+            .map_err(failure)
         })
     }
 
@@ -174,6 +183,9 @@ impl Client {
         input: ListPackagesInput,
     ) -> Result<ListPackagesOutput, Failure<ListPackagesOutput>> {
         crate::wire::product::exit::finish!("loadbalancer.ListPackages", async {
+            #[cfg(any(test, feature = "test-support"))]
+            self.session
+                .record_origin_input(&input, Some(&ListPackagesInput::default()));
             let read = Read {
                 id: "loadbalancer.ListPackages",
                 route: "v2/{}/loadBalancers/packages",
@@ -184,12 +196,14 @@ impl Client {
             } else {
                 &filter
             };
-            let document = self.read(ctx, &read, &[], query).await.map_err(failure)?;
-            let items = document
-                .object(&read)
-                .and_then(|data| data.field(&read, &document.evidence, "listData"))
-                .map_err(failure)?;
-            Ok(List { items })
+            self.read_projected(ctx, &read, &[], query, |document| {
+                let items = document
+                    .object(&read)
+                    .and_then(|data| data.field(&read, &document.evidence, "listData"))?;
+                Ok(List { items })
+            })
+            .await
+            .map_err(failure)
         })
     }
 
@@ -200,17 +214,22 @@ impl Client {
         input: ListCertificatesInput,
     ) -> Result<ListCertificatesOutput, Failure<ListCertificatesOutput>> {
         crate::wire::product::exit::finish!("loadbalancer.ListCertificates", async {
+            #[cfg(any(test, feature = "test-support"))]
+            self.session
+                .record_origin_input(&input, Some(&ListCertificatesInput::default()));
             let read = Read {
                 id: "loadbalancer.ListCertificates",
                 route: "v2/{}/cas",
             };
             let query = page_query(&input.name, input.page, input.size);
             let query = query.each_ref().map(|(key, value)| (*key, value.as_str()));
-            let document = self.read(ctx, &read, &[], &query).await.map_err(failure)?;
-            document
-                .object(&read)
-                .and_then(|data| data.page(&read, &document.evidence))
-                .map_err(failure)
+            self.read_projected(ctx, &read, &[], &query, |document| {
+                document
+                    .object(&read)
+                    .and_then(|data| data.page(&read, &document.evidence))
+            })
+            .await
+            .map_err(failure)
         })
     }
 
@@ -221,16 +240,25 @@ impl Client {
         input: GetCertificateInput,
     ) -> Result<GetCertificateOutput, Failure<GetCertificateOutput>> {
         crate::wire::product::exit::finish!("loadbalancer.GetCertificate", async {
+            #[cfg(any(test, feature = "test-support"))]
+            self.session
+                .record_origin_input(&input, Some(&GetCertificateInput::default()));
             let read = Read {
                 id: "loadbalancer.GetCertificate",
                 route: "v2/{}/cas/{}",
             };
-            let document = self
-                .read(ctx, &read, &[("CertificateID", &input.certificate_id)], &[])
-                .await
-                .map_err(failure)?;
-            let certificate = document.direct(&read).map_err(failure)?;
-            Ok(GetCertificateOutput { certificate })
+            self.read_projected(
+                ctx,
+                &read,
+                &[("CertificateID", &input.certificate_id)],
+                &[],
+                |document| {
+                    let certificate = document.direct(&read)?;
+                    Ok(GetCertificateOutput { certificate })
+                },
+            )
+            .await
+            .map_err(failure)
         })
     }
 
@@ -288,21 +316,25 @@ impl Client {
         input: ListTagsInput,
     ) -> Result<ListTagsOutput, Failure<ListTagsOutput>> {
         crate::wire::product::exit::finish!("loadbalancer.ListTags", async {
+            #[cfg(any(test, feature = "test-support"))]
+            self.session
+                .record_origin_input(&input, Some(&ListTagsInput::default()));
             let read = Read {
                 id: "loadbalancer.ListTags",
                 route: "v2/{}/tag/resource/{}",
             };
-            let document = self
-                .read(
-                    ctx,
-                    &read,
-                    &[("LoadBalancerID", &input.load_balancer_id)],
-                    &[],
-                )
-                .await
-                .map_err(failure)?;
-            let items = document.direct(&read).map_err(failure)?;
-            Ok(List { items })
+            self.read_projected(
+                ctx,
+                &read,
+                &[("LoadBalancerID", &input.load_balancer_id)],
+                &[],
+                |document| {
+                    let items = document.direct(&read)?;
+                    Ok(List { items })
+                },
+            )
+            .await
+            .map_err(failure)
         })
     }
 }

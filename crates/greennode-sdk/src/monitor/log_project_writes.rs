@@ -99,6 +99,7 @@ impl Client {
         input: CreateLogProjectInput,
     ) -> Result<CreateLogProjectOutput, Failure<CreateLogProjectOutput>> {
         crate::wire::product::exit::finish!("monitor.CreateLogProject", async {
+            crate::wire::product::exit::record_origins_unset!(self.session, input; name, description, class, retention_days, gb_per_day, max_price, no_wait);
             if input.name.is_empty() {
                 return Err(before_write(requires_failure(ORDER.id, "Name")));
             }
@@ -185,6 +186,7 @@ impl Client {
         input: DeleteLogProjectInput,
     ) -> Result<DeleteLogProjectOutput, Failure<DeleteLogProjectOutput>> {
         crate::wire::product::exit::finish!("monitor.DeleteLogProject", async {
+            crate::wire::product::exit::record_origins_unset!(self.session, input; log_project_id, purge, no_wait);
             check_path_id(DELETE.id, "LogProjectID", &input.log_project_id).map_err(before_write)?;
             let id = &input.log_project_id;
             let mut evidence = self.write_evidence(ctx, &[id]).map_err(not_sent)?;
@@ -405,8 +407,10 @@ fn decode_order_ack(
     evidence: &Evidence,
 ) -> Result<(String, Option<AcknowledgedId>, SourceSet), Failure<CreateLogProjectOutput>> {
     #[derive(Default, Deserialize)]
+    #[cfg_attr(any(test, feature = "test-support"), derive(serde::Serialize))]
     struct Acknowledgement {
         #[serde(rename = "orderId")]
+        #[cfg_attr(any(test, feature = "test-support"), serde(skip_serializing))]
         order_id: Option<Box<RawValue>>,
     }
     let ack: Acknowledgement = reply

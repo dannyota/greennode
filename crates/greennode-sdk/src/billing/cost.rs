@@ -208,6 +208,7 @@ impl Client {
         input: GetCostOverviewInput,
     ) -> Result<GetCostOverviewOutput, Failure<GetCostOverviewOutput>> {
         crate::wire::product::exit::finish!("billing.GetCostOverview", async {
+            crate::wire::product::exit::record_origins_unset!(self.session, input; start_date, end_date, product, resource_type, resource_id, query, group_by, interval);
             let mut query = cost_query(
                 &input.start_date,
                 &input.end_date,
@@ -263,6 +264,7 @@ impl Client {
         input: ListCostResourcesInput,
     ) -> Result<ListCostResourcesOutput, Failure<ListCostResourcesOutput>> {
         crate::wire::product::exit::finish!("billing.ListCostResources", async {
+            crate::wire::product::exit::record_origins_unset!(self.session, input; start_date, end_date, product, resource_type, resource_id, query, page, size, sort, order);
             let mut query = cost_query(
                 &input.start_date,
                 &input.end_date,
@@ -323,6 +325,8 @@ impl Client {
         _: GetBalancesInput,
     ) -> Result<GetBalancesOutput, Failure<GetBalancesOutput>> {
         crate::wire::product::exit::finish!("billing.GetBalances", async {
+            #[cfg(any(test, feature = "test-support"))]
+            self.session.record_origin_input(&(), Some(&()));
             let operation = read_operation(BALANCES, "navbar/balances/v1");
             let BalancesResponse(balances) = self.read_output(ctx, &operation, &[], &[]).await?;
             Ok(GetBalancesOutput { balances })

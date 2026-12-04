@@ -71,6 +71,7 @@ impl Client {
         input: DeleteDatabaseInstanceInput,
     ) -> Result<DeleteDatabaseInstanceOutput, Failure<DeleteDatabaseInstanceOutput>> {
         crate::wire::product::exit::finish!("database.DeleteDatabaseInstance", async {
+            crate::wire::product::exit::record_origins_unset!(self.session, input; id);
             let id = input.id;
             if !valid_id(&id) {
                 let message = if id.is_empty() {
@@ -381,6 +382,7 @@ fn unconfirmed(id: String) -> DeleteDatabaseInstanceOutput {
 }
 
 #[derive(Deserialize)]
+#[cfg_attr(any(test, feature = "test-support"), derive(serde::Serialize))]
 struct Backup {
     #[serde(default, rename = "id")]
     id: Option<String>,
@@ -405,6 +407,7 @@ impl Data for Vec<Backup> {
 }
 
 #[derive(Default, Deserialize)]
+#[cfg_attr(any(test, feature = "test-support"), derive(serde::Serialize))]
 struct DeleteBody(Value);
 
 impl Output for DeleteBody {
@@ -412,6 +415,7 @@ impl Output for DeleteBody {
 }
 
 #[derive(Default, Deserialize)]
+#[cfg_attr(any(test, feature = "test-support"), derive(serde::Serialize))]
 struct DeleteReply {
     #[serde(skip)]
     body: Value,

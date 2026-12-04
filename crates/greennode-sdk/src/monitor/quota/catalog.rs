@@ -130,11 +130,12 @@ impl Client {
         _: ListSyntheticPackagesInput,
     ) -> Result<ListSyntheticPackagesOutput, Failure<ListSyntheticPackagesOutput>> {
         crate::wire::product::exit::finish!("monitor.ListSyntheticPackages", async {
+            #[cfg(any(test, feature = "test-support"))]
+            self.session.record_origin_input(&(), Some(&()));
             let mut reader = Reader::new(self, ctx, "monitor.ListSyntheticPackages");
             let mut classes = read_classes(&mut reader).await.map_err(failure)?;
             let class_source = reader.sources.take();
-            let raw = reader.get(V1_PACKAGES, &[]).await.map_err(failure)?;
-            let mut packages = reader.decode(v1_packages(&raw)).map_err(failure)?;
+            let mut packages = reader.get_projected(V1_PACKAGES, &[], v1_packages).await.map_err(failure)?;
             let settings = read_settings(&mut reader).await.map_err(failure)?;
             let settings_source = std::mem::replace(&mut reader.sources, class_source).unwrap_or_default();
             read_class_packages(&mut reader, &mut classes)

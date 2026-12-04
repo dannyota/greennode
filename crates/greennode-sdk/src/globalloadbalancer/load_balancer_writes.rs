@@ -157,6 +157,7 @@ impl Client {
         input: CreateLoadBalancerInput,
     ) -> Result<CreateLoadBalancerOutput, Failure<CreateLoadBalancerOutput>> {
         crate::wire::product::exit::finish!("globalloadbalancer.CreateLoadBalancer", async {
+            crate::wire::product::exit::record_origins_unset!(self.session, input; name, package_id, description);
             for (field, value) in [("Name", &input.name), ("PackageID", &input.package_id)] {
                 if value.is_empty() {
                     return Err(not_sent(invalid_input(format!(
@@ -292,6 +293,7 @@ impl Client {
         input: DeleteLoadBalancerInput,
     ) -> Result<DeleteLoadBalancerOutput, Failure<DeleteLoadBalancerOutput>> {
         crate::wire::product::exit::finish!("globalloadbalancer.DeleteLoadBalancer", async {
+            crate::wire::product::exit::record_origins_unset!(self.session, input; load_balancer_id);
             let operation = write_operation(DELETE, RESOURCE, Method::DELETE);
             let id = &input.load_balancer_id;
             let path = path_ids(&operation, &[("LoadBalancerID", id)])
@@ -435,6 +437,7 @@ impl PublicOutput for Detail {
 }
 
 #[derive(Default, Deserialize)]
+#[cfg_attr(any(test, feature = "test-support"), derive(serde::Serialize))]
 #[serde(default)]
 struct Accepted {
     #[serde(rename = "globalLoadBalancer")]

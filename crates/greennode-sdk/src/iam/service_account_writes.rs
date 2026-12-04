@@ -270,6 +270,7 @@ impl Client {
         input: CreateServiceAccountInput,
     ) -> Result<CreateServiceAccountOutput, Failure<CreateServiceAccountOutput>> {
         crate::wire::product::exit::finish!("iam.CreateServiceAccount", async {
+            crate::wire::product::exit::record_origins_unset!(self.session, input; name, description);
             if input.name.is_empty() {
                 return Err(guard_failed(invalid_input(format!(
                     "{CREATE} requires Name"
@@ -375,6 +376,7 @@ impl Client {
         input: UpdateServiceAccountInput,
     ) -> Result<UpdateServiceAccountOutput, Failure<UpdateServiceAccountOutput>> {
         crate::wire::product::exit::finish!("iam.UpdateServiceAccount", async {
+            crate::wire::product::exit::record_origins_unset!(self.session, input; service_account_id, description, access_token_life_span);
             let id = input.service_account_id.as_str();
             let mut body = Map::new();
             if let Some(description) = input.description {
@@ -452,6 +454,7 @@ impl Client {
         input: DeleteServiceAccountInput,
     ) -> Result<DeleteServiceAccountOutput, Failure<DeleteServiceAccountOutput>> {
         crate::wire::product::exit::finish!("iam.DeleteServiceAccount", async {
+            crate::wire::product::exit::record_origins_unset!(self.session, input; service_account_id);
             let id = input.service_account_id.as_str();
             let now = || self.session.clock().monotonic_now();
             let cleanup_context = input
@@ -509,6 +512,8 @@ impl Client {
         input: ResetServiceAccountSecretInput,
     ) -> Result<ResetServiceAccountSecretOutput, Failure<ResetServiceAccountSecretOutput>> {
         crate::wire::product::exit::finish!("iam.ResetServiceAccountSecret", async {
+            #[cfg(any(test, feature = "test-support"))]
+            self.session.record_origin_input(&input, None);
             let id = input.service_account_id.as_str();
             let mut evidence = self.write_evidence(ctx, RESET, &[("ServiceAccountID", id)], &[])?;
             let mut sources = SourceSet::default();

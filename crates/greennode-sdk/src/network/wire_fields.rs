@@ -154,7 +154,7 @@ pub(super) fn check_sources(evidence: &Evidence, sources: &SourceSet) -> Result<
 }
 
 #[expect(clippy::result_large_err, reason = "SDK errors are returned by value")]
-pub(in crate::network) fn decode_accepted<T: Serialize>(
+pub(in crate::network) fn decode_accepted<T: crate::wire::product::operation::FlowOutput>(
     reply: &Response,
     evidence: &Evidence,
     decode: impl FnOnce(&[u8], &Evidence) -> Result<T, Error>,
@@ -164,7 +164,11 @@ pub(in crate::network) fn decode_accepted<T: Serialize>(
         .map_err(|error| evidence.screen_error(*error))
 }
 
-pub(in crate::network) fn decode_clean_accepted<'a, T: Serialize, E>(
+pub(in crate::network) fn decode_clean_accepted<
+    'a,
+    T: crate::wire::product::operation::FlowOutput,
+    E,
+>(
     response: &'a Response,
     missing_receipt: impl FnOnce() -> E,
     decode: impl FnOnce(&[u8]) -> Result<T, E>,

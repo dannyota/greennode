@@ -954,59 +954,128 @@ async fn flow_check_refuses_two_call_cli_cleanup_without_declared_source() {
     assert!(stdout.is_empty());
     assert!(String::from_utf8(stderr).unwrap().contains("was deleted"));
 
-    let copy_dir = std::env::temp_dir().join(format!(
-        "greennode-flow-copy-{}-{}",
+    for (name, explained) in [("example", false), ("key-1", true)] {
+        let copy_dir = std::env::temp_dir().join(format!(
+            "greennode-flow-copy-{}-{}",
+            std::process::id(),
+            getrandom::u64().unwrap(),
+        ));
+        std::fs::create_dir(&copy_dir).unwrap();
+        let copy_dest = copy_dir.join("key");
+        let unproven = Server::start(vec![
+            response(
+                "201 Created",
+                include_str!("../../greennode-sdk/tests/fixtures/compute/ssh-key-created.json"),
+            ),
+            response("204 No Content", ""),
+        ]);
+        let (create_exit, delete_exit, flow_refusal) =
+            greennode_sdk::testing::flow_check_composite_scope(
+                "two_call_cli_unproven_copy",
+                &[],
+                None,
+                async {
+                    let (first, _, _) = Box::pin(invoke(
+                        &unproven,
+                        &[
+                            "create-ssh-key",
+                            "--project-id",
+                            "proj-1",
+                            "--name",
+                            name,
+                            "--secret-file",
+                            copy_dest.to_str().unwrap(),
+                        ],
+                        false,
+                    ))
+                    .await;
+                    let (second, _, stderr) = Box::pin(invoke(
+                        &unproven,
+                        &[
+                            "delete-ssh-key",
+                            "--project-id",
+                            "proj-1",
+                            "--ssh-key-id",
+                            "key-1",
+                            "--yes",
+                        ],
+                        false,
+                    ))
+                    .await;
+                    let flow_refusal = serde_json::from_slice::<serde_json::Value>(&stderr)
+                        .ok()
+                        .and_then(|value| {
+                            value.get("error")?.get("code")?.as_str().map(str::to_owned)
+                        })
+                        .is_some_and(|code| code == "ResponseSourceCheck");
+                    (first, second, flow_refusal)
+                },
+            )
+            .await;
+        let _ = std::fs::remove_file(copy_dest);
+        std::fs::remove_dir(copy_dir).unwrap();
+        assert_eq!(create_exit, ExitCode::SUCCESS);
+        assert_eq!(
+            delete_exit,
+            if explained {
+                ExitCode::SUCCESS
+            } else {
+                ExitCode::from(1)
+            }
+        );
+        assert_eq!(flow_refusal, !explained);
+        assert_eq!(unproven.requests(), if explained { 2 } else { 1 });
+    }
+}
+
+#[tokio::test]
+async fn cli_json_file_registers_explicit_default_input_as_origin() {
+    let directory = std::env::temp_dir().join(format!(
+        "greennode-flow-json-{}-{}",
         std::process::id(),
         getrandom::u64().unwrap(),
     ));
-    std::fs::create_dir(&copy_dir).unwrap();
-    let copy_dest = copy_dir.join("key");
-    let unproven = Server::start(vec![
+    std::fs::create_dir(&directory).unwrap();
+    let path = directory.join("input.json");
+    std::fs::write(&path, br#"{"Page":0}"#).unwrap();
+    let source = format!("file://{}", path.display());
+    let server = Server::start(vec![
         response(
-            "201 Created",
-            include_str!("../../greennode-sdk/tests/fixtures/compute/ssh-key-created.json"),
+            "200 OK",
+            r#"{"listData":[{"uuid":"0"}],"page":1,"pageSize":10000,"totalPage":1,"totalItem":1}"#,
         ),
-        response("204 No Content", ""),
+        response("200 OK", r#"{"data":{"uuid":"0"}}"#),
     ]);
-    let (create_exit, delete_exit) = greennode_sdk::testing::flow_check_scope(
-        "two_call_cli_unproven_copy",
+    let (first, second) = greennode_sdk::testing::flow_check_composite_scope(
+        "cli json file origin",
         &[],
         None,
-        RequestContext::with_response_screening(async {
+        async {
             let (first, _, _) = Box::pin(invoke(
-                &unproven,
+                &server,
                 &[
-                    "create-ssh-key",
+                    "list-servers",
                     "--project-id",
                     "proj-1",
-                    "--name",
-                    "example",
-                    "--secret-file",
-                    copy_dest.to_str().unwrap(),
+                    "--cli-input-json",
+                    &source,
                 ],
                 false,
             ))
             .await;
             let (second, _, _) = Box::pin(invoke(
-                &unproven,
-                &[
-                    "delete-ssh-key",
-                    "--project-id",
-                    "proj-1",
-                    "--ssh-key-id",
-                    "key-1",
-                    "--yes",
-                ],
+                &server,
+                &["get-server", "--project-id", "proj-1", "--server-id", "0"],
                 false,
             ))
             .await;
             (first, second)
-        }),
+        },
     )
     .await;
-    let _ = std::fs::remove_file(copy_dest);
-    std::fs::remove_dir(copy_dir).unwrap();
-    assert_eq!(create_exit, ExitCode::SUCCESS);
-    assert_eq!(delete_exit, ExitCode::from(2));
-    assert_eq!(unproven.requests(), 1);
+    std::fs::remove_file(path).unwrap();
+    std::fs::remove_dir(directory).unwrap();
+    assert_eq!(first, ExitCode::SUCCESS);
+    assert_eq!(server.requests(), 2);
+    assert_eq!(second, ExitCode::SUCCESS);
 }

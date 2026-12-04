@@ -16,6 +16,7 @@ use super::{Client, failure};
 
 /// Server configuration for both an order and its quote.
 #[derive(Clone, Default)]
+#[cfg_attr(any(test, feature = "test-support"), derive(serde::Serialize))]
 pub struct CreateServerInput {
     /// Name of the server.
     pub name: String,
@@ -50,6 +51,7 @@ pub struct CreateServerInput {
     /// Optional server group.
     pub server_group_id: String,
     /// Cloud-init configuration for guest login, excluded from pricing.
+    #[cfg_attr(any(test, feature = "test-support"), serde(skip_serializing))]
     pub user_data: Option<Secret>,
     /// Enable automatic renewal.
     pub auto_renew: bool,
@@ -120,6 +122,9 @@ impl Client {
         input: CreateServerInput,
     ) -> Result<GetQuoteOutput, Failure<GetQuoteOutput>> {
         crate::wire::product::exit::finish!("compute.QuoteCreateServer", async {
+            #[cfg(any(test, feature = "test-support"))]
+            self.session
+                .record_origin_input(&input, Some(&CreateServerInput::default()));
             let info = server_info("compute.QuoteCreateServer", &input)
                 .map_err(|error| failure(*error))?;
             let mut evidence = Evidence::new();
@@ -151,6 +156,7 @@ impl Client {
         input: ResizeServerInput,
     ) -> Result<GetQuoteOutput, Failure<GetQuoteOutput>> {
         crate::wire::product::exit::finish!("compute.QuoteResizeServer", async {
+            crate::wire::product::exit::record_origins!(self.session, input, ResizeServerInput; server_id, flavor_id, max_price, no_wait);
             let info = resize_info("compute.QuoteResizeServer", &input)
                 .map_err(|error| failure(*error))?;
             let ctx = self.server_deadline(ctx);

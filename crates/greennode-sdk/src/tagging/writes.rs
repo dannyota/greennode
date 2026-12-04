@@ -7,8 +7,9 @@ use crate::wire::product::{
 use serde_json::{Value, json};
 
 #[derive(Default, Deserialize)]
+#[cfg_attr(any(test, feature = "test-support"), derive(serde::Serialize))]
 struct RawSnapshot {
-    #[serde(skip)]
+    #[serde(skip_deserializing)]
     guarded: Option<Guarded<Vec<Tag>>>,
 }
 
@@ -37,6 +38,7 @@ impl Output for RawSnapshot {
 }
 
 #[derive(Default, Deserialize)]
+#[cfg_attr(any(test, feature = "test-support"), derive(serde::Serialize))]
 struct Acknowledgement {
     #[serde(skip)]
     sources: Option<SourceSet>,
@@ -135,6 +137,7 @@ impl Client {
         input: TagResourceInput,
     ) -> Result<Value, Failure<Value>> {
         crate::wire::product::exit::finish!("tagging.TagResource", async {
+            crate::wire::product::exit::record_origins_unset!(self.session, input; resource_id, resource_type, key, value);
             self.replace_tag(
                 ctx,
                 &input.resource_id,
@@ -153,6 +156,7 @@ impl Client {
         input: UntagResourceInput,
     ) -> Result<Value, Failure<Value>> {
         crate::wire::product::exit::finish!("tagging.UntagResource", async {
+            crate::wire::product::exit::record_origins_unset!(self.session, input; resource_id, resource_type, key);
             self.replace_tag(
                 ctx,
                 &input.resource_id,

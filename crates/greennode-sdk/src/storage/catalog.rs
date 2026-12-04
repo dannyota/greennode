@@ -112,6 +112,7 @@ impl Client {
         input: ListProjectTypesInput,
     ) -> Result<ListProjectTypesOutput, Failure<ListProjectTypesOutput>> {
         crate::wire::product::exit::finish!("storage.ListProjectTypes", async {
+            crate::wire::product::exit::record_origins!(self.session, input, ListProjectTypesInput; region);
             self.read_project_types(ctx, &input.region)
                 .await
                 .map_err(|error| read_failure(*error))
@@ -125,6 +126,7 @@ impl Client {
         input: CreateProjectInput,
     ) -> Result<QuoteCreateProjectOutput, Failure<QuoteCreateProjectOutput>> {
         crate::wire::product::exit::finish!("storage.QuoteCreateProject", async {
+            crate::wire::product::exit::record_origins_unset!(self.session, input; region, name, type_name, quota_gb, max_price, no_wait);
             self.project_quote(ctx, &input, &mut Evidence::new())
                 .await
                 .map_err(|error| read_failure(*error))

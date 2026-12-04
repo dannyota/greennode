@@ -87,6 +87,7 @@ impl Client {
         input: CreateNatInstanceInput,
     ) -> Result<CreateNatInstanceOutput, Failure<CreateNatInstanceOutput>> {
         crate::wire::product::exit::finish!("network.CreateNATInstance", async {
+            crate::wire::product::exit::record_origins_unset!(self.session, input; name, zone_id, availability_zone_id, package_id, vpc_id, max_price);
             let mut evidence = self
                 .request_evidence_from(ctx, Evidence::for_write())
                 .map_err(not_sent)?;

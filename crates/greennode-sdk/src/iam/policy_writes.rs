@@ -123,6 +123,21 @@ impl Client {
         input: CreatePolicyInput,
     ) -> Result<CreatePolicyOutput, Failure<CreatePolicyOutput>> {
         crate::wire::product::exit::finish!("iam.CreatePolicy", async {
+            #[cfg(any(test, feature = "test-support"))]
+            self.session.record_origin_input(
+                &(
+                    &input.name,
+                    &input.description,
+                    input
+                        .statements
+                        .iter()
+                        .map(|statement| {
+                            (&statement.effect, &statement.actions, &statement.resources)
+                        })
+                        .collect::<Vec<_>>(),
+                ),
+                None,
+            );
             if input.name.is_empty() {
                 return Err(guard_failed(invalid_input(format!(
                     "{CREATE} requires Name"
@@ -243,6 +258,23 @@ impl Client {
         input: UpdatePolicyInput,
     ) -> Result<UpdatePolicyOutput, Failure<UpdatePolicyOutput>> {
         crate::wire::product::exit::finish!("iam.UpdatePolicy", async {
+            #[cfg(any(test, feature = "test-support"))]
+            self.session.record_origin_input(
+                &(
+                    &input.policy_id,
+                    &input.name,
+                    &input.description,
+                    input.statements.as_ref().map(|statements| {
+                        statements
+                            .iter()
+                            .map(|statement| {
+                                (&statement.effect, &statement.actions, &statement.resources)
+                            })
+                            .collect::<Vec<_>>()
+                    }),
+                ),
+                None,
+            );
             let id = input.policy_id.as_str();
             if let Some(statements) = &input.statements {
                 validate_statements(UPDATE, statements)?;
@@ -341,6 +373,8 @@ impl Client {
         input: DeletePolicyInput,
     ) -> Result<DeletePolicyOutput, Failure<DeletePolicyOutput>> {
         crate::wire::product::exit::finish!("iam.DeletePolicy", async {
+            #[cfg(any(test, feature = "test-support"))]
+            self.session.record_origin_input(&input, None);
             let id = input.policy_id.as_str();
             let mut evidence = self.write_evidence(ctx, DELETE, &[("PolicyID", id)], &[])?;
             let mut guard = Guard::new(self, ctx, DELETE, &mut evidence).await?;

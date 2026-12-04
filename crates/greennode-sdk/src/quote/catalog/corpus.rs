@@ -265,11 +265,12 @@ async fn run_case(case: &Case, server: &Server) -> Result<Option<Value>, CaseFai
                     body: Some(&body),
                 })
                 .await?;
-            let value = super::value(OP, &raw)?;
             if case.service == "instance" {
-                serde_json::to_value(decode::instance(OP, &value)?)
+                let price = raw.decode(|raw| decode::instance(OP, &super::value(OP, raw)?))?;
+                serde_json::to_value(price)
             } else {
-                let quote = decode::estimate(OP, &value, storage)?;
+                let quote =
+                    raw.decode(|raw| decode::estimate(OP, &super::value(OP, raw)?, storage))?;
                 let breakdown: Vec<_> = quote.breakdown.into_iter().map(|line| {
                     serde_json::json!({"Name":line.name,"MonthlyPrice":line.monthly_price})
                 }).collect();

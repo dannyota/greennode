@@ -173,6 +173,7 @@ impl Client {
         input: ListHostedZonesInput,
     ) -> Result<ListHostedZonesOutput, Failure<ListHostedZonesOutput>> {
         crate::wire::product::exit::finish!("dns.ListHostedZones", async {
+            crate::wire::product::exit::record_origins!(self.session, input, ListHostedZonesInput; name, page, size);
             let page = page_value(input.page, DEFAULT_PAGE);
             let size = page_value(input.size, DEFAULT_PAGE_SIZE);
             let mut query = vec![("page", page.as_str()), ("size", size.as_str())];
@@ -193,6 +194,7 @@ impl Client {
         input: GetHostedZoneInput,
     ) -> Result<GetHostedZoneOutput, Failure<GetHostedZoneOutput>> {
         crate::wire::product::exit::finish!("dns.GetHostedZone", async {
+            crate::wire::product::exit::record_origins_unset!(self.session, input; hosted_zone_id);
             check_ids(GET_ZONE, &[("HostedZoneID", &input.hosted_zone_id)])?;
             let operation = read_operation(GET_ZONE, "v1/dns/hosted-zone/{}");
             let response: Detail<HostedZone> = self
@@ -211,6 +213,7 @@ impl Client {
         input: ListRecordsInput,
     ) -> Result<ListRecordsOutput, Failure<ListRecordsOutput>> {
         crate::wire::product::exit::finish!("dns.ListRecords", async {
+            crate::wire::product::exit::record_origins_unset!(self.session, input; hosted_zone_id, name);
             check_ids(LIST_RECORDS, &[("HostedZoneID", &input.hosted_zone_id)])?;
             let filter = [("name", input.name.as_str())];
             let query = if input.name.is_empty() {
@@ -244,6 +247,7 @@ impl Client {
         input: GetRecordInput,
     ) -> Result<GetRecordOutput, Failure<GetRecordOutput>> {
         crate::wire::product::exit::finish!("dns.GetRecord", async {
+            crate::wire::product::exit::record_origins_unset!(self.session, input; hosted_zone_id, record_id);
             check_ids(
                 GET_RECORD,
                 &[

@@ -37,7 +37,7 @@ impl From<Box<Error>> for AcknowledgementError {
     }
 }
 
-pub(super) trait Wire: Default {
+pub(super) trait Wire: Default + crate::wire::product::operation::FlowOutput {
     const SHAPE: Shape<'static> = Shape::Any;
 
     fn decode(raw: &RawValue) -> Result<Self, serde_json::Error>;
@@ -367,6 +367,7 @@ impl<T: Screen> Screen for BTreeMap<String, T> {
 }
 
 #[derive(Default)]
+#[cfg_attr(any(test, feature = "test-support"), derive(serde::Serialize))]
 pub(super) struct Body<T>(pub(super) T);
 
 impl<'de, T: Wire> Deserialize<'de> for Body<T> {

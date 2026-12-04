@@ -1,6 +1,31 @@
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 
+#[cfg(any(test, feature = "test-support"))]
+pub(crate) fn origin_resource_field(name: &str) -> bool {
+    matches!(
+        name,
+        "zoneId"
+            | "flavorId"
+            | "imageId"
+            | "rootDiskSize"
+            | "rootDiskTypeId"
+            | "dataDiskSize"
+            | "dataDiskTypeId"
+            | "encryptionVolume"
+            | "period"
+            | "isPoc"
+            | "volumeTypeId"
+            | "size"
+            | "encryptionType"
+            | "type"
+            | "isBuyMorePo"
+            | "quota"
+            | "purchaseTypeId"
+            | "projectType"
+    )
+}
+
 pub(crate) fn regional(
     resource: &str,
     action: &str,

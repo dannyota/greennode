@@ -377,9 +377,11 @@ impl<'a> EndpointQuote<'a> {
 
     pub(super) async fn endpoint_inventory(
         &mut self,
+        create: bool,
     ) -> Result<(Vec<Box<RawValue>>, SourceSet), Error> {
         self.scan(Scan {
             require_paging: true,
+            delete_projection: !create,
             ..Scan::new(
                 Read::new(
                     self.operation,

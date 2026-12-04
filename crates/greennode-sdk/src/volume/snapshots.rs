@@ -96,6 +96,7 @@ impl Client {
         input: ListSnapshotsInput,
     ) -> Result<ListSnapshotsOutput, Failure<ListSnapshotsOutput>> {
         crate::wire::product::exit::finish!("volume.ListSnapshots", async {
+            crate::wire::product::exit::record_origins!(self.session, input, ListSnapshotsInput; volume_id, page, size);
             output(
                 self.snapshots(
                     ctx,
@@ -160,6 +161,8 @@ impl Client {
         _input: ListAllSnapshotsInput,
     ) -> Result<ListAllSnapshotsOutput, Failure<ListAllSnapshotsOutput>> {
         crate::wire::product::exit::finish!("volume.ListAllSnapshots", async {
+            #[cfg(any(test, feature = "test-support"))]
+            self.session.record_origin_input(&(), Some(&()));
             output(self.all_snapshots(ctx).await)
         })
     }
@@ -215,6 +218,7 @@ impl Client {
         input: ListSnapshotBackendsInput,
     ) -> Result<ListSnapshotBackendsOutput, Failure<ListSnapshotBackendsOutput>> {
         crate::wire::product::exit::finish!("volume.ListSnapshotBackends", async {
+            crate::wire::product::exit::record_origins!(self.session, input, ListSnapshotBackendsInput; name);
             output(
                 async {
                     if input.name.trim().is_empty() {
@@ -249,6 +253,7 @@ impl Client {
         input: ListSnapshotPoliciesInput,
     ) -> Result<ListSnapshotPoliciesOutput, Failure<ListSnapshotPoliciesOutput>> {
         crate::wire::product::exit::finish!("volume.ListSnapshotPolicies", async {
+            crate::wire::product::exit::record_origins!(self.session, input, ListSnapshotPoliciesInput; backend_id, page, size);
             output(async {
                 if !response_id(&input.backend_id) {
                     return Err(invalid("vngcloud: invalid input: volume.ListSnapshotPolicies requires BackendID to match ^[A-Za-z0-9_-]+$"));

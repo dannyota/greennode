@@ -22,6 +22,7 @@ fn numeric_json_screening_detects_encoded_credentials_without_refusing_zero() {
 }
 
 #[derive(Default, serde::Deserialize)]
+#[cfg_attr(any(test, feature = "test-support"), derive(serde::Serialize))]
 pub(super) struct Json(Value);
 
 impl std::fmt::Debug for Json {

@@ -26,9 +26,18 @@ impl Client {
         input: ListFlavorZonesInput,
     ) -> Result<ListFlavorZonesOutput, Failure<ListFlavorZonesOutput>> {
         crate::wire::product::exit::finish!("compute.ListFlavorZones", async {
+            crate::wire::product::exit::record_origins!(self.session, input, ListFlavorZonesInput; zone_id);
             let mut evidence = Evidence::new();
-            let envelope = self.read(ctx, &ZONES, &[], &[], &mut evidence).await?;
-            let mut zones: Vec<FlavorZone> = envelope.field("flavorZones", &ZONES, &evidence)?;
+            let mut zones: Vec<FlavorZone> = self
+                .read_with_sources(
+                    ctx,
+                    &ZONES,
+                    &[],
+                    "flavorZones",
+                    &mut evidence,
+                    &SourceSet::default(),
+                )
+                .await?;
             if !input.zone_id.is_empty() {
                 zones.retain(|row| row.zone_id == input.zone_id);
             }
@@ -45,6 +54,7 @@ impl Client {
         input: ListFlavorsInput,
     ) -> Result<ListFlavorsOutput, Failure<ListFlavorsOutput>> {
         crate::wire::product::exit::finish!("compute.ListFlavors", async {
+            crate::wire::product::exit::record_origins!(self.session, input, ListFlavorsInput; flavor_zone_id, zone_id, name);
             if input.flavor_zone_id.is_empty() == input.zone_id.is_empty() {
                 return Err(failure(invalid_input(
                     "compute.ListFlavors requires exactly one of FlavorZoneID and ZoneID",

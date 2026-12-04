@@ -210,6 +210,7 @@ async fn cached_project_access_registers_the_producer_in_a_fresh_scope() {
             br#"{"projects":[{"projectId":"selected","name":"cached-project-name"}]}"#,
         ),
         project_response(b"{}"),
+        project_response(b"{}"),
     ]);
     let config = project_config(&server, None);
     let session = config.session();
@@ -234,10 +235,10 @@ async fn cached_project_access_registers_the_producer_in_a_fresh_scope() {
                     query: &[("name", &first.name)],
                     body: None,
                 })
-                .await;
-            assert_eq!(server.requests(), 1);
-            let error = result.unwrap_err();
-            assert_eq!(error.api_error().unwrap().code(), "ResponseSourceCheck");
+                .await
+                .and_then(|raw| raw.decode(|raw| crate::quote::catalog::value(USE_NAME, raw)));
+            assert!(result.is_ok());
+            assert_eq!(server.requests(), 2);
             catalog
                 .exchange(Request {
                     operation: USE_ID,
@@ -248,10 +249,11 @@ async fn cached_project_access_registers_the_producer_in_a_fresh_scope() {
                     body: None,
                 })
                 .await
+                .and_then(|raw| raw.decode(|raw| crate::quote::catalog::value(USE_ID, raw)))
         }),
     )
     .await;
-    assert_eq!(server.requests(), 2);
+    assert_eq!(server.requests(), 3);
     assert!(result.is_ok());
 }
 

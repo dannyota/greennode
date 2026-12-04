@@ -145,16 +145,6 @@ impl Response {
     }
 
     #[cfg(any(test, feature = "test-support"))]
-    pub(in crate::wire::product) fn record_flow(
-        &self,
-        shape: &'static crate::wire::strict_json::Shape<'static>,
-    ) {
-        if let Some(request) = &self.request {
-            request.record_flow(&self.body, shape);
-        }
-    }
-
-    #[cfg(any(test, feature = "test-support"))]
     pub(crate) fn discard_flow(&self) {
         if let Some(producer) = self
             .request
@@ -162,13 +152,6 @@ impl Response {
             .and_then(absence::RequestIdentity::flow_producer)
         {
             producer.discard();
-        }
-    }
-
-    pub(crate) fn accept_read(&self) {
-        #[cfg(any(test, feature = "test-support"))]
-        if !self.flow.typed {
-            self.record_flow(&crate::wire::strict_json::Shape::Any);
         }
     }
 
@@ -207,16 +190,36 @@ impl Response {
         decode: impl FnOnce(&[u8]) -> Result<T, Box<crate::Error>>,
     ) -> Result<T, Box<crate::Error>> {
         let result = self.decode_projected_body(decode);
-        if result.is_ok() {
-            self.accept_read();
-        } else {
-            #[cfg(any(test, feature = "test-support"))]
+        #[cfg(any(test, feature = "test-support"))]
+        if result.is_err() {
             self.discard_flow();
         }
         result
     }
 
-    pub(crate) fn decode_accepted_projection<T: serde::Serialize>(
+    pub(crate) fn decode_deferred<T>(
+        &self,
+        decode: impl FnOnce(&[u8]) -> Result<T, Box<crate::Error>>,
+    ) -> Result<T, Box<crate::Error>> {
+        let result = self.decode_projected_body(decode);
+        #[cfg(any(test, feature = "test-support"))]
+        if result.is_err() {
+            self.discard_flow();
+        }
+        result
+    }
+
+    pub(crate) fn finish_deferred<T: operation::FlowOutput, E>(&self, result: &Result<T, E>) {
+        #[cfg(any(test, feature = "test-support"))]
+        match result {
+            Ok(value) => self.record_projection(value),
+            Err(_) => self.discard_flow(),
+        }
+        #[cfg(not(any(test, feature = "test-support")))]
+        let _ = result;
+    }
+
+    pub(crate) fn decode_accepted_projection<T: operation::FlowOutput>(
         &self,
         decode: impl FnOnce(&[u8]) -> Result<T, Box<crate::Error>>,
     ) -> Result<T, Box<crate::Error>> {
@@ -236,7 +239,7 @@ impl Response {
             let value = decode(body)?;
             #[cfg(any(test, feature = "test-support"))]
             if !self.flow.typed {
-                self.record_flow(&T::SCHEMA);
+                self.record_projection(&value);
             }
             Ok(value)
         })
@@ -268,7 +271,7 @@ impl Response {
         response::with_budget(&self.work, || decode(receipt.body()))
     }
 
-    pub(crate) fn decode_monitor_write<T>(
+    pub(crate) fn decode_monitor_write<T: operation::FlowOutput>(
         &self,
         decode: impl FnOnce(&[u8]) -> Result<T, Box<crate::Error>>,
     ) -> Result<T, Box<crate::Error>> {
@@ -288,8 +291,8 @@ impl Response {
         let result = response::with_budget(&self.work, || decode(receipt.body()));
         #[cfg(any(test, feature = "test-support"))]
         if !self.flow.typed {
-            if result.is_ok() {
-                self.record_flow(&crate::wire::strict_json::Shape::Any);
+            if let Ok(value) = &result {
+                self.record_projection(value);
             } else {
                 self.discard_flow();
             }

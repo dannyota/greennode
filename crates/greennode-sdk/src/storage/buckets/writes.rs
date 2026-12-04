@@ -53,6 +53,7 @@ impl Client {
         input: CreateBucketInput,
     ) -> Result<CreateBucketOutput, Failure<CreateBucketOutput>> {
         crate::wire::product::exit::finish!("storage.CreateBucket", async {
+            crate::wire::product::exit::record_origins!(self.session, input, CreateBucketInput; region, project_id, bucket, encryption);
             let mut evidence = self.write_evidence();
             let region = self
                 .bucket_region(
@@ -133,6 +134,7 @@ impl Client {
         input: DeleteBucketInput,
     ) -> Result<DeleteBucketOutput, Failure<DeleteBucketOutput>> {
         crate::wire::product::exit::finish!("storage.DeleteBucket", async {
+            crate::wire::product::exit::record_origins!(self.session, input, DeleteBucketInput; region, project_id, bucket, no_wait);
             let mut evidence = self.write_evidence();
             let region = self
                 .bucket_region(

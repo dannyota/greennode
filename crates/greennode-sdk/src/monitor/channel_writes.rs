@@ -184,6 +184,8 @@ impl Client {
         input: CreateChannelInput,
     ) -> Result<CreateChannelOutput, Failure<CreateChannelOutput>> {
         crate::wire::product::exit::finish!("monitor.CreateChannel", async {
+            #[cfg(any(test, feature = "test-support"))]
+            self.session.record_origin_input(&(&input.name, &input.r#type, matches!(input.r#type.as_str(), "Email" | "SMS" | "Telegram").then_some(&input.address), input.headers.iter().map(|header| &header.key).collect::<Vec<_>>()), None);
             required(
                 CREATE.id,
                 [
@@ -292,6 +294,8 @@ impl Client {
         input: UpdateChannelInput,
     ) -> Result<UpdateChannelOutput, Failure<UpdateChannelOutput>> {
         crate::wire::product::exit::finish!("monitor.UpdateChannel", async {
+            #[cfg(any(test, feature = "test-support"))]
+            self.session.record_origin_input(&(&input.channel_id, &input.name, input.headers.as_ref().map(|headers| headers.iter().map(|header| &header.key).collect::<Vec<_>>())), None);
             check_path_id(UPDATE.id, "ChannelID", &input.channel_id).map_err(before_write)?;
             if input.name.is_none() && input.address.is_none() && input.headers.is_none() {
                 return Err(not_sent(invalid(
@@ -435,6 +439,8 @@ impl Client {
         input: DeleteChannelInput,
     ) -> Result<DeleteChannelOutput, Failure<DeleteChannelOutput>> {
         crate::wire::product::exit::finish!("monitor.DeleteChannel", async {
+            #[cfg(any(test, feature = "test-support"))]
+            self.session.record_origin_input(&input, None);
             check_path_id(DELETE.id, "ChannelID", &input.channel_id).map_err(before_write)?;
             let mut evidence = self
                 .write_evidence(ctx, &[&input.channel_id])
@@ -452,6 +458,8 @@ impl Client {
         input: SendChannelOtpInput,
     ) -> Result<SendChannelOtpOutput, Failure<SendChannelOtpOutput>> {
         crate::wire::product::exit::finish!("monitor.SendChannelOTP", async {
+            #[cfg(any(test, feature = "test-support"))]
+            self.session.record_origin_input(&(&input.r#type, matches!(input.r#type.as_str(), "Email" | "SMS" | "Telegram").then_some(&input.address), input.headers.iter().map(|header| &header.key).collect::<Vec<_>>()), None);
             required(
                 SEND.id,
                 [("Type", &input.r#type), ("Address", &input.address)],

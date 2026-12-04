@@ -204,6 +204,7 @@ impl Client {
         input: GetQuotaStatusInput,
     ) -> Result<GetQuotaStatusOutput, Failure<GetQuotaStatusOutput>> {
         crate::wire::product::exit::finish!("monitor.GetQuotaStatus", async {
+            crate::wire::product::exit::record_origins!(self.session, input, GetQuotaStatusInput; kind);
             let all = [Kind::Synthetic, Kind::Email, Kind::Sms];
             let kinds = match crate::go_text::go_lower(&input.kind).as_str() {
                 "" => &all[..],
@@ -492,8 +493,9 @@ pub(super) async fn read_synthetic_detail(
                 .await?
         }
         DetailRead::Output => {
-            let raw = reader.get(ROUTE, &[&fields.id]).await?;
-            reader.decode(synthetic_detail(&raw, fields))?
+            reader
+                .get_projected(ROUTE, &[&fields.id], |raw| synthetic_detail(raw, fields))
+                .await?
         }
     };
     if [&fields.id, &fields.package_id, &detail.class_id]

@@ -235,12 +235,14 @@ impl Run<'_> {
                     )
                     .await
                     .and_then(|raw| {
-                        let value = catalog::value(CUSTOM, &raw)?;
-                        let rows = array_rows(CUSTOM, &value, None)?;
-                        if !rows.is_empty() {
-                            return Err(invalid(CUSTOM, 200));
-                        }
-                        self.catalog.rows(0)
+                        raw.decode(|raw| {
+                            let value = catalog::value(CUSTOM, raw)?;
+                            let rows = array_rows(CUSTOM, &value, None)?;
+                            if !rows.is_empty() {
+                                return Err(invalid(CUSTOM, 200));
+                            }
+                            self.catalog.rows(0)
+                        })
                     });
                 if let Err(error) = result {
                     self.record(CUSTOM, &zone.id, error)?;

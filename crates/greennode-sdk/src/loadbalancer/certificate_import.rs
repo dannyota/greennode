@@ -105,6 +105,16 @@ impl Client {
         input: ImportCertificateInput,
     ) -> Result<ImportCertificateOutput, Failure<ImportCertificateOutput>> {
         crate::wire::product::exit::finish!("loadbalancer.ImportCertificate", async {
+            #[cfg(any(test, feature = "test-support"))]
+            self.session.record_origin_input(
+                &(
+                    &input.name,
+                    &input.r#type,
+                    &input.certificate,
+                    &input.certificate_chain,
+                ),
+                None,
+            );
             let mut evidence = self
                 .order_evidence(ctx)
                 .map_err(|error| super::write::not_sent(*error))?;

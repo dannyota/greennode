@@ -16,8 +16,13 @@ use zeroize::Zeroizing;
 
 mod json;
 mod lifetime;
+pub(crate) mod origin;
+mod projection;
 use json::{array, check_json, object, scalar, wipe_cow};
 pub(in crate::wire::product) use lifetime::ReplyDisposition;
+pub(in crate::wire::product) use projection::{
+    record_acknowledgement, record_cached_projection, record_projection,
+};
 
 const MAX_PRODUCERS: usize = 4096;
 const MAX_FIELDS: usize = 131_072;
@@ -90,7 +95,6 @@ struct Exemption {
 
 struct Fixture {
     name: &'static str,
-    declared_empty: &'static [&'static str],
     exemption: Option<Exemption>,
 }
 
@@ -101,7 +105,7 @@ tokio::task_local! {
 
 pub(crate) async fn fixture_scope<T>(
     name: &'static str,
-    declared_empty: &'static [&'static str],
+    _declared_empty: &'static [&'static str],
     exemption: Option<crate::testing::FlowExemption<'_>>,
     future: impl Future<Output = T>,
 ) -> T {
@@ -118,21 +122,20 @@ pub(crate) async fn fixture_scope<T>(
         }
     });
     FIXTURE
-        .scope(
-            Arc::new(Fixture {
-                name,
-                declared_empty,
-                exemption,
-            }),
-            future,
-        )
+        .scope(Arc::new(Fixture { name, exemption }), future)
         .await
 }
 
 pub(super) async fn screening_scope<T>(future: impl Future<Output = T>) -> T {
-    let Ok(fixture) = FIXTURE.try_with(Arc::clone) else {
+    if active() {
         return future.await;
-    };
+    }
+    let fixture = FIXTURE.try_with(Arc::clone).unwrap_or_else(|_| {
+        Arc::new(Fixture {
+            name: "full SDK suite",
+            exemption: None,
+        })
+    });
     LEDGER
         .scope(RefCell::new(Ledger::new(fixture)), async {
             let result = future.await;
@@ -142,25 +145,91 @@ pub(super) async fn screening_scope<T>(future: impl Future<Output = T>) -> T {
         .await
 }
 
+pub(crate) async fn composite_scope<T>(
+    name: &'static str,
+    declared_empty: &'static [&'static str],
+    exemption: Option<crate::testing::FlowExemption<'_>>,
+    future: impl Future<Output = T>,
+) -> T {
+    fixture_scope(name, declared_empty, exemption, screening_scope(future)).await
+}
+
 #[derive(Clone, Copy)]
 pub(in crate::wire::product) struct Occurrence {
     operation: &'static str,
     number: usize,
-    checked: bool,
 }
 
 pub(in crate::wire::product) fn active() -> bool {
     LEDGER.try_with(|_| ()).is_ok()
 }
 
+fn origin(value: Scalar<'_>) {
+    let _ = LEDGER.try_with(|ledger| {
+        let mut ledger = ledger.borrow_mut();
+        if ledger.sealed {
+            return;
+        }
+        let mut added = usize::from(ledger.origins.insert(value.exact()));
+        if let Some(decimal) = value.decimal(false) {
+            added += usize::from(ledger.origins.insert(decimal));
+        }
+        ledger.charge(added);
+    });
+}
+
+pub(crate) fn contains_origin(value: &str) -> bool {
+    let normalized = Zeroizing::new(crate::model::wire::go_json(value.as_bytes()).into_owned());
+    LEDGER
+        .try_with(|ledger| {
+            let ledger = ledger.borrow();
+            let value = Scalar::Text(&normalized);
+            ledger.origins.contains(&value.exact())
+                || value
+                    .decimal(true)
+                    .is_some_and(|number| ledger.origins.contains(&number))
+        })
+        .unwrap_or(false)
+}
+
+pub(crate) fn contains_boolean_origin(value: bool) -> bool {
+    let value = Scalar::Boolean(if value { "true" } else { "false" });
+    LEDGER
+        .try_with(|ledger| ledger.borrow().origins.contains(&value.exact()))
+        .unwrap_or(false)
+}
+
+pub(crate) fn origin_text(value: &str) {
+    let normalized = Zeroizing::new(crate::model::wire::go_json(value.as_bytes()).into_owned());
+    origin(Scalar::Text(&normalized));
+}
+
+pub(crate) fn origin_json(value: &[u8]) {
+    let normalized = Zeroizing::new(crate::model::wire::go_json(value).into_owned());
+    if let Ok(raw) = serde_json::from_str::<&RawValue>(&normalized) {
+        let mut slot = Zeroizing::new(String::new());
+        check_json(
+            raw,
+            &mut slot,
+            &|_, value| {
+                origin(value);
+                Ok(())
+            },
+            0,
+        )
+        .expect("origin collection is infallible");
+    }
+}
+
 pub(in crate::wire::product) fn request(
     operation: &'static str,
-    declared: bool,
+    _declared: bool,
 ) -> Option<Occurrence> {
     LEDGER
         .try_with(|ledger| {
             let mut ledger = ledger.borrow_mut();
             ledger.check_pending();
+            ledger.sealed = true;
             ledger.requests += 1;
             assert!(
                 ledger.requests <= MAX_REQUESTS,
@@ -169,12 +238,7 @@ pub(in crate::wire::product) fn request(
             let count = ledger.occurrences.entry(operation).or_insert(0);
             *count += 1;
             let number = *count;
-            let checked = declared || ledger.fixture.declared_empty.contains(&operation);
-            Occurrence {
-                operation,
-                number,
-                checked,
-            }
+            Occurrence { operation, number }
         })
         .ok()
 }
@@ -222,12 +286,7 @@ impl Producer {
         *self.disposition.lock().expect("flow disposition lock") = Disposition::Discarded;
     }
 
-    pub(in crate::wire::product) fn decoded(
-        self: &Arc<Self>,
-        body: &[u8],
-        shape: &Shape<'static>,
-        leading: bool,
-    ) {
+    pub(in crate::wire::product) fn decoded(self: &Arc<Self>, body: &[u8]) {
         if matches!(
             *self.disposition.lock().expect("flow disposition lock"),
             Disposition::Decoded {
@@ -238,15 +297,7 @@ impl Producer {
             return;
         }
         let mut fields = BTreeSet::new();
-        let raw = if leading {
-            crate::go_json::raw_message(body)
-                .ok()
-                .flatten()
-                .unwrap_or_default()
-        } else {
-            body
-        };
-        let normal = crate::model::wire::go_json(raw);
+        let normal = crate::model::wire::go_json(body);
         let owned;
         let text = match normal {
             Cow::Borrowed(text) => text,
@@ -258,7 +309,7 @@ impl Producer {
         if let Ok(raw) = serde_json::from_str::<&RawValue>(text) {
             self.collect(
                 raw,
-                shape,
+                &Shape::Any,
                 request_roles::FlowRole::ordinary("value"),
                 &mut fields,
                 0,
@@ -330,7 +381,12 @@ impl Producer {
         assert!(depth < 128, "flow check response nesting limit exceeded");
         match raw.get().as_bytes().first() {
             Some(b'{') => {
-                for (name, value) in object(raw) {
+                let entries = object(raw);
+                let secret_address = json::secret_channel_address(self.operation, &entries);
+                for (name, value) in entries {
+                    if secret_address && field_matches("Address", &name.0) {
+                        continue;
+                    }
                     let (name, label, shape) = match shape {
                         Shape::Object(entries) => {
                             let Some(field) = entries
@@ -373,35 +429,22 @@ impl Producer {
             let Disposition::Decoded { fields, .. } = &*disposition else {
                 return;
             };
+            assert!(
+                fields.len() <= MAX_FIELDS,
+                "flow check response operand limit exceeded"
+            );
             ledger.borrow_mut().register(self, fields.len());
         });
     }
 }
 
-pub(in crate::wire::product) fn record_projection(
-    request: Option<&crate::wire::product::absence::RequestIdentity>,
-    value: &impl serde::Serialize,
-) {
-    if let Some(producer) = request.and_then(|request| request.flow_producer()) {
-        let body = Zeroizing::new(
-            serde_json::to_vec(value).expect("accepted response projection must serialize"),
-        );
-        producer.decoded(&body, &Shape::Any, false);
-    }
-}
-
-pub(in crate::wire::product) fn record_acknowledgement(
-    request: Option<&crate::wire::product::absence::RequestIdentity>,
-    id: &str,
-) {
-    if let Some(producer) =
-        request.and_then(crate::wire::product::absence::RequestIdentity::flow_producer)
-    {
-        producer.record_identifier(id, "acknowledged ID");
-    }
-}
-
 fn insert(fields: &mut BTreeSet<Field>, value: Scalar<'_>, role: request_roles::FlowRole) {
+    if matches!(value, Scalar::Text("[redacted]" | "<redacted>")) {
+        return;
+    }
+    if fields.len() > MAX_FIELDS {
+        return;
+    }
     if role.declared
         || matches!(value, Scalar::Text(text) if text.len() >= 8 && text.bytes().any(|byte| !byte.is_ascii_digit()))
     {
@@ -413,14 +456,17 @@ fn insert(fields: &mut BTreeSet<Field>, value: Scalar<'_>, role: request_roles::
         fields.insert((decimal, role.label));
     }
     assert!(
-        fields.len() <= MAX_FIELDS,
+        fields.len() <= MAX_FIELDS || !active(),
         "flow check response operand limit exceeded"
     );
 }
 
 struct Ledger {
     fixture: Arc<Fixture>,
+    origins: BTreeSet<Fingerprint>,
+    sealed: bool,
     producers: BTreeMap<usize, Arc<Producer>>,
+    cached_fields: BTreeMap<usize, BTreeSet<Field>>,
     fields: usize,
     occurrences: BTreeMap<&'static str, usize>,
     requests: usize,
@@ -430,7 +476,10 @@ impl Ledger {
     fn new(fixture: Arc<Fixture>) -> Self {
         Self {
             fixture,
+            origins: BTreeSet::new(),
+            sealed: false,
             producers: BTreeMap::new(),
+            cached_fields: BTreeMap::new(),
             fields: 0,
             occurrences: BTreeMap::new(),
             requests: 0,
@@ -504,6 +553,7 @@ impl Ledger {
                 continue;
             };
             let allowed = declared.contains(id);
+            let fields = self.cached_fields.get(id).unwrap_or(fields);
             for &(value, field) in fields {
                 let candidate = Candidate {
                     producer: producer.operation,
@@ -548,9 +598,6 @@ pub(in crate::wire::product) fn validate(
     url: &url::Url,
     headers: &http::HeaderMap,
 ) -> Result<(), Box<Error>> {
-    if !occurrence.checked {
-        return Ok(());
-    }
     LEDGER.with(|ledger| {
         let ledger = ledger.borrow();
         let candidates = ledger.matches(sources, implicit_project)?;
@@ -562,6 +609,13 @@ pub(in crate::wire::product) fn validate(
         });
         let check = |slot: &str, operand: Scalar<'_>| {
             let exact = operand.exact();
+            if ledger.origins.contains(&exact)
+                || operand
+                    .decimal(true)
+                    .is_some_and(|value| ledger.origins.contains(&value))
+            {
+                return Ok(());
+            }
             if exemption.is_some_and(|exemption| exemption.slot == slot && exemption.value == exact)
             {
                 return Ok(());
@@ -596,8 +650,10 @@ pub(in crate::wire::product) fn validate(
         for (index, (key, value)) in url.query_pairs().enumerate() {
             let key = wipe_cow(key);
             let value = wipe_cow(value);
+            let normalized =
+                Zeroizing::new(crate::model::wire::go_json(value.as_bytes()).into_owned());
             slot.push_str(&format!("query[{index}]"));
-            if let Ok(raw) = serde_json::from_str::<&RawValue>(&value) {
+            if let Ok(raw) = serde_json::from_str::<&RawValue>(&normalized) {
                 check_json(raw, &mut slot, &check, 0)?;
             }
             check(&slot, Scalar::Text(&value))?;
@@ -618,10 +674,17 @@ pub(in crate::wire::product) fn validate(
                 check(&format!("header[{}]", name.as_str()), Scalar::Text(value))?;
             }
         }
-        if let Ok(raw) = serde_json::from_slice::<&RawValue>(&request.body) {
+        let normalized = Zeroizing::new(crate::model::wire::go_json(&request.body).into_owned());
+        if let Ok(raw) = serde_json::from_str::<&RawValue>(&normalized) {
             slot.push_str("body");
             check_json(raw, &mut slot, &check, 0)?;
         }
         Ok(())
     })
 }
+
+#[cfg(test)]
+mod tests;
+
+#[cfg(test)]
+mod origin_scan;

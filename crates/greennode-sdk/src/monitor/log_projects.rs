@@ -252,7 +252,7 @@ crate::wire::product::output::public_fields!(LogProjectClass {
     retentions
 });
 
-model! { @ true; struct ProjectPage {
+model! { @ private; @ true; struct ProjectPage {
     items:Option<Vec<LogProject>> =>"content","Items"; page:Option<i64> =>"currentPage","Page"; size:Option<i64> =>"pageSize","PageSize";
     total:Option<i64> =>"totalElements","TotalItem"; pages:Option<i64> =>"totalPages","TotalPage";
 }}
@@ -352,21 +352,18 @@ impl Client {
         input: GetLogProjectInput,
     ) -> Result<GetLogProjectOutput, Failure<GetLogProjectOutput>> {
         crate::wire::product::exit::finish!("monitor.GetLogProject", async {
+            #[cfg(any(test, feature = "test-support"))]
+            self.session.record_origin_input(&input, None);
             super::credit_inputs(&[&input.log_project_id]);
             check_path_id(GET.id, "LogProjectID", &input.log_project_id)?;
             let mut evidence = Evidence::new();
-            let raw = self
-                .read(ctx, &GET, &[&input.log_project_id], &[], &mut evidence)
-                .await
-                .map_err(failure)?;
-            let mut log_project =
-                output::<Field<LogProject>>(&raw, &Shape::Any, &GET, &evidence)
-                    .map_err(failure)?
-                    .0;
-            if !id(&mut log_project.id, &evidence) || !log_project.redact(&evidence) {
-                return Err(failure(GET.invalid(&evidence)));
-            }
-            Ok(GetLogProjectOutput { log_project })
+            self.read_projected(ctx, &GET, &[&input.log_project_id], &[], &mut evidence, |raw, evidence| {
+                let mut log_project = output::<Field<LogProject>>(&raw, &Shape::Any, &GET, evidence)?.0;
+                if !id(&mut log_project.id, evidence) || !log_project.redact(evidence) {
+                    return Err(GET.invalid(evidence));
+                }
+                Ok(GetLogProjectOutput { log_project })
+            }).await.map_err(failure)
         }; monitor)
     }
     /// Lists one page of log projects.
@@ -376,6 +373,7 @@ impl Client {
         input: ListLogProjectsInput,
     ) -> Result<ListLogProjectsOutput, Failure<ListLogProjectsOutput>> {
         crate::wire::product::exit::finish!("monitor.ListLogProjects", async {
+            crate::wire::product::exit::record_origins!(self.session, input, ListLogProjectsInput; query, billing_status, page, size);
             super::credit_inputs(&[&input.query, &input.billing_status]);
             let mut evidence = Evidence::new();
             let (page, size) = page_values(input.page, input.size, 0, 100);
@@ -386,12 +384,8 @@ impl Client {
             if !input.billing_status.is_empty() {
                 query.push(("billing_status", &input.billing_status));
             }
-            let raw = self
-                .read(ctx, &LIST, &[], &query, &mut evidence)
-                .await
-                .map_err(failure)?;
-            let wire = output::<Option<ProjectPage>>(&raw, &PAGE, &LIST, &evidence)
-                .map_err(failure)?
+            self.read_projected(ctx, &LIST, &[], &query, &mut evidence, |raw, evidence| {
+            let wire = output::<Option<ProjectPage>>(&raw, &PAGE, &LIST, evidence)?
                 .unwrap_or_default();
             let ProjectPage {
                 items: Some(mut items),
@@ -401,22 +395,22 @@ impl Client {
                 pages: Some(mut total_page),
             } = wire
             else {
-                return Err(failure(LIST.error(
+                return Err(LIST.error(
                     Some(200),
                     "InvalidResponse",
                     "name search was incomplete or ambiguous",
                     false,
-                    &evidence,
-                )));
+                    evidence,
+                ));
             };
             if !items
                 .iter_mut()
-                .all(|item| id(&mut item.id, &evidence) && item.redact(&evidence))
+                .all(|item| id(&mut item.id, evidence) && item.redact(evidence))
                 || ![&mut page, &mut page_size, &mut total_item, &mut total_page]
                     .into_iter()
-                    .all(|n| n.redact(&evidence))
+                    .all(|n| n.redact(evidence))
             {
-                return Err(failure(LIST.invalid(&evidence)));
+                return Err(LIST.invalid(evidence));
             }
             Ok(PagedList {
                 items,
@@ -425,6 +419,7 @@ impl Client {
                 total_item,
                 total_page,
             })
+            }).await.map_err(failure)
         }; monitor)
     }
     /// Lists classes and retention options for log projects.
@@ -434,6 +429,8 @@ impl Client {
         _: ListLogProjectClassesInput,
     ) -> Result<ListLogProjectClassesOutput, Failure<ListLogProjectClassesOutput>> {
         crate::wire::product::exit::finish!("monitor.ListLogProjectClasses", async {
+            #[cfg(any(test, feature = "test-support"))]
+            self.session.record_origin_input(&(), Some(&()));
             let mut evidence = Evidence::new();
             let mut classes = self
                 .log_classes(ctx, CLASSES.id, &mut evidence)
@@ -473,6 +470,7 @@ impl Client {
         input: CreateLogProjectInput,
     ) -> Result<QuoteCreateLogProjectOutput, Failure<QuoteCreateLogProjectOutput>> {
         crate::wire::product::exit::finish!("monitor.QuoteCreateLogProject", async {
+            crate::wire::product::exit::record_origins_unset!(self.session, input; name, description, class, retention_days, gb_per_day, max_price, no_wait);
             super::credit_inputs(&[&input.name, &input.description, &input.class]);
             if input.name.is_empty() {
                 return Err(requires_failure(LOG_QUOTE, "Name"));
@@ -487,17 +485,19 @@ impl Client {
         evidence: &mut Evidence,
     ) -> Result<Vec<ClassWire>, Error> {
         let read = super::wire::Read { id: op, ..CLASSES };
-        let raw = self.read(ctx, &read, &[], &[], evidence).await?;
-        if op == LOG_QUOTE || evidence.guards_reads() {
-            return Ok(super::wire::decode_typed::<Field<Vec<ClassWire>>>(
-                &raw,
-                &CLASS_GUARD,
-                &read,
-                evidence,
-            )?
-            .0);
-        }
-        Ok(output::<Field<Vec<ClassWire>>>(&raw, &Shape::Any, &read, evidence)?.0)
+        self.read_projected(ctx, &read, &[], &[], evidence, |raw, evidence| {
+            if op == LOG_QUOTE || evidence.guards_reads() {
+                return Ok(super::wire::decode_typed::<Field<Vec<ClassWire>>>(
+                    &raw,
+                    &CLASS_GUARD,
+                    &read,
+                    evidence,
+                )?
+                .0);
+            }
+            Ok(output::<Field<Vec<ClassWire>>>(&raw, &Shape::Any, &read, evidence)?.0)
+        })
+        .await
     }
     async fn log_quote(
         &self,
@@ -652,7 +652,7 @@ impl Client {
                     .map_err(|error| *error)?;
             (raw, SourceSet::default())
         } else {
-            request::monitor::exchange_order_price(
+            let (raw, proof) = request::monitor::exchange_order_price(
                 &self.session,
                 ctx,
                 evidence,
@@ -660,12 +660,19 @@ impl Client {
                 (&terms.sources, 0.0, terms.cap),
             )
             .await
-            .map_err(|error| *error)?
+            .map_err(|error| *error)?;
+            (request::Projection::new(raw, None), proof)
         };
-        let mut quote: QuoteCreateLogProjectOutput = output(&raw, &Shape::Any, &read, evidence)?;
-        if ids.iter().any(|id| evidence.id_reflects(id)) || !quote.redact(evidence) {
-            return Err(read.invalid(evidence));
-        }
+        let quote = raw
+            .decode(|raw| {
+                let mut quote: QuoteCreateLogProjectOutput =
+                    output(raw, &Shape::Any, &read, evidence).map_err(Box::new)?;
+                if ids.iter().any(|id| evidence.id_reflects(id)) || !quote.redact(evidence) {
+                    return Err(Box::new(read.invalid(evidence)));
+                }
+                Ok(quote)
+            })
+            .map_err(|error| *error)?;
         Ok((quote, proof))
     }
 }

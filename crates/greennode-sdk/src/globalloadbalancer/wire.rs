@@ -27,7 +27,9 @@ pub enum DecodeError {
 
 crate::error::debug_record!(DecodeError; MalformedJson, InvalidShape, ReflectedCredential);
 
-pub(super) trait WireField: Default + DeserializeOwned {
+pub(super) trait WireField:
+    Default + DeserializeOwned + crate::wire::product::operation::FlowOutput
+{
     const SHAPE: Shape<'static> = Shape::Any;
 
     fn read<'de, D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
