@@ -72,7 +72,7 @@ impl Client {
             {
                 return Err(super::wire::input(
                     CREATE.id,
-                    "requires DNSServers to be IPv4 addresses",
+                    "requires DNSServers IPv4 addresses",
                 ));
             }
             if input.name.starts_with(SYSTEM) {

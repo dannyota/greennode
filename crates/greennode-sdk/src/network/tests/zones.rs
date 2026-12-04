@@ -43,6 +43,37 @@ async fn endpoint_region_redirect_stops_before_fallback() {
 }
 
 #[tokio::test]
+async fn exhausted_endpoint_region_lookup_does_not_populate_cache() {
+    let server = Server::start(vec![
+        response("200 OK", ZONE_BODY),
+        response(
+            "200 OK",
+            include_str!("../../../tests/fixtures/network/get_endpoint.json"),
+        ),
+    ]);
+    let client = Client::new(&nat_detail_config(&server, true));
+    let ctx = RequestContext::new().0;
+    let result = crate::wire::product::exit::credential_limit_fixture(
+        0,
+        client.get_endpoint(&ctx, GetEndpointInput::new("endpoint-1")),
+    )
+    .await;
+    let failure = result.unwrap_err();
+    assert_eq!(
+        failure.error().api_error().unwrap().code(),
+        "InvalidResponse"
+    );
+    assert!(failure.partial().is_none());
+    assert_eq!(server.requests(), 0);
+    assert!(client.endpoint_zone.get().is_none());
+    client
+        .get_endpoint(&ctx, GetEndpointInput::new("endpoint-1"))
+        .await
+        .unwrap();
+    assert_eq!(server.requests(), 2);
+}
+
+#[tokio::test]
 async fn endpoint_reads_look_up_the_zone_once_per_client_and_its_clones() {
     let server = Server::start(vec![
         response("200 OK", ZONE_BODY),

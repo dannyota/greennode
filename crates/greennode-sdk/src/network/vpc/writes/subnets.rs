@@ -264,7 +264,34 @@ impl Write<'_> {
                 Err(error)
                     if self.use_absence(&error, super::wire::ACL_ABSENCE, &[&acl.uuid])? =>
                 {
+                    match self.all_acls(&ctx).await {
+                        Ok(rows)
+                            if rows.iter().all(|row| row.uuid != acl.uuid && row.id != acl.uuid) =>
+                        {
+                            continue;
+                        }
+                        Err(error)
+                            if error.has_identity(ErrorClass::InvalidInput)
+                                || crate::wire::product::operation::TerminalGuardRedirect::is_in(&error) =>
+                        {
+                            return Err(error);
+                        }
+                        _ => return Err(self.invalid(op)),
+                    }
+                }
+                Err(error)
+                    if error
+                        .internal_detail::<super::reads::AclAbsentAfterServerError>()
+                        .is_some() =>
+                {
                     continue;
+                }
+                Err(error)
+                    if error
+                        .internal_detail::<super::reads::AclAbsenceUnprovenAfterServerError>()
+                        .is_some() =>
+                {
+                    return Err(self.invalid(op));
                 }
                 Err(error) => {
                     return Err(self
