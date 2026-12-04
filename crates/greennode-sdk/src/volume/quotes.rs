@@ -192,7 +192,7 @@ pub(super) fn create_quote(
     }
     if volume.size < 0 {
         return Err(invalid(format!(
-            "vngcloud: invalid input: {op}: Size must be greater than 0"
+            "vngcloud: invalid input: {op} requires Size greater than 0"
         )));
     }
     path_id(op, "VolumeTypeID", &volume.volume_type_id)?;
@@ -232,7 +232,7 @@ pub(super) fn resize_bodies(
         .filter(|size| *size > volume.size)
         .ok_or_else(|| {
             invalid(format!(
-                "vngcloud: invalid input: {op}: Size must be greater than the current size"
+                "vngcloud: invalid input: {op} requires Size greater than the current size"
             ))
         })?;
     if !response_id(&volume.volume_type_id) {

@@ -397,6 +397,50 @@ async fn flavor_price_views_match_go() {
 }
 
 #[tokio::test]
+async fn quote_create_disk_size_errors_match_go() {
+    for (root, data, message) in [
+        (
+            "--root-disk-size=-1",
+            "--data-disk-size=0",
+            "vngcloud: invalid input: compute.QuoteCreateServer requires RootDiskSize greater than 0",
+        ),
+        (
+            "--root-disk-size=1",
+            "--data-disk-size=-1",
+            "vngcloud: invalid input: compute.QuoteCreateServer requires DataDiskSize a non-negative number",
+        ),
+    ] {
+        let server = Server::start(vec![]);
+        let (status, stdout, stderr) = invoke(
+            &server,
+            &[
+                "quote-create-server",
+                "--project-id",
+                "proj-1",
+                "--zone-id",
+                "zone-1",
+                "--flavor-id",
+                "flavor-1",
+                "--image-id",
+                "image-1",
+                root,
+                data,
+                "--root-disk-type-id",
+                "disk-1",
+            ],
+            false,
+        )
+        .await;
+        assert_eq!(status, ExitCode::from(2));
+        assert!(stdout.is_empty());
+        let error: serde_json::Value = serde_json::from_slice(&stderr).unwrap();
+        assert_eq!(error["error"]["code"], "InvalidUsage");
+        assert_eq!(error["error"]["message"], message);
+        assert_eq!(server.requests(), 0);
+    }
+}
+
+#[tokio::test]
 async fn quotes_and_server_orders_match_go_goldens() {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
     let priced = [

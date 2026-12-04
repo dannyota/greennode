@@ -89,7 +89,7 @@ impl Client {
             }
             if !matches!(input.scheme.as_str(), "" | "Internet" | "Internal") {
                 return Err(failure(invalid_input(&format!(
-                    "{OP}: Scheme must be \"Internet\" or \"Internal\""
+                    "{OP} requires Scheme Internet or Internal"
                 ))));
             }
             let ids = [
