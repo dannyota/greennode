@@ -29,6 +29,88 @@ const FREE: &str = r#"{"optimumPrice":0}"#;
 const WARNING: &str =
     include_str!("../fixtures/monitor/set-synthetic-quota-auto-renew.stderr.golden");
 
+#[tokio::test]
+async fn exhausted_pending_notification_order_prints_reconcile_guidance() {
+    use greennode::cli::{Invocation, run_invocation};
+    use greennode_sdk::testing::{Product, credential_limit_fixture, with_write_loopback};
+    use greennode_sdk::{
+        ConfigOptions, CredentialsProvider, Error, RequestContext, Secret, SystemClock, Token,
+    };
+    use std::{
+        ffi::OsString,
+        future::Future,
+        pin::Pin,
+        sync::{
+            Arc,
+            atomic::{AtomicUsize, Ordering},
+        },
+    };
+
+    struct Rotating(AtomicUsize);
+    impl CredentialsProvider for Rotating {
+        fn token<'a>(
+            &'a self,
+            _: &'a RequestContext,
+        ) -> Pin<Box<dyn Future<Output = Result<Token, Error>> + Send + 'a>> {
+            Box::pin(async move {
+                let n = self.0.fetch_add(1, Ordering::SeqCst);
+                Ok(Token::new(
+                    Secret::new(format!("fixture-rotating-{n}")),
+                    None,
+                ))
+            })
+        }
+        fn invalidate<'a>(
+            &'a self,
+            _: &'a RequestContext,
+            _: &'a Secret,
+        ) -> Pin<Box<dyn Future<Output = Result<(), Error>> + Send + 'a>> {
+            Box::pin(async { Ok(()) })
+        }
+    }
+    let server = Server::start(vec![
+        response_with_status("404 Not Found", ABSENT),
+        response_with_status("200 OK", PACKAGES),
+        response_with_status("200 OK", FREE),
+        response_with_status("404 Not Found", ABSENT),
+        response_with_status("200 OK", r#"{"orderId":"order-1","paymentUrl":null}"#),
+    ]);
+    let options =
+        ConfigOptions::default().with_credentials_provider(Arc::new(Rotating(AtomicUsize::new(0))));
+    let context = RequestContext::new().0;
+    let (mut stdin, mut stdout, mut stderr) = (std::io::empty(), Vec::new(), Vec::new());
+    let status = credential_limit_fixture(
+        5,
+        run_invocation(Invocation {
+            args: [
+                "greennode",
+                "monitor",
+                "create-notification-quota",
+                "--kind",
+                "Email",
+            ]
+            .into_iter()
+            .map(OsString::from)
+            .collect(),
+            source: &super::Source,
+            config_options: with_write_loopback(Product::Monitor, options, &server),
+            stdin: &mut stdin,
+            stdout: &mut stdout,
+            stderr: &mut stderr,
+            stdin_terminal: false,
+            stdout_terminal: false,
+            stderr_terminal: false,
+            clock: Arc::new(SystemClock),
+            context: &context,
+        }),
+    )
+    .await;
+    assert_eq!(status, ExitCode::from(1));
+    assert!(stdout.is_empty());
+    assert_eq!(server.requests(), 5);
+    assert!(stderr == b"{\"error\":{\"code\":\"NotSettled\",\"message\":\"monitor.CreateNotificationQuota: quota attempt remains unresolved; reconcile reads and inspect billing before another write\",\"operation\":\"monitor.CreateNotificationQuota\"}}\n");
+}
+
 #[test]
 fn quota_lifecycle_writes_match_go_output_and_warning() {
     let email_enabled = EMAIL.replace("\"autoRenew\": 0", "\"autoRenew\": 1");

@@ -63,7 +63,11 @@ async fn create_synthetic_quote_requires_exact_absence_and_posts_only_price_inpu
         .quote_create_synthetic_quota(&ctx, input)
         .await
         .unwrap_err();
-    assert_eq!(error.error().class(), ErrorClass::NotFound);
+    assert_eq!(error.error().class(), ErrorClass::Api);
+    assert_eq!(
+        error.error().api_error().map(|api| api.code()),
+        Some("InvalidResponse")
+    );
     assert_eq!(server.requests(), 1);
 }
 

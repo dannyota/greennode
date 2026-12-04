@@ -53,10 +53,7 @@ impl Client {
                 let outcome = self
                     .observe_attempt(turn, attempt, (&goal, &mut poll))
                     .await;
-                if let Err(error) = wait.check() {
-                    break Err(error);
-                }
-                match outcome {
+                match finish_observation(wait.check(), outcome) {
                     Ok(None) => (),
                     other => break other,
                 }
@@ -95,11 +92,8 @@ impl Client {
         (goal_sources, poll_sources): (&SourceSet, &mut SourceSet),
     ) -> Result<Option<Quota>, Error> {
         let kind = attempt.kind;
-        let strict_absence = kind == Kind::Synthetic
-            && matches!(
-                attempt.goal,
-                Goal::Delete { .. } | Goal::SyntheticCreate { .. }
-            );
+        let strict_absence = matches!(attempt.goal, Goal::Delete { .. })
+            || (kind == Kind::Synthetic && matches!(attempt.goal, Goal::SyntheticCreate { .. }));
         let detail = |snapshot: &Snapshot| match &attempt.goal {
             Goal::RenewSetting { .. } => true,
             goal => goal.synthetic_candidate(snapshot),
@@ -191,7 +185,11 @@ impl Client {
         reader.observe = observe;
         reader.upstream = upstream.clone();
         reader.read.family = Family::Quota {
-            no_redirect: strict_absence && kind == Kind::Synthetic,
+            no_redirect: (strict_absence && kind == Kind::Synthetic)
+                || matches!(
+                    op,
+                    "monitor.DeleteSyntheticQuota" | "monitor.DeleteNotificationQuota"
+                ),
         };
         reader.evidence = std::mem::replace(evidence, Evidence::for_write());
         let result = async {
@@ -240,6 +238,17 @@ impl Client {
     }
 }
 
+fn finish_observation(
+    checked: Result<(), Error>,
+    outcome: Result<Option<Quota>, Error>,
+) -> Result<Option<Quota>, Error> {
+    match (checked, outcome) {
+        (Err(error), Err(cause)) => Err(error.with_cause(cause)),
+        (Err(error), _) => Err(error),
+        (Ok(()), outcome) => outcome,
+    }
+}
+
 fn ready(goal: &Goal, fresh: &Snapshot) -> bool {
     match goal {
         Goal::Notification { package } => {
@@ -283,5 +292,40 @@ impl Snapshot {
             return Err(reader.invalid());
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn late_read_failure_keeps_deadline_and_screened_peer_cause() {
+        let read = Error::from_api(crate::ApiError::new(
+            "monitor.DeleteNotificationQuota",
+            Some(403),
+            crate::error::SafeText::new("Forbidden", &[]),
+            crate::error::SafeText::new("fixture-sensitive-peer-message", &[]),
+            false,
+        ));
+        let error = finish_observation(Err(Error::new(ErrorClass::DeadlineExceeded)), Err(read))
+            .unwrap_err();
+        let error = unsettled("monitor.DeleteNotificationQuota", Some(error))
+            .screen_public(&|text| text.contains("fixture-sensitive-peer-message"));
+        assert!(error.has_class(ErrorClass::NotSettled));
+        assert!(error.has_class(ErrorClass::DeadlineExceeded));
+        assert!(error.has_class(ErrorClass::PermissionDenied));
+        assert_eq!(
+            error.detail::<String>().map(String::as_str),
+            Some(
+                "monitor.DeleteNotificationQuota: quota attempt remains unresolved; reconcile reads and inspect billing before another write"
+            )
+        );
+        assert!(
+            error
+                .api_error()
+                .is_some_and(|api| api.message().is_empty())
+        );
+        assert!(!error.to_string().contains("fixture-sensitive-peer-message"));
     }
 }

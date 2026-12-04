@@ -4,7 +4,6 @@ use std::time::Duration;
 use super::{DELETE, TWO_SECONDS};
 use crate::model::wire::WireField;
 use crate::monitor::inventory::{PAGE, Page, plain};
-use crate::monitor::log_alarm_body::usage;
 use crate::monitor::mutation::Mutation;
 use crate::monitor::settlement::{NAME_PAGE_CAP, Names, Wait, name_failure};
 use crate::monitor::wire::{ReadGuards, decode_typed as decode};
@@ -113,7 +112,10 @@ impl Client {
             )
             .await?;
         if alarm.kind != "Log" {
-            return Err(usage(mutation.id, "alarm is not a log alarm"));
+            return Err(crate::monitor::wire::input_error(format!(
+                "vngcloud: invalid input: {} requires AlarmID a log alarm",
+                mutation.id
+            )));
         }
         Ok((alarm, proof))
     }

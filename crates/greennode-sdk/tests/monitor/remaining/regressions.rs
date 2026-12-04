@@ -157,7 +157,9 @@ async fn log_quote_quantity_overflow_refuses_before_price_post() {
     assert_eq!(failure.error().class(), ErrorClass::InvalidInput);
     assert_eq!(
         failure.error().detail::<String>().map(String::as_str),
-        Some("vngcloud: invalid input: monitor.QuoteCreateLogProject quantity overflows")
+        Some(
+            "vngcloud: invalid input: monitor.QuoteCreateLogProject GBPerDay and RetentionDays produce an overflowing quantity"
+        )
     );
     assert_eq!(server.requests(), 1);
 }

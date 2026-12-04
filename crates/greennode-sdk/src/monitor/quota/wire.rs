@@ -120,7 +120,7 @@ impl<'a> Reader<'a> {
                 },
                 |raw, evidence, body| {
                     budget.charge(&read, &raw, body, evidence, cdn)?;
-                    if let ReadBody::Absent(status) = body {
+                    if let ReadBody::Absent(_) = body {
                         let matches = Object::of(&raw).is_some_and(|body| {
                             body.len() == 1
                                 && body.text("message").is_some_and(|message| {
@@ -131,9 +131,18 @@ impl<'a> Reader<'a> {
                         if matches {
                             return Ok(None);
                         }
+                        let notification_create = matches!(
+                            read.id,
+                            "monitor.QuoteCreateNotificationQuota"
+                                | "monitor.CreateNotificationQuota"
+                        );
                         return Err(read.error(
-                            Some(status.as_u16()),
-                            "NotFound",
+                            notification_create.then_some(404),
+                            if notification_create {
+                                "NotFound"
+                            } else {
+                                "InvalidResponse"
+                            },
                             "quota response withheld",
                             false,
                             evidence,

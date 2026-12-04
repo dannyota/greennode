@@ -7,6 +7,30 @@ const QUOTA: &str = include_str!("../fixtures/monitor/notification_quota_email.j
 const USAGE: &str = include_str!("../fixtures/monitor/notification_usage_email.json");
 
 #[tokio::test]
+async fn sms_delete_only_confirms_the_sms_absence_message() {
+    let (ctx, _) = RequestContext::new();
+    for (body, confirmed) in [
+        (r#"{"message":"Not found sms quota"}"#, true),
+        (r#"{"message":"Not found email quota"}"#, false),
+    ] {
+        let server = Server::start(vec![
+            response("200 OK", QUOTA),
+            response("200 OK", QUOTA),
+            response("204 No Content", ""),
+            response("404 Not Found", body),
+        ]);
+        let result = super::channel_writes::client(&server)
+            .delete_notification_quota(
+                &ctx,
+                greennode_sdk::monitor::DeleteNotificationQuotaInput::new("SMS"),
+            )
+            .await;
+        assert_eq!(result.is_ok(), confirmed);
+        assert_eq!(server.requests(), 4);
+    }
+}
+
+#[tokio::test]
 async fn notification_quota_keeps_offset_and_sms_not_found_is_withheld() {
     let wire = QUOTA;
     let server = Server::start(vec![
