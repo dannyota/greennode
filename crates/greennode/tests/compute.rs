@@ -1081,7 +1081,6 @@ async fn flow_check_refuses_two_call_cli_cleanup_without_declared_source() {
     ];
     let (exit, stdout, stderr) = greennode_sdk::testing::flow_check_scope(
         "two_call_cli_cleanup",
-        &[],
         None,
         invoke_with_options(&server, &args, false, options),
     )
@@ -1110,7 +1109,6 @@ async fn flow_check_refuses_two_call_cli_cleanup_without_declared_source() {
         let (create_exit, delete_exit, flow_refusal) =
             greennode_sdk::testing::flow_check_composite_scope(
                 "two_call_cli_unproven_copy",
-                &[],
                 None,
                 async {
                     let (first, _, _) = Box::pin(invoke(
@@ -1184,11 +1182,8 @@ async fn cli_json_file_registers_explicit_default_input_as_origin() {
         ),
         response("200 OK", r#"{"data":{"uuid":"0"}}"#),
     ]);
-    let (first, second) = greennode_sdk::testing::flow_check_composite_scope(
-        "cli json file origin",
-        &[],
-        None,
-        async {
+    let (first, second) =
+        greennode_sdk::testing::flow_check_composite_scope("cli json file origin", None, async {
             let (first, _, _) = Box::pin(invoke(
                 &server,
                 &[
@@ -1208,9 +1203,8 @@ async fn cli_json_file_registers_explicit_default_input_as_origin() {
             ))
             .await;
             (first, second)
-        },
-    )
-    .await;
+        })
+        .await;
     std::fs::remove_file(path).unwrap();
     std::fs::remove_dir(directory).unwrap();
     assert_eq!(first, ExitCode::SUCCESS);

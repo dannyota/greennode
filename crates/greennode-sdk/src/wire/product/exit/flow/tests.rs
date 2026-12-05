@@ -49,7 +49,7 @@ async fn origin_inputs_seal_on_the_first_request() {
                         .origins
                         .contains(&Scalar::Text("42").decimal(true).unwrap())
                 }));
-                request("test.first", true).unwrap();
+                request("test.first").unwrap();
                 origin_text("later-value");
                 assert!(!LEDGER.with(|ledger| {
                     ledger

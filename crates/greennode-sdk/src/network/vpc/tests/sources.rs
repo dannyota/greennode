@@ -71,7 +71,7 @@ fn rotating(server: &Server, after: usize) -> Client {
 }
 
 async fn flow<T>(name: &'static str, operation: impl Future<Output = T>) -> T {
-    crate::wire::product::exit::flow::fixture_scope(name, &[], None, operation).await
+    crate::wire::product::exit::flow::fixture_scope(name, None, operation).await
 }
 
 fn observed<T>(result: Result<T, Failure<T>>) -> Option<(bool, WriteDispatch)> {

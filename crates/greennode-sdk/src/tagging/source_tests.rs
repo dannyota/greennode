@@ -132,7 +132,7 @@ async fn tag_and_untag_writes_refuse_late_credential_in_initial_snapshot() {
             };
             let client = client_with_tokens(&server, tokens);
             let (ctx, _) = RequestContext::new();
-            let result = flow_check_scope("tagging write source", &[], None, async {
+            let result = flow_check_scope("tagging write source", None, async {
                 if is_tag {
                     client
                         .tag_resource(
@@ -202,7 +202,7 @@ async fn tag_and_untag_confirm_reads_recheck_snapshot_and_write_outcome_independ
             };
             let client = client_with_tokens(&server, tokens);
             let (ctx, _) = RequestContext::new();
-            let result = flow_check_scope("tagging confirm source", &[], None, async {
+            let result = flow_check_scope("tagging confirm source", None, async {
                 if is_tag {
                     client
                         .tag_resource(

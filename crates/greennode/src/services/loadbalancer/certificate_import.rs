@@ -187,7 +187,7 @@ mod origin_tests {
 
     #[tokio::test]
     async fn public_certificate_stdin_is_an_origin_but_private_key_stdin_is_not() {
-        greennode_sdk::testing::flow_check_composite_scope("certificate stdin", &[], None, async {
+        greennode_sdk::testing::flow_check_composite_scope("certificate stdin", None, async {
             let ctx = RequestContext::new().0;
             let clock = greennode_sdk::SystemClock;
             let mut input = Input::new("test", "CA", "");

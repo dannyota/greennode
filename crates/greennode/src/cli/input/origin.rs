@@ -338,16 +338,11 @@ mod tests {
         let secret = "toy-resource-secret";
         let text = format!(r#"{{"size":0,"password":"{secret}"}}"#);
         let raw: &RawValue = serde_json::from_str(&text).unwrap();
-        greennode_sdk::testing::flow_check_composite_scope(
-            "quote resource origins",
-            &[],
-            None,
-            async {
-                json(&field, raw);
-                assert!(greennode_sdk::testing::flow_origin_contains("0"));
-                assert!(!greennode_sdk::testing::flow_origin_contains(secret));
-            },
-        )
+        greennode_sdk::testing::flow_check_composite_scope("quote resource origins", None, async {
+            json(&field, raw);
+            assert!(greennode_sdk::testing::flow_origin_contains("0"));
+            assert!(!greennode_sdk::testing::flow_origin_contains(secret));
+        })
         .await;
     }
 
@@ -358,24 +353,18 @@ mod tests {
             r#"[{{"ID":"origin-id","Priority":0,"UseSSL":false,"OriginValue":"{secret}"}}]"#
         );
         let raw: &RawValue = serde_json::from_str(&input).unwrap();
-        greennode_sdk::testing::flow_check_composite_scope(
-            "structured origins",
-            &[],
-            None,
-            async {
-                let (handled, captured) = capture(|| {
-                    structured("greennode::services::cdn::writes::Input", "Upstreams", raw)
-                });
-                assert!(handled);
-                assert!(captured.iter().any(
-                    |value| matches!(value, Captured::Json(bytes) if bytes.as_slice() == b"false")
-                ));
-                replay(captured);
-                assert!(greennode_sdk::testing::flow_origin_contains("origin-id"));
-                assert!(greennode_sdk::testing::flow_origin_contains("0"));
-                assert!(!greennode_sdk::testing::flow_origin_contains(secret));
-            },
-        )
+        greennode_sdk::testing::flow_check_composite_scope("structured origins", None, async {
+            let (handled, captured) =
+                capture(|| structured("greennode::services::cdn::writes::Input", "Upstreams", raw));
+            assert!(handled);
+            assert!(captured.iter().any(
+                |value| matches!(value, Captured::Json(bytes) if bytes.as_slice() == b"false")
+            ));
+            replay(captured);
+            assert!(greennode_sdk::testing::flow_origin_contains("origin-id"));
+            assert!(greennode_sdk::testing::flow_origin_contains("0"));
+            assert!(!greennode_sdk::testing::flow_origin_contains(secret));
+        })
         .await;
     }
 
@@ -416,18 +405,13 @@ mod tests {
             .arg(Arg::new("debug").long("debug").action(ArgAction::SetTrue))
             .try_get_matches_from(["test", "--output", "table", "--yes"])
             .unwrap();
-        greennode_sdk::testing::flow_check_composite_scope(
-            "global flag origins",
-            &[],
-            None,
-            async {
-                global_flags(&matches);
-                assert!(greennode_sdk::testing::flow_origin_contains("table"));
-                assert!(greennode_sdk::testing::flow_origin_contains_boolean(true));
-                assert!(!greennode_sdk::testing::flow_origin_contains("output"));
-                assert!(!greennode_sdk::testing::flow_origin_contains_boolean(false));
-            },
-        )
+        greennode_sdk::testing::flow_check_composite_scope("global flag origins", None, async {
+            global_flags(&matches);
+            assert!(greennode_sdk::testing::flow_origin_contains("table"));
+            assert!(greennode_sdk::testing::flow_origin_contains_boolean(true));
+            assert!(!greennode_sdk::testing::flow_origin_contains("output"));
+            assert!(!greennode_sdk::testing::flow_origin_contains_boolean(false));
+        })
         .await;
     }
 }
@@ -531,7 +515,7 @@ mod url_origin_tests {
         let matches = command()
             .try_get_matches_from(["test", "--url", secret, "--name", "public-name"])
             .unwrap();
-        greennode_sdk::testing::flow_check_composite_scope("url flag", &[], None, async {
+        greennode_sdk::testing::flow_check_composite_scope("url flag", None, async {
             assert!(super::super::parse(&DESCRIPTOR, &matches, None, None).is_ok());
             assert!(!greennode_sdk::testing::flow_origin_contains(secret));
             assert!(greennode_sdk::testing::flow_origin_contains("public-name"));
@@ -544,7 +528,7 @@ mod url_origin_tests {
         let matches = command()
             .try_get_matches_from(["test", "--name", secret])
             .unwrap();
-        greennode_sdk::testing::flow_check_composite_scope("url value flag", &[], None, async {
+        greennode_sdk::testing::flow_check_composite_scope("url value flag", None, async {
             assert!(super::super::parse(&DESCRIPTOR, &matches, None, None).is_ok());
             assert!(!greennode_sdk::testing::flow_origin_contains(secret));
         })
@@ -562,7 +546,7 @@ mod url_origin_tests {
         std::fs::write(&path.0, serde_json::to_vec(&document).unwrap()).unwrap();
         let source = format!("file://{}", path.0.display());
         let matches = command().try_get_matches_from(["test"]).unwrap();
-        greennode_sdk::testing::flow_check_composite_scope("url file", &[], None, async {
+        greennode_sdk::testing::flow_check_composite_scope("url file", None, async {
             assert!(
                 super::super::file::merge_file(&DESCRIPTOR, matches, source, None, None)
                     .await

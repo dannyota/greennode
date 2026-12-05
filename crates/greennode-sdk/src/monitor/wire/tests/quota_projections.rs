@@ -34,7 +34,6 @@ async fn synthetic_package_catalog_ignores_dropped_fields() {
     let ctx = RequestContext::new().0;
     let (independent, known) = flow_check_scope(
         "monitor synthetic package projection",
-        &[],
         None,
         RequestContext::with_response_screening(async {
             client
@@ -90,7 +89,6 @@ async fn synthetic_quota_detail_ignores_dropped_fields() {
     let ctx = RequestContext::new().0;
     let (independent, known) = flow_check_scope(
         "monitor synthetic quota detail projection",
-        &[],
         None,
         RequestContext::with_response_screening(async {
             client
@@ -166,7 +164,6 @@ async fn quota_usage_and_packages_ignore_dropped_fields() {
         let ctx = RequestContext::new().0;
         let result = flow_check_scope(
             "monitor quota usage projection",
-            &[],
             None,
             RequestContext::with_response_screening(async {
                 match kind {
@@ -256,7 +253,6 @@ async fn notification_quota_read_ignores_dropped_fields() {
     let ctx = RequestContext::new().0;
     let (independent, known) = flow_check_scope(
         "monitor quota projection",
-        &[],
         None,
         RequestContext::with_response_screening(async {
             client

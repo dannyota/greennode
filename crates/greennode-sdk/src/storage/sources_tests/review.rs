@@ -68,7 +68,6 @@ async fn clean_key_delivery_imports_its_sources_across_scopes() {
     let (ctx, _) = RequestContext::new();
     let mut key = crate::testing::flow_check_scope(
         "create key",
-        &[],
         None,
         client(&server, usize::MAX).create_s3_key(&ctx, CreateS3KeyInput::new("project-1")),
     )
@@ -76,7 +75,6 @@ async fn clean_key_delivery_imports_its_sources_across_scopes() {
     .unwrap();
     crate::testing::flow_check_scope(
         "attach created key",
-        &[],
         None,
         key.attach_for_delivery(&ctx, "account-1"),
     )
@@ -85,7 +83,6 @@ async fn clean_key_delivery_imports_its_sources_across_scopes() {
     assert!(
         crate::testing::flow_check_scope(
             "clean up created key",
-            &[],
             None,
             key.discard_after_delivery_failure()
         )

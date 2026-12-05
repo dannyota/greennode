@@ -151,7 +151,7 @@ async fn flow_check_names_producing_response() {
             br#"{"id":"final"}"#,
             br#"{"id":"final"}"#,
         ]);
-        let result = flow_check_scope("flow_check_names_producing_response", &[], None, async {
+        let result = flow_check_scope("flow_check_names_producing_response", None, async {
             crate::RequestContext::with_response_screening(async {
                 let mut evidence = Evidence::new();
                 let reply = peer.producer(&mut evidence).await;
@@ -189,22 +189,17 @@ async fn flow_check_names_producing_response() {
 #[tokio::test]
 async fn flow_check_rejects_skipped_raw_decode_record() {
     let peer = Fixture::new(&[br#"{"id":"zone-493"}"#]);
-    let task = tokio::spawn(flow_check_scope(
-        "skipped_raw_decode",
-        &[],
-        None,
-        async move {
-            crate::RequestContext::with_response_screening(async {
-                let mut evidence = Evidence::new();
-                let reply = peer.producer(&mut evidence).await;
-                let body = reply.clean_receipt().unwrap();
-                let decoded: Example = serde_json::from_slice(body.body()).unwrap();
-                assert!(decoded.id == "zone-493");
-                assert_eq!(peer.server.requests(), 1);
-            })
-            .await;
-        },
-    ));
+    let task = tokio::spawn(flow_check_scope("skipped_raw_decode", None, async move {
+        crate::RequestContext::with_response_screening(async {
+            let mut evidence = Evidence::new();
+            let reply = peer.producer(&mut evidence).await;
+            let body = reply.clean_receipt().unwrap();
+            let decoded: Example = serde_json::from_slice(body.body()).unwrap();
+            assert!(decoded.id == "zone-493");
+            assert_eq!(peer.server.requests(), 1);
+        })
+        .await;
+    }));
     let failure = task
         .await
         .expect_err("the unrecorded raw response must fail the scope");
@@ -218,7 +213,6 @@ async fn flow_check_rejects_unrecorded_projection_decode() {
     let peer = Fixture::new(&[br#"{"id":"zone-493"}"#]);
     let task = tokio::spawn(flow_check_scope(
         "unrecorded_projection_decode",
-        &[],
         None,
         async move {
             crate::RequestContext::with_response_screening(async {
@@ -243,7 +237,6 @@ async fn flow_check_rejects_unfinished_deferred_decode() {
     let peer = Fixture::new(&[br#"{"id":"zone-493"}"#]);
     let task = tokio::spawn(flow_check_scope(
         "unfinished_deferred_decode",
-        &[],
         None,
         async move {
             crate::RequestContext::with_response_screening(async {
@@ -310,7 +303,6 @@ async fn typed_decode_ignores_schema_fields_dropped_by_decoder() {
     ]);
     let (independent, known) = flow_check_scope(
         "typed decoded projection",
-        &[],
         None,
         crate::RequestContext::with_response_screening(async {
             let mut evidence = Evidence::new();
@@ -371,7 +363,6 @@ async fn flow_check_exempts_one_independent_operand() {
         observed.push(
             flow_check_scope(
                 "coincidental_value",
-                &[],
                 Some(FlowExemption {
                     operation: "test.consumer",
                     occurrence: 1,
@@ -464,17 +455,12 @@ async fn cache_flow_limits_apply_only_during_scoped_access() {
     .await;
     assert_eq!(cache.get().0.len(), 131_073);
     assert_eq!(peer.server.requests(), 1);
-    let task = tokio::spawn(flow_check_scope(
-        "cache_flow_limit",
-        &[],
-        None,
-        async move {
-            crate::RequestContext::with_response_screening(async {
-                let _ = cache.get();
-            })
-            .await;
-        },
-    ));
+    let task = tokio::spawn(flow_check_scope("cache_flow_limit", None, async move {
+        crate::RequestContext::with_response_screening(async {
+            let _ = cache.get();
+        })
+        .await;
+    }));
     let failure = task
         .await
         .expect_err("scoped cache access must enforce the operand limit");
@@ -494,7 +480,7 @@ async fn clean_receipt_records_only_decoded_operands() {
         br#"{"id":"final"}"#,
         br#"{"id":"final"}"#,
     ]);
-    let observed = flow_check_scope("receipt projection", &[], None, async {
+    let observed = flow_check_scope("receipt projection", None, async {
         crate::RequestContext::with_response_screening(async {
             let mut evidence = Evidence::new();
             let reply = peer.producer(&mut evidence).await;
@@ -559,7 +545,7 @@ async fn cached_projection_registers_only_decoded_value_in_fresh_scope() {
             .unwrap()
     })
     .await;
-    let observed = flow_check_scope("cached projection", &[], None, async {
+    let observed = flow_check_scope("cached projection", None, async {
         crate::RequestContext::with_response_screening(async {
             let mut evidence = Evidence::new();
             let (id, proof) = cache.get();
@@ -599,47 +585,42 @@ async fn missing_sources_are_detected_in_test_build() {
         br#"{"id":"final"}"#,
         br#"{"id":"final"}"#,
     ]);
-    let observed = flow_check_scope(
-        "missing_sources_are_detected_in_test_build",
-        &[],
-        None,
-        async {
-            crate::RequestContext::with_response_screening(async {
-                let mut evidence = Evidence::new();
-                let reply = peer.producer(&mut evidence).await;
-                let proof = producer_proof(&reply, &evidence);
-                let missing = peer
-                    .consumer(
-                        Operand::Path("derived-zone-1"),
-                        &SourceSet::default(),
-                        &mut evidence,
-                    )
-                    .await;
-                let detected = missing.as_ref().err().is_some_and(|failure| {
-                    failure.error().api_error().is_some_and(|api| {
-                        api.operation() == "test.ListDatabaseEngineVersions"
-                            && api.code() == "ResponseSourceCheck"
-                    })
-                });
-                let before_declared = peer.server.requests();
-                let declared = peer
-                    .consumer(
-                        Operand::Path("derived-zone-1"),
-                        proof.sources().unwrap(),
-                        &mut evidence,
-                    )
-                    .await;
-                (
-                    missing.is_err(),
-                    detected,
-                    before_declared,
-                    declared.is_ok(),
-                    peer.server.requests(),
+    let observed = flow_check_scope("missing_sources_are_detected_in_test_build", None, async {
+        crate::RequestContext::with_response_screening(async {
+            let mut evidence = Evidence::new();
+            let reply = peer.producer(&mut evidence).await;
+            let proof = producer_proof(&reply, &evidence);
+            let missing = peer
+                .consumer(
+                    Operand::Path("derived-zone-1"),
+                    &SourceSet::default(),
+                    &mut evidence,
                 )
-            })
-            .await
-        },
-    )
+                .await;
+            let detected = missing.as_ref().err().is_some_and(|failure| {
+                failure.error().api_error().is_some_and(|api| {
+                    api.operation() == "test.ListDatabaseEngineVersions"
+                        && api.code() == "ResponseSourceCheck"
+                })
+            });
+            let before_declared = peer.server.requests();
+            let declared = peer
+                .consumer(
+                    Operand::Path("derived-zone-1"),
+                    proof.sources().unwrap(),
+                    &mut evidence,
+                )
+                .await;
+            (
+                missing.is_err(),
+                detected,
+                before_declared,
+                declared.is_ok(),
+                peer.server.requests(),
+            )
+        })
+        .await
+    })
     .await;
     assert_eq!(observed, (true, true, 1, true, 2));
 }

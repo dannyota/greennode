@@ -63,7 +63,6 @@ async fn walk_refuses_previous_rows_with_later_unicode_credentials() {
     let client = rotating_history_client(&server, 1, LATER);
     let result = crate::testing::flow_check_scope(
         "billing history Unicode page",
-        &[],
         None,
         client.list_payments(
             &ctx,
@@ -99,49 +98,48 @@ async fn billing_history_rechecks_earlier_page_before_continuing() {
             let server = Server::start(replies);
             let client = rotating_history_client(&server, 2, "future-page-bearer");
             let (ctx, _) = RequestContext::new();
-            let ids =
-                crate::testing::flow_check_scope("billing history page chain", &[], None, async {
-                    if payment {
-                        client
-                            .list_payments(
-                                &ctx,
-                                ListPaymentsInput {
-                                    all: true,
-                                    ..payments()
-                                },
-                            )
-                            .await
-                            .map(|output| {
-                                output
-                                    .items
-                                    .into_iter()
-                                    .map(|row| row.id)
-                                    .collect::<Vec<_>>()
-                            })
-                            .map_err(|failure| failure.partial().is_none())
-                    } else {
-                        client
-                            .list_transactions(
-                                &ctx,
-                                ListTransactionsInput {
-                                    all: true,
-                                    end_date: "2024-11-30".into(),
-                                    size: 1,
-                                    ..ListTransactionsInput::new("2024-11-01")
-                                },
-                            )
-                            .await
-                            .map(|output| {
-                                output
-                                    .items
-                                    .into_iter()
-                                    .map(|row| row.id)
-                                    .collect::<Vec<_>>()
-                            })
-                            .map_err(|failure| failure.partial().is_none())
-                    }
-                })
-                .await;
+            let ids = crate::testing::flow_check_scope("billing history page chain", None, async {
+                if payment {
+                    client
+                        .list_payments(
+                            &ctx,
+                            ListPaymentsInput {
+                                all: true,
+                                ..payments()
+                            },
+                        )
+                        .await
+                        .map(|output| {
+                            output
+                                .items
+                                .into_iter()
+                                .map(|row| row.id)
+                                .collect::<Vec<_>>()
+                        })
+                        .map_err(|failure| failure.partial().is_none())
+                } else {
+                    client
+                        .list_transactions(
+                            &ctx,
+                            ListTransactionsInput {
+                                all: true,
+                                end_date: "2024-11-30".into(),
+                                size: 1,
+                                ..ListTransactionsInput::new("2024-11-01")
+                            },
+                        )
+                        .await
+                        .map(|output| {
+                            output
+                                .items
+                                .into_iter()
+                                .map(|row| row.id)
+                                .collect::<Vec<_>>()
+                        })
+                        .map_err(|failure| failure.partial().is_none())
+                }
+            })
+            .await;
             actual.push((payment, server.requests(), ids));
             expected.push((
                 payment,
@@ -246,7 +244,6 @@ async fn standalone_history_ledger_ignores_unknown_fields() {
     let (ctx, _) = RequestContext::new();
     let result = crate::testing::flow_check_scope(
         "standalone billing history projection",
-        &[],
         None,
         RequestContext::with_response_screening(async {
             client.list_payments(&ctx, payments()).await?;

@@ -133,7 +133,6 @@ async fn warmed_endpoint_cache_requires_source_in_fresh_scope() {
     assert_eq!(server.requests(), 2);
     let result = crate::testing::flow_check_scope(
         "warmed_endpoint_cache_requires_source_in_fresh_scope",
-        &[],
         None,
         RequestContext::with_response_screening(async {
             use super::super::inventory::{InventoryRead, InventoryStyle, Selection};
@@ -168,7 +167,7 @@ async fn warmed_endpoint_cache_requires_source_in_fresh_scope() {
     assert_eq!(api.code(), "ResponseSourceCheck");
 
     assert!(
-        crate::testing::flow_check_scope("declared_endpoint_cache", &[], None, get())
+        crate::testing::flow_check_scope("declared_endpoint_cache", None, get())
             .await
             .is_ok()
     );
@@ -236,7 +235,6 @@ async fn cached_region_ignores_dropped_field(verified: bool) {
     assert_eq!(warm_requests, if verified { 1 } else { 2 });
     let result = crate::testing::flow_check_scope(
         "cached region dropped field",
-        &[],
         None,
         RequestContext::with_response_screening(async {
             let cached = if verified {
@@ -560,7 +558,6 @@ async fn v_network_regions_then_list_endpoints_ignores_dropped_fields_in_flow_ch
     let (ctx, _) = RequestContext::new();
     let (regions, endpoints) = flow_check_scope(
         "v_network_regions_dropped_project_id",
-        &[],
         None,
         RequestContext::with_response_screening(async {
             let regions = client
@@ -626,7 +623,6 @@ async fn read_query_ignores_dropped_fields_in_flow_check() {
     let (ctx, _) = RequestContext::new();
     let (first_nat, rules, nats, second_nat, first_bw, second_bw) = flow_check_scope(
         "read_query_dropped_project_id",
-        &[],
         None,
         RequestContext::with_response_screening(async {
             let mut detail_in = GetNatInstanceInput::new("nat-1");

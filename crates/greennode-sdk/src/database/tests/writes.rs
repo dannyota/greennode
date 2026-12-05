@@ -67,7 +67,6 @@ async fn create_checks_catalogs_sends_once_and_settles() {
     let client = fixture(&server);
     let output = crate::testing::flow_check_scope(
         "database create catalogue control",
-        &[],
         None,
         client.create_database_instance(&ctx, create_input()),
     )

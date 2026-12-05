@@ -491,7 +491,7 @@ async fn send_route<T>(
             #[cfg(test)]
             before_handoff: None,
             #[cfg(any(test, feature = "test-support"))]
-            flow_request: super::exit::flow::request(operation.id, true),
+            flow_request: super::exit::flow::request(operation.id),
         },
     )
     .await;

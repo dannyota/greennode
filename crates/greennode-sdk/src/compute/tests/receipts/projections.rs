@@ -43,7 +43,6 @@ async fn compute_inventory_lists_ignore_dropped_fields() {
         let ctx = RequestContext::new().0;
         let (independent, known) = crate::testing::flow_check_scope(
             "compute list projection",
-            &[],
             None,
             RequestContext::with_response_screening(async {
                 match kind {
@@ -106,7 +105,6 @@ async fn flavor_zone_list_ignores_dropped_fields_in_flow_check() {
     let ctx = RequestContext::new().0;
     let (independent, known) = crate::testing::flow_check_scope(
         "compute flavor zone projection",
-        &[],
         None,
         RequestContext::with_response_screening(async {
             client
@@ -149,7 +147,6 @@ async fn server_group_reads_ignore_dropped_fields_in_flow_check() {
         let ctx = RequestContext::new().0;
         let (independent, known) = crate::testing::flow_check_scope(
             "compute group projection",
-            &[],
             None,
             RequestContext::with_response_screening(async {
                 if list {
@@ -195,7 +192,6 @@ async fn console_log_ignores_dropped_fields_in_flow_check() {
     let ctx = RequestContext::new().0;
     let (independent, known) = crate::testing::flow_check_scope(
         "compute console projection",
-        &[],
         None,
         RequestContext::with_response_screening(async {
             client
@@ -228,7 +224,6 @@ async fn ssh_key_detail_ignores_dropped_fields_in_flow_check() {
     let ctx = RequestContext::new().0;
     let (independent, known) = crate::testing::flow_check_scope(
         "compute key projection",
-        &[],
         None,
         RequestContext::with_response_screening(async {
             client
@@ -266,7 +261,6 @@ async fn server_detail_ignores_dropped_fields_in_flow_check() {
     let ctx = RequestContext::new().0;
     let (independent, known) = crate::testing::flow_check_scope(
         "compute server projection",
-        &[],
         None,
         RequestContext::with_response_screening(async {
             client
@@ -304,7 +298,6 @@ async fn server_page_ignores_dropped_fields_in_flow_check() {
     let ctx = RequestContext::new().0;
     let (independent, known) = crate::testing::flow_check_scope(
         "compute server page projection",
-        &[],
         None,
         RequestContext::with_response_screening(async {
             client
@@ -344,7 +337,6 @@ async fn list_servers_default_page_does_not_explain_a_response_id() {
         let ctx = RequestContext::new().0;
         let result = crate::testing::flow_check_scope(
             "server page origin",
-            &[],
             None,
             RequestContext::with_response_screening(async {
                 client

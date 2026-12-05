@@ -26,7 +26,6 @@ async fn dashboard_list_ignores_dropped_fields() {
     let ctx = RequestContext::new().0;
     let (independent, known) = flow_check_scope(
         "monitor dashboard list projection",
-        &[],
         None,
         RequestContext::with_response_screening(async {
             client
@@ -86,7 +85,6 @@ async fn log_class_read_ignores_dropped_fields() {
     let ctx = RequestContext::new().0;
     let (independent, known) = flow_check_scope(
         "monitor log class projection",
-        &[],
         None,
         RequestContext::with_response_screening(async {
             client
@@ -150,7 +148,6 @@ async fn log_project_reads_ignore_dropped_fields() {
         let ctx = RequestContext::new().0;
         let (independent, known) = flow_check_scope(
             "monitor log project projection",
-            &[],
             None,
             RequestContext::with_response_screening(async {
                 if list {
@@ -209,7 +206,6 @@ async fn check_read_ignores_dropped_fields() {
     let ctx = RequestContext::new().0;
     let (independent, known) = flow_check_scope(
         "monitor check projection",
-        &[],
         None,
         RequestContext::with_response_screening(async {
             client
@@ -261,7 +257,6 @@ async fn check_and_location_lists_ignore_dropped_fields() {
         let ctx = RequestContext::new().0;
         let (independent, known) = flow_check_scope(
             "monitor list projection",
-            &[],
             None,
             RequestContext::with_response_screening(async {
                 if locations {
@@ -332,7 +327,6 @@ async fn channel_lists_ignore_dropped_fields() {
         let ctx = RequestContext::new().0;
         let (independent, known) = flow_check_scope(
             "monitor channel projection",
-            &[],
             None,
             RequestContext::with_response_screening(async {
                 if types {
@@ -391,7 +385,6 @@ async fn dashboard_read_ignores_dropped_fields() {
     let ctx = RequestContext::new().0;
     let result = flow_check_scope(
         "monitor dashboard projection",
-        &[],
         None,
         RequestContext::with_response_screening(async {
             client
@@ -450,7 +443,6 @@ async fn projected_monitor_read_ignores_dropped_fields() {
     };
     let (independent, known) = flow_check_scope(
         "monitor projected read",
-        &[],
         None,
         RequestContext::with_response_screening(async {
             let mut evidence = Evidence::new();
@@ -518,23 +510,22 @@ async fn otp_challenge_reference_is_not_a_flow_operand() {
     let config = Config::new(with_product_loopback(Product::Monitor, options, &server)).unwrap();
     let client = crate::monitor::Client::new(&config);
     let ctx = RequestContext::new().0;
-    let result =
-        crate::testing::flow_check_composite_scope("OTP secret exclusion", &[], None, async {
-            client
-                .send_channel_otp(
-                    &ctx,
-                    crate::monitor::SendChannelOtpInput::new("Email", "example@example.test"),
-                )
-                .await
-                .unwrap();
-            client
-                .get_check(
-                    &ctx,
-                    crate::monitor::GetCheckInput::new("toy-otp-reference"),
-                )
-                .await
-        })
-        .await;
+    let result = crate::testing::flow_check_composite_scope("OTP secret exclusion", None, async {
+        client
+            .send_channel_otp(
+                &ctx,
+                crate::monitor::SendChannelOtpInput::new("Email", "example@example.test"),
+            )
+            .await
+            .unwrap();
+        client
+            .get_check(
+                &ctx,
+                crate::monitor::GetCheckInput::new("toy-otp-reference"),
+            )
+            .await
+    })
+    .await;
     assert_eq!(server.requests(), 2);
     assert!(result.is_ok());
 }
@@ -552,7 +543,7 @@ async fn check_origins_exclude_urls_and_header_values() {
     cancel.cancel();
     let url_secret = "https://toy-user:toy-password@example.test/";
     let header_secret = "toy-header-value";
-    crate::testing::flow_check_composite_scope("check URL origin", &[], None, async {
+    crate::testing::flow_check_composite_scope("check URL origin", None, async {
         let mut create = crate::monitor::CreateCheckInput::new(
             "public-check-name",
             url_secret,

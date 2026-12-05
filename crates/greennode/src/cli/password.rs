@@ -224,7 +224,7 @@ mod tests {
         let secret = "toy-password-file";
         std::fs::write(&path, secret.as_bytes()).unwrap();
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
-        greennode_sdk::testing::flow_check_composite_scope("password origin", &[], None, async {
+        greennode_sdk::testing::flow_check_composite_scope("password origin", None, async {
             let ctx = RequestContext::new().0;
             let clock = greennode_sdk::SystemClock;
             assert!(

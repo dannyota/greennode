@@ -101,7 +101,6 @@ async fn response_times_ignore_dropped_fields_in_flow_check() {
     let client = client(&server);
     let result = flow_check_scope(
         "monitor response times projection",
-        &[],
         None,
         RequestContext::with_response_screening(async {
             client

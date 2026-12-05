@@ -6,7 +6,6 @@ async fn update_settlement_declares_preflight_source() {
     let client = cdn_client(&server);
     let result = flow_check_scope(
         "cdn update settlement preflight",
-        &[],
         None,
         client.update_web_accelerator(
             &RequestContext::new().0,
@@ -55,7 +54,6 @@ async fn analytics_reads_ignore_dropped_fields() {
         let ctx = RequestContext::new().0;
         let result = flow_check_scope(
             "cdn analytics projection",
-            &[],
             None,
             RequestContext::with_response_screening(async {
                 let mut range = Range::new(vec!["cdn.example.test".into()]);
@@ -140,7 +138,6 @@ async fn certificate_and_key_reads_ignore_dropped_fields() {
         let ctx = RequestContext::new().0;
         let (independent, known) = flow_check_scope(
             "cdn metadata projection",
-            &[],
             None,
             RequestContext::with_response_screening(async {
                 match kind {
@@ -205,7 +202,6 @@ async fn accelerator_list_ignores_dropped_fields_before_independent_read() {
     let ctx = RequestContext::new().0;
     let (independent, known) = flow_check_scope(
         "cdn accelerator list projection",
-        &[],
         None,
         RequestContext::with_response_screening(async {
             client
@@ -239,7 +235,6 @@ async fn purge_ack_ignores_dropped_fields_before_independent_read() {
     let ctx = RequestContext::new().0;
     let result = flow_check_scope(
         "cdn purge acknowledgement projection",
-        &[],
         None,
         RequestContext::with_response_screening(async {
             client
@@ -272,7 +267,6 @@ async fn detail_read_ignores_dropped_fields_before_independent_read() {
     let ctx = RequestContext::new().0;
     let (independent, known) = flow_check_scope(
         "cdn detail projection",
-        &[],
         None,
         RequestContext::with_response_screening(async {
             client
@@ -304,7 +298,7 @@ async fn update_origin_excludes_host_header_value() {
     let (ctx, cancel) = RequestContext::new();
     cancel.cancel();
     let secret = "toy-header-secret";
-    crate::testing::flow_check_composite_scope("cdn header origin", &[], None, async {
+    crate::testing::flow_check_composite_scope("cdn header origin", None, async {
         let mut input = UpdateWebAcceleratorInput::new("public-cdn-id");
         input.origin_host_header = Some(secret.into());
         let _ = client.update_web_accelerator(&ctx, input).await;
@@ -322,7 +316,7 @@ async fn purge_origin_excludes_paths_with_query_credentials() {
     let (ctx, cancel) = RequestContext::new();
     cancel.cancel();
     let secret = "/asset?token=toy-token";
-    crate::testing::flow_check_composite_scope("cdn purge origin", &[], None, async {
+    crate::testing::flow_check_composite_scope("cdn purge origin", None, async {
         let input = PurgePathsInput::new("public-cdn-domain", vec![secret.into()]);
         let _ = client.purge_paths(&ctx, input).await;
         assert!(crate::testing::flow_origin_contains("public-cdn-domain"));

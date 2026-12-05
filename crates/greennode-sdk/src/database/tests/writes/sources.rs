@@ -64,7 +64,6 @@ async fn recheck_create_catalogue_parent(
     let (ctx, _) = RequestContext::new();
     let result = crate::testing::flow_check_scope(
         "database create late catalogue parent",
-        &[],
         None,
         client.create_database_instance(&ctx, create_input()),
     )
@@ -148,7 +147,6 @@ async fn delete_preflight_rechecks_each_earlier_response_before_next_read() {
             let (ctx, _) = RequestContext::new();
             let result = crate::testing::flow_check_scope(
                 "database delete preflight read dependency",
-                &[],
                 None,
                 client.delete_database_instance(&ctx, DeleteDatabaseInstanceInput::new("db-1")),
             )
@@ -260,7 +258,6 @@ async fn create_polling_rechecks_acknowledgement_absence_and_continuation() {
         let (ctx, _) = RequestContext::new();
         let result = crate::testing::flow_check_scope(
             "database create confirmation polling",
-            &[],
             None,
             client.create_database_instance(&ctx, create_input()),
         )
@@ -305,7 +302,6 @@ async fn delete_polling_rechecks_preflight_reply_and_continuation() {
         let (ctx, _) = RequestContext::new();
         let failure = crate::testing::flow_check_scope(
             "database delete poll1 preflight",
-            &[],
             None,
             client.delete_database_instance(&ctx, DeleteDatabaseInstanceInput::new("db-1")),
         )
@@ -390,7 +386,6 @@ async fn delete_polling_rechecks_preflight_reply_and_continuation() {
         let (ctx, _) = RequestContext::new();
         let result = crate::testing::flow_check_scope(
             "database delete confirmation polling",
-            &[],
             None,
             client.delete_database_instance(&ctx, DeleteDatabaseInstanceInput::new("db-1")),
         )

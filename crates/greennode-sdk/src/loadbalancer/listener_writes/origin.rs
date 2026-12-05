@@ -124,7 +124,7 @@ mod tests {
             }],
             ..Default::default()
         };
-        crate::testing::flow_check_composite_scope("listener origins", &[], None, async {
+        crate::testing::flow_check_composite_scope("listener origins", None, async {
             record_origin_input(config.session(), &input);
             assert!(crate::testing::flow_origin_contains("X-Example"));
             assert!(!crate::testing::flow_origin_contains(secret));

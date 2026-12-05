@@ -60,7 +60,7 @@ async fn policy_lookups_recheck_each_attachment_source() {
             }
             let sdk = provider_client(&server, bearers);
             let (ctx, _) = RequestContext::new();
-            let result = flow_check_scope("IAM attachment source chain", &[], None, async {
+            let result = flow_check_scope("IAM attachment source chain", None, async {
                 sdk.update_policy(&ctx, UpdatePolicyInput::new("target-policy"))
                     .await
             })
@@ -95,7 +95,7 @@ async fn warm_policy_write_rechecks_the_entire_cached_caller_receipt() {
     let client = provider_client(&server, vec![EARLY, EARLY, EARLY, EARLY, LATE, LATE]);
     let (ctx, _) = RequestContext::new();
     assert!(client.create_policy(&ctx, input()).await.is_ok());
-    let failed = flow_check_scope("IAM warm caller receipt", &[], None, async {
+    let failed = flow_check_scope("IAM warm caller receipt", None, async {
         client.create_policy(&ctx, input()).await.unwrap_err()
     })
     .await;
@@ -125,27 +125,21 @@ async fn service_account_cleanup_uses_acknowledgement_in_fresh_scope() {
             vec![EARLY, EARLY, EARLY, EARLY, EARLY, final_bearer],
         );
         let (ctx, _) = RequestContext::new();
-        let created =
-            flow_check_scope("IAM cleanup acknowledgement production", &[], None, async {
-                client
-                    .create_service_account(&ctx, CreateServiceAccountInput::new("worker"))
-                    .await
-                    .unwrap()
-            })
-            .await;
+        let created = flow_check_scope("IAM cleanup acknowledgement production", None, async {
+            client
+                .create_service_account(&ctx, CreateServiceAccountInput::new("worker"))
+                .await
+                .unwrap()
+        })
+        .await;
         let cleanup = created.cleanup_input().unwrap();
         let (cleanup_ctx, _) = RequestContext::new();
-        let failed = flow_check_scope(
-            "IAM cleanup with an earlier acknowledgement",
-            &[],
-            None,
-            async {
-                client
-                    .delete_service_account(&cleanup_ctx, cleanup)
-                    .await
-                    .unwrap_err()
-            },
-        )
+        let failed = flow_check_scope("IAM cleanup with an earlier acknowledgement", None, async {
+            client
+                .delete_service_account(&cleanup_ctx, cleanup)
+                .await
+                .unwrap_err()
+        })
         .await;
         if rotated {
             assert_eq!(failed.write_dispatch(), WriteDispatch::NotSent);
@@ -188,7 +182,6 @@ async fn declared_delete_refuses_acknowledgement_revoked_after_ownership_check()
             let (ctx, _) = RequestContext::new();
             flow_check_scope(
                 "IAM cleanup acknowledgement revocation",
-                &[],
                 None,
                 RequestContext::with_response_screening(async {
                     let mut evidence = Evidence::for_write();

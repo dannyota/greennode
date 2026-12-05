@@ -12,7 +12,6 @@ async fn defaulted_page_does_not_explain_a_producer_id() {
         let peer = Fixture::new(&[br#"{"id":"4"}"#, br#"{"id":"final"}"#]);
         let result = flow_check_scope(
             "default page origin",
-            &[],
             None,
             crate::RequestContext::with_response_screening(async {
                 crate::wire::product::exit::flow::origin::input(
@@ -46,7 +45,6 @@ async fn monitor_quote_discards_unselected_fields_before_flow_registration() {
     ]);
     let result = flow_check_scope(
         "monitor quote decoded projection",
-        &[],
         None,
         crate::RequestContext::with_response_screening(async {
             let mut evidence = Evidence::new();
@@ -83,7 +81,6 @@ async fn equal_prior_origin_explains_later_response_value() {
     let peer = Fixture::new(&[br#"{"id":"key-1"}"#, br#"{"id":"final"}"#]);
     let allowed = flow_check_scope(
         "equal prior origin",
-        &[],
         None,
         crate::RequestContext::with_response_screening(async {
             crate::wire::product::exit::flow::origin_text("key-1");

@@ -74,7 +74,7 @@ fn sequenced_client(server: &Server, tokens: Vec<&'static str>) -> Client {
 }
 
 async fn flow<T>(name: &'static str, operation: impl Future<Output = T>) -> T {
-    exit::flow::fixture_scope(name, &[], None, operation).await
+    exit::flow::fixture_scope(name, None, operation).await
 }
 
 fn http(status: &str, body: &str) -> Response {

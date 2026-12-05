@@ -525,7 +525,6 @@ async fn route_inventory_ignores_dropped_fields_in_flow_check() {
     let (ctx, _) = RequestContext::new();
     let (first, second, third) = flow_check_scope(
         "route_inventory_dropped_project_id",
-        &[],
         None,
         RequestContext::with_response_screening(async {
             let first = client

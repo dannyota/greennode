@@ -320,22 +320,18 @@ pub struct FlowExemption<'a> {
 #[doc(hidden)]
 pub async fn flow_check_composite_scope<T>(
     fixture: &'static str,
-    declared_empty: &'static [&'static str],
     exemption: Option<FlowExemption<'_>>,
     future: impl std::future::Future<Output = T>,
 ) -> T {
-    crate::wire::product::exit::flow::composite_scope(fixture, declared_empty, exemption, future)
-        .await
+    crate::wire::product::exit::flow::composite_scope(fixture, exemption, future).await
 }
 
 pub async fn flow_check_scope<T>(
     fixture: &'static str,
-    declared_empty: &'static [&'static str],
     exemption: Option<FlowExemption<'_>>,
     future: impl std::future::Future<Output = T>,
 ) -> T {
-    crate::wire::product::exit::flow::fixture_scope(fixture, declared_empty, exemption, future)
-        .await
+    crate::wire::product::exit::flow::fixture_scope(fixture, exemption, future).await
 }
 
 #[doc(hidden)]

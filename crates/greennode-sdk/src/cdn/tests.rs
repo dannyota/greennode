@@ -261,7 +261,6 @@ async fn mutations_recheck_preflight_before_dispatch() {
     let client = cdn_client(&server);
     let output = flow_check_scope(
         "cdn update merges preflight under flow check",
-        &[],
         None,
         client.update_web_accelerator(
             &RequestContext::new().0,

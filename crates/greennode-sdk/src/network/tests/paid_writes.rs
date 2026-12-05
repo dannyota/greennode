@@ -482,7 +482,6 @@ async fn endpoint_create_ignores_dropped_fields_in_flow_check() {
     let (ctx, _) = RequestContext::new();
     let (created, listed) = flow_check_scope(
         "endpoint_create_dropped_zone_id",
-        &[],
         None,
         RequestContext::with_response_screening(async {
             let mut input = CreateEndpointInput::new(

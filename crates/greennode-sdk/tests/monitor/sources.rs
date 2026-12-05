@@ -184,7 +184,6 @@ async fn monitor_history_rechecks_snapshot_and_definition() {
         let client = rotating(&server, after, LATE);
         let result = flow_check_scope(
             "monitor_history_sources",
-            &[],
             None,
             client.list_check_alarm_history(&ctx, input),
         )
@@ -204,7 +203,6 @@ async fn response_times_rechecks_alarm_source() {
     let client = rotating(&server, 1, LATE);
     let result = flow_check_scope(
         "monitor_statistics_sources",
-        &[],
         None,
         client.list_check_response_times(&ctx, ListCheckResponseTimesInput::new("chk-1")),
     )
@@ -310,7 +308,6 @@ async fn log_quote_rechecks_class_quantity_source() {
     let client = rotating(&server, 1, LATE);
     let result = flow_check_scope(
         "monitor_log_quote_sources",
-        &[],
         None,
         client.quote_create_log_project(&ctx, CreateLogProjectInput::new("Logs")),
     )

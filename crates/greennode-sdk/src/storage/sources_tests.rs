@@ -101,7 +101,6 @@ async fn principal_ack_ignores_dropped_fields() {
     let ctx = RequestContext::new().0;
     let (independent, known) = crate::testing::flow_check_scope(
         "storage principal acknowledgement projection",
-        &[],
         None,
         RequestContext::with_response_screening(async {
             let principal = client
@@ -150,7 +149,6 @@ async fn key_creation_ack_ignores_dropped_fields() {
     let ctx = RequestContext::new().0;
     let (independent, known) = crate::testing::flow_check_scope(
         "storage key acknowledgement projection",
-        &[],
         None,
         RequestContext::with_response_screening(async {
             drop(
@@ -227,7 +225,6 @@ async fn non_create_write_acks_ignore_dropped_fields() {
         let ctx = RequestContext::new().0;
         let (independent, known) = crate::testing::flow_check_scope(
             "storage non-create acknowledgement projection",
-            &[],
             None,
             RequestContext::with_response_screening(async {
                 let mut evidence = Evidence::for_write();
@@ -292,7 +289,7 @@ async fn project_ack_ignores_dropped_fields_before_key_read() {
     ]);
     let client = client(&server, usize::MAX);
     let ctx = RequestContext::new().0;
-    let (independent, known) = crate::testing::flow_check_scope("storage project acknowledgement projection", &[], None, RequestContext::with_response_screening(async {
+    let (independent, known) = crate::testing::flow_check_scope("storage project acknowledgement projection", None, RequestContext::with_response_screening(async {
         let mut evidence = Evidence::for_write();
         let sources = SourceSet::default();
         let change = Change { op: "storage.CreateProject", route: "internal/v2/orders", method: &Method::POST, retry: Retry::Once, success: &[StatusCode::OK], sensitive: true };
@@ -329,7 +326,6 @@ async fn bucket_ack_ignores_dropped_fields_before_key_read() {
     let ctx = RequestContext::new().0;
     let (independent, known) = crate::testing::flow_check_scope(
         "storage bucket acknowledgement projection",
-        &[],
         None,
         RequestContext::with_response_screening(async {
             let mut evidence = Evidence::for_write();
@@ -390,7 +386,6 @@ async fn project_list_ignores_dropped_fields_before_key_read() {
     let ctx = RequestContext::new().0;
     let (independent, known) = crate::testing::flow_check_scope(
         "storage project list projection",
-        &[],
         None,
         RequestContext::with_response_screening(async {
             client
@@ -433,7 +428,6 @@ async fn storage_rechecks_sources_on_read_and_write_attempts() {
         for attempt in 0..2 {
             let result = crate::testing::flow_check_scope(
                 "cached storage region authorizes project reads",
-                &["storage.ListProjects"],
                 None,
                 client.list_projects(&ctx, ListProjectsInput::default()),
             )
@@ -473,7 +467,6 @@ async fn storage_rechecks_sources_on_read_and_write_attempts() {
         input.max_price = 1_000_000.0;
         let result = crate::testing::flow_check_scope(
             "catalogue selects and authorizes the storage order",
-            &["storage.CreateProject"],
             None,
             client.create_project(&ctx, input),
         )

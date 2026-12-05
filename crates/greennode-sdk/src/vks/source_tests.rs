@@ -262,7 +262,7 @@ async fn create_cluster_polling_rechecks_acknowledgement_and_continuation_indepe
         let client = client_with_tokens(&server, tokens);
         let base = crate::endpoint::Base::parse(&format!("{}/vks-api/", server.origin)).unwrap();
         let (ctx, _) = RequestContext::new();
-        let result = flow_check_scope("vks create polling sources", &[], None, async {
+        let result = flow_check_scope("vks create polling sources", None, async {
             exit::finish!(
                 "vks.CreateCluster",
                 client.create_cluster_inner(&ctx, create_input(false), &base)
@@ -301,7 +301,7 @@ async fn assert_delete_rejects_rotated_bearer(
         ]);
         let client = client_with_tokens(&server, tokens);
         let (ctx, _) = RequestContext::new();
-        let failure = flow_check_scope("vks delete bearer lock", &[], None, async {
+        let failure = flow_check_scope("vks delete bearer lock", None, async {
             exit::finish!(
                 "vks.DeleteCluster",
                 client.delete_cluster_inner(&ctx, DeleteClusterInput::new("cluster-1"))
@@ -344,7 +344,7 @@ async fn delete_rechecks_caller_for_the_mutation_route() {
     let (ctx, _) = RequestContext::new();
     let mut input = DeleteClusterInput::new("cluster-1");
     input.no_wait = true;
-    let output = flow_check_scope("vks delete mutation identity", &[], None, async {
+    let output = flow_check_scope("vks delete mutation identity", None, async {
         exit::finish!(
             "vks.DeleteCluster",
             client.delete_cluster_inner(&ctx, input)
@@ -369,7 +369,7 @@ async fn delete_rejects_bearer_change_during_probe_sequence() {
     ]);
     let client = client_with_tokens(&server, vec![EARLY, LATE]);
     let (ctx, _) = RequestContext::new();
-    let failure = flow_check_scope("vks delete probe bearer change", &[], None, async {
+    let failure = flow_check_scope("vks delete probe bearer change", None, async {
         exit::finish!(
             "vks.DeleteCluster",
             client.delete_cluster_inner(&ctx, DeleteClusterInput::new("cluster-1"))
@@ -390,7 +390,7 @@ async fn delete_rejects_unverified_caller_before_target_read() {
     )]);
     let client = client_with_tokens(&server, vec![EARLY]);
     let (ctx, _) = RequestContext::new();
-    let failure = flow_check_scope("vks delete unverified caller", &[], None, async {
+    let failure = flow_check_scope("vks delete unverified caller", None, async {
         exit::finish!(
             "vks.DeleteCluster",
             client.delete_cluster_inner(&ctx, DeleteClusterInput::new("cluster-1"))
@@ -421,7 +421,7 @@ async fn delete_refuses_caller_change_after_preflight_401() {
     ]);
     let client = client_with_tokens(&server, vec![EARLY, EARLY, LATE, LATE, LATE, LATE]);
     let (ctx, _) = RequestContext::new();
-    let failure = flow_check_scope("vks caller changes after 401", &[], None, async {
+    let failure = flow_check_scope("vks caller changes after 401", None, async {
         exit::finish!(
             "vks.DeleteCluster",
             client.delete_cluster_inner(&ctx, DeleteClusterInput::new("cluster-1"))
@@ -448,7 +448,7 @@ async fn delete_restarts_preflight_after_first_probe_401() {
     ]);
     let client = client_with_tokens(&server, vec![EARLY, LATE, LATE, LATE, LATE, LATE]);
     let (ctx, _) = RequestContext::new();
-    let result = flow_check_scope("vks delete 401 restart", &[], None, async {
+    let result = flow_check_scope("vks delete 401 restart", None, async {
         exit::finish!(
             "vks.DeleteCluster",
             client.delete_cluster_inner(&ctx, DeleteClusterInput::new("cluster-1"))
@@ -470,7 +470,7 @@ async fn delete_second_probe_401_is_unauthorized() {
     ]);
     let client = client_with_tokens(&server, vec![EARLY, LATE]);
     let (ctx, _) = RequestContext::new();
-    let failure = flow_check_scope("vks delete second 401", &[], None, async {
+    let failure = flow_check_scope("vks delete second 401", None, async {
         exit::finish!(
             "vks.DeleteCluster",
             client.delete_cluster_inner(&ctx, DeleteClusterInput::new("cluster-1"))
@@ -505,7 +505,7 @@ async fn delete_cluster_write_rechecks_preflight_state_receipt() {
         };
         let client = client_with_tokens(&server, tokens);
         let (ctx, _) = RequestContext::new();
-        let result = flow_check_scope("vks delete preflight source", &[], None, async {
+        let result = flow_check_scope("vks delete preflight source", None, async {
             exit::finish!(
                 "vks.DeleteCluster",
                 client.delete_cluster_inner(&ctx, DeleteClusterInput::new("cluster-1"))
@@ -540,7 +540,7 @@ async fn delete_cluster_polling_rechecks_continuation_and_preflight() {
     ]);
     let client = client_with_tokens(&server, vec![EARLY, EARLY, EARLY, EARLY, EARLY, LATE]);
     let (ctx, _) = RequestContext::new();
-    let failure = flow_check_scope("vks delete continuation source", &[], None, async {
+    let failure = flow_check_scope("vks delete continuation source", None, async {
         exit::finish!(
             "vks.DeleteCluster",
             client.delete_cluster_inner(&ctx, DeleteClusterInput::new("cluster-1"))
@@ -561,7 +561,7 @@ async fn delete_cluster_polling_rechecks_continuation_and_preflight() {
         response("404 Not Found", ""),
     ]);
     let client = client_with_tokens(&server, vec![EARLY, EARLY, EARLY, EARLY, EARLY, EARLY]);
-    let output = flow_check_scope("vks delete continuation clean", &[], None, async {
+    let output = flow_check_scope("vks delete continuation clean", None, async {
         exit::finish!(
             "vks.DeleteCluster",
             client.delete_cluster_inner(&ctx, DeleteClusterInput::new("cluster-1"))
@@ -580,7 +580,7 @@ async fn delete_cluster_polling_rechecks_continuation_and_preflight() {
         response("404 Not Found", ""),
     ]);
     let client = client_with_tokens(&server, vec![EARLY, EARLY, EARLY, EARLY, LATE]);
-    let failure = flow_check_scope("vks delete poll1 rechecks preflight", &[], None, async {
+    let failure = flow_check_scope("vks delete poll1 rechecks preflight", None, async {
         exit::finish!(
             "vks.DeleteCluster",
             client.delete_cluster_inner(&ctx, DeleteClusterInput::new("cluster-1"))
@@ -601,7 +601,7 @@ async fn delete_cluster_polling_rechecks_continuation_and_preflight() {
         response("404 Not Found", ""),
     ]);
     let client = client_with_tokens(&server, vec![EARLY, EARLY, EARLY, EARLY, EARLY, LATE]);
-    let failure = flow_check_scope("vks delete poll2 retains preflight", &[], None, async {
+    let failure = flow_check_scope("vks delete poll2 retains preflight", None, async {
         exit::finish!(
             "vks.DeleteCluster",
             client.delete_cluster_inner(&ctx, DeleteClusterInput::new("cluster-1"))
@@ -621,7 +621,7 @@ async fn delete_cluster_polling_rechecks_continuation_and_preflight() {
         response("404 Not Found", &dirty_404),
     ]);
     let client = client_with_tokens(&server, vec![EARLY, EARLY, EARLY, EARLY, EARLY]);
-    let failure = flow_check_scope("vks delete dirty absence", &[], None, async {
+    let failure = flow_check_scope("vks delete dirty absence", None, async {
         exit::finish!(
             "vks.DeleteCluster",
             client.delete_cluster_inner(&ctx, DeleteClusterInput::new("cluster-1"))
