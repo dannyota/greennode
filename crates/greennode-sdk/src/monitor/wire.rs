@@ -202,6 +202,7 @@ pub(super) struct ReadGuards<'a> {
     pub(super) sources: Option<&'a SourceSet>,
     pub(super) receipt_class: ReceiptClass,
     pub(super) observe: Option<CredentialObserver<'a>>,
+    pub(super) target_lock: Option<&'a crate::wire::product::target_lock::TargetLock>,
 }
 
 #[derive(Clone, Copy)]
@@ -461,6 +462,7 @@ impl Client {
             &operation,
             &Options {
                 receipt_class: guards.receipt_class,
+                target_lock: guards.target_lock,
                 attempt_check: guards.observe.map(|_| AttemptCheck(&eligible)),
                 dispatch_observer: guards.observe.map(|_| DispatchObservation(&observe)),
                 identifier_query_keys: if read.route == "vmonitor-api/api/v1/statistics/synthetics"

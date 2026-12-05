@@ -166,7 +166,8 @@ apply, and a refused admission check leaves dispatch observers untouched.
 
 Deletes of a compute server, volume, VPC, route table, VKS cluster, vDB
 instance, vLB load balancer, listener or pool, and GLB load balancer, listener
-or pool, with or without a wait, run under one crate-private `TargetLock` (in
+or pool, and the monitor email, SMS and synthetic quota deletes, with or without
+a wait, run under one crate-private `TargetLock` (in
 `wire/product/target_lock.rs`), matching Go's v1.8.7 `TargetLock`. With an
 endpoint override such a delete refuses before any sign-in or send; the loopback
 test fixture is the only exception, and only when every override is a registered
@@ -179,23 +180,32 @@ The operation first runs the identity probes Go sends, in Go's order, then reads
 the target; both refuse redirects and cookies. A missing target is `NotFound`
 only on the route's observed missing reply; any other 404 is `InvalidResponse`
 and nothing more is sent. The lock binds from that clean preflight and the
-identity receipts of the same operation: one region, product, project, verified
-caller, bearer and exact target, and it fails closed if any receipt is missing
-or they disagree. The caller comes from the identity probe Go sends. The project
-comes from a probe exactly on the routes where Go's v1.8.7 decision routes send
-one (`projectProbes` in `internal/core/decision_routes*.go`); elsewhere it is
-the session-resolved project, configured or discovered under discovery's own
-admission. Like Go's identity cache, keyed by caller, project and decision
-route, the probes repeat before the first send on each route not yet seen, the
-DELETE and each confirmation route included; after activation they carry the
-lock's sources and are checked against it. No probe Go does not send is added.
-Binding freezes the mutation (a DELETE, or the POST Go uses for a vDB instance)
-and each declared wait read: method, exact URL, path IDs, absence and refusal
-rule, and source slots. A wait read may also carry the poll receipts the frozen
-wait descriptor declares, as Go's wait descriptors do. Reads Go keeps outside
-its lock stay outside ours: a compute server delete lists the server's volumes
-before binding and checks each volume's absence after the locked wait as a
-separate decision, as `compute/delete_server.go` does.
+identity receipts of the same operation: one region, product, verified caller,
+bearer and exact target, plus the project when the target is project-scoped, and
+it fails closed if any receipt is missing or they disagree. A target is
+project-scoped exactly when Go's decision target carries a project; the monitor
+quota targets carry none, so a session project resolved while such a delete is
+pending does not touch its lock. The caller comes from the identity probe Go
+sends. The project comes from a probe exactly on the routes where Go's v1.8.7
+decision routes send one (`projectProbes` in
+`internal/core/decision_routes*.go`); elsewhere it is the session-resolved
+project, configured or discovered under discovery's own admission. Like Go's
+identity cache, keyed by caller, project and decision route, the probes repeat
+before the first send on each route not yet seen, the DELETE and each
+confirmation route included; after activation they carry the lock's sources and
+are checked against it. No probe Go does not send is added. Binding freezes the
+mutation (a DELETE, or the POST Go uses for a vDB instance) and each declared
+wait read: method, exact URL, path IDs, absence and refusal rule, and source
+slots. A wait read may also carry the poll receipts the frozen wait descriptor
+declares, as Go's wait descriptors do. Reads Go keeps outside its lock stay
+outside ours: a compute server delete lists the server's volumes before binding
+and checks each volume's absence after the locked wait as a separate decision,
+as `compute/delete_server.go` does, and the synthetic quota detail read Go sends
+before its decision route stays an ordinary guarded read that activation takes
+as a preflight source. A read the operation sends after activation goes out
+under the lock even where Go leaves it unpinned, such as the synthetic quota
+delete's second detail read: it adds no request, compares the bearer pin like
+every locked send, and its receipt is consumed only inside that delete.
 
 The lock keeps no bearer. Its 32-byte random key is made for the operation
 before the first identity probe and kept in zeroizing memory. That first send

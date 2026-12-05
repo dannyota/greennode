@@ -10,9 +10,10 @@ const USAGE: &str = include_str!("../fixtures/monitor/notification_usage_email.j
 async fn quota_delete_oversized_404_is_invalid_response() {
     use greennode_sdk::monitor::DeleteNotificationQuotaInput;
     let body = "x".repeat((1 << 20) + 1);
-    let server = Server::start(vec![response("404 Not Found", &body)]);
+    let server =
+        super::quota_writes::delete_fixture::server(vec![response("404 Not Found", &body)]);
     let (ctx, _) = RequestContext::new();
-    let failure = super::channel_writes::client(&server)
+    let failure = super::quota_writes::delete_fixture::client(&server)
         .delete_notification_quota(&ctx, DeleteNotificationQuotaInput::new("Email"))
         .await
         .unwrap_err();
@@ -20,7 +21,7 @@ async fn quota_delete_oversized_404_is_invalid_response() {
         failure.error().api_error().map(|api| api.code()),
         Some("InvalidResponse")
     );
-    assert_eq!(server.requests(), 1);
+    super::quota_writes::delete_fixture::assert_trace(&server, "email", &['C', 'Q']);
 }
 
 #[tokio::test]
@@ -28,8 +29,9 @@ async fn quota_delete_unproven_404_is_invalid_response() {
     use greennode_sdk::monitor::DeleteNotificationQuotaInput;
     let (ctx, _) = RequestContext::new();
     for body in ["", "{", "null"] {
-        let server = Server::start(vec![response("404 Not Found", body)]);
-        let failure = super::channel_writes::client(&server)
+        let server =
+            super::quota_writes::delete_fixture::server(vec![response("404 Not Found", body)]);
+        let failure = super::quota_writes::delete_fixture::client(&server)
             .delete_notification_quota(&ctx, DeleteNotificationQuotaInput::new("Email"))
             .await
             .unwrap_err();
@@ -38,7 +40,7 @@ async fn quota_delete_unproven_404_is_invalid_response() {
             failure.error().api_error().map(|api| api.code()),
             Some("InvalidResponse")
         );
-        assert_eq!(server.requests(), 1);
+        super::quota_writes::delete_fixture::assert_trace(&server, "email", &['C', 'Q']);
     }
 }
 
@@ -58,8 +60,8 @@ async fn synthetic_delete_detail_404_is_invalid_response() {
             replies.extend([response("200 OK", detail), response("200 OK", synthetic)]);
         }
         replies.push(response("404 Not Found", body));
-        let server = Server::start(replies);
-        let failure = super::channel_writes::client(&server)
+        let server = super::quota_writes::delete_fixture::server(replies);
+        let failure = super::quota_writes::delete_fixture::client(&server)
             .delete_synthetic_quota(&ctx, DeleteSyntheticQuotaInput::new("quota-1"))
             .await
             .unwrap_err();
@@ -72,7 +74,19 @@ async fn synthetic_delete_detail_404_is_invalid_response() {
             failure.error().api_error().map(|api| api.message()),
             Some("quota detail response withheld")
         );
-        assert_eq!(server.requests(), if refreshed { 4 } else { 2 });
+        if refreshed {
+            super::quota_writes::delete_fixture::assert_trace(
+                &server,
+                "synthetic",
+                &['C', 'Q', 'D', 'Q', 'D'],
+            );
+        } else {
+            super::quota_writes::delete_fixture::assert_trace(
+                &server,
+                "synthetic",
+                &['C', 'Q', 'D'],
+            );
+        }
     }
 }
 
@@ -83,11 +97,13 @@ async fn quota_delete_normalizes_a_screened_not_found_code() {
         Config, ConfigOptions, Secret,
         monitor::{Client, DeleteNotificationQuotaInput},
     };
-    let server = Server::start(vec![response("404 Not Found", "")]);
+    let server = super::quota_writes::delete_fixture::server(vec![response("404 Not Found", "")]);
     let options = ConfigOptions::default()
         .with_region("hcm-3".into())
         .with_static_token(Secret::new("NotFound"));
-    let config = Config::new(with_write_loopback(Product::Monitor, options, &server)).unwrap();
+    let options = with_write_loopback(Product::Monitor, options, &server);
+    let options = with_write_loopback(Product::Dashboard, options, &server);
+    let config = Config::new(options).unwrap();
     let (ctx, _) = RequestContext::new();
     let failure = Client::new(&config)
         .delete_notification_quota(&ctx, DeleteNotificationQuotaInput::new("Email"))
@@ -99,7 +115,7 @@ async fn quota_delete_normalizes_a_screened_not_found_code() {
         Some("InvalidResponse")
     );
     assert!(!format!("{failure:?}").contains("NotFound"));
-    assert_eq!(server.requests(), 1);
+    super::quota_writes::delete_fixture::assert_trace(&server, "email", &['C', 'Q']);
 }
 
 #[tokio::test]
@@ -120,7 +136,7 @@ async fn synthetic_delete_empty_confirmation_is_not_settled() {
     use greennode_sdk::monitor::DeleteSyntheticQuotaInput;
     let synthetic = include_str!("../fixtures/monitor/synthetic_quote_renewal.json");
     let detail = include_str!("../fixtures/monitor/quota_quota_detail.json");
-    let server = Server::start(vec![
+    let server = super::quota_writes::delete_fixture::server(vec![
         response("200 OK", synthetic),
         response("200 OK", detail),
         response("200 OK", synthetic),
@@ -129,7 +145,7 @@ async fn synthetic_delete_empty_confirmation_is_not_settled() {
         response("404 Not Found", ""),
     ]);
     let (ctx, _) = RequestContext::new();
-    let failure = super::channel_writes::client(&server)
+    let failure = super::quota_writes::delete_fixture::client(&server)
         .delete_synthetic_quota(&ctx, DeleteSyntheticQuotaInput::new("quota-1"))
         .await
         .unwrap_err();
@@ -138,20 +154,24 @@ async fn synthetic_delete_empty_confirmation_is_not_settled() {
         failure.error().api_error().map(|api| api.code()),
         Some("InvalidResponse")
     );
-    assert_eq!(server.requests(), 6);
+    super::quota_writes::delete_fixture::assert_trace(
+        &server,
+        "synthetic",
+        &['C', 'Q', 'D', 'Q', 'D', 'C', 'X', 'Q'],
+    );
 }
 
 #[tokio::test]
 async fn quota_delete_empty_confirmation_is_not_settled() {
     use greennode_sdk::monitor::DeleteNotificationQuotaInput;
-    let server = Server::start(vec![
+    let server = super::quota_writes::delete_fixture::server(vec![
         response("200 OK", QUOTA),
         response("200 OK", QUOTA),
         response("204 No Content", ""),
         response("404 Not Found", ""),
     ]);
     let (ctx, _) = RequestContext::new();
-    let failure = super::channel_writes::client(&server)
+    let failure = super::quota_writes::delete_fixture::client(&server)
         .delete_notification_quota(&ctx, DeleteNotificationQuotaInput::new("Email"))
         .await
         .unwrap_err();
@@ -160,7 +180,11 @@ async fn quota_delete_empty_confirmation_is_not_settled() {
         failure.error().api_error().map(|api| api.code()),
         Some("InvalidResponse")
     );
-    assert_eq!(server.requests(), 4);
+    super::quota_writes::delete_fixture::assert_trace(
+        &server,
+        "email",
+        &['C', 'Q', 'Q', 'C', 'X', 'Q'],
+    );
 }
 
 #[tokio::test]
@@ -170,20 +194,24 @@ async fn sms_delete_only_confirms_the_sms_absence_message() {
         (r#"{"message":"Not found sms quota"}"#, true),
         (r#"{"message":"Not found email quota"}"#, false),
     ] {
-        let server = Server::start(vec![
+        let server = super::quota_writes::delete_fixture::server(vec![
             response("200 OK", QUOTA),
             response("200 OK", QUOTA),
             response("204 No Content", ""),
             response("404 Not Found", body),
         ]);
-        let result = super::channel_writes::client(&server)
+        let result = super::quota_writes::delete_fixture::client(&server)
             .delete_notification_quota(
                 &ctx,
                 greennode_sdk::monitor::DeleteNotificationQuotaInput::new("SMS"),
             )
             .await;
         assert_eq!(result.is_ok(), confirmed);
-        assert_eq!(server.requests(), 4);
+        super::quota_writes::delete_fixture::assert_trace(
+            &server,
+            "sms",
+            &['C', 'Q', 'Q', 'C', 'X', 'Q'],
+        );
     }
 }
 

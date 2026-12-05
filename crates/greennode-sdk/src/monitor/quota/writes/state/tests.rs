@@ -1,3 +1,5 @@
+mod locked_delete;
+
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::{
@@ -418,4 +420,32 @@ async fn full_receipt_pool_refuses_null_and_empty_order_acknowledgements() {
         .await;
         assert_eq!(server.requests(), 1);
     }
+}
+
+#[tokio::test]
+async fn quota_delete_refuses_endpoint_override_before_requests() {
+    let body =
+        include_bytes!("../../../../../tests/fixtures/monitor/notification_quota_email.json");
+    let server = Server::start(vec![Response::Http {
+        status: "200 OK".into(),
+        headers: vec![("Content-Length".into(), body.len().to_string())],
+        body: body.to_vec(),
+    }]);
+    let options = ConfigOptions::default()
+        .with_region("hcm-3".into())
+        .with_static_token(Secret::new("fixture-bearer"))
+        .with_endpoint_overrides(crate::EndpointOverrides {
+            billing: Some("https://example.test/".into()),
+            ..Default::default()
+        });
+    let config = Config::new(with_write_loopback(Product::Monitor, options, &server)).unwrap();
+    let (ctx, _) = RequestContext::new();
+    let result = Client::new(&config)
+        .delete_notification_quota(
+            &ctx,
+            crate::monitor::DeleteNotificationQuotaInput::new("Email"),
+        )
+        .await;
+    assert!(result.is_err());
+    assert_eq!(server.requests(), 0);
 }

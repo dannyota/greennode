@@ -1,5 +1,6 @@
 mod glb;
 mod identity;
+mod monitor;
 mod project;
 mod rebind;
 use identity::CallerIdentity;
@@ -50,6 +51,7 @@ pub(crate) struct TargetRequest {
     route: &'static str,
     url: Url,
     body: bytes::Bytes,
+    project_scoped: bool,
 }
 
 impl TargetRequest {
@@ -66,7 +68,13 @@ impl TargetRequest {
             route,
             url,
             body,
+            project_scoped: true,
         }
+    }
+
+    pub(crate) fn without_project(mut self) -> Self {
+        self.project_scoped = false;
+        self
     }
 
     fn matches(
@@ -189,7 +197,7 @@ impl TargetLock {
         ),
     ) -> Result<Self, Box<Error>> {
         let refusal = || Box::new(operation::unsafe_guard_response(write.operation));
-        let project_scoped = matches!(
+        let requires_project_probe = matches!(
             write.operation,
             "compute.DeleteServer"
                 | "volume.DeleteVolume"
@@ -201,7 +209,12 @@ impl TargetLock {
         );
         if region.is_empty()
             || product.is_empty()
-            || project_scoped != require_project_probe
+            || requires_project_probe != require_project_probe
+            || (!write.project_scoped && (project.is_some() || require_project_probe))
+            || preflight.project_scoped != write.project_scoped
+            || confirmations
+                .iter()
+                .any(|read| read.project_scoped != write.project_scoped)
             || preflight.method != Method::GET
             || !same_deletion_target(&preflight, &write)
             || (write.method != Method::DELETE
@@ -277,6 +290,9 @@ impl TargetLock {
             return Err(refusal());
         }
         drop(state);
+        if guard.project_scoped != self.write.project_scoped {
+            return Err(refusal());
+        }
         if matches!(
             self.write.operation,
             "globalloadbalancer.DeleteListener" | "globalloadbalancer.DeletePool"
@@ -402,10 +418,11 @@ impl TargetLock {
             .any(|guard| guard.operation == "loadbalancer.ListListeners");
         if (child_delete && !has_parent)
             || (self.write.operation == "loadbalancer.DeletePool" && !has_listeners)
-            || self
-                .project
-                .as_ref()
-                .is_some_and(|(id, _)| Some(id.as_str()) != origin_project)
+            || (self.write.project_scoped
+                && self
+                    .project
+                    .as_ref()
+                    .is_some_and(|(id, _)| Some(id.as_str()) != origin_project))
             || !self.preflight.in_sources(preflight)
             || self.guards.iter().any(|guard| !guard.in_sources(preflight))
             || self
@@ -425,7 +442,10 @@ impl TargetLock {
             return Err(refusal());
         }
         state.sources.extend(&sources);
-        state.origin_project = Some(origin_project.map(str::to_owned));
+        state.origin_project = self
+            .write
+            .project_scoped
+            .then(|| origin_project.map(str::to_owned));
         state.active = true;
         Ok(())
     }
@@ -520,7 +540,7 @@ impl TargetLock {
         if state.revoked || state.restart_pending {
             return Err(refusal());
         }
-        if state.active {
+        if state.active && self.write.project_scoped {
             let actual = discovery.and_then(|discovery| discovery.project_snapshot().ok());
             if actual.as_ref().map(|value| value.as_deref())
                 != state.origin_project.as_ref().map(|value| value.as_deref())
@@ -557,7 +577,7 @@ impl TargetLock {
         if state.revoked || state.restart_pending {
             return Err(refusal());
         }
-        if state.active {
+        if state.active && self.write.project_scoped {
             let actual = discovery.and_then(|discovery| discovery.project_snapshot().ok());
             if actual.as_ref().map(|value| value.as_deref())
                 != state.origin_project.as_ref().map(|value| value.as_deref())

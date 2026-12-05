@@ -23,6 +23,7 @@ pub(super) struct Reader<'a> {
     pub(super) upstream: SourceSet,
     pub(super) read: Read,
     pub(super) observe: Option<CredentialObserver<'a>>,
+    pub(super) target_lock: Option<&'a crate::wire::product::target_lock::TargetLock>,
     pub(super) evidence: Evidence,
 }
 
@@ -42,6 +43,7 @@ impl<'a> Reader<'a> {
             },
             evidence: Evidence::new(),
             observe: None,
+            target_lock: None,
         }
     }
 
@@ -105,6 +107,15 @@ impl<'a> Reader<'a> {
         if let Some(current) = &self.sources {
             sources.extend(current);
         }
+        let target_lock = match self.target_lock {
+            Some(lock)
+                if route == "billing-api/v2/synthetic/{}/quota-detail"
+                    && !lock.is_active().map_err(|error| *error)? =>
+            {
+                None
+            }
+            other => other,
+        };
         let budget = &mut self.budget;
         let cdn = self.client.session.cdn_key();
         self.client
@@ -117,6 +128,7 @@ impl<'a> Reader<'a> {
                     accept_not_found: expected_absence.is_some(),
                     sources: Some(&sources),
                     observe: self.observe,
+                    target_lock,
                     ..ReadGuards::default()
                 },
                 |raw, evidence, body| {

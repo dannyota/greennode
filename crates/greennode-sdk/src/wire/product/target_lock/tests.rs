@@ -1,3 +1,5 @@
+mod scope;
+
 use super::*;
 
 fn request(
@@ -291,19 +293,6 @@ fn changed_bearer_revokes_before_another_request() {
     );
     assert!(lock.before_credential(None).is_err());
     assert!(!format!("{lock:?}").contains("first"));
-}
-
-#[test]
-fn changed_project_revokes_before_credential_selection() {
-    let lock = lock();
-    {
-        let mut state = lock.state.lock().unwrap();
-        state.active = true;
-        state.origin_project = Some(Some("project-1".into()));
-    }
-    let discovery = crate::discovery::Discovery::new(Some("project-2".into()), "hcm-3");
-    assert!(lock.before_credential(Some(&discovery)).is_err());
-    assert!(lock.before_credential(None).is_err());
 }
 
 #[test]
