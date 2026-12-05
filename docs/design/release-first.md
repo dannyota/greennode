@@ -46,13 +46,13 @@ First run the [workspace dry run](release.md#workspace-packaging) with
 verification in a disposable macOS checkout without credentials or write access
 to the trusted checkout, publish checkout or receipt directory. Transfer its
 archives as data. Build the pinned tool in a credential-free checkout with
-`cargo +1.100.0 build --locked --release --package greennode` and export
+`cargo +1.100.1 build --locked --release --package greennode` and export
 `__command-inventory` with a temporary home and cleared environment.
 
 Now use the clean publish checkout for the `--locked --no-verify` workspace dry
 run and both package file lists. Give only these dry-run commands a new empty
 Cargo home, and use new build and staging directories outside the checkout. Use
-the same tagged source and Cargo 1.100.0 for staging and the real uploads.
+the same tagged source and Cargo 1.100.1 for staging and the real uploads.
 Require the expected sources, LICENSE and READMEs in each list. Compare both
 pairs of archives by SHA-256 and stage the identical `--no-verify` pair
 unchanged. Start publication from that same checkout immediately after staging,
@@ -77,7 +77,7 @@ the release directory, create the receipt from the saved archives.
 ```bash
 python3 -I "$TRUSTED_SCRIPTS/check-crate-release.py" receipt "$TAG" \
   "$RECEIPT_DIR/archives" "$RECEIPT_DIR/crate-checksums.json" \
-  --commit "$COMMIT" --toolchain 1.100.0
+  --commit "$COMMIT" --toolchain 1.100.1
 ```
 
 Keep the receipt, both archives, the inventory check inputs, and the upload
@@ -136,7 +136,7 @@ outcome, even if the shell exits.
 
 ```bash
 /usr/bin/env -i HOME="$PUBLISH_HOME" PATH="$PUBLISH_PATH" \
-  "$PUBLISH_CARGO" +1.100.0 publish --no-verify --locked --registry crates-io \
+  "$PUBLISH_CARGO" +1.100.1 publish --no-verify --locked --registry crates-io \
   --target-dir "$PUBLISH_TARGET" \
   --package greennode-sdk --config net.retry=0
 ```
@@ -161,7 +161,7 @@ environment. Record the pending tool upload as in step 3 and run:
 
 ```bash
 /usr/bin/env -i HOME="$PUBLISH_HOME" PATH="$PUBLISH_PATH" \
-  "$PUBLISH_CARGO" +1.100.0 publish --no-verify --locked --registry crates-io \
+  "$PUBLISH_CARGO" +1.100.1 publish --no-verify --locked --registry crates-io \
   --target-dir "$PUBLISH_TARGET" \
   --package greennode --config net.retry=0
 ```
@@ -201,7 +201,7 @@ confirm both owners and finish. If the SDK matches and only the tool is
 confirmed absent, run step 4. If both uploads are confirmed absent, repeat steps
 3 and 4 with the original state and ownership checks. A tool version present
 without an approved SDK stops the attempt. Before any retry that uploads, repeat
-the credential-free `--no-verify` dry run using Cargo 1.100.0 and `--locked` in
+the credential-free `--no-verify` dry run using Cargo 1.100.1 and `--locked` in
 the fresh clean publish checkout of the same tag. Require its receipt to match
 the original. Publish from that checkout.
 

@@ -45,7 +45,7 @@ jobs:
         run: python3 -I scripts/check-workflow-pins.py --tags
       - name: Read the Node pin
         run: echo "NODE_VERSION=$(tr -d '\r' < .tool-versions | awk '$1 == "node" { print $2 }')" >> "$GITHUB_ENV"
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: ${{ env.NODE_VERSION }}
           package-manager-cache: false
@@ -102,7 +102,7 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/master' }}
       - name: Read the cargo-nextest pin
         run: echo "CARGO_NEXTEST=$(tr -d '\r' < .tool-versions | awk '$1 == "cargo-nextest" { print $2 }')" >> "$GITHUB_ENV"
-      - uses: taiki-e/install-action@ab49d3c64680143e184118bed66a46419fc15519 # v2.90.5
+      - uses: taiki-e/install-action@b581dad4aab2de49d9f6c9a8dfadeeef765c8960 # v2.90.13
         with:
           tool: cargo-nextest@${{ env.CARGO_NEXTEST }}
           fallback: none
@@ -140,7 +140,7 @@ jobs:
           test "$(rustc --version | cut -d ' ' -f 2)" = "$version"
       - name: Read the cargo-deny pin
         run: echo "CARGO_DENY=$(tr -d '\r' < .tool-versions | awk '$1 == "cargo-deny" { print $2 }')" >> "$GITHUB_ENV"
-      - uses: taiki-e/install-action@ab49d3c64680143e184118bed66a46419fc15519 # v2.90.5
+      - uses: taiki-e/install-action@b581dad4aab2de49d9f6c9a8dfadeeef765c8960 # v2.90.13
         with:
           tool: cargo-deny@${{ env.CARGO_DENY }}
           fallback: none
@@ -194,7 +194,7 @@ jobs:
       - name: Install pinned Rust
         run: |
           test "$RUNNER_ARCH" = X64
-          rustup toolchain install 1.100.0 --profile minimal
+          rustup toolchain install 1.100.1 --profile minimal
       - run: python3 -I scripts/test/loopback-registry-proof.py
       - name: Validate workspace crate archives
         shell: bash
@@ -206,7 +206,7 @@ jobs:
           git ls-tree -rz --full-tree "$commit" > "$root/tree"
           python3 -I scripts/check-crate-release.py tree "$root/tree"
           export CARGO_HOME="$root/cargo" CARGO_TARGET_DIR="$root/target" CARGO_BUILD_BUILD_DIR="$root/build"
-          cargo +1.100.0 publish --workspace --dry-run --no-verify --locked --registry crates-io
+          cargo +1.100.1 publish --workspace --dry-run --no-verify --locked --registry crates-io
           shopt -s dotglob nullglob
           archives=("$root/build/package/tmp-crate/"*.crate)
           test "${#archives[@]}" -eq 2
@@ -216,7 +216,7 @@ jobs:
             test ! -L "$archive"
             cp -- "$archive" "$root/staged/"
           done
-          python3 -I scripts/check-crate-release.py receipt "v$version" "$root/staged" "$root/receipt.json" --commit "$commit" --toolchain 1.100.0
+          python3 -I scripts/check-crate-release.py receipt "v$version" "$root/staged" "$root/receipt.json" --commit "$commit" --toolchain 1.100.1
 
   ci:
     if: ${{ always() }}

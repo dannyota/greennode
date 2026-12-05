@@ -25,7 +25,7 @@ class CredentialProvider(unittest.TestCase):
         self.addCleanup(temporary.cleanup)
         self.root = Path(temporary.name)
         self.receipt = {
-            "tag": "v0.1.0", "commit": "a" * 40, "toolchain": "1.100.0",
+            "tag": "v0.1.0", "commit": "a" * 40, "toolchain": "1.100.1",
             "crates": [
                 {"name": name, "version": "0.1.0", "filename": name + "-0.1.0.crate", "sha256": digest * 64}
                 for name, digest in (("greennode-sdk", "a"), ("greennode", "b"))

@@ -165,7 +165,7 @@ jobs:
           test "$(git -C "$RUNNER_TEMP/tagged" rev-parse HEAD)" = "$COMMIT"
           version=$(tr -d '\r' < "$RUNNER_TEMP/tagged/rust-toolchain.toml" | sed -n 's/^channel = "\(.*\)"$/\1/p')
           test "$version" = "$TOOLCHAIN"
-          test "$version" = 1.100.0
+          test "$version" = 1.100.1
           rustup toolchain install "$version" --profile minimal
           test "$(rustc +"$version" --version | cut -d ' ' -f 2)" = "$version"
       - name: Package workspace and compare
@@ -305,7 +305,7 @@ jobs:
           cmp "$receipt" "$evidence/release/crate-checksums.json"
           test "$(sha256sum "$receipt" | cut -d ' ' -f 1)" = "$RECEIPT_SHA256"
           test "$(jq -er '.toolchain' "$receipt")" = "$TOOLCHAIN"
-          test "$TOOLCHAIN" = 1.100.0
+          test "$TOOLCHAIN" = 1.100.1
           git clone --no-local --no-checkout "$GITHUB_WORKSPACE" "$RUNNER_TEMP/publish-tagged"
           git -C "$RUNNER_TEMP/publish-tagged" checkout --detach "refs/tags/$TAG"
           test "$(git -C "$RUNNER_TEMP/publish-tagged" rev-parse HEAD)" = "$COMMIT"

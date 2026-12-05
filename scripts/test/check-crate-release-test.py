@@ -288,7 +288,7 @@ class Receipt(unittest.TestCase):
         return sdk, tool
 
     def generate(self):
-        check.receipt("v0.1.0", self.stage, self.target, "a" * 40, "1.100.0")
+        check.receipt("v0.1.0", self.stage, self.target, "a" * 40, "1.100.1")
 
     def check_hostile(self):
         with self.assertRaises(ValueError):
@@ -303,13 +303,13 @@ class Receipt(unittest.TestCase):
         errors = io.StringIO()
         with contextlib.redirect_stderr(errors):
             result = check.main(["receipt", "v0.1.0", str(self.stage), str(self.target),
-                                 "--commit", "a" * 40, "--toolchain", "1.100.0"])
+                                 "--commit", "a" * 40, "--toolchain", "1.100.1"])
         self.assertNotEqual(result, 0)
         self.assertEqual(errors.getvalue(), "greennode: invalid SDK lockfile checksum or source\n")
 
     def test_receipt_command(self):
         args = ["receipt", "v0.1.0", str(self.stage), str(self.target),
-                "--commit", "a" * 40, "--toolchain", "1.100.0"]
+                "--commit", "a" * 40, "--toolchain", "1.100.1"]
         self.assertEqual(check.main(args), 0)
         self.assertNotEqual(check.main(args), 0)
 
@@ -317,7 +317,7 @@ class Receipt(unittest.TestCase):
         sdk, tool = self.make_pair()
         self.generate()
         self.assertTrue(self.target.exists())
-        expected = {"tag": "v0.1.0", "commit": "a" * 40, "toolchain": "1.100.0", "crates": [
+        expected = {"tag": "v0.1.0", "commit": "a" * 40, "toolchain": "1.100.1", "crates": [
             {"name": "greennode-sdk", "version": "0.1.0", "filename": "greennode-sdk-0.1.0.crate", "sha256": sdk},
             {"name": "greennode", "version": "0.1.0", "filename": "greennode-0.1.0.crate", "sha256": tool}]}
         self.assertEqual(self.target.read_text(encoding="utf-8"), json.dumps(expected, indent=2) + "\n")
@@ -455,7 +455,7 @@ class State(unittest.TestCase):
         self.receipt = self.root / "receipt.json"
         self.records = [{"name": name, "version": "0.1.0", "filename": f"{name}-0.1.0.crate",
                          "sha256": "a" * 64} for name in ("greennode-sdk", "greennode")]
-        self.data = {"tag": "v0.1.0", "commit": "a" * 40, "toolchain": "1.100.0", "crates": self.records}
+        self.data = {"tag": "v0.1.0", "commit": "a" * 40, "toolchain": "1.100.1", "crates": self.records}
         self.save()
         self.responses = {}
         self.sleeps = []
@@ -1021,7 +1021,7 @@ class Transport(unittest.TestCase):
             records = [{"name": name, "version": "0.1.0", "filename": f"{name}-0.1.0.crate",
                         "sha256": "a" * 64} for name in ("greennode-sdk", "greennode")]
             receipt.write_text(json.dumps({"tag": "v0.1.0", "commit": "a" * 40,
-                                           "toolchain": "1.100.0", "crates": records}), encoding="utf-8")
+                                           "toolchain": "1.100.1", "crates": records}), encoding="utf-8")
 
             def fetch(target):
                 if "greennode-sdk" in target:
@@ -1095,7 +1095,7 @@ class Evidence(unittest.TestCase):
         self.artifacts.mkdir()
         self.tag = "v0.1.0"
         self.commit = "a" * 40
-        self.receipt = {"tag": self.tag, "commit": self.commit, "toolchain": "1.100.0", "crates": [
+        self.receipt = {"tag": self.tag, "commit": self.commit, "toolchain": "1.100.1", "crates": [
             {"name": name, "version": "0.1.0", "filename": f"{name}-0.1.0.crate", "sha256": "a" * 64}
             for name in ("greennode-sdk", "greennode")]}
         self.release = {"tagName": self.tag, "isDraft": False, "publishedAt": "2026-01-01T00:00:00Z",
@@ -1577,7 +1577,7 @@ class Standalone(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "receipt"
             records = [{"name": name, "version": "0.1.0", "filename": f"{name}-0.1.0.crate", "sha256": "a" * 64} for name in check.NAMES]
-            path.write_text(json.dumps({"tag": "v0.1.0", "commit": "a" * 40, "toolchain": "1.100.0", "crates": records}))
+            path.write_text(json.dumps({"tag": "v0.1.0", "commit": "a" * 40, "toolchain": "1.100.1", "crates": records}))
             api = {"crate": "greennode", "num": "0.1.0", "checksum": "b" * 64, "yanked": True}
             index = {"name": "greennode", "vers": "0.1.0", "cksum": "b" * 64, "yanked": True}
             def fetch(url):
