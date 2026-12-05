@@ -275,15 +275,22 @@ async fn load_document(path: &str) -> Result<Option<Vec<sdk::Statement>>, LocalE
 
 fn read_document(path: &str) -> Result<Vec<sdk::Statement>, LocalError> {
     let file = open_document(path).map_err(|_| LocalError::usage(DOCUMENT_ERROR))?;
-    if !file.metadata().is_ok_and(|metadata| metadata.is_file()) {
-        return Err(LocalError::usage(DOCUMENT_ERROR));
+    let metadata = file
+        .metadata()
+        .map_err(|_| LocalError::usage(DOCUMENT_ERROR))?;
+    if !metadata.is_file() {
+        return Err(LocalError::usage(
+            "--document-file must name a regular file",
+        ));
     }
     let mut bytes = Vec::new();
     file.take(DOCUMENT_SIZE + 1)
         .read_to_end(&mut bytes)
         .map_err(|_| LocalError::usage(DOCUMENT_ERROR))?;
     if bytes.len() as u64 > DOCUMENT_SIZE {
-        return Err(LocalError::usage(DOCUMENT_ERROR));
+        return Err(LocalError::usage(
+            "--document-file file exceeds 65536 bytes",
+        ));
     }
     let invalid = |_| LocalError::usage(DOCUMENT_ERROR);
     let text = document_text(&bytes);

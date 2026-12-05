@@ -281,8 +281,6 @@ async fn policy_document_file_overrides_json_after_local_guards() {
         std::fs::write(path, malformed).unwrap();
         invalid().await;
     }
-    std::fs::write(path, vec![b' '; (64 << 10) + 1]).unwrap();
-    invalid().await;
     std::fs::remove_file(path).unwrap();
     #[cfg(unix)]
     {
@@ -293,7 +291,11 @@ async fn policy_document_file_overrides_json_after_local_guards() {
                 .unwrap()
                 .success()
         );
-        invalid().await;
+        let (exit, stdout, stderr) = invoke(&args[..6], &server, BEARER).await;
+        assert_eq!(exit, ExitCode::from(2));
+        assert!(stdout.is_empty());
+        assert_eq!(stderr, b"{\"error\":{\"code\":\"InvalidUsage\",\"message\":\"--document-file must name a regular file\"}}\n");
+        assert_eq!(server.requests(), 0);
         let (exit, _, stderr) = invoke(
             &[
                 "--read-only",
@@ -310,6 +312,50 @@ async fn policy_document_file_overrides_json_after_local_guards() {
         .await;
         assert_eq!(exit, ExitCode::from(2));
         assert!(String::from_utf8_lossy(&stderr).contains("ReadOnly"));
+    }
+}
+
+#[tokio::test]
+async fn oversized_policy_document_reports_size_limit() {
+    let path = std::env::temp_dir().join(format!(
+        "greennode-policy-oversized-{}.json",
+        getrandom::u64().unwrap()
+    ));
+    let mut document =
+        br#"{"statements":[{"effect":"allow","actions":["iam:ListActions"],"resources":["*"]}]}"#
+            .to_vec();
+    document.resize((64 << 10) + 1, b' ');
+    std::fs::write(&path, document).unwrap();
+    let server = Server::start(vec![]);
+    let path_str = path.to_str().unwrap();
+    let mut results = Vec::new();
+    for args in [
+        vec![
+            "iam",
+            "create-policy",
+            "--name",
+            "reader",
+            "--document-file",
+            path_str,
+        ],
+        vec![
+            "iam",
+            "update-policy",
+            "--policy-id",
+            "policy-1",
+            "--document-file",
+            path_str,
+            "--yes",
+        ],
+    ] {
+        results.push(invoke(&args, &server, BEARER).await);
+    }
+    std::fs::remove_file(path).unwrap();
+    for (exit, stdout, stderr) in results {
+        assert_eq!(exit, ExitCode::from(2));
+        assert!(stdout.is_empty());
+        assert_eq!(stderr, b"{\"error\":{\"code\":\"InvalidUsage\",\"message\":\"--document-file file exceeds 65536 bytes\"}}\n");
+        assert_eq!(server.requests(), 0);
     }
 }
 

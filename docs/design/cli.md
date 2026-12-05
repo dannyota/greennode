@@ -388,13 +388,13 @@ and atomic replacement. Test projections against [goldens].
 
 [baseline]: https://github.com/dannyota/vngcloud/blob/v1.8.7/docs/design/cli.md
 [reads]:
-  https://github.com/dannyota/vngcloud/blob/v1.8.0/docs/design/cli-reads.md
+  https://github.com/dannyota/vngcloud/blob/v1.8.7/docs/design/cli-reads.md
 [usability]:
-  https://github.com/dannyota/vngcloud/blob/v1.8.0/docs/design/cli-usability.md
+  https://github.com/dannyota/vngcloud/blob/v1.8.7/docs/design/cli-usability.md
 [writes]:
-  https://github.com/dannyota/vngcloud/blob/v1.8.0/docs/adr/0002-write-api-conventions.md
+  https://github.com/dannyota/vngcloud/blob/v1.8.7/docs/adr/0002-write-api-conventions.md
 [toggles]:
-  https://github.com/dannyota/vngcloud/blob/v1.8.0/docs/adr/0003-toggle-writes.md
+  https://github.com/dannyota/vngcloud/blob/v1.8.7/docs/adr/0003-toggle-writes.md
 [password]: https://docs.rs/rpassword/7.5.5/rpassword/
 [file-lock]: https://doc.rust-lang.org/std/fs/struct.File.html#method.try_lock
 [goldens]: cli-output.md#goldens
