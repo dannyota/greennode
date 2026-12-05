@@ -606,3 +606,23 @@ async fn synthetic_lifecycle_compares_detail_quantity_with_the_quota_terms() {
         &['C', 'Q', 'D', 'Q', 'D', 'C', 'X', 'Q'],
     );
 }
+
+#[tokio::test]
+async fn notification_order_preserves_opaque_order_reference() {
+    let server = Server::start(vec![
+        response("404 Not Found", ABSENT),
+        response("200 OK", PACKAGES),
+        response("200 OK", FREE),
+        response("404 Not Found", ABSENT),
+        response("200 OK", r#"{"orderId":"4001.0","paymentUrl":""}"#),
+    ]);
+    let (ctx, _) = RequestContext::new();
+    let mut input = CreateNotificationQuotaInput::new("Email");
+    input.no_wait = true;
+    let accepted = client(&server)
+        .create_notification_quota(&ctx, input)
+        .await
+        .unwrap();
+    assert_eq!(accepted.order_id, "4001.0");
+    assert_eq!(server.requests(), 5);
+}
