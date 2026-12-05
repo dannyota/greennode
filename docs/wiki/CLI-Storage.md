@@ -160,22 +160,25 @@ before any request. The printed `SecretKey` is always `[redacted]` and
 `SecretFile` names the path. If writing the file fails, or the response holds no
 secret, the command deletes the new key and exits 1 with error code
 `SecretFileFailed`; if that delete also fails, the message names the key by its
-ID so it can be deleted with delete-s3-key. If the create fails in a way that
-may have reached the server, the message says a key may exist: compare a
-pre-create key baseline and establish creation ownership before cleanup. An
-unfamiliar `UserKeyID` alone never authorizes deletion. With
-`--service-account-id <id>` the command creates the key, attaches it to that
-service account, and only then writes the secret file, so a secret for an
-unrestricted key never reaches disk. `--service-account-id` is the IAM service
-account ID as iam list-service-accounts prints it, without the `sa-` prefix. It
-is checked before any request and needs no `--yes`, since the key is new. If the
-attach fails for any reason, a 5xx included, the command deletes the key, writes
-no file, and exits 1 with the attach's error code; if that delete also fails,
-the message names the key by its ID. The printed `SubUserID` stays empty because
-it comes from the create response, and `ServiceAccountID` names the account;
-list-s3-keys shows the attach as `SubUserID`. An attached key still lists the
-project's buckets and creates buckets whatever the bucket policies say. Set up
-one bucket in this order: create the bucket, create the service account, run
+ID so it can be deleted with delete-s3-key. A key counts as deleted only when
+the delete succeeds or answers HTTP 200 with envelope code `114`; a 404, a
+redirect or any other failure is reported as a failed delete, and no second
+delete is sent. If the create fails in a way that may have reached the server,
+the message says a key may exist: compare a pre-create key baseline and
+establish creation ownership before cleanup. An unfamiliar `UserKeyID` alone
+never authorizes deletion. With `--service-account-id <id>` the command creates
+the key, attaches it to that service account, and only then writes the secret
+file, so a secret for an unrestricted key never reaches disk.
+`--service-account-id` is the IAM service account ID as iam
+list-service-accounts prints it, without the `sa-` prefix. It is checked before
+any request and needs no `--yes`, since the key is new. If the attach fails for
+any reason, a 5xx included, the command deletes the key, writes no file, and
+exits 1 with the attach's error code; if that delete also fails, the message
+names the key by its ID. The printed `SubUserID` stays empty because it comes
+from the create response, and `ServiceAccountID` names the account; list-s3-keys
+shows the attach as `SubUserID`. An attached key still lists the project's
+buckets and creates buckets whatever the bucket policies say. Set up one bucket
+in this order: create the bucket, create the service account, run
 ensure-service-account-principal, write a bucket policy that allows the
 `PrincipalARN`, then run this command with `--service-account-id`. Without the
 flag the key has the IAM user's rights on every bucket. A key not attached to a
@@ -524,7 +527,7 @@ region name or UUID from `storage list-regions`, set only through
 string for a bucket with no policy. The server re-serializes the document, so
 compare decoded documents, not bytes. The policy template, which grants object
 work and nothing on the bucket's settings, is on the SDK page
-[Bucket policy](https://github.com/dannyota/vngcloud/blob/v1.8.0/docs/wiki/Storage-Bucket-Policy.md).
+[Bucket policy](https://github.com/dannyota/vngcloud/blob/v1.8.7/docs/wiki/Storage-Bucket-Policy.md).
 
 | Flag                                   | Type     | Required |
 | -------------------------------------- | -------- | -------- |
@@ -924,7 +927,7 @@ statement allows. A `Deny` statement with `*` needs no `--yes`. Other policies
 need no `--yes`, since a repeat put or a delete-bucket-policy undoes them. The
 data plane follows within about a second. The policy template, which grants
 object work and nothing on the bucket's settings, is on the SDK page
-[Bucket policy](https://github.com/dannyota/vngcloud/blob/v1.8.0/docs/wiki/Storage-Bucket-Policy.md).
+[Bucket policy](https://github.com/dannyota/vngcloud/blob/v1.8.7/docs/wiki/Storage-Bucket-Policy.md).
 
 | Flag                                   | Type     | Required |
 | -------------------------------------- | -------- | -------- |

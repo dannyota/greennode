@@ -8,10 +8,9 @@ The primary is the integration owner of the workspace `Cargo.toml`, `Cargo.lock`
 
 ## Order
 
-Tasks 15 and 16 run now. Task 10 waits for the owner. Task 14, services, has landed: every baseline command ships.
+Task 15 runs now. Task 10 waits for the owner. Task 14, services, has landed: every baseline command ships.
 
 ## Tasks
 
 - [ ] **10. Live read check.** The billing template, its reads and the frame have landed. The owner approves one read-only live billing run; until then live behavior stays unverified.
 - [ ] **15. Request sources.** Every request built from an earlier response declares that response as its source; the [request sources plan](request-sources.md) owns the tasks.
-- [ ] **16. Baseline 1.8.7.** Adopt vngcloud's changes from `v1.8.0` to `v1.8.7`; the [baseline plan](baseline-1.8.7.md) owns the tasks.

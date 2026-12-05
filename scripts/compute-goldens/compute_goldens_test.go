@@ -143,7 +143,11 @@ func TestComputeServerPortGoldens(t *testing.T) {
 					},
 					"/v2/proj-1/volumes/servers/server-1": func(w http.ResponseWriter, _ *http.Request) { reply(w, 200, "server-delete-volumes") },
 				}
-				root, stdout, stderr := newSvcRoot(t, newSvcFixture(routes))
+				makeRoot := newSvcRoot
+				if c.name == "delete-server" {
+					makeRoot = lockedGoldenRoot
+				}
+				root, stdout, stderr := makeRoot(t, newSvcFixture(routes))
 				root.SetArgs(append([]string{"--region", "hcm-3", "--project-id", "proj-1", "--output", format, "compute", c.name}, c.flags...))
 				if err := root.ExecuteContext(computeDiscoveryCLIContext()); err != nil {
 					t.Fatal(err)

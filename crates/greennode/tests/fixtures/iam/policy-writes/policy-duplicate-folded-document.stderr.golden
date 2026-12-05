@@ -1,1 +1,1 @@
-{"error":{"code":"InvalidUsage","message":"--document-file: duplicate JSON field"}}
+{"error":{"code":"InvalidUsage","message":"--document-file must name a readable file containing a valid policy JSON document"}}

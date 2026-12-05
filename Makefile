@@ -9,8 +9,8 @@ REAL_CARGO_HOME := $(or $(CARGO_HOME),$(HOME)/.cargo)
 REAL_RUSTUP_HOME := $(or $(RUSTUP_HOME),$(HOME)/.rustup)
 BIN := node_modules/.bin
 BASELINE_REPO := https://github.com/dannyota/vngcloud
-BASELINE_TAG := v1.8.0
-BASELINE_COMMIT := 85458dfb6b373116be410ec8be845257ad545f96
+BASELINE_TAG := v1.8.7
+BASELINE_COMMIT := 2c3824a6bac41ed07999e14d4a0e3ede3207f922
 
 help: ## Show the targets
 	@grep -E '^[a-z-]+:.*## ' $(MAKEFILE_LIST) | sed -E 's/^([a-z-]+):.*## /\1\t/'

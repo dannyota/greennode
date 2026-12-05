@@ -94,9 +94,10 @@ throttling, cancellation, and runtime limits stop further work; invalid setup
 input always refuses the whole call. Arithmetic overflow also uses exit 1. The
 request budget defaults to 500, accepts 1..2000, and counts logical reads and
 quotes rather than units or authentication. One invocation shares a ten-minute
-deadline and serial request pacing. Authentication and token-cache waits honor
-the caller’s deadline and cancellation. See
-[Billing and Pricing](https://github.com/dannyota/vngcloud/blob/v1.8.0/docs/wiki/Billing-and-Pricing.md)
+deadline and serial request pacing. Shared authentication and cache lock waits
+observe cancellation; the SDK checks the context again after acquiring the lock.
+See
+[Billing and Pricing](https://github.com/dannyota/vngcloud/blob/v1.8.7/docs/wiki/Billing-and-Pricing.md)
 for the SDK estimate.
 
 | Flag                                      | Type                         | Required |

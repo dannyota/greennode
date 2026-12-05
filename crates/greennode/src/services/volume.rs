@@ -388,7 +388,7 @@ const LIST_VOLUME_TYPES: Operation = read!(
     "greennode volume list-volume-types --zone-id <zone-id>",
     &[
         "Without a zone flag, lists the project's volume types. --volume-type-zone-id makes one request. --zone-id (a network zone, from portal list-zones) first lists that zone's volume type zones, then lists the types of each, one at a time: 1+M requests for M volume type zones. Setting both zone flags exits 2 before any request. --iops keeps only types whose IOPS equals it exactly, in every mode; 0 is no filter and a negative value exits 2. Rows follow the volume type zone order, and each row's VolumeTypeZoneID names the volume type zone it came from. A row's ZoneID is the API's own zone identifier, not the network zone name: filter rows by VolumeTypeZoneID or by the zone you asked for. --iops does not name one type: in HCM03-1A, --iops 3000 returns two types that are both named \"3000\" and priced differently for 10 GB (32,960 and 32,000 VND), so pick a type by ID, not by Name.",
-        "The command that finds each ID create-server takes is on [IDs for Create Server](https://github.com/dannyota/vngcloud/blob/v1.8.0/docs/wiki/IDs-for-Create-Server.md).",
+        "The command that finds each ID create-server takes is on [IDs for Create Server](https://github.com/dannyota/vngcloud/blob/v1.8.7/docs/wiki/IDs-for-Create-Server.md).",
     ],
     LIST_VOLUME_TYPES_INPUT,
     list_volume_types,

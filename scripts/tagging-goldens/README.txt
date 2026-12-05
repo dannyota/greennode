@@ -1,4 +1,4 @@
-Baseline: vngcloud v1.8.0, commit 85458dfb6b373116be410ec8be845257ad545f96.
+Baseline: vngcloud v1.8.7, commit 2c3824a6bac41ed07999e14d4a0e3ede3207f922.
 
 Archive the tag to an empty temporary directory and copy tagging_goldens_test.go
 to its internal/cli directory. Set TAGGING_GOLDEN_DIR to an empty directory,
@@ -7,7 +7,7 @@ HOME to a temporary directory, GOPROXY=off and GOTOOLCHAIN=local. Run
 from the archived module. Copy the generated files into
 crates/greennode/tests/fixtures/tagging/.
 
-Use vngcloud v1.8.4, commit ec33b5b19c710f67dc862d48f6534166da3e30b8,
+Use the pinned archive
 to regenerate the system-tag stderr goldens:
 
     go test ./internal/cli -run '^TestTaggingSystemTagGoldens$' -count=1

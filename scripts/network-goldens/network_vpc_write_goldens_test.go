@@ -42,6 +42,16 @@ func TestNetworkVPCWriteGoldens(t *testing.T) {
 				withCleanEnv(t)
 				calls := 0
 				transport := saCLITransport(func(r *http.Request) (*http.Response, error) {
+					probe := ""
+					switch r.URL.Path {
+					case "/accounts-api/v1/auth/userinfo":
+						probe = `{"userId":"user-1","userType":"iam-user","accountId":1}`
+					case "/vserver/iam-vserver-gateway/v1/projects":
+						probe = `{"projects":[{"projectId":"proj-1","userId":1}]}`
+					}
+					if probe != "" {
+						return &http.Response{StatusCode: 200, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(probe)), Request: r}, nil
+					}
 					if calls >= len(tc.Requests) {
 						t.Fatal("unexpected request")
 					}

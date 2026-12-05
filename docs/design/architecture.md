@@ -27,7 +27,7 @@ part has its own design:
 ## Baseline
 
 The baseline is [vngcloud](https://github.com/dannyota/vngcloud) at tag
-`v1.8.0`, commit `85458dfb6b373116be410ec8be845257ad545f96`. Its
+`v1.8.7`, commit `2c3824a6bac41ed07999e14d4a0e3ede3207f922`. Its
 `docs/design/cli.md` and `docs/design/sdk-and-cli.md` define the contract
 greennode keeps, and its per-domain designs define each operation. Only the
 owner moves the baseline to a newer tag. A move updates this section, the

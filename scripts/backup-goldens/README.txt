@@ -1,4 +1,4 @@
-Baseline: vngcloud v1.7.0, commit 8cc8463df39a9c72fa32dcfb359c09618402288f.
+Baseline: vngcloud v1.8.7, commit 2c3824a6bac41ed07999e14d4a0e3ede3207f922.
 
 Archive the tag into an empty temporary directory. Copy backup_goldens_test.go
 to its internal/cli directory. Set BACKUP_GOLDEN_DIR to an existing output

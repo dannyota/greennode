@@ -263,30 +263,26 @@ async fn policy_document_file_overrides_json_after_local_guards() {
     );
 
     let server = Server::start(vec![]);
-    let invalid = async |diagnostic: &str| {
+    let invalid = async || {
         let (exit, stdout, stderr) = invoke(&args[..6], &server, BEARER).await;
         assert_eq!(exit, ExitCode::from(2));
         assert!(stdout.is_empty());
-        assert!(String::from_utf8_lossy(&stderr).contains(diagnostic));
+        assert!(String::from_utf8_lossy(&stderr).contains(
+            "--document-file must name a readable file containing a valid policy JSON document"
+        ));
         assert_eq!(server.requests(), 0);
     };
-    for (malformed, diagnostic) in [
-        (r#"{"Statement":[]}"#, "invalid policy document"),
-        (
-            r#"{"statements":false,"Statements":[]}"#,
-            "duplicate JSON field",
-        ),
-        (
-            r#"{"statements":[],"Statementſ":[{"Effect":"allow","Actions":["iam:ListActions"],"Resources":["*"]}]}"#,
-            "duplicate JSON field",
-        ),
-        (r#"{"statements":[]}{}"#, "invalid policy document"),
+    for malformed in [
+        r#"{"Statement":[]}"#,
+        r#"{"statements":false,"Statements":[]}"#,
+        r#"{"statements":[],"Statementſ":[{"Effect":"allow","Actions":["iam:ListActions"],"Resources":["*"]}]}"#,
+        r#"{"statements":[]}{}"#,
     ] {
         std::fs::write(path, malformed).unwrap();
-        invalid(diagnostic).await;
+        invalid().await;
     }
     std::fs::write(path, vec![b' '; (64 << 10) + 1]).unwrap();
-    invalid("file exceeds 64 KiB").await;
+    invalid().await;
     std::fs::remove_file(path).unwrap();
     #[cfg(unix)]
     {
@@ -297,7 +293,7 @@ async fn policy_document_file_overrides_json_after_local_guards() {
                 .unwrap()
                 .success()
         );
-        invalid("file must be regular").await;
+        invalid().await;
         let (exit, _, stderr) = invoke(
             &[
                 "--read-only",

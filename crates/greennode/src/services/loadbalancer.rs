@@ -236,7 +236,7 @@ pub(super) const SERVICE: Service = Service {
             DeleteCertificateInput, delete_certificate, "delete-certificate", "DeleteCertificate",
             "Delete an unused certificate",
             "greennode loadbalancer delete-certificate --certificate-id <certificate-id> --yes",
-            &["Guard reads may run. Refuses before sending the mutation a certificate a listener still uses (error code ResourceInUse), read first with get-certificate. A deleted certificate needs its key again to re-import, and the key may no longer exist anywhere else, so this needs --yes."], [
+            &["Reads the certificate. Refuses before deletion when a certificate a listener still uses (error code ResourceInUse), read first with get-certificate. A deleted certificate needs its key again to re-import, and the key may no longer exist anywhere else, so this needs --yes."], [
                 CERTIFICATE_ID => required_id!(sdk::DeleteCertificateInput, certificate_id, CERTIFICATE_ID, "CertificateID"),
             ]
         ),
@@ -245,7 +245,7 @@ pub(super) const SERVICE: Service = Service {
             DeleteLoadBalancerInput, delete_load_balancer, "delete-load-balancer", "DeleteLoadBalancer",
             "Delete a regional load balancer",
             "greennode loadbalancer delete-load-balancer --load-balancer-id <load-balancer-id> --yes",
-            &["Reads the load balancer first: an unknown --load-balancer-id is NotFound, and one already DELETING is waited on rather than sent a second DELETE. Deleting a load balancer loses its address and its prepaid time for good; what happens to its listeners and pools, if any exist, is unverified live. Without --no-wait, waits up to 15 minutes for the load balancer to 404; ERROR during that wait is WriteFailed, and a timeout is NotSettled, but a rerun is always safe: this command reads first."], [
+            &["Reads the load balancer first: an unknown --load-balancer-id is NotFound, and one already DELETING is waited on rather than sent a second DELETE. Deleting a load balancer loses its address and its prepaid time for good; what happens to its listeners and pools, if any exist, is unverified live. Without --no-wait, waits up to 15 minutes for the load balancer to 404, counted only when the JSON message names it; any other 404 is NotSettled; ERROR during that wait is WriteFailed, and a timeout is NotSettled, but a rerun is always safe: this command reads first."], [
                 LOAD_BALANCER_ID => required_id!(sdk::DeleteLoadBalancerInput, load_balancer_id, LOAD_BALANCER_ID, "LoadBalancerID"),
                 NO_WAIT => optional_bool!(no_wait, NO_WAIT, "NoWait"),
             ]
@@ -255,7 +255,7 @@ pub(super) const SERVICE: Service = Service {
             DeleteListenerInput, delete_listener, "delete-listener", "DeleteListener",
             "Delete a load balancer listener",
             "greennode loadbalancer delete-listener --load-balancer-id <load-balancer-id> --listener-id <listener-id> --yes",
-            &["Waits, within the pre-write bound, until the load balancer and the listener are both not busy (error code ResourceBusy, nothing sent, past that bound), then sends the DELETE."], [
+            &["Waits, within the pre-write bound, until the load balancer and the listener are both not busy (error code ResourceBusy, nothing sent, past that bound), then sends the DELETE as a guarded write that a caller change refuses. The first read of the load balancer fixes the project and is NotFound only for a proven 404; any other 404 sends nothing. Without --no-wait, it waits until the load balancer's listener list omits the listener, the listener is not ERROR, and the load balancer is CREATED; any other reply is NotSettled."], [
                 LOAD_BALANCER_ID => required_id!(sdk::DeleteListenerInput, load_balancer_id, LOAD_BALANCER_ID, "LoadBalancerID"),
                 LISTENER_ID => required_id!(sdk::DeleteListenerInput, listener_id, LISTENER_ID, "ListenerID"),
                 NO_WAIT => optional_bool!(no_wait, NO_WAIT, "NoWait"),
@@ -278,7 +278,7 @@ pub(super) const SERVICE: Service = Service {
             DeletePoolInput, delete_pool, "delete-pool", "DeletePool",
             "Delete an unused load balancer pool",
             "greennode loadbalancer delete-pool --load-balancer-id <load-balancer-id> --pool-id <pool-id> --yes",
-            &["Guard reads may run. Refuses before sending the mutation a pool a listener still names as its default pool (error code ResourceInUse), found by listing the load balancer's listeners; a policy that redirects to the pool is left to the server's own refusal, which this command maps the same way."], [
+            &["Lists listeners. Refuses before deletion when a pool a listener still names as its default pool (error code ResourceInUse), found by listing the load balancer's listeners; a policy that redirects to the pool is left to the server's own refusal, which this command maps the same way. Without --no-wait, it waits until the load balancer's pool list omits the pool, the pool is not ERROR, and the load balancer is CREATED; any other reply is NotSettled. The DELETE is a guarded write that a caller change refuses. The first read of the load balancer fixes the project and is NotFound only for a proven 404; any other 404 sends nothing."], [
                 LOAD_BALANCER_ID => required_id!(sdk::DeletePoolInput, load_balancer_id, LOAD_BALANCER_ID, "LoadBalancerID"),
                 POOL_ID => required_id!(sdk::DeletePoolInput, pool_id, POOL_ID, "PoolID"),
                 NO_WAIT => optional_bool!(no_wait, NO_WAIT, "NoWait"),

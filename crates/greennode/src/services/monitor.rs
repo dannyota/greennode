@@ -662,7 +662,7 @@ pub(super) const SERVICE: Service = Service {
             ),
             OutputView::default(),
             &[
-                "Requires --class-id, --package-id, and --quantity. Estimates a selected free package for one month after exact quota absence and eligibility checks against the account's catalog. Only Basic with 10 API tests and one location is live-verified. Ignores MaxPrice and NoWait; their flags are hidden. Uses class unit prices, never v1 prices. Paid classes refuse. Read-only permits this quote; it never sends an order. See [free Synthetic create](https://github.com/dannyota/vngcloud/blob/v1.8.0/docs/wiki/Monitor-Synthetic-Quota.md#free-synthetic-create)."
+                "Requires --class-id, --package-id, and --quantity. Estimates a selected free package for one month after exact quota absence and eligibility checks against the account's catalog. Only Basic with 10 API tests and one location is live-verified. Ignores MaxPrice and NoWait; their flags are hidden. Uses class unit prices, never v1 prices. Paid classes refuse. Read-only permits this quote; it never sends an order. See [free Synthetic create](https://github.com/dannyota/vngcloud/blob/v1.8.7/docs/wiki/Monitor-Synthetic-Quota.md#free-synthetic-create)."
             ],
             "quote-create-synthetic-quota --class-id <class-id> --package-id <package-id> --quantity <quantity>",
             [MAX_PRICE, NO_WAIT],
@@ -678,7 +678,7 @@ pub(super) const SERVICE: Service = Service {
             |input: &Input| RenewSyntheticQuotaInput::new(&input.expected_end_time),
             OutputView::default(),
             &[
-                "Estimates one frozen month from the ACTIVE quota and identity-checked detail. Requires RFC 3339 ExpectedEndTime. Ignores MaxPrice, MaxDaysLeft, and NoWait; their flags are hidden. A quote never authorizes a write. See [Monitor Synthetic Quota](https://github.com/dannyota/vngcloud/blob/v1.8.0/docs/wiki/Monitor-Synthetic-Quota.md#synthetic-recovery-and-renewal)."
+                "Estimates one frozen month from the ACTIVE quota and identity-checked detail. Requires RFC 3339 ExpectedEndTime. Ignores MaxPrice, MaxDaysLeft, and NoWait; their flags are hidden. A quote never authorizes a write. See [Monitor Synthetic Quota](https://github.com/dannyota/vngcloud/blob/v1.8.7/docs/wiki/Monitor-Synthetic-Quota.md#synthetic-recovery-and-renewal)."
             ],
             "quote-renew-synthetic-quota --expected-end-time <expected-end-time>",
             [MAX_PRICE, MAX_DAYS_LEFT, NO_WAIT],

@@ -1,4 +1,4 @@
-Baseline: vngcloud v1.8.0, commit 85458dfb6b373116be410ec8be845257ad545f96.
+Baseline: vngcloud v1.8.7, commit 2c3824a6bac41ed07999e14d4a0e3ede3207f922.
 
 Archive the tag into an empty temporary directory. Copy volume_goldens_test.go
 into its internal/cli directory. Set VOLUME_GOLDEN_DIR to an empty output
@@ -12,3 +12,6 @@ Set VOLUME_FIXTURE_DIR to the absolute path to
 crates/greennode-sdk/tests/fixtures/volume to use the sanitized wire fixtures.
 Run with VOLUME_GOLDEN_WRITES=1 for the five writes. The write goldens use
 --no-wait and acknowledge through a loopback gateway.
+
+Copy scripts/lock-goldens/lock_goldens_test.go into internal/cli alongside the
+generator. Its transport serves canonical endpoint requests in memory.

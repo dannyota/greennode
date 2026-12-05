@@ -472,152 +472,12 @@
     },
     {
       "commands": [
-        "greennode pricing estimate"
-      ],
-      "reason": "Rust authentication and token-cache waits honor the caller context.",
-      "baseline": "Shared authentication or cache\nwaits can outlast a caller deadline; cancellation is checked after acquisition.",
-      "greennode": "Authentication and token-cache waits honor the caller’s deadline and cancellation."
-    },
-    {
-      "commands": [
         "greennode iam create-policy",
         "greennode iam update-policy"
       ],
       "reason": "The IAM notes describe how repeated collections are handled. The CLI overview documents the full duplicate rule adopted from Go v1.8.3.",
       "baseline": "decode the same way as the console's lower-case ones.",
       "greennode": "decode the same way as the console's lower-case ones. Repeated array and object fields are refused in nested structs in --cli-input-json and in policy documents supplied via --document-file."
-    },
-    {
-      "commands": [
-        "greennode containerregistry delete-repository"
-      ],
-      "reason": "Resource or authorization guard reads may precede refusal; the mutation has not been sent.",
-      "baseline": "Refuses, before any request, a repository",
-      "greennode": "Guard reads may run. Refuses before sending the mutation a repository"
-    },
-    {
-      "commands": [
-        "greennode iam add-user-to-group",
-        "greennode iam attach-group-policy",
-        "greennode iam attach-service-account-policy",
-        "greennode iam attach-user-policy",
-        "greennode iam delete-service-account",
-        "greennode iam detach-group-policy",
-        "greennode iam detach-service-account-policy",
-        "greennode iam detach-user-policy",
-        "greennode iam remove-user-from-group",
-        "greennode iam reset-service-account-secret",
-        "greennode iam update-service-account"
-      ],
-      "reason": "Resource or authorization guard reads may precede refusal; the mutation has not been sent.",
-      "baseline": "Refuses, before any request, with error code SelfChange",
-      "greennode": "Guard reads may run. Refuses before sending the mutation with error code SelfChange"
-    },
-    {
-      "commands": [
-        "greennode iam create-policy"
-      ],
-      "reason": "Resource or authorization guard reads may precede refusal; the mutation has not been sent.",
-      "baseline": "Refuses, before any request, with error code PrivilegedChange",
-      "greennode": "Guard reads may run. Refuses before sending the mutation with error code PrivilegedChange"
-    },
-    {
-      "commands": [
-        "greennode iam delete-group",
-        "greennode network delete-route-table",
-        "greennode network delete-subnet"
-      ],
-      "reason": "Resource or authorization guard reads may precede refusal; the mutation has not been sent.",
-      "baseline": "Refuses, before any request, with error code ResourceInUse",
-      "greennode": "Guard reads may run. Refuses before sending the mutation with error code ResourceInUse"
-    },
-    {
-      "commands": [
-        "greennode iam delete-policy"
-      ],
-      "reason": "Resource or authorization guard reads may precede refusal; the mutation has not been sent.",
-      "baseline": "Refuses, before any request, with error code ManagedPolicy",
-      "greennode": "Guard reads may run. Refuses before sending the mutation with error code ManagedPolicy"
-    },
-    {
-      "commands": [
-        "greennode loadbalancer delete-certificate"
-      ],
-      "reason": "Resource or authorization guard reads may precede refusal; the mutation has not been sent.",
-      "baseline": "Refuses, before any request, a certificate",
-      "greennode": "Guard reads may run. Refuses before sending the mutation a certificate"
-    },
-    {
-      "commands": [
-        "greennode loadbalancer delete-pool"
-      ],
-      "reason": "Resource or authorization guard reads may precede refusal; the mutation has not been sent.",
-      "baseline": "Refuses, before any request, a pool",
-      "greennode": "Guard reads may run. Refuses before sending the mutation a pool"
-    },
-    {
-      "commands": [
-        "greennode network delete-network-acl"
-      ],
-      "reason": "Resource or authorization guard reads may precede refusal; the mutation has not been sent.",
-      "baseline": "Refuses, before any request, with error code DefaultResource",
-      "greennode": "Guard reads may run. Refuses before sending the mutation with error code DefaultResource"
-    },
-    {
-      "commands": [
-        "greennode network delete-vpc"
-      ],
-      "reason": "Resource or authorization guard reads may precede refusal; the mutation has not been sent.",
-      "baseline": "Refuses, before any request, a VPC",
-      "greennode": "Guard reads may run. Refuses before sending the mutation a VPC"
-    },
-    {
-      "commands": [
-        "greennode volume create-volume"
-      ],
-      "reason": "Resource or authorization guard reads may precede refusal; the mutation has not been sent.",
-      "baseline": "Refuses, before any request, a volume",
-      "greennode": "Guard reads may run. Refuses before sending the mutation a volume"
-    },
-    {
-      "commands": [
-        "greennode volume delete-volume"
-      ],
-      "reason": "Resource or authorization guard reads may precede refusal; the mutation has not been sent.",
-      "baseline": "Refuses, before any request, with error code VolumeInUse",
-      "greennode": "Guard reads may run. Refuses before sending the mutation with error code VolumeInUse"
-    },
-    {
-      "commands": [
-        "greennode volume resize-volume"
-      ],
-      "reason": "Resource or authorization guard reads may precede refusal; the mutation has not been sent.",
-      "baseline": "Refuses, before any request, with error code InvalidUsage",
-      "greennode": "Guard reads may run. Refuses before sending the mutation with error code InvalidUsage"
-    },
-    {
-      "commands": [
-        "greennode volume detach-volume"
-      ],
-      "reason": "Resource or authorization guard reads may precede refusal; the mutation has not been sent.",
-      "baseline": "Refuses, before any request, with error code BootVolume",
-      "greennode": "Guard reads may run. Refuses before sending the mutation with error code BootVolume"
-    },
-    {
-      "commands": [
-        "greennode volume detach-volume"
-      ],
-      "reason": "Resource or authorization guard reads may precede refusal; the mutation has not been sent.",
-      "baseline": "Refuses, before any request, with error code ServerRunning",
-      "greennode": "Also refuses before sending the mutation with error code ServerRunning"
-    },
-    {
-      "commands": [
-        "greennode iam update-policy"
-      ],
-      "reason": "After the managed-policy check, Go and Rust give SelfChange precedence for a direct caller attachment, membership in an attached group, or a service-account caller when any service account is attached.",
-      "baseline": "Refuses, before any request, with error code ManagedPolicy when the policy is managed, and PrivilegedChange when its current or proposed statements grant an IAM write action, or it is attached to a protected principal or group; see the IAM design's guard rules.",
-      "greennode": "Guard reads may run before the mutation. A managed policy returns ManagedPolicy. For other policies, SelfChange takes precedence over PrivilegedChange when the policy is attached to the caller directly, when the caller belongs to an attached group, or when the caller is a service account and the policy is attached to any service account. Otherwise, current or proposed IAM write permissions, or attachment to a protected principal or group, return PrivilegedChange."
     },
     {
       "commands": [
@@ -659,6 +519,14 @@
       "reason": "Go never returns an enabled bucket to Off, so a subsequent put cannot fully reverse the first enable.",
       "baseline": "It needs no `--yes`, since another put reverses it.",
       "greennode": "It needs no `--yes`. Another put can switch between `Enabled` and `Suspended`."
+    },
+    {
+      "commands": [
+        "greennode iam get-user"
+      ],
+      "reason": "The CLI links to the pinned IAM wiki page.",
+      "baseline": "See the IAM wiki page.",
+      "greennode": "See [IAM](IAM.md#google-mfa)."
     }
   ]
 }

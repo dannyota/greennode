@@ -101,9 +101,9 @@ catalogs; only hcm-3 is live-verified. Requires --yes. Step one of cleanup, then
 4 load balancer after re-reading it and its pool; the pool and its member group
 stay, and the listener stops receiving traffic. `Deleted` is true only after the
 complete listener list omits the ID while its pool and the load balancer remain;
-a 404 or an `internal_error` on the exact read is consistent with that, and any
-other result keeps waiting. Deleting does not promise a refund. On NotSettled
-the partial output holds the IDs; inspect inventory and billing before another
+a 404 or 500 on the exact read adds nothing, and a detail that still returns the
+listener keeps waiting. Deleting does not promise a refund. On NotSettled the
+partial output holds the IDs; inspect inventory and billing before another
 mutation.
 
 | Flag                 | Type     | Required |
@@ -119,9 +119,11 @@ greennode globalloadbalancer delete-listener --load-balancer-id <glb-id> --liste
 
 Kind: Write, destructive.
 
-Requires --yes. Deletion is not a refund promise; later connection and traffic
-charges may apply. On NotSettled inspect inventory and billing before another
-mutation.
+Requires --yes. `Deleted` is true only when the detail read returns 404 with the
+exact `global_load_balancer_not_found` error body; a detail that still returns
+the load balancer keeps waiting, and any other reply ends as NotSettled.
+Deletion is not a refund promise; later connection and traffic charges may
+apply. On NotSettled inspect inventory and billing before another mutation.
 
 | Flag                 | Type     | Required |
 | -------------------- | -------- | -------- |
@@ -146,10 +148,11 @@ reported, not required. Delete the pool before its backend server: the command
 refuses while the API reports the backend row as not settled, such as CREATING.
 The API refuses to delete the last group on its own, so there is no command for
 it. `Deleted` is true only after the complete pool list omits the ID while the
-load balancer remains; a 404 or an `internal_error` on the exact read is
-consistent with that, and any other result keeps waiting. Deleting does not
-promise a refund. On NotSettled the partial output holds the IDs; inspect
-inventory and billing before another mutation.
+load balancer remains; a 404 or 500 on the exact read adds nothing, a detail
+that still returns the pool keeps waiting, and the pool's group list must itself
+be valid and omit the group, since an error from it ends as NotSettled. Deleting
+does not promise a refund. On NotSettled the partial output holds the IDs;
+inspect inventory and billing before another mutation.
 
 | Flag                 | Type     | Required |
 | -------------------- | -------- | -------- |

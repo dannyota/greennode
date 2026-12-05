@@ -1,4 +1,4 @@
-Baseline: vngcloud v1.8.0, commit 85458dfb6b373116be410ec8be845257ad545f96.
+Baseline: vngcloud v1.8.7, commit 2c3824a6bac41ed07999e14d4a0e3ede3207f922.
 
 Copy the pinned source into an empty temporary directory, then copy
 catalogue_goldens_test.go into its internal/cli directory. Set HOME to an
@@ -9,7 +9,7 @@ so encoding/json uses its default v2-backed implementation.
 
     GOPROXY=off GOTOOLCHAIN=local go test ./internal/cli -run '^TestPriceCataloguePortGoldens$' -count=1
 
-Copy the output to crates/greennode-sdk/tests/fixtures/price_catalogue/go-v1.8.0.json.
+Copy the output to crates/greennode-sdk/tests/fixtures/price_catalogue/go-v1.8.7.json.
 The generator calls the Go SDK and its catalogue and quote validators through
 loopback HTTP. It records request paths and raw queries, response outcomes,
 and successful item values. The Rust corpus test ignores key case and

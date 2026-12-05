@@ -3,7 +3,6 @@ package cli
 import (
 	"context"
 	"encoding/json"
-	"fmt"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -146,11 +145,9 @@ func TestIAMPolicyDuplicateErrorGoldens(t *testing.T) {
 				t.Fatalf("exit = %d, requests = %d", exitCode(err), server.requestCount())
 			}
 			if tc.source == "document" {
-				before := fmt.Sprintf("--document-file %q:", path)
-				if !strings.HasPrefix(err.Error(), before) {
-					t.Fatal("missing document path in the Go diagnostic")
+				if strings.Contains(err.Error(), path) || !strings.Contains(err.Error(), "--document-file") {
+					t.Fatal("invalid document diagnostic")
 				}
-				err = newUsageError("--document-file:%s", strings.TrimPrefix(err.Error(), before))
 			}
 			printError(stderr, err)
 			if err := os.WriteFile(filepath.Join(os.Getenv("IAM_GOLDEN_DIR"), "policy-writes", "policy-duplicate-"+tc.name+".stderr.golden"), stderr.Bytes(), 0600); err != nil {

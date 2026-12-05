@@ -184,10 +184,9 @@ impl Client {
                 self.confirm_group(ctx, id, &receipt.sources(), &mut evidence)
                     .await
             } else {
-                let shown_id = id.get(..64).unwrap_or(id);
-                Err(invalid_input(format!(
-                    "iam.GetGroup requires GroupID to match ^[A-Za-z0-9-]+$, got {shown_id:?}"
-                )))
+                Err(invalid_input(
+                    "iam.GetGroup requires GroupID to match ^[A-Za-z0-9-]+$".to_owned(),
+                ))
             };
             receipt
                 .recheck(&evidence)

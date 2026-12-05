@@ -138,7 +138,7 @@ pub(super) const SERVERS_BY_GROUP: Operation = read!(
     "greennode network list-servers-by-security-group --security-group-id <security-group-id>",
     &[SECURITY_GROUP_ID],
     &[
-        "PublicIP is the canonical floating address derived from internal interfaces.\nExternal Interfaces never supply it; empty or ambiguous values do not prove\nthat no IP is allocated. Server read and rename responses are limited to\n8 MiB and reject unsafe partial data. Guarded operations suppress response captures and recheck retained server output. The SDK limits each operation to 256 credentials and 256 KiB of credentials, 1,024 wire forms and 1 MiB, and 256 redaction values and 128 KiB.\nCLI JSON adds PublicIP; strict JSON consumers may need updates. See [Public address](https://github.com/dannyota/vngcloud/blob/v1.8.0/docs/wiki/Compute-Servers.md#public-address).",
+        "PublicIP is the canonical floating address derived from internal interfaces.\nExternal Interfaces never supply it; empty or ambiguous values do not prove\nthat no IP is allocated. Server read and rename responses are limited to\n8 MiB and reject unsafe partial data. Guarded operations suppress response captures and recheck retained server output. The SDK limits each operation to 256 credentials and 256 KiB of credentials, 1,024 wire forms and 1 MiB, and 256 redaction values and 128 KiB.\nCLI JSON adds PublicIP; strict JSON consumers may need updates. See [Public address](https://github.com/dannyota/vngcloud/blob/v1.8.7/docs/wiki/Compute-Servers.md#public-address).",
         "Select addresses with `--query 'Items[].PublicIP'`.",
     ],
     GROUP_INPUT,

@@ -209,7 +209,7 @@ pub(super) const SERVICE: Service = Service {
             "greennode network get-nat-instance --nat-id <nat-id>",
             &[NAT_ID, ZONE_ID],
             &[
-                "Reads in `hcm-3` or `han-1` with IAM or service-account authentication. Read-only profiles can run this command.\nAn omitted `--zone-id` requires a unique zone mapping for the selected region.\nSee [Network NAT](https://github.com/dannyota/vngcloud/blob/v1.8.0/docs/wiki/Network-NAT.md) for fields and routing."
+                "Reads in `hcm-3` or `han-1` with IAM or service-account authentication. Read-only profiles can run this command.\nAn omitted `--zone-id` requires a unique zone mapping for the selected region.\nSee [Network NAT](https://github.com/dannyota/vngcloud/blob/v1.8.7/docs/wiki/Network-NAT.md) for fields and routing."
             ],
             DETAIL_INPUT,
             get_nat_instance
@@ -231,7 +231,7 @@ pub(super) const SERVICE: Service = Service {
             "greennode network list-nat-inbound-rules --nat-id <nat-id>",
             &[NAT_ID, ZONE_ID],
             &[
-                "Reads in `hcm-3` or `han-1` with IAM or service-account authentication. Read-only profiles can run this command.\nAn omitted `--zone-id` requires a unique zone mapping for the selected region.\nSee [Network NAT](https://github.com/dannyota/vngcloud/blob/v1.8.0/docs/wiki/Network-NAT.md) for fields and routing."
+                "Reads in `hcm-3` or `han-1` with IAM or service-account authentication. Read-only profiles can run this command.\nAn omitted `--zone-id` requires a unique zone mapping for the selected region.\nSee [Network NAT](https://github.com/dannyota/vngcloud/blob/v1.8.7/docs/wiki/Network-NAT.md) for fields and routing."
             ],
             RULES_INPUT,
             list_nat_inbound_rules

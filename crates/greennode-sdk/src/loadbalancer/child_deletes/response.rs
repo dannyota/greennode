@@ -151,10 +151,14 @@ impl Client {
                 .and_then(crate::ApiError::observed_status)
                 .is_some_and(|status| status >= 400)
             {
-                Box::new((*error).with_api_diagnostic(
-                    crate::error::SafeText::new("", &[]),
-                    crate::error::SafeText::new("decision request failed", &[]),
-                ))
+                Box::new(
+                    (*error)
+                        .with_api_diagnostic(
+                            crate::error::SafeText::new("", &[]),
+                            crate::error::SafeText::new("decision request failed", &[]),
+                        )
+                        .with_api_operation(child.operation),
+                )
             } else {
                 error
             }

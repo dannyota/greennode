@@ -155,17 +155,7 @@ fn read_error(error: InputError) -> InputError {
 }
 
 pub(crate) const ESTIMATE_HELP: &str =
-    "Estimate specified monthly setup costs without buying resources.
-
-Supply a strict JSON setup with required Quantity on every row. Servers include
-their root and bundled data disk; Volumes count additional disks independently.
-Unverified IP kinds stay unknown. Known subtotal and nullable requested total
-exclude usage and unsupported products. Inspect Coverage and RequestedComplete;
-processing can succeed with unknown prices. Partial errors exit 1.
-
-Prices are VND, with VAT as returned, for independent units in this account.
-Quotes reserve no price or capacity and never represent a complete bill.
-See the pricing CLI reference for the full JSON schema and examples.";
+    "Estimate specified monthly setup costs without buying resources.";
 
 pub(super) const ESTIMATE: Operation = Operation {
     name: "estimate",
@@ -189,7 +179,7 @@ pub(super) const ESTIMATE: Operation = Operation {
         "```json\n{\n  \"Servers\": [{\"Key\": \"web\", \"Quantity\": 2, \"ZoneID\": \"zone-1\",\n    \"FlavorID\": \"flavor-1\", \"ImageID\": \"image-1\", \"RootDiskSize\": 20,\n    \"RootDiskTypeID\": \"type-1\", \"DataDiskSize\": 30,\n    \"DataDiskTypeID\": \"type-1\"}],\n  \"Volumes\": [{\"Key\": \"extra\", \"Quantity\": 3, \"ServerKey\": \"web\",\n    \"ZoneID\": \"zone-1\", \"VolumeTypeID\": \"type-1\", \"Size\": 10}],\n  \"PublicIPs\": [{\"Key\": \"ip\", \"Kind\": \"floating-ip\", \"Quantity\": 2}],\n  \"Storage\": [{\"Key\": \"objects\", \"Quantity\": 1, \"Type\": \"Gold\",\n    \"QuotaGB\": 30}]\n}\n```",
         "JSON prints the full output. Table/text show unit prices, extended amounts,\nquantities, and separate per-unit breakdowns labeled included in server quote.\nNil amounts display as unknown. Known monthly subtotal sums valid amounts;\nRequested monthly total (specified components only) stays unknown unless every\nrequested row is quoted and processing completes. Display rounds to two\ndecimals only. Inspect Total.RequestedComplete and Coverage in automation;\nMetadata.Complete describes processing, while Total.CostComplete is always\nfalse. Exit 0 includes deliberate unknown and inapplicable results.",
         "Bandwidth packages, vServer traffic, object egress/requests, software licenses,\nNAT, load balancers, backups, snapshots, PAYG, and negotiated discounts/credits\nremain unknown or excluded. Unspecified IP costs are excluded. Table/text and\nevery query, including JSON queries, print coverage and the estimate caveat on\nstderr so a query cannot hide those limits.",
-        "Errors normally return no output. --allow-partial preserves surviving rows,\nprints partial output on stdout and a structured error on stderr, and uses\nexit 1 even with --query. Failed rows retain unknown amounts. Authentication,\nthrottling, cancellation, and runtime limits stop further work; invalid setup\ninput always refuses the whole call. Arithmetic overflow also uses exit 1.\nThe request budget defaults to 500, accepts 1..2000, and counts logical reads\nand quotes rather than units or authentication. One invocation shares a\nten-minute deadline and serial request pacing. Authentication and token-cache waits honor the caller’s deadline and cancellation.\nSee [Billing and Pricing](https://github.com/dannyota/vngcloud/blob/v1.8.0/docs/wiki/Billing-and-Pricing.md) for the SDK estimate.",
+        "Errors normally return no output. --allow-partial preserves surviving rows,\nprints partial output on stdout and a structured error on stderr, and uses\nexit 1 even with --query. Failed rows retain unknown amounts. Authentication,\nthrottling, cancellation, and runtime limits stop further work; invalid setup\ninput always refuses the whole call. Arithmetic overflow also uses exit 1.\nThe request budget defaults to 500, accepts 1..2000, and counts logical reads\nand quotes rather than units or authentication. One invocation shares a\nten-minute deadline and serial request pacing. Shared authentication and cache lock waits observe cancellation; the SDK checks\nthe context again after acquiring the lock.\nSee [Billing and Pricing](https://github.com/dannyota/vngcloud/blob/v1.8.7/docs/wiki/Billing-and-Pricing.md) for the SDK estimate.",
     ],
     handler: Some(Handler::new(&INPUT, execute)),
 };

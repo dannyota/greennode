@@ -31,7 +31,7 @@ pub(super) const CREATE: Operation = operation!(
 pub(super) const DELETE: Operation = operation!(
     DeleteLoadBalancerInput, || sdk::DeleteLoadBalancerInput::new(""), delete_load_balancer,
     "delete-load-balancer", "DeleteLoadBalancer", "Delete a Layer 4 global load balancer",
-    &["Requires --yes. Deletion is not a refund promise; later connection and traffic charges may apply. On NotSettled inspect inventory and billing before another mutation."], [
+    &["Requires --yes. `Deleted` is true only when the detail read returns 404 with the exact `global_load_balancer_not_found` error body; a detail that still returns the load balancer keeps waiting, and any other reply ends as NotSettled. Deletion is not a refund promise; later connection and traffic charges may apply. On NotSettled inspect inventory and billing before another mutation."], [
         LOAD_BALANCER_ID => required_id!(sdk::DeleteLoadBalancerInput, load_balancer_id, LOAD_BALANCER_ID, "LoadBalancerID"),
     ], Kind::DestructiveWrite, None, Some("greennode globalloadbalancer delete-load-balancer --load-balancer-id <load-balancer-id> --yes")
 );

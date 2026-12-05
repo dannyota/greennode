@@ -116,7 +116,7 @@ seconds, and, unlike after a rules write, the ACL's own status reads ACTIVE
 throughout, so nothing in a read marks the window: the very next write to this
 ACL, of any kind, can still get ResourceBusy during that time, which is safe to
 wait out and retry. See
-[Limitations](https://github.com/dannyota/vngcloud/blob/v1.8.0/docs/wiki/Limitations.md#a-network-acls-busy-window).
+[Limitations](https://github.com/dannyota/vngcloud/blob/v1.8.7/docs/wiki/Limitations.md#a-network-acls-busy-window).
 
 | Flag               | Type     | Required |
 | ------------------ | -------- | -------- |
@@ -204,7 +204,7 @@ renewal, tag, or raw request option. NotSettled prints safe partial output on
 stdout, ignoring --query. After it, run network list-endpoints and network
 get-endpoint in the same scope, then inspect billing. Do not repeat create while
 the outcome is unresolved. See
-[Network endpoints](https://github.com/dannyota/vngcloud/blob/v1.8.0/docs/wiki/Network-Endpoints.md).
+[Network endpoints](https://github.com/dannyota/vngcloud/blob/v1.8.7/docs/wiki/Network-Endpoints.md).
 
 | Flag                     | Type       | Required |
 | ------------------------ | ---------- | -------- |
@@ -238,23 +238,23 @@ list-v-network-regions lists it: use the uuid of the selected region's row.
 --availability-zone-id is a distinct availability-zone UUID, for example
 HAN01-1B, from greennode network list-nat-zones. --package-id is the package
 UUID from list-nat-packages, not the offer's separate packageId field. NAT
-writes support HCM (hcm-3) and HAN (han-1) with IAM-user login only; HAN is
-live-verified and HCM is not. Unsupported auth or region returns InvalidConfig
-(exit 2); create also returns it when the account's NAT V3 mode is not enabled
-for all users. Requires --yes and explicit --max-price consent (or non-null JSON
-MaxPrice) before any request. Read-only profiles refuse this command. Buys one
-month prepaid in VND, using a fresh quote. Unpriced or PriceAboveMax stops
-before purchase. The cap is not a server price lock. Waits up to 15 minutes
-after the order attempt, including renewal confirmation; a shorter context
-deadline wins. There is no --no-wait, period, renewal toggle, or raw request
-body. NotSettled or WriteFailed prints safe partial output on stdout, ignoring
---query. Run network list-nat-instances in the same scope and billing
-list-resources, matching the known NAT ID. If no NAT appears, inspect payment
-history without ordering again. If renewal is true or unknown, renewal may
-remain enabled; use the billing console for a deliberate disable and confirm by
-a billing read. Do not repeat create while purchase or renewal is unresolved.
-Deletion is a separate deliberate action. See
-[Network NAT](https://github.com/dannyota/vngcloud/blob/v1.8.0/docs/wiki/Network-NAT.md).
+writes support HCM (hcm-3) and HAN (han-1) with IAM-user login only; Create and
+delete are live-verified in han-1 and hcm-3 (HCM03-1C). Unsupported auth or
+region returns InvalidConfig (exit 2); create also returns it when the account's
+NAT V3 mode is not enabled for all users. Requires --yes and explicit
+--max-price consent (or non-null JSON MaxPrice) before any request. Read-only
+profiles refuse this command. Buys one month prepaid in VND, using a fresh
+quote. Unpriced or PriceAboveMax stops before purchase. The cap is not a server
+price lock. Waits up to 15 minutes after the order attempt, including renewal
+confirmation; a shorter context deadline wins. There is no --no-wait, period,
+renewal toggle, or raw request body. NotSettled or WriteFailed prints safe
+partial output on stdout, ignoring --query. Run network list-nat-instances in
+the same scope and billing list-resources, matching the known NAT ID. If no NAT
+appears, inspect payment history without ordering again. If renewal is true or
+unknown, renewal may remain enabled; use the billing console for a deliberate
+disable and confirm by a billing read. Do not repeat create while purchase or
+renewal is unresolved. Deletion is a separate deliberate action. See
+[Network NAT](https://github.com/dannyota/vngcloud/blob/v1.8.7/docs/wiki/Network-NAT.md).
 
 | Flag                     | Type       | Required |
 | ------------------------ | ---------- | -------- |
@@ -456,7 +456,7 @@ had not been refunded hours after delete, and billing still listed it as active.
 Check billing list-transactions for the refund after delete. NotFound exits 4.
 After NotSettled, run network list-endpoints in the same scope before another
 action. See
-[Network endpoints](https://github.com/dannyota/vngcloud/blob/v1.8.0/docs/wiki/Network-Endpoints.md).
+[Network endpoints](https://github.com/dannyota/vngcloud/blob/v1.8.7/docs/wiki/Network-Endpoints.md).
 
 | Flag            | Type     | Required |
 | --------------- | -------- | -------- |
@@ -475,15 +475,15 @@ Requires --yes: egress can stop for every VM in the named VPC, and prior routes
 are not restored by the CLI. --zone-id is the required region-level vNetwork ID.
 greennode network list-v-network-regions lists it: use the uuid of the selected
 region's row. NAT writes support HCM (hcm-3) and HAN (han-1) with IAM-user login
-only; HAN is live-verified and HCM is not. Unsupported auth or region returns
-InvalidConfig (exit 2); create also returns it when the account's NAT V3 mode is
-not enabled for all users. Requires explicit --vpc-id and --nat-id and refuses
-read-only profiles before any request. Confirms the NAT belongs to the named
-VPC, then sends one delete. Waits for absence, polling every 5 seconds for up to
-10 minutes; a shorter context deadline wins. --no-wait confirms acceptance only,
-not absence, refund, or route restoration. NotFound exits 4. After NotSettled,
-inspect network list-nat-instances in the same scope before taking another
-action.
+only; Create and delete are live-verified in han-1 and hcm-3 (HCM03-1C).
+Unsupported auth or region returns InvalidConfig (exit 2); create also returns
+it when the account's NAT V3 mode is not enabled for all users. Requires
+explicit --vpc-id and --nat-id and refuses read-only profiles before any
+request. Confirms the NAT belongs to the named VPC, then sends one delete. Waits
+for absence, polling every 5 seconds for up to 10 minutes; a shorter context
+deadline wins. --no-wait confirms acceptance only, not absence, refund, or route
+restoration. NotFound exits 4. After NotSettled, inspect network
+list-nat-instances in the same scope before taking another action.
 
 | Flag        | Type     | Required |
 | ----------- | -------- | -------- |
@@ -500,20 +500,20 @@ greennode network delete-nat-instance --region han-1 --zone-id <region-uuid> --v
 
 Kind: Write, destructive.
 
-Guard reads may run. Refuses before sending the mutation with error code
-DefaultResource for a project's default ACL, and ResourceInUse when any subnet
-is still associated; disassociate every subnet first. Confirmed live: a deleted
-ACL's own GET returns 500, not 404, so this command, and a repeat delete,
-confirm through the ACL list instead of trusting that status alone; a plain 404
-for an id that was never valid still returns NotFound directly. A DELETE sent
-while the ACL is still settling an earlier write gets the server's own busy 400
-back, mapped to error code ResourceBusy rather than a plain API error; nothing
-changed, so the command can be run again. After a subnet associate or
-disassociate, a DELETE inside the ACL's own busy window (about 20-30 seconds
-after the change) gets a 500 back instead; nothing changed, so the command can
-be run again. If a 500 is returned, the command then checks the ACL list for up
-to 60 seconds and, if the ACL is still listed, exits with that 500 as a plain
-API error; wait and run the command again.
+Reads the ACL and its subnet associations. Refuses before deletion with error
+code DefaultResource for a project's default ACL, and ResourceInUse when any
+subnet is still associated; disassociate every subnet first. Confirmed live: a
+deleted ACL's own GET returns 500, not 404, so this command, and a repeat
+delete, confirm through the ACL list instead of trusting that status alone; a
+plain 404 for an id that was never valid still returns NotFound directly. A
+DELETE sent while the ACL is still settling an earlier write gets the server's
+own busy 400 back, mapped to error code ResourceBusy rather than a plain API
+error; nothing changed, so the command can be run again. After a subnet
+associate or disassociate, a DELETE inside the ACL's own busy window (about
+20-30 seconds after the change) gets a 500 back instead; nothing changed, so the
+command can be run again. If a 500 is returned, the command then checks the ACL
+list for up to 60 seconds and, if the ACL is still listed, exits with that 500
+as a plain API error; wait and run the command again.
 
 | Flag               | Type     | Required |
 | ------------------ | -------- | -------- |
@@ -527,13 +527,16 @@ greennode network delete-network-acl --network-acl-id <network-acl-id> --yes
 
 Kind: Write, destructive.
 
-Reads the table, its VPC, and every subnet of that VPC first. Guard reads may
-run. Refuses before sending the mutation with error code ResourceInUse when a
-subnet names this table, and with DefaultResource when this is the VPC's main
-route table and some subnet names no table at all, so it relies on this one; a
-main table no subnet relies on, including one with no subnets at all, deletes
-normally. Confirmed live: the DELETE settles on a 404 read about 5 seconds
-later. A repeat delete of an already-deleted table also returns NotFound.
+Reads the table, its VPC, and every subnet of that VPC first. Refuses, before
+deletion, with error code ResourceInUse when a subnet names this table, and with
+DefaultResource when this is the VPC's main route table and some subnet names no
+table at all, so it relies on this one; a main table no subnet relies on,
+including one with no subnets at all, deletes normally. Confirmed live: the
+DELETE settles on a 404 read about 5 seconds later; only the vServer reply that
+repeats the table ID counts, and any other 404 or a redirect exits 1 with code
+NotSettled, as does a change of project or credential after the DELETE was sent,
+and a change before it sends nothing. A repeat delete of an already-deleted
+table also returns NotFound.
 
 | Flag               | Type     | Required |
 | ------------------ | -------- | -------- |
@@ -581,12 +584,16 @@ greennode network delete-security-group-rule --security-group-id <security-group
 
 Kind: Write, destructive.
 
-Guard reads may run. Refuses before sending the mutation with error code
-ResourceInUse when a network ACL in the subnet's own VPC still lists it;
-disassociate the subnet from that ACL first. Also refuses with error code
-InvalidInput if the subnet read names a VPC other than --vpc-id. After
+Reads the subnet, its usage, and its VPC network ACLs. Refuses before deletion
+with error code ResourceInUse when a network ACL in the subnet's own VPC still
+lists it; disassociate the subnet from that ACL first. Also refuses with error
+code InvalidInput if the subnet read names a VPC other than --vpc-id. After
 disassociating the subnet from a network ACL, wait about 30 seconds before
 deleting it, since this command cannot see the ACL's own busy window.
+
+If a listed ACL's own read fails with a 404 or 5xx, the command skips that ACL
+only when a complete re-list of the network ACLs omits it; otherwise it refuses
+before deletion with code InvalidResponse (exit 1); run it again.
 
 ACL associations require explicit, nonempty, valid, unique subnet IDs. Null or
 invalid association elements cannot authorize subnet deletion.
@@ -624,11 +631,15 @@ greennode network delete-virtual-ip-address --virtual-ip-address-id <virtual-ip-
 
 Kind: Write, destructive.
 
-Guard reads may run. Refuses before sending the mutation a VPC that still has a
-server, a volume, or a subnet; delete the subnets first. Even once every subnet
-is gone, the server keeps refusing the VPC's own delete with error code
+Reads the VPC and lists its subnets. Refuses before deletion when a VPC still
+has a server, a volume, or a subnet; delete the subnets first. Even once every
+subnet is gone, the server keeps refusing the VPC's own delete with error code
 ResourceInUse for several minutes afterward; this command reads first every
-time, so a rerun once that window passes is safe.
+time, so a rerun once that window passes is safe. The wait settles only on the
+vServer 404 that repeats the VPC ID; any other 404 or a redirect exits 1 with
+code NotSettled. The pre-delete read, the DELETE and the wait use one project
+and one credential; a change in either exits 1, with code NotSettled once the
+DELETE was sent.
 
 | Flag        | Type     | Required |
 | ----------- | -------- | -------- |
@@ -664,7 +675,7 @@ successful call still leaves the ACL busy for about 20 more seconds, and, unlike
 after a rules write, the ACL's own status reads ACTIVE throughout, so nothing in
 a read marks the window: the very next write to this ACL, of any kind, can still
 get ResourceBusy during that time, which is safe to wait out and retry. See
-[Limitations](https://github.com/dannyota/vngcloud/blob/v1.8.0/docs/wiki/Limitations.md#a-network-acls-busy-window).
+[Limitations](https://github.com/dannyota/vngcloud/blob/v1.8.7/docs/wiki/Limitations.md#a-network-acls-busy-window).
 
 | Flag               | Type     | Required |
 | ------------------ | -------- | -------- |
@@ -724,7 +735,7 @@ Kind: Read.
 Reads in `hcm-3` or `han-1` with IAM or service-account authentication.
 Read-only profiles can run this command. An omitted `--zone-id` requires a
 unique zone mapping for the selected region. See
-[Network NAT](https://github.com/dannyota/vngcloud/blob/v1.8.0/docs/wiki/Network-NAT.md)
+[Network NAT](https://github.com/dannyota/vngcloud/blob/v1.8.7/docs/wiki/Network-NAT.md)
 for fields and routing.
 
 | Flag        | Type     | Required |
@@ -938,7 +949,7 @@ Kind: Read.
 Reads in `hcm-3` or `han-1` with IAM or service-account authentication.
 Read-only profiles can run this command. An omitted `--zone-id` requires a
 unique zone mapping for the selected region. See
-[Network NAT](https://github.com/dannyota/vngcloud/blob/v1.8.0/docs/wiki/Network-NAT.md)
+[Network NAT](https://github.com/dannyota/vngcloud/blob/v1.8.7/docs/wiki/Network-NAT.md)
 for fields and routing.
 
 | Flag        | Type     | Required |
@@ -958,7 +969,7 @@ Reads one page in `hcm-3` or `han-1`. Read-only profiles can run this command.
 `--page` defaults to 1 and `--size` defaults to 10. No automatic paging occurs.
 Live multi-page behavior remains unverified. An omitted `--zone-id` requires a
 unique zone mapping for the selected region. Status describes provisioning. See
-[Network NAT](https://github.com/dannyota/vngcloud/blob/v1.8.0/docs/wiki/Network-NAT.md)
+[Network NAT](https://github.com/dannyota/vngcloud/blob/v1.8.7/docs/wiki/Network-NAT.md)
 for fields and routing.
 
 | Flag        | Type     | Required |
@@ -999,7 +1010,7 @@ Reads the unpaged Public NAT availability-zone catalog. Read-only profiles can
 run this command. --zone-id is the optional region-level vNetwork ID, discovered
 when omitted. Use an enabled AVAILABILITY row's UUID as --availability-zone-id,
 not as --zone-id. See
-[Network NAT](https://github.com/dannyota/vngcloud/blob/v1.8.0/docs/wiki/Network-NAT.md)
+[Network NAT](https://github.com/dannyota/vngcloud/blob/v1.8.7/docs/wiki/Network-NAT.md)
 for fields and routing.
 
 | Flag        | Type     | Required |
@@ -1143,7 +1154,7 @@ reject unsafe partial data. Guarded operations suppress response captures and
 recheck retained server output. The SDK limits each operation to 256 credentials
 and 256 KiB of credentials, 1,024 wire forms and 1 MiB, and 256 redaction values
 and 128 KiB. CLI JSON adds PublicIP; strict JSON consumers may need updates. See
-[Public address](https://github.com/dannyota/vngcloud/blob/v1.8.0/docs/wiki/Compute-Servers.md#public-address).
+[Public address](https://github.com/dannyota/vngcloud/blob/v1.8.7/docs/wiki/Compute-Servers.md#public-address).
 
 Select addresses with `--query 'Items[].PublicIP'`.
 
@@ -1242,7 +1253,7 @@ and text output use one row per VPN with compact JSON for nested fields. The
 example selects site and tunnel counts instead. Status describes provisioning,
 not working VPN connectivity. Pre-shared keys are omitted. Server error messages
 and codes are withheld. See
-[Network VPN](https://github.com/dannyota/vngcloud/blob/v1.8.0/docs/wiki/Network-VPN.md).
+[Network VPN](https://github.com/dannyota/vngcloud/blob/v1.8.7/docs/wiki/Network-VPN.md).
 
 | Flag     | Type  | Required |
 | -------- | ----- | -------- |

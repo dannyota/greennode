@@ -72,7 +72,7 @@ pub(super) const INSTANCES: Operation = read!(
     "greennode network list-nat-instances",
     &[ZONE_ID, PAGE, SIZE],
     &[
-        "Reads one page in `hcm-3` or `han-1`. Read-only profiles can run this command.\n`--page` defaults to 1 and `--size` defaults to 10. No automatic paging occurs.\nLive multi-page behavior remains unverified. An omitted `--zone-id` requires\na unique zone mapping for the selected region. Status describes provisioning.\nSee [Network NAT](https://github.com/dannyota/vngcloud/blob/v1.8.0/docs/wiki/Network-NAT.md) for fields and routing."
+        "Reads one page in `hcm-3` or `han-1`. Read-only profiles can run this command.\n`--page` defaults to 1 and `--size` defaults to 10. No automatic paging occurs.\nLive multi-page behavior remains unverified. An omitted `--zone-id` requires\na unique zone mapping for the selected region. Status describes provisioning.\nSee [Network NAT](https://github.com/dannyota/vngcloud/blob/v1.8.7/docs/wiki/Network-NAT.md) for fields and routing."
     ],
     INSTANCES_INPUT,
     list_nat_instances
@@ -96,7 +96,7 @@ pub(super) const ZONES: Operation = read!(
     "greennode network list-nat-zones",
     &[ZONE_ID],
     &[
-        "Reads the unpaged Public NAT availability-zone catalog. Read-only profiles can run this command.\n--zone-id is the optional region-level vNetwork ID, discovered when omitted.\nUse an enabled AVAILABILITY row's UUID as --availability-zone-id, not as --zone-id.\nSee [Network NAT](https://github.com/dannyota/vngcloud/blob/v1.8.0/docs/wiki/Network-NAT.md) for fields and routing."
+        "Reads the unpaged Public NAT availability-zone catalog. Read-only profiles can run this command.\n--zone-id is the optional region-level vNetwork ID, discovered when omitted.\nUse an enabled AVAILABILITY row's UUID as --availability-zone-id, not as --zone-id.\nSee [Network NAT](https://github.com/dannyota/vngcloud/blob/v1.8.7/docs/wiki/Network-NAT.md) for fields and routing."
     ],
     ZONES_INPUT,
     list_nat_zones

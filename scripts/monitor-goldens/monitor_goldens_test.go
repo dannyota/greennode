@@ -553,7 +553,11 @@ func TestMonitorQuotaLifecycleWriteGoldens(t *testing.T) {
 					routes[synth+"/quota-1/update-auto-renew"] = func(w http.ResponseWriter, _ *http.Request) { sent.Store(true); w.WriteHeader(200) }
 				}
 				server := newSvcFixture(routes)
-				_, stdout, stderr := newSvcRoot(t, server)
+				makeRoot := newSvcRoot
+				if strings.HasPrefix(op, "delete-") {
+					makeRoot = lockedGoldenRoot
+				}
+				_, stdout, stderr := makeRoot(t, server)
 				if code := Main(context.Background(), args, strings.NewReader(""), stdout, stderr); code != 0 || server.requestCount() != count {
 					t.Fatalf("quota lifecycle write failed (exit %d, requests %d)", code, server.requestCount())
 				}
@@ -705,7 +709,11 @@ func TestMonitorQuotaWriteErrorGoldens(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			server := newSvcFixture(tc.routes)
-			_, stdout, stderr := newSvcRoot(t, server)
+			makeRoot := newSvcRoot
+			if tc.name == "notification-quota-delete-refused" {
+				makeRoot = lockedGoldenRoot
+			}
+			_, stdout, stderr := makeRoot(t, server)
 			args := append([]string{"--region", "hcm-3", "--output", "json", "monitor"}, tc.args...)
 			if code := Main(context.Background(), args, strings.NewReader(""), stdout, stderr); code != 1 || server.requestCount() != tc.count {
 				t.Fatalf("quota refusal mismatch (exit %d, requests %d)", code, server.requestCount())

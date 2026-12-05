@@ -99,7 +99,7 @@ fn apply_exceptions(baseline: &mut BTreeMap<String, Help>, exceptions: Exception
     }
     for link in exceptions.external_links {
         let from = format!("]({link})");
-        let to = format!("](https://github.com/dannyota/vngcloud/blob/v1.8.0/docs/wiki/{link})");
+        let to = format!("](https://github.com/dannyota/vngcloud/blob/v1.8.7/docs/wiki/{link})");
         let mut used = false;
         for help in baseline.values_mut() {
             for notes in std::iter::once(&mut help.cli_long).chain(help.wiki_notes.as_mut()) {
@@ -292,7 +292,7 @@ fn shipped_command_help_matches_go() {
     let paths: Vec<String> =
         serde_json::from_str(include_str!("parity/shipped-commands.json")).unwrap();
     let mut baseline: BTreeMap<String, Help> =
-        serde_json::from_str(include_str!("parity/help-v1.8.0.json")).unwrap();
+        serde_json::from_str(include_str!("parity/help-v1.8.7.json")).unwrap();
     assert_eq!(paths, baseline.keys().cloned().collect::<Vec<_>>());
     apply_exceptions(
         &mut baseline,

@@ -365,7 +365,7 @@ fn corpus_comparison_preserves_exact_integers() {
     );
 }
 
-const CORPUS: &str = include_str!("../../../tests/fixtures/price_catalogue/go-v1.8.0.json");
+const CORPUS: &str = include_str!("../../../tests/fixtures/price_catalogue/go-v1.8.7.json");
 
 macro_rules! catalogue_groups {
     ($($test:ident => $group:literal),+ $(,)?) => {

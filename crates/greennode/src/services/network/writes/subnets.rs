@@ -73,7 +73,8 @@ pub(in crate::services::network) const DELETE_SUBNET: Operation = op!(
    "delete-subnet", "network.DeleteSubnet", delete_subnet, sdk::DeleteSubnetInput, DestructiveWrite, "Delete subnet",
    "greennode network delete-subnet --vpc-id <vpc-id> --subnet-id <subnet-id> --yes",
    &[
-            "Guard reads may run. Refuses before sending the mutation with error code ResourceInUse when a network ACL in the subnet's own VPC still lists it; disassociate the subnet from that ACL first. Also refuses with error code InvalidInput if the subnet read names a VPC other than --vpc-id. After disassociating the subnet from a network ACL, wait about 30 seconds before deleting it, since this command cannot see the ACL's own busy window.",
+            "Reads the subnet, its usage, and its VPC network ACLs. Refuses before deletion with error code ResourceInUse when a network ACL in the subnet's own VPC still lists it; disassociate the subnet from that ACL first. Also refuses with error code InvalidInput if the subnet read names a VPC other than --vpc-id. After disassociating the subnet from a network ACL, wait about 30 seconds before deleting it, since this command cannot see the ACL's own busy window.",
+            "If a listed ACL's own read fails with a 404 or 5xx, the command skips that ACL only when a complete re-list of the network ACLs omits it; otherwise it refuses before deletion with code InvalidResponse (exit 1); run it again.",
             "ACL associations require explicit, nonempty, valid, unique subnet IDs.\nNull or invalid association elements cannot authorize subnet deletion.",
         ],
    None, &[], || sdk::DeleteSubnetInput::new("", ""), delete_subnet, [
