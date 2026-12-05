@@ -9,7 +9,7 @@ use crate::wire::strict_json::FieldNames;
 use crate::{Error, ErrorClass, Failure, List, PagedList, RequestContext};
 use serde_json::value::RawValue;
 
-use super::inventory::{paged, response_id};
+use super::inventory::paged;
 use super::wire::{Object, PAGE_SHAPE, ShapeResult, invalid, screen, shape};
 use super::{Client, Read, Snapshot, SnapshotBackend, SnapshotPolicy, output, page_query, path_id};
 
@@ -194,7 +194,7 @@ impl Client {
                 &mut evidence,
                 inventory.clone(),
                 |snapshot: &Snapshot| (snapshot.volume_id == id).then(|| snapshot_id(snapshot)),
-                PathIds::WithUnderscore,
+                PathIds::Strict,
                 async |page, evidence, sources| {
                     self.snapshots_source(ctx, id, page, evidence, sources)
                         .await
@@ -255,9 +255,7 @@ impl Client {
         crate::wire::product::exit::finish!("volume.ListSnapshotPolicies", async {
             crate::wire::product::exit::record_origins!(self.session, input, ListSnapshotPoliciesInput; backend_id, page, size);
             output(async {
-                if !response_id(&input.backend_id) {
-                    return Err(invalid("vngcloud: invalid input: volume.ListSnapshotPolicies requires BackendID to match ^[A-Za-z0-9_-]+$"));
-                }
+                path_id(POLICIES.id, "BackendID", &input.backend_id)?;
                 if input.page < 0 || input.size < 0 {
                     return Err(invalid("vngcloud: invalid input: volume.ListSnapshotPolicies requires non-negative Page and Size"));
                 }

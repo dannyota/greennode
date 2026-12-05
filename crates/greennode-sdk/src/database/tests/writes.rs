@@ -1,5 +1,6 @@
 mod case_tests;
 mod delete_absence;
+mod regressions;
 mod sources;
 
 use super::*;

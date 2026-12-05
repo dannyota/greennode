@@ -1,5 +1,6 @@
 mod paid_sources;
 mod projections;
+mod regressions;
 mod sources;
 mod write_sources;
 mod writes;
