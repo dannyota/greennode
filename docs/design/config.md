@@ -295,8 +295,11 @@ and destinations and require the same private staging and no-overwrite copy.
 ## Token cache and debug
 
 The tool opts into `~/.greennode/cache` in either mode. SDK callers opt in with
-an explicit directory. Static tokens and custom providers never use the disk
-cache. An offline profile lookup or `configure` never opens a cache.
+an explicit directory. An empty path means no cache, as in Go; a relative one is
+anchored to the working directory when the configuration is built, so a later
+directory change does not move the cache. Static tokens and custom providers
+never use the disk cache. An offline profile lookup or `configure` never opens a
+cache.
 
 For both built-in auth kinds, when `Config::load` has a home from its source,
 resolve the cache directory (default or explicit) and `~/.vngcloud` to their
@@ -324,11 +327,11 @@ token is valid, so this is accepted.
 
 Without a home, the tool has no default disk cache. `Config::load` with no home
 and `Config::new` have no legacy path to compare with; they use an explicit
-cache directory as given, with the normal cache checks. A caller in that case
-must choose a private directory that does not share vngcloud's cache.
-`Config::new` does not read the home to check this. Cache mechanics and
-auth-kind namespaces are otherwise unchanged. [Security](security.md) owns
-cache-entry checks and request debug events.
+cache directory with the normal cache checks. A caller in that case must choose
+a private directory that does not share vngcloud's cache. `Config::new` does not
+read the home to check this. Cache mechanics and auth-kind namespaces are
+otherwise unchanged. [Security](security.md) owns cache-entry checks and request
+debug events.
 
 With `--debug`, configuration provenance on stderr may name a fixed setting, the
 chosen mode, and a fixed source label: option or flag, the exact variable name,
