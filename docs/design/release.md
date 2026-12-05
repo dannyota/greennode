@@ -30,7 +30,7 @@ inheritance and rejects any SDK dependency with a different path or pin. A
 release also rejects a missing SDK dependency and checks the tag version.
 
 A version-only release commit changes the root and tool `Cargo.toml` plus
-`Cargo.lock`. Refresh with `cargo +1.100.0 check --workspace --all-targets`,
+`Cargo.lock`. Refresh with `cargo +1.100.1 check --workspace --all-targets`,
 then repeat with `--locked`. Do not edit a member's inherited version.
 
 ## Mac recovery
@@ -126,7 +126,7 @@ hash the same.
 BUILD_ROOT=$(mktemp -d)
 STAGE=$(mktemp -d)
 CARGO_TARGET_DIR="$BUILD_ROOT/target" CARGO_BUILD_BUILD_DIR="$BUILD_ROOT/build" \
-  cargo +1.100.0 publish --workspace --dry-run --no-verify --locked \
+  cargo +1.100.1 publish --workspace --dry-run --no-verify --locked \
   --registry crates-io
 ```
 
@@ -264,7 +264,7 @@ including `softprops/action-gh-release`.
 
 ## Packaging proof
 
-Use `scripts/test/loopback-registry-proof.py` with Cargo 1.100.0 and two toy
+Use `scripts/test/loopback-registry-proof.py` with Cargo 1.100.1 and two toy
 crates. From empty paths, check dry-run staging and equality with the individual
 publish archive checksums before and after the SDK is indexed. The proof also
 checks that the CI checksum provider prevents a mismatched upload. It runs the
@@ -335,9 +335,9 @@ checksums with `dannyota` as owner, and the owner approved the cutover.
 [Cargo credential protocol]:
   https://doc.rust-lang.org/cargo/reference/credential-provider-protocol.html#publish-request
 [Cargo 1.100 publish source]:
-  https://github.com/rust-lang/cargo/blob/rust-1.100.0/src/ops/registry/cargo_publish.rs
+  https://github.com/rust-lang/cargo/blob/3acc79c0c841844675bc53a605922dbfc441e750/src/ops/registry/cargo_publish.rs
 [Cargo package source]:
-  https://github.com/rust-lang/cargo/blob/rust-1.100.0/src/ops/cargo_package/mod.rs#L167-L251
+  https://github.com/rust-lang/cargo/blob/3acc79c0c841844675bc53a605922dbfc441e750/src/ops/cargo_package/mod.rs#L167-L251
 [Cargo sparse index]:
   https://doc.rust-lang.org/cargo/reference/registry-index.html
 [GitHub immutable releases]:
@@ -359,6 +359,6 @@ checksums with `dannyota` as owner, and the owner approved the cutover.
 [`rust-lang/crates-io-auth-action`]:
   https://github.com/rust-lang/crates-io-auth-action/tree/3268eb413133e2960fa4ae0e963ca76380c54cd9
 [Cargo 1.100 credential process]:
-  https://github.com/rust-lang/cargo/blob/rust-1.100.0/src/util/credential/process.rs#L92-L105
+  https://github.com/rust-lang/cargo/blob/3acc79c0c841844675bc53a605922dbfc441e750/src/util/credential/process.rs#L92-L105
 [Cargo 1.100 registry source]:
-  https://github.com/rust-lang/cargo/blob/rust-1.100.0/src/ops/registry/mod.rs#L157-L184
+  https://github.com/rust-lang/cargo/blob/3acc79c0c841844675bc53a605922dbfc441e750/src/ops/registry/mod.rs#L157-L184

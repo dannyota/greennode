@@ -259,7 +259,7 @@ printf 404
             'environment': 'crates-io',
             'steps': [
                 {'uses': 'rust-lang/crates-io-auth-action@3268eb413133e2960fa4ae0e963ca76380c54cd9'},
-                {'run': 'cargo +1.100.0 publish', 'env': {'CARGO_REGISTRY_TOKEN': 'toy'}},
+                {'run': 'cargo +1.100.1 publish', 'env': {'CARGO_REGISTRY_TOKEN': 'toy'}},
             ],
         }
         validate_publish(job)
@@ -303,7 +303,7 @@ printf 404
         self.assertIsNotNone(step)
         self.assertNotIn('if', step)
         self.assertNotIn('continue-on-error', step)
-        command = 'cargo +1.100.0 publish --workspace --dry-run --no-verify --locked --registry crates-io'
+        command = 'cargo +1.100.1 publish --workspace --dry-run --no-verify --locked --registry crates-io'
         self.assertEqual([line for line in step['run'].splitlines() if CARGO_PUBLISH.search(line)], [command])
         self.assertLess(step['run'].index(command), step['run'].index('scripts/check-crate-release.py receipt'))
         staging = step['run'][step['run'].index('shopt -s '):step['run'].index('python3 -I scripts/check-crate-release.py receipt')]

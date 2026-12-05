@@ -114,7 +114,7 @@ def run_case(root, cargo, rustup_home, source):
             credentials.chmod(0o600)
 
         def cargo_run(*args, success=True):
-            result = subprocess.run([cargo, "+1.100.0", *args],
+            result = subprocess.run([cargo, "+1.100.1", *args],
                                     cwd=workspace, env=env, text=True, capture_output=True, timeout=120)
             assert TOKEN not in result.stdout and TOKEN not in result.stderr
             if (result.returncode == 0) != success:
@@ -133,7 +133,7 @@ def run_case(root, cargo, rustup_home, source):
             crates = [{"name": name, "version": VERSION, "filename": f"{name}-{VERSION}.crate",
                        "sha256": "0" * 64 if bad else hashes[name]} for name in NAMES]
             receipt.write_text(json.dumps({"tag": "v0.1.0", "commit": "0" * 40,
-                                           "toolchain": "1.100.0", "crates": crates}))
+                                           "toolchain": "1.100.1", "crates": crates}))
 
         for name in NAMES:
             upload = upload_args(name, PUBLISH_CONFIG)

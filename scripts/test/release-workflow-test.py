@@ -78,8 +78,8 @@ def validate(text):
     verify_archive = next(step['run'] for step in parsed_jobs['release']['steps'] if step.get('name') == 'Verify archive contents')
     assert "'licenses/go-NOTICE': pathlib.Path('crates/greennode-sdk/licenses/go-NOTICE').read_bytes()" in verify_archive, "archive notice verification"
     assert 'verify-packages' in parsed_jobs['release']['needs'], "verified archives required"
-    assert 'cargo +1.100.0 publish --workspace --dry-run --no-verify --locked --registry crates-io' in sections['packages'], "unbuilt staging"
-    assert 'cargo +1.100.0 publish --workspace --dry-run --locked --registry crates-io' in sections['verify-packages'], "verified packaging"
+    assert 'cargo +1.100.1 publish --workspace --dry-run --no-verify --locked --registry crates-io' in sections['packages'], "unbuilt staging"
+    assert 'cargo +1.100.1 publish --workspace --dry-run --locked --registry crates-io' in sections['verify-packages'], "verified packaging"
     assert 'hashlib.sha256(path.read_bytes()).digest() == hashlib.sha256(other.read_bytes()).digest()' in sections['receipt'], "verified archive hashes"
     assert sections['receipt'].index('name: Compare staged archives') < sections['receipt'].index('scripts/check-crate-release.py receipt'), "compare before receipt"
     assert 'name: verified-crates' in sections['verify-packages'] and 'name: verified-crates' in sections['receipt'], "verified archive artifact"

@@ -17,8 +17,8 @@ SPEC.loader.exec_module(check_workflow_pins)
 
 SHA_A = "a" * 40
 SHA_B = "b" * 40
-PINS = {"rust": "1.100.0", "node": "24.22.3", "cargo-deny": "0.20.2", "cargo-nextest": "0.9.152", "gitleaks": "8.30.1",
-        "prettier": "3.10.1", "markdownlint-cli2": "0.24.1"}
+PINS = {"rust": "1.100.1", "node": "24.23.0", "cargo-deny": "0.22.3", "cargo-nextest": "0.9.152", "gitleaks": "8.30.1",
+        "prettier": "3.10.2", "markdownlint-cli2": "0.24.2"}
 
 
 class Gate(unittest.TestCase):
@@ -30,8 +30,8 @@ class Gate(unittest.TestCase):
         shutil.copy(SCRIPT, self.root / "scripts/check-workflow-pins.py")
         self.tools()
 
-    def tools(self, pins=PINS, channel="1.100.0", declared=None, locked=None):
-        declared = declared or {"markdownlint-cli2": "0.24.1", "prettier": "3.10.1"}
+    def tools(self, pins=PINS, channel="1.100.1", declared=None, locked=None):
+        declared = declared or {"markdownlint-cli2": "0.24.2", "prettier": "3.10.2"}
         locked = locked or declared
         (self.root / ".tool-versions").write_text("".join(f"{k} {v}\n" for k, v in pins.items()))
         (self.root / "rust-toolchain.toml").write_text(f'[toolchain]\nchannel = "{channel}"\n')
@@ -61,15 +61,15 @@ class Gate(unittest.TestCase):
         self.workflow("ci.yml", f"- uses: actions/checkout@{SHA_A} # v7.0.1", "# uses: anything@v1")
         self.workflow(
             "codeql.yaml",
-            f"- uses: github/codeql-action/init@{SHA_B} # v4.39.3",
-            f"- name: analyze\n        uses: github/codeql-action/analyze@{SHA_B} # v4.39.3",
+            f"- uses: github/codeql-action/init@{SHA_B} # v4.39.5",
+            f"- name: analyze\n        uses: github/codeql-action/analyze@{SHA_B} # v4.39.5",
         )
         self.assertEqual(self.run_gate(), (
             0, "check-workflow-pins: ok (2 actions in 2 files, tool pins agree)",
         ))
         self.assertEqual(self.run_gate("--list"), (0, "\n".join([
             f"actions/checkout 7.0.1 {SHA_A}",
-            f"github/codeql-action 4.39.3 {SHA_B}",
+            f"github/codeql-action 4.39.5 {SHA_B}",
         ])))
 
     def test_bad_block_pins_fail(self):
@@ -111,11 +111,11 @@ class Gate(unittest.TestCase):
     def test_tool_pins_must_agree(self):
         self.workflow("ci.yml", f"- uses: actions/checkout@{SHA_A} # v7.0.1")
         cases = [
-            ({"channel": "1.99.0"}, "rust-toolchain.toml says rust 1.99.0, .tool-versions says 1.100.0"),
-            ({"declared": {"markdownlint-cli2": "0.24.1", "prettier": "3.10.0"}},
-             "package.json says prettier 3.10.0, .tool-versions says 3.10.1"),
-            ({"locked": {"markdownlint-cli2": "0.24.0", "prettier": "3.10.1"}},
-             "package-lock.json says markdownlint-cli2 0.24.0, .tool-versions says 0.24.1"),
+            ({"channel": "1.99.0"}, "rust-toolchain.toml says rust 1.99.0, .tool-versions says 1.100.1"),
+            ({"declared": {"markdownlint-cli2": "0.24.2", "prettier": "3.10.0"}},
+             "package.json says prettier 3.10.0, .tool-versions says 3.10.2"),
+            ({"locked": {"markdownlint-cli2": "0.24.0", "prettier": "3.10.2"}},
+             "package-lock.json says markdownlint-cli2 0.24.0, .tool-versions says 0.24.2"),
             ({"pins": {k: v for k, v in PINS.items() if k != "node"}}, ".tool-versions: missing node"),
         ]
         for change, message in cases:
@@ -126,9 +126,9 @@ class Gate(unittest.TestCase):
                 self.assertIn(message, output)
         self.tools()
         (self.root / "package-lock.json").write_text(json.dumps({"packages": {
-            "": {"devDependencies": {"prettier": "3.10.1"}},
-            "node_modules/prettier": {"version": "3.10.1"},
-            "node_modules/markdownlint-cli2": {"version": "0.24.1"},
+            "": {"devDependencies": {"prettier": "3.10.2"}},
+            "node_modules/prettier": {"version": "3.10.2"},
+            "node_modules/markdownlint-cli2": {"version": "0.24.2"},
         }}))
         code, output = self.run_gate()
         self.assertEqual(code, 1)

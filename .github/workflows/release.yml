@@ -63,11 +63,11 @@ jobs:
         run: |
           echo "CARGO_DENY=$(awk '$1 == "cargo-deny" { print $2 }' .tool-versions)" >> "$GITHUB_ENV"
           echo "CARGO_NEXTEST=$(awk '$1 == "cargo-nextest" { print $2 }' .tool-versions)" >> "$GITHUB_ENV"
-      - uses: taiki-e/install-action@ab49d3c64680143e184118bed66a46419fc15519 # v2.90.5
+      - uses: taiki-e/install-action@b581dad4aab2de49d9f6c9a8dfadeeef765c8960 # v2.90.13
         with:
           tool: cargo-deny@${{ env.CARGO_DENY }}
           fallback: none
-      - uses: taiki-e/install-action@ab49d3c64680143e184118bed66a46419fc15519 # v2.90.5
+      - uses: taiki-e/install-action@b581dad4aab2de49d9f6c9a8dfadeeef765c8960 # v2.90.13
         with:
           tool: cargo-nextest@${{ env.CARGO_NEXTEST }}
           fallback: none
@@ -256,7 +256,7 @@ jobs:
           export CARGO_HOME="$root/cargo" CARGO_TARGET_DIR="$root/target" CARGO_BUILD_BUILD_DIR="$root/build"
           cargo package --list --locked --registry crates-io -p greennode-sdk
           cargo package --list --locked --registry crates-io -p greennode
-          cargo +1.100.0 publish --workspace --dry-run --no-verify --locked --registry crates-io
+          cargo +1.100.1 publish --workspace --dry-run --no-verify --locked --registry crates-io
           python3 -I - "$root/build/package/tmp-crate" "$stage" "$TAG" <<'PYTHON'
           import pathlib, shutil, sys
           source, stage, tag = map(pathlib.Path, sys.argv[1:])
@@ -295,7 +295,7 @@ jobs:
       - name: Install pinned Rust
         run: |
           version="$(tr -d '\r' < rust-toolchain.toml | sed -n 's/^channel = "\(.*\)"$/\1/p')"
-          test "$version" = 1.100.0
+          test "$version" = 1.100.1
           rustup toolchain install "$version" --profile minimal
           test "$(rustc --version | cut -d ' ' -f 2)" = "$version"
       - name: Verify workspace packages
@@ -308,7 +308,7 @@ jobs:
             exit 1
           fi
           export CARGO_HOME="$root/cargo" CARGO_TARGET_DIR="$root/target" CARGO_BUILD_BUILD_DIR="$root/build"
-          cargo +1.100.0 publish --workspace --dry-run --locked --registry crates-io
+          cargo +1.100.1 publish --workspace --dry-run --locked --registry crates-io
           python3 -I - "$root/build/package/tmp-crate" "$RUNNER_TEMP/verified-crates" "$TAG" <<'PYTHON'
           import pathlib, shutil, sys
           source, destination = map(pathlib.Path, sys.argv[1:3])
@@ -490,7 +490,7 @@ jobs:
               printf '\n**Full Changelog**: %s\n' "$compare"
             fi
           } > notes.md
-      - uses: softprops/action-gh-release@8a0cd651e5b2365bd640854a3fa5dfc70e4875f3 # v3.0.4
+      - uses: softprops/action-gh-release@88b783939ccdbabad21b9a37510aed7fad5f2e60 # v3.0.5
         with:
           draft: true
           body_path: notes.md
