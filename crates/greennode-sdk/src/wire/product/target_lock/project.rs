@@ -57,7 +57,7 @@ impl TargetLock {
         let caller = super::identity::read_caller(session, ctx, self, evidence, &sources).await?;
         sources.extend(caller.sources()?);
         let project = session
-            .require_project_with_lock(ctx, evidence, self, &sources)
+            .require_project_for_bootstrap(ctx, evidence, self, &sources)
             .await?;
         let id = project.id.clone();
         if project.region != self._region

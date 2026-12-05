@@ -270,35 +270,6 @@ impl Session {
             .and_then(ProjectMetadata::from_selection)
     }
 
-    pub(crate) async fn require_project_with_lock(
-        &self,
-        ctx: &RequestContext,
-        evidence: &mut crate::wire::product::evidence::Evidence,
-        lock: &crate::wire::product::target_lock::TargetLock,
-        sources: &crate::wire::product::guard::SourceSet,
-    ) -> Result<ProjectMetadata, Box<Error>> {
-        let mut jitter = || self.retry_jitter();
-        let runtime = self.runtime(ctx, &mut jitter)?;
-        let base = self
-            .endpoints()
-            .vserver
-            .as_ref()
-            .ok_or_else(|| Box::new(Error::new(ErrorClass::InvalidConfig)))?;
-        self.discovery
-            .require_with_lock(
-                runtime,
-                base,
-                self.bearer_source(),
-                &self.region,
-                ProjectRead::GuardedMetadata,
-                evidence,
-                None,
-                Some((lock, sources)),
-            )
-            .await
-            .and_then(ProjectMetadata::from_selection)
-    }
-
     async fn resolve_project(
         &self,
         ctx: &RequestContext,

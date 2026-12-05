@@ -1,3 +1,5 @@
+mod locked_selection;
+
 use super::*;
 use crate::wire::{
     connection::{HeadLimit, OneSendClient, PooledClient, Trust},

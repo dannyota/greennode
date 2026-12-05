@@ -3,6 +3,70 @@ use super::Session;
 use super::{AuthKind, Base};
 
 impl Session {
+    pub(crate) async fn require_project_with_lock(
+        &self,
+        ctx: &crate::RequestContext,
+        evidence: &mut crate::wire::product::evidence::Evidence,
+        lock: &crate::wire::product::target_lock::TargetLock,
+        sources: &crate::wire::product::guard::SourceSet,
+    ) -> Result<crate::discovery::ProjectMetadata, Box<crate::Error>> {
+        self.require_project_locked(
+            ctx,
+            evidence,
+            lock,
+            sources,
+            crate::discovery::ProjectRead::GuardedMetadata,
+        )
+        .await
+    }
+
+    pub(crate) async fn require_project_for_bootstrap(
+        &self,
+        ctx: &crate::RequestContext,
+        evidence: &mut crate::wire::product::evidence::Evidence,
+        lock: &crate::wire::product::target_lock::TargetLock,
+        sources: &crate::wire::product::guard::SourceSet,
+    ) -> Result<crate::discovery::ProjectMetadata, Box<crate::Error>> {
+        self.require_project_locked(
+            ctx,
+            evidence,
+            lock,
+            sources,
+            crate::discovery::ProjectRead::DecisionBootstrap,
+        )
+        .await
+    }
+
+    async fn require_project_locked(
+        &self,
+        ctx: &crate::RequestContext,
+        evidence: &mut crate::wire::product::evidence::Evidence,
+        lock: &crate::wire::product::target_lock::TargetLock,
+        sources: &crate::wire::product::guard::SourceSet,
+        read: crate::discovery::ProjectRead,
+    ) -> Result<crate::discovery::ProjectMetadata, Box<crate::Error>> {
+        let mut jitter = || self.retry_jitter();
+        let runtime = self.runtime(ctx, &mut jitter)?;
+        let base = self
+            .endpoints()
+            .vserver
+            .as_ref()
+            .ok_or_else(|| Box::new(crate::Error::new(crate::ErrorClass::InvalidConfig)))?;
+        self.discovery
+            .require_with_lock(
+                runtime,
+                base,
+                self.bearer_source(),
+                &self.region,
+                read,
+                evidence,
+                None,
+                Some((lock, sources)),
+            )
+            .await
+            .and_then(crate::discovery::ProjectMetadata::from_selection)
+    }
+
     #[cfg(any(test, feature = "test-support"))]
     pub(crate) fn is_write_fixture(&self, product: crate::testing::Product) -> bool {
         (self.auth_kind() == AuthKind::Static

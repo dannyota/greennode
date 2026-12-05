@@ -18,7 +18,7 @@ use crate::{Clock, Error, Project, RequestContext};
 #[cfg(test)]
 use http::Method;
 use http::StatusCode;
-use selection::{projects_operation, select};
+use selection::{projects_operation, select, select_locked};
 use std::{
     collections::{BTreeMap, HashSet},
     future::Future,
@@ -30,6 +30,7 @@ pub(crate) enum ProjectRead {
     Id,
     Metadata,
     GuardedMetadata,
+    DecisionBootstrap,
 }
 
 pub(crate) struct ProjectMetadata {
@@ -304,7 +305,8 @@ impl Discovery {
         if let Some(limits) = limits.as_deref_mut() {
             limits.reserve()?;
         }
-        let declared = matches!(read, ProjectRead::GuardedMetadata);
+        let bootstrap = matches!(read, ProjectRead::DecisionBootstrap);
+        let declared = matches!(read, ProjectRead::GuardedMetadata) || bootstrap;
         let need_proof = declared || (!self.configured && state.is_none());
         let canonical = declared || evidence.guards_reads();
         let guard_scope = evidence.guard_reads();
@@ -321,18 +323,12 @@ impl Discovery {
         drop(guard_scope);
         let (projects, metadata) = selection?;
         let selected = if lock.is_some() {
-            let mut matches = projects.into_iter().filter(|project| {
-                state
-                    .as_ref()
-                    .is_none_or(|selected| selected.id == project.id)
-            });
-            let project = matches
-                .next()
-                .ok_or_else(|| invalid_response(StatusCode::OK))?;
-            if matches.next().is_some() {
-                return Err(invalid_response(StatusCode::OK));
-            }
-            project
+            let configured_or_bound = if bootstrap && !self.configured {
+                None
+            } else {
+                state.as_ref()
+            };
+            select_locked(projects, configured_or_bound)?
         } else {
             select(projects, region, state.as_ref())?
         };
@@ -346,7 +342,7 @@ impl Discovery {
         if let Some(end) = ctx.check(clock) {
             return Err(Box::new(end.into()));
         }
-        if !self.configured && state.is_none() {
+        if !self.configured && (state.is_none() || bootstrap) {
             let proof = metadata
                 .as_ref()
                 .ok_or_else(|| Box::new(operation::unsafe_guard_response(LIST_PROJECTS)))?
@@ -486,10 +482,11 @@ async fn read_projects_with_evidence(
                     | "hasMore"
                     | "continuationToken"
             )
-        }) || projects
-            .iter()
-            .any(|project| project.id.is_empty() || !ids.insert(&project.id))
-        {
+        }) || projects.iter().any(|project| {
+            project.id.is_empty()
+                || (target_lock.is_some() && project.id.trim().is_empty())
+                || !ids.insert(&project.id)
+        }) {
             return Err(invalid_response(StatusCode::OK));
         }
         #[cfg(any(test, feature = "test-support"))]

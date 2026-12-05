@@ -31,6 +31,22 @@ pub(super) fn select(
     Ok(project)
 }
 
+pub(super) fn select_locked(
+    projects: Vec<Project>,
+    selected: Option<&Project>,
+) -> Result<Project, Box<Error>> {
+    let mut matches = projects
+        .into_iter()
+        .filter(|project| selected.is_none_or(|selected| selected.id == project.id));
+    let project = matches
+        .next()
+        .ok_or_else(|| super::invalid_response(StatusCode::OK))?;
+    if matches.next().is_some() {
+        return Err(super::invalid_response(StatusCode::OK));
+    }
+    Ok(project)
+}
+
 pub(super) fn projects_operation() -> Operation {
     Operation {
         id: LIST_PROJECTS,
