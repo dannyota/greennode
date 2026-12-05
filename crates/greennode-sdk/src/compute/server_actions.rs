@@ -248,6 +248,7 @@ impl Client {
             require_status(&REBOOT, id, &server, &["ACTIVE"], &evidence)
                 .map_err(|error| not_sent(*error))?;
             let project = |server| RebootServerOutput { server };
+            let earliest = self.session.clock().monotonic_now() + Duration::from_secs(10);
             if let Err(error) = self
                 .send_mutation(
                     ctx,
@@ -270,7 +271,6 @@ impl Client {
             let result = if input.no_wait {
                 Ok(())
             } else {
-                let earliest = self.session.clock().monotonic_now() + Duration::from_secs(10);
                 self.settle_server(
                     ctx,
                     id,

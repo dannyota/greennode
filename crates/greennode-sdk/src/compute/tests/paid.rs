@@ -764,6 +764,61 @@ mod kept_volume_proofs {
     }
 
     #[tokio::test]
+    async fn delete_server_keeps_remaining_volumes_after_clean_server_error() {
+        for status in [
+            "500 Internal Server Error",
+            "429 Too Many Requests",
+            "400 Bad Request",
+        ] {
+            let mut replies = preflight();
+            replies.extend((0..8).map(|_| http(status, "{}")));
+            let server = delete_absence::locked_server(replies);
+            let client = delete_absence::client_with_options(
+                &server,
+                ConfigOptions::default()
+                    .with_static_token(Secret::new(CANARY))
+                    .with_clock(crate::testing::retry_clock()),
+            );
+            let output = client
+                .delete_server(&RequestContext::new().0, delete())
+                .await
+                .unwrap();
+            assert_eq!(output.kept_volume_ids, ["vol-a", "vol-b"]);
+        }
+    }
+
+    #[tokio::test]
+    async fn delete_server_checks_later_volumes_after_clean_read_failure() {
+        let mut replies = preflight();
+        replies.extend([
+            http("500 Internal Server Error", "{}"),
+            http(
+                "404 Not Found",
+                r#"{"message":"The volume vol-b was not found in the requested project inventory"}"#,
+            ),
+        ]);
+        let server = delete_absence::locked_server(replies);
+        let output = delete_absence::client(&server)
+            .delete_server(&RequestContext::new().0, delete())
+            .await
+            .unwrap();
+        assert_eq!(output.kept_volume_ids, ["vol-a"]);
+        delete_absence::assert_kept_requests(&server, true);
+    }
+
+    #[tokio::test]
+    async fn delete_server_rejects_credential_reflection_in_server_error() {
+        let mut replies = preflight();
+        replies.push(http("500 Internal Server Error", CANARY));
+        let server = delete_absence::locked_server(replies);
+        let result = delete_absence::client(&server)
+            .delete_server(&RequestContext::new().0, delete())
+            .await;
+        assert!(result.is_err());
+        delete_absence::assert_kept_requests(&server, false);
+    }
+
+    #[tokio::test]
     async fn delete_server_stops_after_a_volume_redirect() {
         let mut replies = preflight();
         replies.extend([
