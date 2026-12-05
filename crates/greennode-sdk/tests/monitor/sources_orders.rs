@@ -58,7 +58,6 @@ async fn create_notification_quota_rechecks_order_ack_before_settlement() {
             if no_wait {
                 let accepted = flow_check_scope(
                     "notification_order_ack_accepted",
-                    &[],
                     None,
                     client.create_notification_quota(&ctx, input.clone()),
                 )
@@ -69,7 +68,6 @@ async fn create_notification_quota_rechecks_order_ack_before_settlement() {
             }
             let failure = flow_check_scope(
                 "notification_order_ack_rechecked_before_poll",
-                &[],
                 None,
                 client.create_notification_quota(&ctx, input),
             )
@@ -109,7 +107,6 @@ async fn create_synthetic_quota_rechecks_order_ack_before_settlement() {
             if no_wait {
                 let accepted = flow_check_scope(
                     "synthetic_order_ack_accepted",
-                    &[],
                     None,
                     client.create_synthetic_quota(&ctx, input.clone()),
                 )
@@ -120,7 +117,6 @@ async fn create_synthetic_quota_rechecks_order_ack_before_settlement() {
             }
             let failure = flow_check_scope(
                 "synthetic_order_ack_rechecked_before_poll",
-                &[],
                 None,
                 client.create_synthetic_quota(&ctx, input),
             )
@@ -151,7 +147,6 @@ async fn create_log_project_rechecks_empty_order_id_ack_before_settlement() {
         input.max_price = 5.0;
         let failure = flow_check_scope(
             "create_log_project_empty_order_id_ack_source",
-            &[],
             None,
             rotating(&server, 4, LATE).create_log_project(&ctx, input),
         )
@@ -184,7 +179,6 @@ async fn create_synthetic_quota_rechecks_null_order_ack_before_settlement() {
         if no_wait {
             let accepted = flow_check_scope(
                 "synthetic_null_order_ack_accepted",
-                &[],
                 None,
                 client.create_synthetic_quota(&ctx, input.clone()),
             )
@@ -195,7 +189,6 @@ async fn create_synthetic_quota_rechecks_null_order_ack_before_settlement() {
         }
         let failure = flow_check_scope(
             "synthetic_null_order_ack_rechecked_before_poll",
-            &[],
             None,
             client.create_synthetic_quota(&ctx, input),
         )
@@ -221,7 +214,6 @@ async fn create_log_project_rechecks_null_order_ack_before_settlement() {
     input.max_price = 5.0;
     let failure = flow_check_scope(
         "create_log_project_null_order_ack_source",
-        &[],
         None,
         rotating(&server, 4, "null").create_log_project(&ctx, input),
     )
@@ -244,7 +236,6 @@ async fn create_log_alarm_rejects_non_json_ack_and_rechecks_null_ack() {
         let input = CreateLogAlarmInput::new("Read alarm", "project-1", 0.0);
         let failure = flow_check_scope(
             "create_log_alarm_rejects_non_json_ack",
-            &[],
             None,
             rotating(&server, 99, LATE).create_log_alarm(&ctx, input),
         )
@@ -263,7 +254,6 @@ async fn create_log_alarm_rejects_non_json_ack_and_rechecks_null_ack() {
     let input = CreateLogAlarmInput::new("Read alarm", "project-1", 0.0);
     let failure = flow_check_scope(
         "create_log_alarm_null_ack_source",
-        &[],
         None,
         rotating(&server, 3, "null").create_log_alarm(&ctx, input),
     )

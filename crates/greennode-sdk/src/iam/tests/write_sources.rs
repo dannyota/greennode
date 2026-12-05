@@ -104,7 +104,7 @@ async fn create_group_confirmation_rechecks_acknowledgement_receipt() {
         };
         let sdk = provider_client(&server, tokens);
         let (ctx, _) = RequestContext::new();
-        let result = flow_check_scope("IAM create group ack source", &[], None, async {
+        let result = flow_check_scope("IAM create group ack source", None, async {
             sdk.create_group(&ctx, CreateGroupInput::new("team")).await
         })
         .await;
@@ -138,7 +138,7 @@ async fn update_group_rechecks_preflight_on_write_and_confirms_without_preflight
         let (ctx, _) = RequestContext::new();
         let mut input = UpdateGroupInput::new("group-1");
         input.description = Some("new".into());
-        let result = flow_check_scope("IAM update group preflight source", &[], None, async {
+        let result = flow_check_scope("IAM update group preflight source", None, async {
             sdk.update_group(&ctx, input).await
         })
         .await;
@@ -185,7 +185,7 @@ async fn delete_group_rechecks_caller_and_group_receipts_independently() {
             }
             let sdk = provider_client(&server, tokens);
             let (ctx, _) = RequestContext::new();
-            let result = flow_check_scope("IAM delete group sources", &[], None, async {
+            let result = flow_check_scope("IAM delete group sources", None, async {
                 sdk.delete_group(&ctx, DeleteGroupInput::new("group-1"))
                     .await
             })
@@ -244,11 +244,10 @@ async fn create_user_rechecks_acknowledgement_and_lookup_page_before_confirmatio
             let (ctx, _) = RequestContext::new();
             let mut input = CreateUserInput::new("worker");
             input.password = Some(Secret::new("Toy-pass9@word"));
-            let result =
-                flow_check_scope("IAM create user confirmation sources", &[], None, async {
-                    sdk.create_user(&ctx, input).await
-                })
-                .await;
+            let result = flow_check_scope("IAM create user confirmation sources", None, async {
+                sdk.create_user(&ctx, input).await
+            })
+            .await;
             if rotated {
                 let err = result.unwrap_err();
                 assert_eq!(err.write_dispatch(), WriteDispatch::MayHaveBeenSent);
@@ -311,7 +310,7 @@ async fn delete_user_rechecks_caller_and_target_independently() {
             }
             let sdk = provider_client(&server, tokens);
             let (ctx, _) = RequestContext::new();
-            let result = flow_check_scope("IAM delete user sources", &[], None, async {
+            let result = flow_check_scope("IAM delete user sources", None, async {
                 sdk.delete_user(&ctx, DeleteUserInput::new("user-1")).await
             })
             .await;
@@ -423,7 +422,7 @@ async fn reset_user_password_rechecks_each_guard_source_independently() {
             let (ctx, _) = RequestContext::new();
             let mut input = ResetUserPasswordInput::new("user-1");
             input.password = Some(Secret::new("Toy-pass9@word"));
-            let result = flow_check_scope("IAM reset password sources", &[], None, async {
+            let result = flow_check_scope("IAM reset password sources", None, async {
                 sdk.reset_user_password(&ctx, input).await
             })
             .await;
@@ -482,7 +481,7 @@ async fn user_mfa_rechecks_guard_sources_and_confirms_without_write_only_sources
             tokens[rotate_at..].fill(LATE);
             let sdk = provider_client(&server, tokens);
             let (ctx, _) = RequestContext::new();
-            let result = flow_check_scope("IAM user MFA sources", &[], None, async {
+            let result = flow_check_scope("IAM user MFA sources", None, async {
                 if enable {
                     sdk.enable_user_mfa(&ctx, EnableUserMfaInput::new("user-1", "google"))
                         .await
@@ -579,7 +578,7 @@ async fn create_user_empty_id_json_ack_rechecks_receipt_on_lookup_and_confirmati
             let (ctx, _) = RequestContext::new();
             let mut input = CreateUserInput::new("worker");
             input.password = Some(Secret::new("Toy-pass9@word"));
-            let err = flow_check_scope("IAM create user empty-id ack receipt", &[], None, async {
+            let err = flow_check_scope("IAM create user empty-id ack receipt", None, async {
                 sdk.create_user(&ctx, input).await.unwrap_err()
             })
             .await;
@@ -637,7 +636,7 @@ async fn screened_unsafe_cached_caller_still_classifies_as_pre_send_refusal() {
     let (ctx, _) = RequestContext::new();
     let mut input = ResetUserPasswordInput::new("user-1");
     input.password = Some(password);
-    let err = flow_check_scope("IAM screened cached caller refusal", &[], None, async {
+    let err = flow_check_scope("IAM screened cached caller refusal", None, async {
         sdk.reset_user_password(&ctx, input).await.unwrap_err()
     })
     .await;

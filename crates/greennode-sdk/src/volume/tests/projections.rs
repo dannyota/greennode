@@ -15,7 +15,6 @@ async fn volume_detail_ignores_dropped_fields_in_flow_check() {
     let ctx = RequestContext::new().0;
     let (independent, known) = crate::testing::flow_check_scope(
         "volume detail projection",
-        &[],
         None,
         RequestContext::with_response_screening(async {
             client

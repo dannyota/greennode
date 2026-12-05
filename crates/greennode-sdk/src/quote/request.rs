@@ -823,7 +823,6 @@ mod tests {
         let context = RequestContext::new().0;
         let result = crate::testing::flow_check_scope(
             "catalogue dropped field",
-            &[],
             None,
             RequestContext::with_response_screening(async {
                 let mut catalog = Catalog::new(config.session(), &context, 2);
@@ -871,7 +870,6 @@ mod tests {
             let (context, _) = RequestContext::new();
             let result = crate::testing::flow_check_scope(
                 "catalogue source on retry",
-                &[TYPES],
                 None,
                 RequestContext::with_response_screening(async {
                     let mut catalog = Catalog::new(config.session(), &context, 3);

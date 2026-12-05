@@ -115,7 +115,6 @@ async fn flow_check_accepts_the_bound_validation_code_for_channel_create() {
     let client = client(&server);
     let result = greennode_sdk::testing::flow_check_scope(
         "channel_create_with_otp",
-        &["monitor.CreateChannel"],
         None,
         client.create_channel(&ctx, input),
     )

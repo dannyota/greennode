@@ -18,7 +18,6 @@ async fn project_metadata_ignores_dropped_fields_in_flow_check() {
     let endpoint_origin = endpoint.origin.clone();
     let task = tokio::spawn(crate::testing::flow_check_scope(
         "project metadata projection",
-        &[],
         None,
         async move {
             RequestContext::with_response_screening(async {
@@ -78,7 +77,6 @@ async fn endpoint_delete_ignores_create_only_fields_in_flow_check() {
     let ctx = RequestContext::new().0;
     let result = crate::testing::flow_check_scope(
         "endpoint delete projection",
-        &[],
         None,
         RequestContext::with_response_screening(async {
             client

@@ -465,7 +465,6 @@ mod receipt_tests {
         let ctx = RequestContext::new().0;
         let (independent, known) = flow_check_scope(
             "monitor write projection",
-            &[],
             None,
             RequestContext::with_response_screening(async {
                 let mut evidence = Evidence::for_write();

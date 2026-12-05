@@ -128,7 +128,6 @@ async fn create_polls_declare_acknowledgement_to_flow_check() {
     ]);
     let subnet_result = flow_check_scope(
         "create_subnet_acknowledgement",
-        &[],
         None,
         client(&subnet).create_subnet(
             &ctx,
@@ -138,14 +137,12 @@ async fn create_polls_declare_acknowledgement_to_flow_check() {
     .await;
     let group_result = flow_check_scope(
         "create_group_acknowledgement",
-        &[],
         None,
         client(&group).create_security_group(&ctx, CreateSecurityGroupInput::new("test")),
     )
     .await;
     let vip_result = flow_check_scope(
         "create_vip_acknowledgement",
-        &[],
         None,
         client(&vip).create_virtual_ip_address(
             &ctx,

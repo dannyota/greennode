@@ -42,7 +42,6 @@ async fn update_check_rechecks_preflight_and_empty_ack_sources() {
     input.name = Some("Changed".into());
     let failure = flow_check_scope(
         "update_check_preflight_source",
-        &[],
         None,
         rotating(&server, 1, LATE).update_check(&ctx, input.clone()),
     )
@@ -59,7 +58,6 @@ async fn update_check_rechecks_preflight_and_empty_ack_sources() {
     ]);
     let failure = flow_check_scope(
         "update_check_empty_ack_source",
-        &[],
         None,
         rotating(&server, 2, LATE).update_check(&ctx, input),
     )
@@ -86,7 +84,6 @@ async fn toggle_check_rechecks_preflight_and_poll_continuation_sources() {
         let dispatch = if pause {
             flow_check_scope(
                 "pause_check_preflight_source",
-                &[],
                 None,
                 client.pause_check(&ctx, PauseCheckInput::new("chk-1")),
             )
@@ -96,7 +93,6 @@ async fn toggle_check_rechecks_preflight_and_poll_continuation_sources() {
         } else {
             flow_check_scope(
                 "resume_check_preflight_source",
-                &[],
                 None,
                 client.resume_check(&ctx, ResumeCheckInput::new("chk-1")),
             )
@@ -117,7 +113,6 @@ async fn toggle_check_rechecks_preflight_and_poll_continuation_sources() {
         let dispatch = if pause {
             flow_check_scope(
                 "pause_check_poll_continuation_source",
-                &[],
                 None,
                 client.pause_check(&ctx, PauseCheckInput::new("chk-1")),
             )
@@ -127,7 +122,6 @@ async fn toggle_check_rechecks_preflight_and_poll_continuation_sources() {
         } else {
             flow_check_scope(
                 "resume_check_poll_continuation_source",
-                &[],
                 None,
                 client.resume_check(&ctx, ResumeCheckInput::new("chk-1")),
             )
@@ -152,7 +146,6 @@ async fn create_log_alarm_rechecks_name_pages_project_and_settlement_sources() {
     ]);
     let failure = flow_check_scope(
         "create_log_alarm_page_continuation",
-        &[],
         None,
         rotating(&server, 1, LATE).create_log_alarm(&ctx, no_wait.clone()),
     )
@@ -168,7 +161,6 @@ async fn create_log_alarm_rechecks_name_pages_project_and_settlement_sources() {
     ]);
     let failure = flow_check_scope(
         "create_log_alarm_name_page_gates_project",
-        &[],
         None,
         rotating(&server, 1, LATE).create_log_alarm(&ctx, no_wait.clone()),
     )
@@ -187,7 +179,6 @@ async fn create_log_alarm_rechecks_name_pages_project_and_settlement_sources() {
         ]);
         let failure = flow_check_scope(
             "create_log_alarm_write_sources",
-            &[],
             None,
             rotating(&server, 2, LATE).create_log_alarm(&ctx, no_wait.clone()),
         )
@@ -209,7 +200,6 @@ async fn create_log_alarm_rechecks_name_pages_project_and_settlement_sources() {
     ]);
     let failure = flow_check_scope(
         "create_log_alarm_empty_ack_gates_name_poll",
-        &[],
         None,
         rotating(&server, 3, LATE).create_log_alarm(&ctx, wait_input.clone()),
     )
@@ -228,7 +218,6 @@ async fn create_log_alarm_rechecks_name_pages_project_and_settlement_sources() {
     ]);
     let failure = flow_check_scope(
         "create_log_alarm_poll_continuation",
-        &[],
         None,
         rotating(&server, 4, LATE).create_log_alarm(&ctx, wait_input),
     )
@@ -254,7 +243,6 @@ async fn update_log_alarm_rechecks_alarm_project_and_settlement_sources() {
     ]);
     let failure = flow_check_scope(
         "update_log_alarm_preflight_gates_project",
-        &[],
         None,
         rotating(&server, 1, LATE).update_log_alarm(&ctx, with_project.clone()),
     )
@@ -270,7 +258,6 @@ async fn update_log_alarm_rechecks_alarm_project_and_settlement_sources() {
     ]);
     let failure = flow_check_scope(
         "update_log_alarm_project_source",
-        &[],
         None,
         rotating(&server, 2, LATE).update_log_alarm(&ctx, with_project),
     )
@@ -288,7 +275,6 @@ async fn update_log_alarm_rechecks_alarm_project_and_settlement_sources() {
     ]);
     let failure = flow_check_scope(
         "update_log_alarm_preflight_source",
-        &[],
         None,
         rotating(&server, 1, LATE).update_log_alarm(&ctx, desc),
     )
@@ -308,7 +294,6 @@ async fn update_log_alarm_rechecks_alarm_project_and_settlement_sources() {
     ]);
     let failure = flow_check_scope(
         "update_log_alarm_poll_continuation",
-        &[],
         None,
         rotating(&server, 3, LATE).update_log_alarm(&ctx, wait),
     )
@@ -328,7 +313,6 @@ async fn delete_log_alarm_rechecks_preflight_fallback_and_absence_walk_sources()
     ]);
     let failure = flow_check_scope(
         "delete_log_alarm_preflight_source",
-        &[],
         None,
         rotating(&server, 1, LATE).delete_log_alarm(&ctx, DeleteLogAlarmInput::new("alarm-1")),
     )
@@ -345,7 +329,6 @@ async fn delete_log_alarm_rechecks_preflight_fallback_and_absence_walk_sources()
         ]);
         let failure = flow_check_scope(
             "delete_log_alarm_fallback_trigger_source",
-            &[],
             None,
             rotating(&server, 2, LATE).delete_log_alarm(&ctx, DeleteLogAlarmInput::new("alarm-1")),
         )
@@ -366,7 +349,6 @@ async fn delete_log_alarm_rechecks_preflight_fallback_and_absence_walk_sources()
     ]);
     let failure = flow_check_scope(
         "delete_log_alarm_unclean_trigger_skips_fallback",
-        &[],
         None,
         rotating(&server, 99, LATE).delete_log_alarm(&ctx, DeleteLogAlarmInput::new("alarm-1")),
     )
@@ -383,7 +365,6 @@ async fn delete_log_alarm_rechecks_preflight_fallback_and_absence_walk_sources()
     ]);
     let failure = flow_check_scope(
         "delete_log_alarm_clean_fallback_returns_not_found",
-        &[],
         None,
         rotating(&server, 99, LATE).delete_log_alarm(&ctx, DeleteLogAlarmInput::new("alarm-1")),
     )
@@ -400,7 +381,6 @@ async fn delete_log_alarm_rechecks_preflight_fallback_and_absence_walk_sources()
     ]);
     let failure = flow_check_scope(
         "delete_log_alarm_preflight_in_fallback_absence",
-        &[],
         None,
         rotating(&server, 2, LATE).delete_log_alarm(&ctx, DeleteLogAlarmInput::new("alarm-1")),
     )
@@ -418,7 +398,6 @@ async fn delete_log_alarm_rechecks_preflight_fallback_and_absence_walk_sources()
     ]);
     let failure = flow_check_scope(
         "delete_log_alarm_absence_walk_continuation",
-        &[],
         None,
         rotating(&server, 3, LATE).delete_log_alarm(&ctx, DeleteLogAlarmInput::new("alarm-1")),
     )
@@ -441,7 +420,6 @@ async fn delete_log_project_rechecks_preflight_absence_purge_and_settlement_sour
     ]);
     let failure = flow_check_scope(
         "delete_log_project_preflight_source",
-        &[],
         None,
         rotating(&server, 1, LATE)
             .delete_log_project(&ctx, DeleteLogProjectInput::new("project-1")),
@@ -460,7 +438,6 @@ async fn delete_log_project_rechecks_preflight_absence_purge_and_settlement_sour
     ]);
     let failure = flow_check_scope(
         "delete_log_project_preflight_absence_source",
-        &[],
         None,
         rotating(&server, 1, LATE).delete_log_project(&ctx, purge.clone()),
     )
@@ -476,7 +453,6 @@ async fn delete_log_project_rechecks_preflight_absence_purge_and_settlement_sour
     ]);
     let failure = flow_check_scope(
         "delete_log_project_preflight_in_settlement",
-        &[],
         None,
         rotating(&server, 2, LATE)
             .delete_log_project(&ctx, DeleteLogProjectInput::new("project-1")),
@@ -494,7 +470,6 @@ async fn delete_log_project_rechecks_preflight_absence_purge_and_settlement_sour
     ]);
     let failure = flow_check_scope(
         "delete_log_project_poll_continuation",
-        &[],
         None,
         rotating(&server, 3, LATE)
             .delete_log_project(&ctx, DeleteLogProjectInput::new("project-1")),
@@ -512,7 +487,6 @@ async fn delete_log_project_rechecks_preflight_absence_purge_and_settlement_sour
     ]);
     let failure = flow_check_scope(
         "delete_log_project_purge_absence_in_settlement",
-        &[],
         None,
         rotating(&server, 3, LATE).delete_log_project(&ctx, purge.clone()),
     )
@@ -529,7 +503,6 @@ async fn delete_log_project_rechecks_preflight_absence_purge_and_settlement_sour
     ]);
     let failure = flow_check_scope(
         "delete_log_project_delete_absence_in_settlement",
-        &[],
         None,
         rotating(&server, 3, LATE).delete_log_project(&ctx, purge.clone()),
     )
@@ -545,7 +518,6 @@ async fn delete_log_project_rechecks_preflight_absence_purge_and_settlement_sour
     ]);
     let failure = flow_check_scope(
         "delete_log_project_delete_absence_gates_purge",
-        &[],
         None,
         rotating(&server, 1, LATE).delete_log_project(&ctx, purge),
     )
@@ -563,7 +535,6 @@ async fn migrated_monitor_writes_pass_flow_check_on_clean_paths() {
     let create = CreateCheckInput::new("Probe", "https://example.test/", vec!["loc-1".into()]);
     flow_check_scope(
         "monitor_create_check_clean",
-        &[],
         None,
         rotating(&server, 99, LATE).create_check(&ctx, create),
     )
@@ -574,7 +545,6 @@ async fn migrated_monitor_writes_pass_flow_check_on_clean_paths() {
     let server = Server::start(vec![response("204 No Content", "")]);
     flow_check_scope(
         "monitor_delete_check_clean",
-        &[],
         None,
         rotating(&server, 99, LATE).delete_check(&ctx, DeleteCheckInput::new("chk-1")),
     )
@@ -585,7 +555,6 @@ async fn migrated_monitor_writes_pass_flow_check_on_clean_paths() {
     let server = Server::start(vec![response("200 OK", "")]);
     flow_check_scope(
         "monitor_delete_channel_clean",
-        &[],
         None,
         rotating(&server, 99, LATE).delete_channel(&ctx, DeleteChannelInput::new("channel-1")),
     )
@@ -599,7 +568,6 @@ async fn migrated_monitor_writes_pass_flow_check_on_clean_paths() {
     )]);
     flow_check_scope(
         "monitor_send_channel_otp_clean",
-        &[],
         None,
         rotating(&server, 99, LATE).send_channel_otp(
             &ctx,

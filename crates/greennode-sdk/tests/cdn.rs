@@ -58,7 +58,6 @@ async fn ip_ranges_register_decoded_values_for_later_requests() {
     let client = client(&server, Some(CDN_KEY));
     let result = flow_check_scope(
         "cdn decoded IP ranges",
-        &[],
         None,
         RequestContext::with_response_screening(async {
             let ranges = client

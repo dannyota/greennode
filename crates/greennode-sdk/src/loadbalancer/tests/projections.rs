@@ -51,7 +51,6 @@ async fn child_reads_ignore_dropped_fields_in_flow_check() {
         let lb = || "lb-1".to_owned();
         let result = crate::testing::flow_check_scope(
             "load balancer child projection",
-            &[],
             None,
             RequestContext::with_response_screening(async {
                 match kind {
@@ -202,7 +201,6 @@ async fn inventory_reads_ignore_dropped_fields_in_flow_check() {
         let ctx = RequestContext::new().0;
         let result = crate::testing::flow_check_scope(
             "load balancer inventory projection",
-            &[],
             None,
             RequestContext::with_response_screening(async {
                 match kind {
@@ -278,7 +276,6 @@ async fn detail_read_ignores_dropped_fields_in_flow_check() {
     };
     let (independent, known) = crate::testing::flow_check_scope(
         "load balancer detail projection",
-        &[],
         None,
         RequestContext::with_response_screening(async {
             client.get_load_balancer(&ctx, input("lb-1")).await.unwrap();
@@ -306,7 +303,7 @@ async fn pool_origins_exclude_health_path_and_host_header() {
     cancel.cancel();
     let path_secret = "/health?token=toy-token";
     let host_secret = "toy-host-secret";
-    crate::testing::flow_check_composite_scope("pool secret origins", &[], None, async {
+    crate::testing::flow_check_composite_scope("pool secret origins", None, async {
         let create = CreatePoolInput {
             name: "public-pool-name".into(),
             health_check_path: path_secret.into(),
@@ -337,7 +334,7 @@ async fn policy_origins_exclude_redirect_urls() {
     let (ctx, cancel) = RequestContext::new();
     cancel.cancel();
     let secret = "https://example.test/path?token=toy-token#toy-fragment";
-    crate::testing::flow_check_composite_scope("policy URL origin", &[], None, async {
+    crate::testing::flow_check_composite_scope("policy URL origin", None, async {
         let create = CreatePolicyInput {
             name: "public-policy-name".into(),
             redirect_url: secret.into(),

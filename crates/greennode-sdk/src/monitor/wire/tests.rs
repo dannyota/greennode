@@ -361,7 +361,6 @@ async fn resumed_monitor_read_must_declare_the_attached_cached_sources() {
     };
     let (producer, cached) = flow_check_scope(
         "monitor_cached_source_producer",
-        &[],
         None,
         exit::scope(async {
             let (producer, sources) = client
@@ -388,7 +387,6 @@ async fn resumed_monitor_read_must_declare_the_attached_cached_sources() {
     for declared in [false, true] {
         let result = flow_check_scope(
             "monitor_cached_source_consumer",
-            &[],
             None,
             exit::scope(async {
                 let mut evidence = Evidence::new();

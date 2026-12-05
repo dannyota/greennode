@@ -117,7 +117,6 @@ async fn null_precheck_does_not_register_dropped_fields() {
     let ctx = RequestContext::new().0;
     let (independent, known) = crate::testing::flow_check_scope(
         "dns null precheck projection",
-        &[],
         None,
         RequestContext::with_response_screening(async {
             client

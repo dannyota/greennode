@@ -125,7 +125,7 @@ async fn inventory_sources(security_groups: bool) {
         let client = receipt_client(&server, 2);
         let (ctx, _) = RequestContext::new();
         let result =
-            crate::testing::flow_check_scope("compute aggregate page chain", &[], None, async {
+            crate::testing::flow_check_scope("compute aggregate page chain", None, async {
                 if security_groups {
                     client
                         .list_server_security_groups(&ctx, ListServerSecurityGroupsInput::default())
@@ -193,7 +193,6 @@ async fn flavor_fanout_rechecks_zone_source() {
         let (ctx, _) = RequestContext::new();
         let result = crate::testing::flow_check_scope(
             "compute flavor fan-out",
-            &[],
             None,
             client.list_flavors(
                 &ctx,
@@ -232,7 +231,6 @@ async fn flavor_fanout_ledger_ignores_unknown_fields() {
     let (ctx, _) = RequestContext::new();
     let result = crate::testing::flow_check_scope(
         "compute flavor projection",
-        &[],
         None,
         client.list_flavors(
             &ctx,
@@ -342,7 +340,6 @@ async fn delete_preflight_rechecks_volume_inventory_before_delete() {
         let (ctx, _) = RequestContext::new();
         let result = crate::testing::flow_check_scope(
             "compute delete settlement",
-            &[],
             None,
             client.delete_server(
                 &ctx,
@@ -401,7 +398,6 @@ async fn delete_settlement_rechecks_volume_inventory() {
         let (ctx, _) = RequestContext::new();
         let result = crate::testing::flow_check_scope(
             "compute delete settlement",
-            &[],
             None,
             client.delete_server(
                 &ctx,
@@ -511,7 +507,6 @@ async fn grouped_reference_quote_rechecks_each_parent() {
         } else {
             let output = crate::testing::flow_check_scope(
                 "compute grouped reference quote",
-                &["pricing.GetQuote"],
                 None,
                 operation,
             )

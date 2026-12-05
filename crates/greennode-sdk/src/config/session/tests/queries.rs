@@ -218,7 +218,6 @@ async fn cached_project_access_registers_the_producer_in_a_fresh_scope() {
     let first = session.require_project(&ctx).await.unwrap();
     let result = crate::testing::flow_check_scope(
         "cached project registration",
-        &[USE_NAME, USE_ID],
         None,
         RequestContext::with_response_screening(async {
             assert_eq!(

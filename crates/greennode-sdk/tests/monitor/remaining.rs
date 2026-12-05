@@ -31,7 +31,6 @@ async fn history_read_ignores_dropped_fields_in_flow_check() {
     let client = client(&server);
     let (independent, known) = flow_check_scope(
         "monitor history projection",
-        &[],
         None,
         RequestContext::with_response_screening(async {
             client
@@ -150,7 +149,6 @@ async fn empty_check_alarm_success_is_a_structure_refusal() {
     let client = client(&server);
     let failure = greennode_sdk::testing::flow_check_scope(
         "empty_check_alarm_history",
-        &[],
         None,
         client.list_check_alarm_history(&ctx, history_input()),
     )

@@ -590,7 +590,6 @@ async fn server_inventory_ignores_dropped_fields_in_flow_check() {
     let (ctx, _) = RequestContext::new();
     let (by_group, by_subnet, second_group) = flow_check_scope(
         "server_inventory_dropped_project_id",
-        &[],
         None,
         RequestContext::with_response_screening(async {
             let by_group = client

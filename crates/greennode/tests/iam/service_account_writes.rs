@@ -392,7 +392,6 @@ async fn secret_file_cleanup_distinguishes_attachment_404_from_delete_404() {
         ];
         let (status, stdout, stderr) = greennode_sdk::testing::flow_check_scope(
             "IAM CLI secret-file cleanup",
-            &[],
             None,
             super::invoke_with_options(&args, &server, BEARER, options),
         )

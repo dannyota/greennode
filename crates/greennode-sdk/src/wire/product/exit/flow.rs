@@ -105,7 +105,6 @@ tokio::task_local! {
 
 pub(crate) async fn fixture_scope<T>(
     name: &'static str,
-    _declared_empty: &'static [&'static str],
     exemption: Option<crate::testing::FlowExemption<'_>>,
     future: impl Future<Output = T>,
 ) -> T {
@@ -147,11 +146,10 @@ pub(super) async fn screening_scope<T>(future: impl Future<Output = T>) -> T {
 
 pub(crate) async fn composite_scope<T>(
     name: &'static str,
-    declared_empty: &'static [&'static str],
     exemption: Option<crate::testing::FlowExemption<'_>>,
     future: impl Future<Output = T>,
 ) -> T {
-    fixture_scope(name, declared_empty, exemption, screening_scope(future)).await
+    fixture_scope(name, exemption, screening_scope(future)).await
 }
 
 #[derive(Clone, Copy)]
@@ -226,10 +224,7 @@ pub(crate) fn origin_json(value: &[u8]) {
     }
 }
 
-pub(in crate::wire::product) fn request(
-    operation: &'static str,
-    _declared: bool,
-) -> Option<Occurrence> {
+pub(in crate::wire::product) fn request(operation: &'static str) -> Option<Occurrence> {
     LEDGER
         .try_with(|ledger| {
             let mut ledger = ledger.borrow_mut();

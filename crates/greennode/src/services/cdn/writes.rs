@@ -384,7 +384,7 @@ mod origin_tests {
             .arg(Arg::new(CDN_DOMAIN.name).long(CDN_DOMAIN.name))
             .try_get_matches_from(["test"])
             .unwrap();
-        greennode_sdk::testing::flow_check_composite_scope("purge path origin", &[], None, async {
+        greennode_sdk::testing::flow_check_composite_scope("purge path origin", None, async {
             assert!(
                 crate::cli::input::parse(&PURGE_INPUT, &matches, Some(&document), None).is_ok()
             );

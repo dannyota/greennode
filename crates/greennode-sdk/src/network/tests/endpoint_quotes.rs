@@ -309,7 +309,6 @@ async fn endpoint_quote_rechecks_each_authorizing_source() {
             );
             let result = crate::testing::flow_check_scope(
                 "endpoint_quote_rechecks_each_authorizing_source",
-                &[],
                 None,
                 RequestContext::with_response_screening(async {
                     let mut evidence = client.request_evidence(&ctx).unwrap();
@@ -420,7 +419,6 @@ async fn verified_endpoint_region_cache_rechecks_the_quote_source() {
             .unwrap();
         let result = crate::testing::flow_check_scope(
             "verified_endpoint_region_cache_rechecks_the_quote_source",
-            &[],
             None,
             client.quote_create_endpoint(&ctx, input),
         )

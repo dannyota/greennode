@@ -106,7 +106,6 @@ async fn storage_estimate(taint_region: bool, taint_type: bool) {
     let client = Client::new(&config);
     let result = crate::testing::flow_check_scope(
         "estimate reuses the storage catalogue and region proofs",
-        &[OP],
         None,
         client.estimate(
             &ctx,

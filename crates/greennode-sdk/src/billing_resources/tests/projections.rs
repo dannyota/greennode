@@ -13,7 +13,6 @@ async fn standalone_list_dropped_fields_do_not_block_independent_header() {
     let (ctx, _) = RequestContext::new();
     let result = crate::testing::flow_check_scope(
         "standalone list dropped field",
-        &[],
         None,
         RequestContext::with_response_screening(async {
             let mut evidence = Evidence::new();
@@ -45,7 +44,6 @@ async fn renewal_ack_dropped_fields_do_not_block_independent_header() {
     let (ctx, _) = RequestContext::new();
     let result = crate::testing::flow_check_scope(
         "renewal dropped field",
-        &[],
         None,
         RequestContext::with_response_screening(async {
             let mut evidence = Evidence::new();

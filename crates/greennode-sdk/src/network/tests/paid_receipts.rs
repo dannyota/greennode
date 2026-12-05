@@ -503,11 +503,8 @@ async fn local_project_sources_refuse_bandwidth_and_nat_requests() {
                 let options = with_product_loopback(Product::Vnetwork, options, &server);
                 let client = Client::new(&Config::new(options).unwrap());
                 let (ctx, _) = RequestContext::new();
-                let accepted = crate::testing::flow_check_scope(
-                    "local_network_project",
-                    &["network.ListBandwidthPackages"],
-                    None,
-                    async {
+                let accepted =
+                    crate::testing::flow_check_scope("local_network_project", None, async {
                         if nat {
                             let mut input = GetNatInstanceInput::new("nat-1");
                             input.zone_id = "zone-1".into();
@@ -521,9 +518,8 @@ async fn local_project_sources_refuse_bandwidth_and_nat_requests() {
                                 .await
                                 .is_ok()
                         }
-                    },
-                )
-                .await;
+                    })
+                    .await;
                 let allowed = configured || extra != LATER;
                 assert_eq!(
                     (accepted, server.requests()),
@@ -562,7 +558,6 @@ async fn configured_endpoint_tags_declare_fresh_portal_metadata() {
         let (ctx, _) = RequestContext::new();
         let result = crate::testing::flow_check_scope(
             "configured_endpoint_tags_declare_fresh_portal_metadata",
-            &["network.ListEndpointTags"],
             None,
             client.list_endpoint_tags(&ctx, ListEndpointTagsInput::new("enp-clean")),
         )
@@ -645,7 +640,6 @@ async fn nat_renewal_rechecks_billing_inventory_account_and_acknowledgement() {
         input.max_price = 712400.0;
         let result = crate::testing::flow_check_scope(
             "nat_renewal_rechecks_billing_inventory_account_and_acknowledgement",
-            &["network.CreateNATInstance"],
             None,
             client.create_nat_instance(&ctx, input),
         )
