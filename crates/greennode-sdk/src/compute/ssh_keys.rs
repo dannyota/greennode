@@ -136,7 +136,6 @@ impl CreateSshKeyOutput {
                     failure.write_dispatch() == WriteDispatch::MayHaveBeenSent
                         && error
                             .bad_request_absence_sources(DELETE_ABSENCE, id)
-                            .or_else(|| error.absence_sources(DELETE_ABSENCE, &[id]))
                             .is_some_and(|sources| {
                                 crate::wire::product::guard::decide_with_sources(
                                     &evidence,

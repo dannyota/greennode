@@ -1,4 +1,5 @@
 mod case_tests;
+mod delete_absence;
 mod sources;
 
 use super::*;
@@ -342,7 +343,7 @@ async fn database_delete_rechecks_all_preflight_reads_with_the_write_bearer() {
             replies[read] = response("200 OK", decoded.to_string().as_bytes());
         }
         replies.push(response("204 No Content", b""));
-        replies.push(response("404 Not Found", b"{}"));
+        replies.push(database_absent());
         let server = Server::start(replies);
         let client = Client::new(
             &Config::new(with_write_loopback(
@@ -389,10 +390,7 @@ async fn delete_proves_project_across_pages_and_checks_backups() {
             br#"{"code":200,"data":[]}"#
         });
         if !backed_up {
-            responses.extend([
-                response("204 No Content", b""),
-                response("404 Not Found", b"{}"),
-            ]);
+            responses.extend([response("204 No Content", b""), database_absent()]);
         }
         let server = Server::start(responses);
         let (ctx, _) = RequestContext::new();
@@ -516,7 +514,7 @@ async fn create_does_not_poll_a_conflicting_receipt_id() {
 
 #[tokio::test]
 async fn reflected_database_404_does_not_confirm_deletion() {
-    for (body, allowed) in [("{}", true), (r#"{"note":"synthetic-bearer"}"#, false)] {
+    for (body, allowed) in [("{}", false), (r#"{"note":"synthetic-bearer"}"#, false)] {
         let mut replies = delete_reads(br#"{"code":200,"data":[]}"#);
         replies.extend([
             response("204 No Content", b""),

@@ -430,10 +430,17 @@ impl Response {
             policy,
         )
         .with_slot(pool, &self.receipt, &self.work);
-        Some(
-            body.classified()
-                .map(|proof| absence::ClassifiedSource::new(request, self.status, proof)),
-        )
+        Some(body.classified().map(|proof| {
+            absence::ClassifiedSource::new(
+                request,
+                self.status,
+                proof,
+                &self.body,
+                self.headers
+                    .get(http::header::CONTENT_TYPE)
+                    .map_or("", |value| value.to_str().unwrap_or("\u{fffd}")),
+            )
+        }))
     }
 
     pub(crate) fn classify_normalized_json(

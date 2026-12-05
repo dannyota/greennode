@@ -125,7 +125,7 @@ fn servers(command: &str, failed: bool) -> (Server, Server, usize, usize) {
             if failed {
                 glb.push(response("403 Forbidden", "{}"));
             } else {
-                glb.extend([not_found(), ok("parent"), not_found()]);
+                glb.extend([not_found(), ok("parent"), empty()]);
             }
         }
         "delete-listener" => {

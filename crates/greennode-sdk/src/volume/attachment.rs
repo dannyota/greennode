@@ -410,7 +410,26 @@ impl Client {
             let guarded = self
                 .volume_detail_source(ctx, id, &mut evidence, &SourceSet::default())
                 .await
-                .map_err(not_sent)?;
+                .map_err(|error| {
+                    if crate::wire::product::absence::is_not_found_diagnostic(&error) {
+                        if error
+                            .message_id_absence_sources(super::inventory::VOLUME_ABSENCE, &[id])
+                            .is_some_and(|sources| {
+                                decide_with_sources(&evidence, &sources, |_| ()).is_ok()
+                            })
+                        {
+                            return not_sent(Box::new(
+                                crate::wire::product::absence::proven_not_found(
+                                    DELETE.id, &evidence,
+                                ),
+                            ));
+                        }
+                        return not_sent(Box::new(
+                            crate::wire::product::operation::unsafe_guard_response(DELETE.id),
+                        ));
+                    }
+                    not_sent(error)
+                })?;
             let write_sources = guarded.sources().map_err(not_sent)?.clone();
             let detail = guarded.recheck(&evidence).map_err(not_sent)?;
             let volume = &detail.volume;
@@ -456,7 +475,29 @@ impl Client {
                 &write_sources,
                 &mut evidence,
             )
-            .await?;
+            .await
+            .map_err(|failure| {
+                let (error, partial, dispatch) = failure.into_parts();
+                if crate::wire::product::absence::is_not_found_diagnostic(&error) {
+                    Failure::new(
+                        crate::wire::product::operation::unsafe_guard_response(DELETE.id),
+                        partial,
+                        dispatch,
+                    )
+                } else if error
+                    .api_error()
+                    .and_then(crate::ApiError::observed_status)
+                    .is_some_and(|status| (300..400).contains(&status))
+                {
+                    Failure::new(
+                        Error::new(ErrorClass::NotSettled).with_cause(error),
+                        partial,
+                        dispatch,
+                    )
+                } else {
+                    Failure::new(error, partial, dispatch)
+                }
+            })?;
             let result = if input.no_wait {
                 Ok(())
             } else {

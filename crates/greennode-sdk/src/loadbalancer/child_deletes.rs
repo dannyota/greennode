@@ -5,7 +5,8 @@ use crate::wire::product::guard::{
 #[path = "child_deletes/response.rs"]
 mod reply;
 mod timing;
-use reply::{busy, message_has_phrase};
+pub(super) use reply::valid_progress;
+use reply::{Child, busy, message_has_phrase};
 
 use timing::{check_confirm_time, check_ready_time};
 
@@ -121,15 +122,6 @@ crate::error::debug_record!(DeletePolicyInput {
 pub struct DeletePolicyOutput {}
 
 crate::wire::product::output::public_fields!(DeletePolicyOutput {});
-
-struct Child<'a> {
-    operation: &'static str,
-    kind: &'static str,
-    read: Read,
-    ids: &'a [(&'static str, &'a str)],
-    load_balancer: &'a str,
-    id: &'a str,
-}
 
 type ChildFailure<T> = Result<T, Failure<T>>;
 
@@ -308,6 +300,20 @@ impl Client {
         .map(drop)
         .map_err(|failure| {
             let (error, _, dispatch) = failure.into_parts();
+            let error = if matches!(child.kind, "listener" | "pool")
+                && crate::wire::product::absence::is_not_found_diagnostic(&error)
+            {
+                operation::unsafe_guard_response(child.operation)
+            } else if matches!(child.kind, "listener" | "pool")
+                && error
+                    .api_error()
+                    .and_then(crate::ApiError::observed_status)
+                    .is_some_and(|status| (300..400).contains(&status))
+            {
+                Error::new(ErrorClass::NotSettled).with_cause(error)
+            } else {
+                error
+            };
             Failure::new(error, None, dispatch)
         })?;
         if !no_wait && let Err(error) = self.confirm_child_deleted(ctx, &child, &mut evidence).await
@@ -348,8 +354,31 @@ impl Client {
                 )
                 .await;
             check_ready_time(ctx, &wait, clock, child, evidence)?;
-            let lb = lb?;
+            let lb = lb.map_err(|error| {
+                if matches!(child.kind, "listener" | "pool")
+                    && crate::wire::product::absence::is_not_found_diagnostic(&error)
+                {
+                    if error
+                        .message_id_absence_sources(LOAD_BALANCER.absence(), &[child.load_balancer])
+                        .is_some_and(|sources| {
+                            decide_with_sources(evidence, &sources, |_| ()).is_ok()
+                        })
+                    {
+                        return Box::new(crate::wire::product::absence::proven_not_found(
+                            child.operation,
+                            evidence,
+                        ));
+                    }
+                    return Box::new(operation::unsafe_guard_response(child.operation));
+                }
+                error
+            })?;
             let lb_sources = lb.sources()?.clone();
+            if matches!(child.kind, "listener" | "pool")
+                && !reply::valid_progress(lb.recheck(evidence)?)
+            {
+                return Err(Box::new(operation::unsafe_guard_response(child.operation)));
+            }
             if !busy(lb.recheck(evidence)?, true) {
                 let mut child_req = gate.clone();
                 child_req.extend(&lb_sources);
@@ -364,8 +393,20 @@ impl Client {
                     )
                     .await;
                 check_ready_time(ctx, &wait, clock, child, evidence)?;
-                let status = status?;
+                let status = status.map_err(|error| {
+                    if matches!(child.kind, "listener" | "pool")
+                        && crate::wire::product::absence::is_not_found_diagnostic(&error)
+                    {
+                        return Box::new(operation::unsafe_guard_response(child.operation));
+                    }
+                    error
+                })?;
                 let child_sources = status.sources()?.clone();
+                if matches!(child.kind, "listener" | "pool")
+                    && !reply::valid_progress(status.recheck(evidence)?)
+                {
+                    return Err(Box::new(operation::unsafe_guard_response(child.operation)));
+                }
                 if !busy(status.recheck(evidence)?, false) && !busy(lb.recheck(evidence)?, true) {
                     let mut ready = lb_sources;
                     ready.extend(&child_sources);
@@ -394,6 +435,19 @@ impl Client {
         let mut continuation = SourceSet::default();
         guarded_poll!(evidence, {
             check_confirm_time(ctx, &wait, clock, child, evidence)?;
+            if matches!(child.kind, "listener" | "pool") {
+                let done = self
+                    .confirm_listed_step(&wait, child, evidence, &mut continuation)
+                    .await;
+                check_confirm_time(ctx, &wait, clock, child, evidence)?;
+                if done? {
+                    return Ok(());
+                }
+                wait.child_with_deadline(clock.monotonic_now() + INTERVAL)
+                    .wait(clock)
+                    .await;
+                continue;
+            }
             let status = self
                 .read_progress(
                     &wait,
@@ -462,7 +516,6 @@ impl Client {
                 .await;
         });
     }
-
     async fn send_child_delete(
         &self,
         ctx: &RequestContext,
@@ -504,8 +557,8 @@ impl Client {
             overflow_overrides_status: false,
             sensitive: false,
             reflection: crate::wire::product::operation::Reflection::Redact,
-            no_redirect: false,
-            report_redirect: false,
+            no_redirect: matches!(child.kind, "listener" | "pool"),
+            report_redirect: matches!(child.kind, "listener" | "pool"),
             retry_config: retry::Config::default(),
         };
         let result = operation::execute_raw(
@@ -532,7 +585,42 @@ impl Client {
                 .map_err(|error| Failure::new(*error, None, WriteDispatch::MayHaveBeenSent))?;
             return Ok(reply);
         }
-        let busy = if status.is_client_error() {
+        let scoped = matches!(child.kind, "listener" | "pool");
+        let classified =
+            if scoped && matches!(status, StatusCode::BAD_REQUEST | StatusCode::CONFLICT) {
+                reply.clean_receipt().and_then(|receipt| {
+                    #[derive(serde::Deserialize)]
+                    #[serde(deny_unknown_fields)]
+                    struct Refusal {
+                        message: String,
+                    }
+                    if receipt.body().len() > 4096 || std::str::from_utf8(receipt.body()).is_err() {
+                        return None;
+                    }
+                    let refusal: Refusal =
+                        crate::wire::product::lossy::from_slice(receipt.body()).ok()?;
+                    let message = crate::go_text::go_lower(refusal.message.trim());
+                    let parent = crate::go_text::go_lower(child.load_balancer);
+                    let id = crate::go_text::go_lower(child.id);
+                    let parent_busy = ["not ready", "updating", "creating", "deleting"]
+                        .iter()
+                        .any(|state| message == format!("load balancer id {parent} is {state}"));
+                    let child_busy = if child.kind == "listener" {
+                        message == format!("listener id {id} is not ready")
+                    } else {
+                        message == format!("pool id {id} is updating")
+                    };
+                    Some((
+                        parent_busy || child_busy,
+                        message.contains("is used in listener"),
+                    ))
+                })
+            } else {
+                None
+            };
+        let busy = if status.is_client_error()
+            && (!scoped || classified.is_some_and(|value| value.0 && !value.1))
+        {
             reply
                 .clean_receipt()
                 .map(|receipt| {
@@ -554,7 +642,7 @@ impl Client {
         } else {
             None
         };
-        let in_use = if child.kind == "pool" && !operation.success.contains(&status) {
+        let in_use = if child.kind == "pool" && classified.is_some_and(|value| value.1) {
             reply.clean_receipt().and_then(|receipt| {
                 let refusal = pool_in_use_refusal(&receipt, evidence)?;
                 let source = receipt
@@ -575,6 +663,18 @@ impl Client {
             )
             .map_err(|error| {
                 let mut error = screen(reply.with_absence(*error));
+                if scoped {
+                    let code = crate::ApiError::fallback_code(Some(status.as_u16()));
+                    let message = if classified.is_some_and(|value| value.0 || value.1) {
+                        "decision request refused"
+                    } else {
+                        "decision request failed"
+                    };
+                    error = screen(error.with_api_diagnostic(
+                        crate::error::SafeText::new(code, &[]),
+                        crate::error::SafeText::new(message, &[]),
+                    ));
+                }
                 if let Some((in_use, source)) = in_use {
                     error = child.in_use_refusal(
                         error.with_outer_detail(in_use).with_receipt_detail(source),
@@ -587,61 +687,6 @@ impl Client {
                 Failure::new(error, None, WriteDispatch::MayHaveBeenSent)
             })?;
         Ok(reply)
-    }
-}
-
-impl Child<'_> {
-    fn in_use_refusal(&self, error: Error, evidence: &Evidence) -> Error {
-        let Some(PoolInUseRefusal(_private_message)) = error
-            .detail::<PoolInUseRefusal>()
-            .filter(|_| self.kind == "pool")
-        else {
-            return error;
-        };
-        let Some(PoolInUseSource(sources)) = error.receipt_detail::<PoolInUseSource>().cloned()
-        else {
-            return error;
-        };
-        let id = safe_text(self.id, evidence);
-        let reason = error
-            .api_error()
-            .map_or_else(String::new, |api| format!(": {}", api.go_text()));
-        let message = format!(
-            "loadbalancer: resource in use: {}: pool {id}{reason}",
-            self.operation
-        );
-        decide_with_sources(evidence, &sources, |decision| {
-            resource_in_use(
-                decision,
-                local(ErrorClass::Api, &message, evidence).with_cause(error),
-            )
-        })
-        .unwrap_or_else(|error| *error)
-    }
-
-    fn failed(&self, kind: &str, id: &str, evidence: &Evidence) -> Box<Error> {
-        let id = safe_text(id, evidence);
-        let message = format!(
-            "vngcloud: write failed: {}: {kind} {id} is ERROR",
-            self.operation
-        );
-        Box::new(local(ErrorClass::Failed, &message, evidence))
-    }
-
-    fn unconfirmed(&self, evidence: &Evidence, cause: Error) -> Box<Error> {
-        let id = safe_text(self.id, evidence);
-        let reason = match cause.api_error() {
-            Some(api) if cause.detail::<DecodeError>().is_some() && !api.message().is_empty() => {
-                api.message().to_owned()
-            }
-            Some(api) => api.go_text(),
-            None => "confirmation read failed".into(),
-        };
-        let message = format!(
-            "vngcloud: write outcome not confirmed: {}: {} {id}: {reason}",
-            self.operation, self.kind
-        );
-        Box::new(local(ErrorClass::NotSettled, &message, evidence).with_cause(cause))
     }
 }
 

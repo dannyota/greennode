@@ -1,3 +1,4 @@
+mod delete_absence;
 mod guarded_create;
 
 use super::*;
@@ -313,29 +314,6 @@ async fn create_keeps_actionable_recovery_after_confirmation_rotates_credentials
         let diagnostic = failure.error().recovery_diagnostic().unwrap();
         assert_eq!(diagnostic.is_empty(), confirmation == "Check");
     }
-}
-
-#[tokio::test]
-async fn delete_settles_when_confirmation_404_is_withheld() {
-    let server = Server::start(vec![
-        response(AVAILABLE),
-        reply(ACCEPTED, ""),
-        reply("404 Not Found", "{}"),
-    ]);
-    let options = crate::ConfigOptions::default().with_static_token(crate::Secret::new("404"));
-    let client = volume_with_options(&server, options, true);
-    let (ctx, _) = RequestContext::new();
-    let result = client
-        .delete_volume(
-            &ctx,
-            DeleteVolumeInput {
-                volume_id: "volume-1".into(),
-                no_wait: false,
-            },
-        )
-        .await;
-    assert_eq!(server.requests(), 3);
-    assert!(result.is_ok());
 }
 
 #[tokio::test]

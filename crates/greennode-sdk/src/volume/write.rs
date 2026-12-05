@@ -175,8 +175,8 @@ impl Client {
             overflow_overrides_status: false,
             sensitive: false,
             reflection: crate::wire::product::operation::Reflection::Redact,
-            no_redirect: false,
-            report_redirect: mutation.once,
+            no_redirect: mutation.id == "volume.DeleteVolume",
+            report_redirect: mutation.once || mutation.id == "volume.DeleteVolume",
             retry_config: retry::Config::default(),
         };
         let options = Options::with_sources(sources);
@@ -303,8 +303,12 @@ impl Settlement<'_> {
     ) -> Result<bool, Box<Error>> {
         match read {
             Err(error) if matches!(self, Self::Created(_) | Self::Deleted) => {
-                let Some(absence) = error.absence_sources(super::inventory::VOLUME_ABSENCE, &[id])
-                else {
+                let absence = if matches!(self, Self::Deleted) {
+                    error.message_id_absence_sources(super::inventory::VOLUME_ABSENCE, &[id])
+                } else {
+                    error.absence_sources(super::inventory::VOLUME_ABSENCE, &[id])
+                };
+                let Some(absence) = absence else {
                     return Err(error);
                 };
                 let mut decision = poll_sources.clone();

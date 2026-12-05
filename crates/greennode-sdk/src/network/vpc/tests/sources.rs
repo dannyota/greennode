@@ -101,6 +101,27 @@ fn subnet_preflights(extra: [&str; 2]) -> Vec<Response> {
 }
 
 #[tokio::test]
+async fn subnet_delete_rejects_unproven_acl_404() {
+    let mut replies = subnet_preflights([ORDINARY; 2]);
+    replies.push(Response::RawClose(
+        b"HTTP/1.1 404 Not Found\r\nContent-Length: 9\r\n\r\n{}".to_vec(),
+    ));
+    let server = Server::start(replies);
+    let mut input = DeleteSubnetInput::new("vpc-1", "subnet-1");
+    input.no_wait = true;
+    let failure = client(&server)
+        .delete_subnet(&RequestContext::new().0, input)
+        .await
+        .unwrap_err();
+    assert_eq!(
+        failure.error().api_error().unwrap().code(),
+        "InvalidResponse"
+    );
+    assert_eq!(failure.write_dispatch(), WriteDispatch::NotSent);
+    assert_eq!(server.requests(), 6);
+}
+
+#[tokio::test]
 async fn subnet_acl_fallback_sources_are_rechecked_before_delete() {
     for (trigger, page, expected) in [
         (ORDINARY, ORDINARY, 8),

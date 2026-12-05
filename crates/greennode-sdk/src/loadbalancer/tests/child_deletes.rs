@@ -1,3 +1,5 @@
+mod delete_refusals;
+
 use super::*;
 
 const LISTENER_READY: &str = r#"{"data":{"uuid":"listener-1","progressStatus":"CREATED"}}"#;
@@ -9,6 +11,21 @@ fn listener_input(no_wait: bool) -> DeleteListenerInput {
         listener_id: "listener-1".into(),
         no_wait,
     }
+}
+
+#[tokio::test]
+async fn listener_delete_rejects_unproven_parent_preflight_404() {
+    let server = Server::start(vec![response("404 Not Found", "{}")]);
+    let failure = client(&server, CANARY)
+        .delete_listener(&RequestContext::new().0, listener_input(true))
+        .await
+        .unwrap_err();
+    assert_eq!(
+        failure.error().api_error().unwrap().code(),
+        "InvalidResponse"
+    );
+    assert_eq!(failure.write_dispatch(), WriteDispatch::NotSent);
+    assert_eq!(server.requests(), 1);
 }
 
 #[tokio::test]
@@ -68,7 +85,12 @@ async fn pool_delete_rejects_lone_case_variants_and_collisions() {
 
 #[tokio::test]
 async fn a_busy_refusal_rereads_then_resends_the_delete_only_once() {
-    let busy = || response("409 Conflict", r#"{"message":"listener is not ready"}"#);
+    let busy = || {
+        response(
+            "409 Conflict",
+            r#"{"message":"listener id listener-1 is not ready"}"#,
+        )
+    };
     let server = Server::start(vec![
         lb_status("CREATED"),
         response("200 OK", LISTENER_READY),
@@ -128,23 +150,97 @@ async fn an_incomplete_404_does_not_confirm_child_absence() {
 }
 
 #[tokio::test]
-async fn a_complete_404_confirms_even_when_its_status_must_be_screened() {
+async fn listener_delete_rejects_incomplete_parent_collection() {
+    let server = Server::start(vec![
+        lb_status("CREATED"),
+        response("200 OK", LISTENER_READY),
+        response("202 Accepted", ""),
+        response(
+            "200 OK",
+            r#"{"data":[],"page":1,"totalPage":2,"totalItem":1}"#,
+        ),
+    ]);
+    let failure = client(&server, CANARY)
+        .delete_listener(&RequestContext::new().0, listener_input(false))
+        .await
+        .unwrap_err();
+    assert!(failure.error().has_identity(ErrorClass::NotSettled));
+    assert_eq!(server.requests(), 4);
+}
+
+#[tokio::test]
+async fn listener_delete_rejects_invalid_progress_without_another_poll() {
+    let server = Server::start(vec![
+        lb_status("CREATED"),
+        response("200 OK", LISTENER_READY),
+        response("202 Accepted", ""),
+        response("200 OK", r#"{"data":[{"uuid":"listener-1"}]}"#),
+        response(
+            "200 OK",
+            r#"{"data":{"uuid":"listener-1","progressStatus":"bad"}}"#,
+        ),
+        response("403 Forbidden", ""),
+    ]);
+    let failure = settlement_client(&server)
+        .delete_listener(&RequestContext::new().0, listener_input(false))
+        .await
+        .unwrap_err();
+    assert!(failure.error().has_identity(ErrorClass::NotSettled));
+    assert_eq!(server.requests(), 5);
+}
+
+#[tokio::test]
+async fn listener_delete_fails_immediately_on_listed_error() {
+    let server = Server::start(vec![
+        lb_status("CREATED"),
+        response("200 OK", LISTENER_READY),
+        response("202 Accepted", ""),
+        response("200 OK", r#"{"data":[{"uuid":"listener-1"}]}"#),
+        response(
+            "200 OK",
+            r#"{"data":{"uuid":"listener-1","progressStatus":"ERROR"}}"#,
+        ),
+    ]);
+    let failure = client(&server, CANARY)
+        .delete_listener(&RequestContext::new().0, listener_input(false))
+        .await
+        .unwrap_err();
+    assert!(failure.error().has_class(ErrorClass::Failed));
+    assert_eq!(server.requests(), 5);
+}
+
+#[tokio::test]
+async fn listener_delete_confirms_from_complete_parent_list() {
+    let server = Server::start(vec![
+        lb_status("CREATED"),
+        response("200 OK", LISTENER_READY),
+        response("202 Accepted", ""),
+        response("200 OK", r#"{"data":[]}"#),
+        lb_status("CREATED"),
+    ]);
+    client(&server, CANARY)
+        .delete_listener(&RequestContext::new().0, listener_input(false))
+        .await
+        .unwrap();
+    assert_eq!(server.requests(), 5);
+}
+
+#[tokio::test]
+async fn a_child_list_404_does_not_confirm_deletion() {
     let server = Server::start(vec![
         lb_status("CREATED"),
         response("200 OK", LISTENER_READY),
         response("202 Accepted", ""),
         response("404 Not Found", "{}"),
-        lb_status("CREATED"),
     ]);
     let client = client(&server, "404");
     let (ctx, _) = RequestContext::new();
-    assert!(
-        client
-            .delete_listener(&ctx, listener_input(false))
-            .await
-            .is_ok()
-    );
-    assert_eq!(server.requests(), 5);
+    let failure = client
+        .delete_listener(&ctx, listener_input(false))
+        .await
+        .unwrap_err();
+    assert!(failure.error().has_class(ErrorClass::NotSettled));
+    assert_eq!(server.requests(), 4);
 }
 
 #[tokio::test]
@@ -200,7 +296,7 @@ async fn malformed_parent_never_confirms_child_deletion() {
         lb_status("CREATED"),
         response("200 OK", LISTENER_READY),
         response("202 Accepted", ""),
-        response("404 Not Found", "{}"),
+        response("200 OK", r#"{"data":[]}"#),
         malformed(),
     ]);
     let (ctx, _) = RequestContext::new();
@@ -238,17 +334,47 @@ async fn malformed_parent_never_confirms_child_deletion() {
 }
 
 #[tokio::test]
-async fn conflict_arrays_require_go_error_fields_and_accept_detail_text() {
+async fn pool_delete_withholds_classified_provider_message() {
+    let server = Server::start(
+        pool_preflight()
+            .into_iter()
+            .chain([response(
+                "409 Conflict",
+                r#"{"message":"pool-1 is used in listener provider-marker"}"#,
+            )])
+            .collect(),
+    );
+    let failure = client(&server, CANARY)
+        .delete_pool(&RequestContext::new().0, pool_input(true))
+        .await
+        .unwrap_err();
+    assert_eq!(
+        failure.error().detail::<WriteError>(),
+        Some(&WriteError::ResourceInUse)
+    );
+    assert!(
+        !failure
+            .error()
+            .api_error()
+            .unwrap()
+            .message()
+            .contains("provider-marker")
+    );
+    assert_eq!(server.requests(), 4);
+}
+
+#[tokio::test]
+async fn conflict_arrays_do_not_classify_provider_refusals() {
     let cases = [
         (
             r#"[{"message":"pool is updating"},{"detail":42}]"#,
             None,
-            "pool is updating",
+            "decision request failed",
         ),
         (
             r#"[{"detail":"pool is used in listener"}]"#,
-            Some(&WriteError::ResourceInUse),
-            "Conflict",
+            None,
+            "decision request failed",
         ),
     ];
     for (body, expected, message) in cases {
@@ -266,14 +392,6 @@ async fn conflict_arrays_require_go_error_fields_and_accept_detail_text() {
         assert_eq!(failure.error().detail::<WriteError>(), expected);
         assert_eq!(failure.error().api_error().unwrap().status(), Some(409));
         assert_eq!(failure.error().api_error().unwrap().message(), message);
-        if expected.is_some() {
-            let advice = failure
-                .error()
-                .detail::<crate::RecoveryAdvice>()
-                .unwrap()
-                .message();
-            assert!(!advice.contains("pool is used in listener"));
-        }
         assert_eq!(failure.write_dispatch(), WriteDispatch::MayHaveBeenSent);
         assert_eq!(server.requests(), 4);
     }
@@ -301,7 +419,10 @@ async fn pool_delete_classifies_only_screened_messages_on_the_readiness_retry() 
         pool_preflight()
             .into_iter()
             .chain([
-                response("409 Conflict", r#"{"message":"pool is updating"}"#),
+                response(
+                    "409 Conflict",
+                    r#"{"message":"pool id pool-1 is updating"}"#,
+                ),
                 lb_status("CREATED"),
                 response(
                     "409 Conflict",
@@ -357,7 +478,10 @@ async fn busy_delete_validates_the_full_child_before_resending() {
     let server = Server::start(vec![
         lb_status("CREATED"),
         response("200 OK", LISTENER_READY),
-        response("409 Conflict", r#"{"message":"listener is not ready"}"#),
+        response(
+            "409 Conflict",
+            r#"{"message":"listener id listener-1 is not ready"}"#,
+        ),
         lb_status("CREATED"),
         response(
             "200 OK",
@@ -433,16 +557,17 @@ async fn child_delete_rechecks_a_busy_receipt_after_readiness() {
             response("200 OK", LISTENER_READY),
             response(
                 "409 Conflict",
-                r#"{"message":"listener is not ready","unknown":"confirmation-bearer"}"#,
+                r#"{"message":"listener id listener-1 is not ready"}"#,
             ),
             lb_status("CREATED"),
             response("200 OK", LISTENER_READY),
             response("202 Accepted", ""),
         ]);
-        let failure = super::receipt_fixtures::rotating_client(&server, rotates_at)
-            .delete_listener(&RequestContext::new().0, listener_input(true))
-            .await
-            .unwrap_err();
+        let failure =
+            super::receipt_fixtures::rotating_client_with_late(&server, rotates_at, "ready")
+                .delete_listener(&RequestContext::new().0, listener_input(true))
+                .await
+                .unwrap_err();
         assert_eq!(failure.write_dispatch(), WriteDispatch::MayHaveBeenSent);
         assert_eq!(
             server.requests(),
@@ -480,7 +605,10 @@ async fn receipt_regression_busy_delete_keeps_the_cap_refusal_and_dispatch() {
     let server = Server::start(vec![
         lb_status("CREATED"),
         response("200 OK", LISTENER_READY),
-        response("409 Conflict", r#"{"message":"listener is not ready"}"#),
+        response(
+            "409 Conflict",
+            r#"{"message":"listener id listener-1 is not ready"}"#,
+        ),
     ]);
     let client = client(&server, CANARY);
     let (ctx, _) = RequestContext::new();

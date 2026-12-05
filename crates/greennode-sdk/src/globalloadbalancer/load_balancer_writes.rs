@@ -303,7 +303,29 @@ impl Client {
             let detail = write
                 .load_balancer_detail(ctx, ConfirmationTarget::Explicit(id), &no_sources)
                 .await
-                .map_err(|error| not_sent(*error))?;
+                .map_err(|error| {
+                    let target =
+                        AbsenceRoute::global("globalloadbalancer.WriteDetail", "GET", RESOURCE);
+                    if crate::wire::product::absence::is_not_found_diagnostic(&error) {
+                        if error
+                            .glb_absence_sources(target, &[id])
+                            .is_some_and(|sources| {
+                                decide_with_sources(&write.evidence, &sources, |_| ()).is_ok()
+                            })
+                        {
+                            return not_sent(crate::wire::product::absence::proven_not_found(
+                                DELETE,
+                                &write.evidence,
+                            ));
+                        }
+                        return not_sent(crate::wire::product::absence::keep_not_found_diagnostic(
+                            crate::wire::product::operation::unsafe_guard_response(DELETE),
+                            &error,
+                            &write.evidence,
+                        ));
+                    }
+                    not_sent(*error)
+                })?;
             let preflight_sources = detail.sources().map_err(|error| not_sent(*error))?.clone();
             let detail = detail
                 .into_checked(&write.evidence)
@@ -332,6 +354,12 @@ impl Client {
                 }
             };
             drop(preflight_sources);
+            if reply.status == http::StatusCode::NOT_FOUND {
+                return Err(write.finish(
+                    Settlement::Unknown("delete request unconfirmed"),
+                    Some(output(&write, false)),
+                ));
+            }
             if reply.status.is_client_error() {
                 return Err(Failure::new(
                     rejected_response(&operation, &reply, None, None),
@@ -387,7 +415,7 @@ impl Client {
                     Err(error) => {
                         let target =
                             AbsenceRoute::global("globalloadbalancer.WriteDetail", "GET", RESOURCE);
-                        let Some(absence) = error.absence_sources(target, &[id]) else {
+                        let Some(absence) = error.glb_absence_sources(target, &[id]) else {
                             break Settlement::Unreadable("delete confirmation interrupted", error);
                         };
                         let mut decision_sources = continuation.clone();

@@ -87,10 +87,30 @@ impl Client {
         }
         let mut evidence = Evidence::for_write();
         let empty = SourceSet::default();
+        let target = crate::wire::product::absence::AbsenceRoute::global(
+            "vks.GetCluster",
+            "GET",
+            "v1/clusters/{}",
+        );
         let preflight = self
             .cluster_state(ctx, &input.cluster_id, &empty, &mut evidence)
             .await
-            .map_err(|error| not_sent(*error))?;
+            .map_err(|error| {
+                if crate::wire::product::absence::is_not_found_diagnostic(&error) {
+                    match error.empty_absence_sources(target, &[&input.cluster_id]) {
+                        Some(sources)
+                            if decide_with_sources(&evidence, &sources, |_| ()).is_ok() =>
+                        {
+                            return not_sent(crate::wire::product::absence::proven_not_found(
+                                "vks.DeleteCluster",
+                                &evidence,
+                            ));
+                        }
+                        _ => return not_sent(operation::unsafe_guard_response("vks.GetCluster")),
+                    }
+                }
+                not_sent(*error)
+            })?;
         let preflight_sources = preflight
             .sources()
             .map_err(|error| not_sent(*error))?
@@ -147,14 +167,9 @@ impl Client {
                     .await
                 {
                     Err(error) => {
-                        let Some(absence) = error.absence_sources(
-                            crate::wire::product::absence::AbsenceRoute::global(
-                                "vks.GetCluster",
-                                "GET",
-                                "v1/clusters/{}",
-                            ),
-                            &[&input.cluster_id],
-                        ) else {
+                        let Some(absence) =
+                            error.empty_absence_sources(target, &[&input.cluster_id])
+                        else {
                             return Err(error);
                         };
                         sources.extend(&absence);

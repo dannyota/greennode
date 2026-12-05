@@ -142,7 +142,7 @@ async fn delete_preflight_rechecks_each_earlier_response_before_next_read() {
             };
             replies[dirty] = taint_json(body, LATER);
             replies.push(response("204 No Content", b""));
-            replies.push(response("404 Not Found", b"{}"));
+            replies.push(database_absent());
             let server = Server::start(replies);
             let client = polling_client(&server, requests, LATER);
             let (ctx, _) = RequestContext::new();
@@ -298,10 +298,7 @@ async fn delete_polling_rechecks_preflight_reply_and_continuation() {
             unreachable!()
         };
         replies[dirty] = taint_json(body, LATER);
-        replies.extend([
-            response("204 No Content", b""),
-            response("404 Not Found", b"{}"),
-        ]);
+        replies.extend([response("204 No Content", b""), database_absent()]);
         let server = Server::start(replies);
         let client = polling_client(&server, 6, LATER);
         let (ctx, _) = RequestContext::new();
@@ -330,7 +327,7 @@ async fn delete_polling_rechecks_preflight_reply_and_continuation() {
             dirty_preflight: None,
             tail: vec![
                 response("200 OK", dirty_reply.as_bytes()),
-                response("404 Not Found", b"{}"),
+                database_absent(),
             ],
             rotate_after: 6,
             expected_requests: 6,
@@ -341,7 +338,7 @@ async fn delete_polling_rechecks_preflight_reply_and_continuation() {
             tail: vec![
                 response("204 No Content", b""),
                 response("200 OK", dirty_deleting.as_bytes()),
-                response("404 Not Found", b"{}"),
+                database_absent(),
             ],
             rotate_after: 7,
             expected_requests: 7,
@@ -352,7 +349,7 @@ async fn delete_polling_rechecks_preflight_reply_and_continuation() {
             tail: vec![
                 response("204 No Content", b""),
                 response("200 OK", deleting.as_bytes()),
-                response("404 Not Found", b"{}"),
+                database_absent(),
             ],
             rotate_after: 7,
             expected_requests: 8,
@@ -363,7 +360,7 @@ async fn delete_polling_rechecks_preflight_reply_and_continuation() {
             tail: vec![
                 response("204 No Content", b""),
                 response("200 OK", deleting.as_bytes()),
-                response("404 Not Found", b"{}"),
+                database_absent(),
             ],
             rotate_after: 99,
             expected_requests: 8,
@@ -433,10 +430,7 @@ async fn delete_carries_discovered_project_proof_and_keeps_configured_unchanged(
     let unconfigured_replies = |extra: &str| {
         let mut replies = delete_reads(br#"{"code":200,"data":[]}"#);
         replies.insert(1, projects(extra));
-        replies.extend([
-            response("204 No Content", b""),
-            response("404 Not Found", b"{}"),
-        ]);
+        replies.extend([response("204 No Content", b""), database_absent()]);
         replies
     };
 
@@ -471,10 +465,7 @@ async fn delete_carries_discovered_project_proof_and_keeps_configured_unchanged(
     assert!(server.heads()[1].starts_with(b"GET /v1/projects "));
 
     let mut configured_replies = delete_reads(br#"{"code":200,"data":[]}"#);
-    configured_replies.extend([
-        response("204 No Content", b""),
-        response("404 Not Found", b"{}"),
-    ]);
+    configured_replies.extend([response("204 No Content", b""), database_absent()]);
     let server = Server::start(configured_replies);
     let client = build_client(&server, true, 99);
     let output = client
@@ -492,10 +483,7 @@ async fn delete_carries_discovered_project_proof_and_keeps_configured_unchanged(
 
     let mut cached_replies = unconfigured_replies(LATER);
     cached_replies.extend(delete_reads(br#"{"code":200,"data":[]}"#));
-    cached_replies.extend([
-        response("204 No Content", b""),
-        response("404 Not Found", b"{}"),
-    ]);
+    cached_replies.extend([response("204 No Content", b""), database_absent()]);
     let server = Server::start(cached_replies);
     let client = build_client(&server, false, 13);
     assert!(

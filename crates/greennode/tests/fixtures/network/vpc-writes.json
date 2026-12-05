@@ -639,7 +639,7 @@
         "path": "route-table/rt-2",
         "status": 404,
         "response": {
-          "message": "route table missing"
+          "message": "The route table rt-2 was not found in the requested project inventory"
         }
       }
     ]

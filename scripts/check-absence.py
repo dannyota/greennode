@@ -73,6 +73,15 @@ ALLOW = {
     "greennode-sdk/src/globalloadbalancer/write.rs": (
         "matches!(error.class(), ErrorClass::Auth | ErrorClass::NotFound | ErrorClass::PermissionDenied | ErrorClass::RateLimited)",
     ),
+    "greennode-sdk/src/globalloadbalancer/child/request.rs": (
+        'reply.status == StatusCode::NOT_FOUND && matches!(self.0.id, "globalloadbalancer.DeleteListener" | "globalloadbalancer.DeletePool") => { Err(self.0.finish(Settlement::Unknown("request unconfirmed"), partial(self))) }',
+    ),
+    "greennode-sdk/src/globalloadbalancer/load_balancer_writes.rs": (
+        'if reply.status == http::StatusCode::NOT_FOUND { return Err(write.finish(Settlement::Unknown("delete request unconfirmed"), Some(output(&write, false)),)); }',
+    ),
+    "greennode-sdk/src/network/vpc/writes/wire.rs": (
+        'if matches!(request.id, "network.DeleteVPC" | "network.DeleteRouteTable") && reply.status == http::StatusCode::NOT_FOUND { operation::unsafe_guard_response(request.id) }',
+    ),
     "greennode-sdk/src/error/provenance.rs": (
         "404 => Some(ErrorClass::NotFound),",
         'Some(404) => "NotFound",',
@@ -327,7 +336,9 @@ def receipt_violations(path, code):
 
 
 def violations(path, source):
-    if path == PROOF_MODULE:
+    if path == PROOF_MODULE or (
+        path.startswith(PROOF_MODULE.removesuffix(".rs") + "/") and ".." not in Path(path).parts
+    ):
         return []
     comments, literals = LEXER["scan"](source)
     masked = LEXER["masked"]

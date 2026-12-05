@@ -116,7 +116,7 @@ impl Write {
         match outcome {
             Outcome::Accepted => {}
             Outcome::Settled if self == Self::Delete => {
-                replies.push(response("404 Not Found", "{}"))
+                replies.push(response("404 Not Found", &format!(r#"{{"message":"The volume {id} was not found in the requested project inventory"}}"#)))
             }
             Outcome::Settled | Outcome::CancelAfterSettled => {
                 let (status, size, attached) = self.observed();

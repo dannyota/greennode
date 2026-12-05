@@ -10,6 +10,18 @@ const DETAIL: &str =
 const COLLECTION: &str = "/glb-controller/v1/global-load-balancers";
 const GLB: &str = "glb-1";
 
+fn glb_absent() -> Response {
+    let body = r#"{"code":"global_load_balancer_not_found","error":"not found"}"#;
+    Response::Http {
+        status: "404 Not Found".into(),
+        headers: vec![
+            ("Content-Type".into(), "application/json".into()),
+            ("Content-Length".into(), body.len().to_string()),
+        ],
+        body: body.as_bytes().to_vec(),
+    }
+}
+
 fn write_options(server: &Server, token: &str) -> ConfigOptions {
     with_write_loopback(
         Product::GlobalLoadBalancer,
@@ -262,7 +274,15 @@ async fn oversized_not_found_preserves_delete_status() {
 async fn delete_confirms_only_a_complete_not_found_after_a_write() {
     for absent in [true, false] {
         let check = if absent {
-            response("404 Not Found", "{}")
+            let body = r#"{"code":"global_load_balancer_not_found","error":"not found"}"#;
+            Response::Http {
+                status: "404 Not Found".into(),
+                headers: vec![
+                    ("Content-Type".into(), "application/json".into()),
+                    ("Content-Length".into(), body.len().to_string()),
+                ],
+                body: body.as_bytes().to_vec(),
+            }
         } else {
             Response::RawClose(b"HTTP/1.1 404 Not Found\r\nContent-Length: 9\r\n\r\n{}".to_vec())
         };
@@ -291,6 +311,70 @@ async fn delete_confirms_only_a_complete_not_found_after_a_write() {
 }
 
 #[tokio::test]
+async fn delete_rejects_unproven_glb_confirmation_404() {
+    let server = Server::start(vec![
+        response("200 OK", DETAIL),
+        response("202 Accepted", ""),
+        response("404 Not Found", "{}"),
+    ]);
+    let failure = write_client(&server, TOKEN)
+        .delete_load_balancer(&RequestContext::new().0, DeleteLoadBalancerInput::new(GLB))
+        .await
+        .unwrap_err();
+    assert!(failure.error().has_identity(ErrorClass::NotSettled));
+    assert_eq!(server.requests(), 3);
+}
+
+#[tokio::test]
+async fn glb_delete_rejects_unproven_delete_404() {
+    let server = Server::start(vec![
+        response("200 OK", DETAIL),
+        response("404 Not Found", "{}"),
+    ]);
+    let failure = write_client(&server, TOKEN)
+        .delete_load_balancer(&RequestContext::new().0, DeleteLoadBalancerInput::new(GLB))
+        .await
+        .unwrap_err();
+    assert!(failure.error().has_identity(crate::ErrorClass::NotSettled));
+    assert_eq!(server.requests(), 2);
+}
+
+#[tokio::test]
+async fn glb_delete_refuses_invalid_absence_content_type() {
+    let body = r#"{"code":"global_load_balancer_not_found","error":"not found"}"#;
+    let server = Server::start(vec![
+        response("200 OK", DETAIL),
+        response("202 Accepted", ""),
+        Response::Http {
+            status: "404 Not Found".into(),
+            headers: vec![
+                ("Content-Type".into(), "application/json; @@=x".into()),
+                ("Content-Length".into(), body.len().to_string()),
+            ],
+            body: body.as_bytes().to_vec(),
+        },
+    ]);
+    let failure = write_client(&server, TOKEN)
+        .delete_load_balancer(&RequestContext::new().0, DeleteLoadBalancerInput::new(GLB))
+        .await
+        .unwrap_err();
+    assert!(failure.error().has_identity(ErrorClass::NotSettled));
+    assert_eq!(server.requests(), 3);
+}
+
+#[tokio::test]
+async fn delete_reports_observed_glb_preflight_absence() {
+    let server = Server::start(vec![glb_absent()]);
+    let failure = write_client(&server, TOKEN)
+        .delete_load_balancer(&RequestContext::new().0, DeleteLoadBalancerInput::new(GLB))
+        .await
+        .unwrap_err();
+    assert!(failure.error().has_identity(ErrorClass::NotFound));
+    assert_eq!(failure.write_dispatch(), WriteDispatch::NotSent);
+    assert_eq!(server.requests(), 1);
+}
+
+#[tokio::test]
 async fn a_preflight_not_found_is_not_a_delete_confirmation() {
     let server = Server::start(vec![response("404 Not Found", "{}")]);
     let (ctx, _) = RequestContext::new();
@@ -298,7 +382,10 @@ async fn a_preflight_not_found_is_not_a_delete_confirmation() {
         .delete_load_balancer(&ctx, DeleteLoadBalancerInput::new(GLB))
         .await
         .unwrap_err();
-    assert!(failure.error().has_class(ErrorClass::NotFound));
+    assert_eq!(
+        failure.error().api_error().unwrap().code(),
+        "InvalidResponse"
+    );
     assert_eq!(failure.write_dispatch(), WriteDispatch::NotSent);
     assert!(failure.partial().is_none());
     assert_eq!(server.requests(), 1);
@@ -321,7 +408,7 @@ async fn output_withholds_reflecting_typed_numbers_and_booleans() {
     let delete = Server::start(vec![
         response("200 OK", DETAIL),
         response("202 Accepted", ""),
-        response("404 Not Found", "{}"),
+        glb_absent(),
     ]);
     let failure = write_client(&delete, "true")
         .delete_load_balancer(&ctx, DeleteLoadBalancerInput::new(GLB))

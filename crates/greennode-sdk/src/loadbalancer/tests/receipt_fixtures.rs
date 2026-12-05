@@ -12,6 +12,7 @@ use std::{
 struct RotatingBearer {
     attempts: AtomicUsize,
     rotates_at: usize,
+    late: &'static str,
 }
 
 impl CredentialsProvider for RotatingBearer {
@@ -20,7 +21,7 @@ impl CredentialsProvider for RotatingBearer {
         _: &'a RequestContext,
     ) -> Pin<Box<dyn Future<Output = Result<Token, Error>> + Send + 'a>> {
         let token = if self.attempts.fetch_add(1, Ordering::Relaxed) >= self.rotates_at {
-            "confirmation-bearer"
+            self.late
         } else {
             "initial-bearer"
         };
@@ -37,6 +38,14 @@ impl CredentialsProvider for RotatingBearer {
 }
 
 pub(super) fn rotating_client(server: &Server, rotates_at: usize) -> Client {
+    rotating_client_with_late(server, rotates_at, "confirmation-bearer")
+}
+
+pub(super) fn rotating_client_with_late(
+    server: &Server,
+    rotates_at: usize,
+    late: &'static str,
+) -> Client {
     let clock = crate::testing::clock_advancing_on_sleep(
         crate::TestClock::new(time::OffsetDateTime::UNIX_EPOCH),
         std::time::Duration::from_secs(5),
@@ -48,6 +57,7 @@ pub(super) fn rotating_client(server: &Server, rotates_at: usize) -> Client {
             .with_credentials_provider(Arc::new(RotatingBearer {
                 attempts: 0.into(),
                 rotates_at,
+                late,
             }))
             .with_clock(Arc::new(clock)),
     )

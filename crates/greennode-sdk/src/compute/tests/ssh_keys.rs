@@ -359,11 +359,37 @@ async fn import_ssh_key_keeps_the_safe_fields_of_a_refused_redirect() {
 }
 
 #[tokio::test]
+async fn delete_ssh_key_refuses_redirect() {
+    let server = TestServer::start(vec![
+        Response::Http {
+            status: "302 Found".into(),
+            headers: vec![
+                ("Location".into(), "/other".into()),
+                ("Content-Length".into(), "0".into()),
+            ],
+            body: Vec::new(),
+        },
+        http("204 No Content", ""),
+    ]);
+    let failure = client(&server)
+        .delete_ssh_key(
+            &RequestContext::new().0,
+            DeleteSshKeyInput {
+                ssh_key_id: "key-1".into(),
+            },
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(failure.error().api_error().unwrap().status(), Some(302));
+    assert_eq!(server.requests(), 1);
+}
+
+#[tokio::test]
 async fn cleanup_requires_a_clean_not_found_for_the_private_delete_operation() {
     for (reply, absent) in [
-        (http("404 Not Found", "{}"), true),
-        (http("404 Not Found", "404 page not found"), true),
-        (http("404 Not Found", r#"1 {"id":"another-key"}"#), true),
+        (http("404 Not Found", "{}"), false),
+        (http("404 Not Found", "404 page not found"), false),
+        (http("404 Not Found", r#"1 {"id":"another-key"}"#), false),
         (http("404 Not Found", "1 malformed"), false),
         (
             http("404 Not Found", r#"{"unknown":"DeleteSSHKey"}"#),
@@ -418,9 +444,9 @@ async fn cleanup_requires_a_clean_not_found_for_the_private_delete_operation() {
 }
 
 #[tokio::test]
-async fn mixed_json_404_screens_short_identifier_encoding_in_later_value() {
+async fn mixed_json_404_never_confirms_key_cleanup() {
     for (body, absent) in [
-        (r#"1 {"note":"prefixYWJjsuffix"}"#, true),
+        (r#"1 {"note":"prefixYWJjsuffix"}"#, false),
         (r#"1 {"id":"prefixYWJjsuffix"}"#, false),
     ] {
         let server = TestServer::start(vec![

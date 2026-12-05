@@ -8,6 +8,24 @@ GATE = runpy.run_path(str(SCRIPTS / "check-absence.py"))
 
 
 class AbsenceAuditTests(unittest.TestCase):
+    def test_only_absence_proof_module_and_children_are_exempt(self):
+        source = "fn check() { if status == 404 {} }"
+        for path in ["greennode-sdk/src/wire/product/absence.rs", "greennode-sdk/src/wire/product/absence/shapes.rs"]:
+            self.assertEqual(GATE["violations"](path, source), [])
+        for path in ["greennode-sdk/src/wire/product/absence_extra.rs", "greennode-sdk/src/wire/product/absence_fake/shapes.rs", "greennode-sdk/src/wire/product/absence/../other.rs"]:
+            self.assertEqual(GATE["violations"](path, source), [1])
+
+    def test_unconfirmed_delete_status_exceptions_do_not_exempt_other_404_checks(self):
+        cases = [
+            ("greennode-sdk/src/globalloadbalancer/child/request.rs", 'match x { Ok(reply) if reply.status == StatusCode::NOT_FOUND && matches!(self.0.id, "globalloadbalancer.DeleteListener" | "globalloadbalancer.DeletePool") => { Err(self.0.finish(Settlement::Unknown("request unconfirmed"), partial(self))) } }'),
+            ("greennode-sdk/src/globalloadbalancer/load_balancer_writes.rs", 'if reply.status == http::StatusCode::NOT_FOUND { return Err(write.finish(Settlement::Unknown("delete request unconfirmed"), Some(output(&write, false)),)); }'),
+            ("greennode-sdk/src/network/vpc/writes/wire.rs", 'if matches!(request.id, "network.DeleteVPC" | "network.DeleteRouteTable") && reply.status == http::StatusCode::NOT_FOUND { operation::unsafe_guard_response(request.id) }'),
+        ]
+        for path, safe in cases:
+            source = f"{safe}\nif other == 404 {{ return Ok(()); }}"
+            self.assertEqual(GATE["violations"](path, source), [2])
+            self.assertEqual(GATE["violations"](path, "if reply.status == 404 { return Ok(()); }"), [1])
+
     def test_multiline_expressions_and_comments_do_not_hide_status_checks(self):
         source = '''
 if error.http_status() ==
