@@ -463,6 +463,7 @@ fn bucket_policy_member_spelling_matches_go_stderr() {
     assert_eq!(
         String::from_utf8_lossy(&stderr),
         include_str!("../fixtures/storage/put-bucket-policy-spelling.stderr.golden")
+            .replace("vngcloud: invalid input", "greennode: invalid input")
     );
 }
 

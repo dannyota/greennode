@@ -693,3 +693,6 @@ async fn project_writes_report_expiration_during_inventory_reads() {
         assert_eq!(server.requests(), count);
     }
 }
+
+#[path = "writes/price_cap.rs"]
+mod price_cap;

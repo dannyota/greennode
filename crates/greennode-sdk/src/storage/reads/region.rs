@@ -6,13 +6,26 @@ use std::{
 use super::*;
 use crate::go_text::go_upper;
 use crate::quote::catalog::{StorageRegion, storage_region_name};
-use crate::storage::wire::ListGuard;
+use crate::storage::wire::{ListGuard, invalid_input};
 use crate::wire::product::{
     guard::{CachedValue, Guarded, SourceSet, decide_with_sources},
     output::{FieldScan, PublicOutput},
 };
 
 impl Client {
+    pub(in crate::storage) fn validate_catalog_region(
+        &self,
+        op: &str,
+        region: &str,
+    ) -> Result<(), Box<Error>> {
+        if storage_region_name(&self.configured_region, region).is_none() {
+            return Err(invalid_input(&format!(
+                "{op} requires Region a supported config region or an explicit storage region"
+            )));
+        }
+        Ok(())
+    }
+
     pub(in crate::storage) async fn resolve_region(
         &self,
         ctx: &RequestContext,

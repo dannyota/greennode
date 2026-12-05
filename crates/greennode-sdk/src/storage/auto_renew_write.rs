@@ -241,7 +241,7 @@ impl Client {
             decide_with_sources(evidence, &observed.sources, |_| (quote, input.max_price))?;
         if quote > max_price {
             return Err(Box::new(Error::new(ErrorClass::PriceAboveMax).with_detail(RecoveryAdvice::new(
-                "vngcloud: quoted price is above MaxPrice: storage.PutProjectAutoRenew: renewal estimate exceeds MaxPrice",
+                "greennode: quoted price is above MaxPrice: storage.PutProjectAutoRenew: renewal estimate exceeds MaxPrice",
             ))));
         }
         Ok(channel)

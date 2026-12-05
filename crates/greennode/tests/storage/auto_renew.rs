@@ -246,7 +246,14 @@ fn renewal_failures_match_go_exit_codes_and_stderr() {
         let (exit, stdout, stderr) = run_renewal(&args, &server);
         assert_eq!(exit, ExitCode::from(status));
         assert!(stdout.is_empty());
-        assert!(stderr == expected, "renewal stderr differs from Go");
+        let expected = std::str::from_utf8(expected).unwrap().replace(
+            "vngcloud: quoted price is above MaxPrice",
+            "greennode: quoted price is above MaxPrice",
+        );
+        assert!(
+            stderr == expected.as_bytes(),
+            "renewal stderr differs from Go"
+        );
         assert_eq!(server.requests(), count);
     }
 }

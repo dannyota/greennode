@@ -110,6 +110,8 @@ impl Client {
             if input.quota_gb < 0 {
                 return Err(read_failure(*invalid_input("QuotaGB must be nonnegative")));
             }
+            self.validate_catalog_region(OP, &input.region)
+                .map_err(|error| read_failure(*error))?;
             if !(0..=2000).contains(&input.max_requests) {
                 return Err(read_failure(*invalid_input(
                     "discovery limit must be between 1 and 2000",
