@@ -10,7 +10,7 @@ async fn pool_delete_reconciles_clean_nonstandard_detail_500() {
         empty(),
         ok(&json!([f["group"]])),
         ok(&f["group"]),
-        response("202 Accepted", ""),
+        response("202 Accepted", "accepted"),
         empty(),
         response("500 Internal Server Error", r#"{"code":"other_error"}"#),
         ok(&f["parent"]),

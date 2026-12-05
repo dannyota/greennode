@@ -169,3 +169,25 @@ async fn delete_settles_on_observed_volume_absence() {
         .unwrap();
     assert_eq!(server.requests(), 3);
 }
+
+#[tokio::test]
+async fn opaque_volume_delete_accepts_plain_text() {
+    let server = Server::start(vec![response(AVAILABLE), reply(ACCEPTED, "accepted")]);
+    let client = volume_with_options(
+        &server,
+        crate::ConfigOptions::default().with_static_token(crate::Secret::new("toy-bearer")),
+        true,
+    );
+    assert!(
+        client
+            .delete_volume(
+                &RequestContext::new().0,
+                DeleteVolumeInput {
+                    volume_id: "volume-1".into(),
+                    no_wait: true
+                }
+            )
+            .await
+            .is_ok()
+    );
+}

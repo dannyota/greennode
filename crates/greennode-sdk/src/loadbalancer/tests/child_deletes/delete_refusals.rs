@@ -125,3 +125,51 @@ async fn pool_in_use_refusal_with_address_keeps_classification() {
     );
     assert!(!failure.error().to_string().contains("provider.invalid"));
 }
+
+async fn opaque_child_deletes_accept_plain_text_case(pool: bool) {
+    let mut replies = Vec::new();
+    if pool {
+        replies.push(response("200 OK", r#"{"data":[]}"#));
+    }
+    replies.push(lb_status("CREATED"));
+    replies.push(response(
+        "200 OK",
+        if pool {
+            r#"{"data":{"uuid":"pool-1","progressStatus":"CREATED"}}"#
+        } else {
+            LISTENER_READY
+        },
+    ));
+    replies.push(response("202 Accepted", "accepted"));
+    let server = Server::start(replies);
+    let client = client(&server, CANARY);
+    let result = if pool {
+        client
+            .delete_pool(
+                &RequestContext::new().0,
+                DeletePoolInput {
+                    load_balancer_id: "lb-1".into(),
+                    pool_id: "pool-1".into(),
+                    no_wait: true,
+                },
+            )
+            .await
+            .is_ok()
+    } else {
+        client
+            .delete_listener(&RequestContext::new().0, listener_input(true))
+            .await
+            .is_ok()
+    };
+    assert!(result, "pool={pool}");
+}
+
+#[tokio::test]
+async fn opaque_listener_delete_accepts_plain_text() {
+    opaque_child_deletes_accept_plain_text_case(false).await;
+}
+
+#[tokio::test]
+async fn opaque_pool_delete_accepts_plain_text() {
+    opaque_child_deletes_accept_plain_text_case(true).await;
+}

@@ -218,7 +218,7 @@ async fn delete_listener_confirms_list_and_detail_then_preserves_pool_and_group(
     glb.extend([ok(&f["listener"]), ok(&json!([f["listener"]]))]);
     glb.extend(chain(&f));
     glb.extend([
-        response("202 Accepted", ""),
+        response("202 Accepted", "accepted"),
         empty(),
         gone(),
         ok(&f["parent"]),

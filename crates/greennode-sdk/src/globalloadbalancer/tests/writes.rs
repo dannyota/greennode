@@ -288,7 +288,7 @@ async fn delete_confirms_only_a_complete_not_found_after_a_write() {
         };
         let server = Server::start(vec![
             response("200 OK", DETAIL),
-            response("202 Accepted", ""),
+            response("202 Accepted", "accepted"),
             check,
         ]);
         let (ctx, _) = RequestContext::new();

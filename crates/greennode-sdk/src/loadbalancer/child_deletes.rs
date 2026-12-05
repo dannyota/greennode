@@ -7,7 +7,6 @@ mod reply;
 mod timing;
 pub(super) use reply::valid_progress;
 use reply::{Child, busy, message_has_phrase};
-
 use timing::{check_confirm_time, check_ready_time};
 
 use std::{collections::BTreeSet, time::Duration};
@@ -579,9 +578,11 @@ impl Client {
         })?;
         let status = reply.status;
         if operation.success.contains(&status) {
-            reply
-                .check_discarded_acknowledgement(operation.id)
-                .map_err(|error| Failure::new(*error, None, WriteDispatch::MayHaveBeenSent))?;
+            if !operation::opaque_delete(operation.id) {
+                reply
+                    .check_discarded_acknowledgement(operation.id)
+                    .map_err(|error| Failure::new(*error, None, WriteDispatch::MayHaveBeenSent))?;
+            }
             return Ok(reply);
         }
         let scoped = matches!(child.kind, "listener" | "pool");

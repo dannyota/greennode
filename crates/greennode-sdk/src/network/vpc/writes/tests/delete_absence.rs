@@ -254,3 +254,49 @@ async fn vpc_delete_withholds_provider_subnet_refusal_text() {
     );
     assert_eq!(server.requests(), 3);
 }
+
+#[tokio::test]
+async fn opaque_network_deletes_accept_plain_text() {
+    let vpc = Server::start(vec![
+        reply("200 OK", r#"{"id":"vpc-1"}"#),
+        reply("200 OK", "[]"),
+        reply("200 OK", "accepted"),
+    ]);
+    assert!(
+        client(&vpc)
+            .delete_vpc(
+                &RequestContext::new().0,
+                DeleteVpcInput {
+                    vpc_id: "vpc-1".into(),
+                    no_wait: true
+                }
+            )
+            .await
+            .is_ok()
+    );
+}
+
+#[tokio::test]
+async fn opaque_route_table_delete_accepts_plain_text() {
+    let table = Server::start(vec![
+        reply(
+            "200 OK",
+            r#"{"data":{"uuid":"table-1","status":"ACTIVE","networkId":"vpc-1","routes":[]}}"#,
+        ),
+        reply("200 OK", r#"{"id":"vpc-1"}"#),
+        reply("200 OK", "[]"),
+        reply("202 Accepted", "accepted"),
+    ]);
+    assert!(
+        client(&table)
+            .delete_route_table(
+                &RequestContext::new().0,
+                DeleteRouteTableInput {
+                    route_table_id: "table-1".into(),
+                    no_wait: true
+                }
+            )
+            .await
+            .is_ok()
+    );
+}

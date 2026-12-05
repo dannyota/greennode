@@ -196,3 +196,33 @@ async fn delete_server_rejects_reflected_acknowledgement() {
         assert_eq!(server.requests(), 3);
     }
 }
+
+#[tokio::test]
+async fn delete_server_accepts_clean_plain_text_acknowledgement() {
+    for no_wait in [true, false] {
+        let mut replies = vec![
+            response(r#"{"data":{"uuid":"server-1"}}"#),
+            response("[]"),
+            http("202 Accepted", "accepted"),
+        ];
+        if !no_wait {
+            replies.push(http(
+                "404 Not Found",
+                r#"{"message":"The server server-1 was not found in the requested project inventory"}"#,
+            ));
+        }
+        let server = TestServer::start(replies);
+        let result = client(&server)
+            .delete_server(
+                &RequestContext::new().0,
+                DeleteServerInput {
+                    server_id: "server-1".into(),
+                    no_wait,
+                    ..Default::default()
+                },
+            )
+            .await;
+        assert!(result.is_ok());
+        assert_eq!(server.requests(), if no_wait { 3 } else { 4 });
+    }
+}

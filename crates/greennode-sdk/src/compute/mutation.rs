@@ -224,7 +224,7 @@ impl Client {
         if operation.success.contains(&reply.status) {
             if mutation.id == "compute.DeleteServer" {
                 reply
-                    .check_discarded_acknowledgement(operation.id)
+                    .check_opaque_acknowledgement(operation.id)
                     .map_err(|error| Failure::new(*error, None, WriteDispatch::MayHaveBeenSent))?;
             }
             if matches!(

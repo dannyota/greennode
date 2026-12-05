@@ -349,9 +349,12 @@ impl<'a> Write<'a> {
                     };
                 sent(error, None)
             })?;
-        reply
-            .check_discarded_acknowledgement(request.id)
-            .map_err(|error| sent(self.screen(*error), None))?;
+        let check = if operation::opaque_delete(request.id) {
+            reply.check_opaque_acknowledgement(request.id)
+        } else {
+            reply.check_discarded_acknowledgement(request.id)
+        };
+        check.map_err(|error| sent(self.screen(*error), None))?;
         Ok(reply)
     }
 

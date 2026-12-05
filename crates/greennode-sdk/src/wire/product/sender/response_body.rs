@@ -604,6 +604,19 @@ impl Response {
         }
     }
 
+    pub(crate) fn check_opaque_acknowledgement(
+        &self,
+        operation: &'static str,
+    ) -> Result<(), Box<crate::Error>> {
+        (self.approval_current()
+            && self.work.charge(0)
+            && response::BodyMatcher::shared(&self.credentials.wire_credentials(), &self.work)
+                .scan(&self.body, false)
+                .is_clean())
+        .then_some(())
+        .ok_or_else(|| self.unconfirmed_acknowledgement(operation))
+    }
+
     fn unconfirmed_acknowledgement(&self, operation: &'static str) -> Box<crate::Error> {
         Box::new(
             crate::Error::new(crate::ErrorClass::NotSettled)

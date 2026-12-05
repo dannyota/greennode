@@ -52,7 +52,11 @@ impl Output for Acknowledgement {
             false,
         )?;
         if operation.method != Method::POST {
-            reply.check_discarded_acknowledgement(operation.id)?;
+            if operation::opaque_delete(operation.id) {
+                reply.check_opaque_acknowledgement(operation.id)?;
+            } else {
+                reply.check_discarded_acknowledgement(operation.id)?;
+            }
             return Ok(Self::default());
         }
         if reply.empty_body() {
@@ -169,7 +173,7 @@ impl Client {
             cap: CAP,
             allow_recovery: !mutation.once,
             allow_empty: true,
-            no_output: mutation.method != Method::POST,
+            no_output: mutation.method != Method::POST && !operation::opaque_delete(mutation.id),
             keep_status: false,
             raw_body: false,
             overflow_overrides_status: false,
