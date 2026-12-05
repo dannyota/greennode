@@ -1,4 +1,5 @@
 mod case_tests;
+mod delete_absence;
 
 use crate::testing::{Response, Server};
 use crate::{RequestContext, WriteDispatch};

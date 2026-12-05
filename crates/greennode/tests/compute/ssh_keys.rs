@@ -370,7 +370,7 @@ async fn issued_key_hex_reflection_is_never_used_for_cleanup() {
 
 #[tokio::test]
 async fn ssh_file_cleanup_requires_clean_absence_even_when_delete_operation_is_withheld() {
-    for (body, removed) in [("{}", true), (r#"{"unknown":"DeleteSSHKey"}"#, false)] {
+    for (body, removed) in [("{}", false), (r#"{"unknown":"DeleteSSHKey"}"#, false)] {
         let directory = TestDirectory::new();
         let path = directory.0.join("toy.key");
         let server = Server::start(vec![

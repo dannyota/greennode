@@ -1,3 +1,5 @@
+mod diagnostics;
+use diagnostics::{error_text, withhold};
 use crate::wire::product::absence::AbsenceRoute;
 use std::net::IpAddr;
 use std::time::Duration;
@@ -23,6 +25,7 @@ use super::super::super::{Client, inventory::acknowledgement_refusal, wire::Fiel
 use super::super::wire::{Reads, attach_fallback_source};
 use super::poll::WriteSources;
 
+mod refusal;
 mod request;
 pub(super) use request::Request;
 
@@ -253,8 +256,10 @@ impl<'a> Write<'a> {
             overflow_overrides_status: false,
             sensitive: request.withheld.is_some(),
             reflection: Reflection::Redact,
-            no_redirect: matches!(request.retry, Retry::Once),
-            report_redirect: matches!(request.retry, Retry::Once),
+            no_redirect: matches!(request.retry, Retry::Once)
+                || matches!(request.id, "network.DeleteVPC" | "network.DeleteRouteTable"),
+            report_redirect: matches!(request.retry, Retry::Once)
+                || matches!(request.id, "network.DeleteVPC" | "network.DeleteRouteTable"),
             retry_config: retry::Config::default(),
         };
         let sources = self.request_sources();
@@ -299,12 +304,32 @@ impl<'a> Write<'a> {
             {
                 error = error.with_outer_detail(InterruptedResponse);
             }
-            Failure::new(self.screen(withhold(error, request)), None, dispatch)
+            let error = self.screen(withhold(error, request));
+            let error = if matches!(request.id, "network.DeleteVPC" | "network.DeleteRouteTable")
+                && crate::wire::product::absence::is_not_found_diagnostic(&error)
+            {
+                operation::unsafe_guard_response(request.id)
+            } else if matches!(request.id, "network.DeleteVPC" | "network.DeleteRouteTable")
+                && error
+                    .api_error()
+                    .and_then(crate::ApiError::observed_status)
+                    .is_some_and(|status| (300..400).contains(&status))
+            {
+                Error::new(ErrorClass::NotSettled).with_cause(error)
+            } else {
+                error
+            };
+            Failure::new(error, None, dispatch)
         })?;
         let rules = (true, request.withheld.is_some(), operation.retry);
         reply
             .classify(request.id, request.success, rules, false)
             .map_err(|error| {
+                if request.id == "network.DeleteVPC"
+                    && let Some(result) = refusal::vpc_refusal(&reply, self.evidence())
+                {
+                    return sent(result.unwrap_or_else(|error| *error), None);
+                }
                 let error = withhold(*error, request);
                 let error = if request.checks_inventory_on_server_error {
                     attach_fallback_source(
@@ -318,11 +343,27 @@ impl<'a> Write<'a> {
                 } else {
                     error
                 };
-                sent(self.screen(error), None)
+                let error = self.screen(error);
+                let error =
+                    if matches!(request.id, "network.DeleteVPC" | "network.DeleteRouteTable")
+                        && reply.status == http::StatusCode::NOT_FOUND
+                    {
+                        operation::unsafe_guard_response(request.id)
+                    } else if matches!(request.id, "network.DeleteVPC" | "network.DeleteRouteTable")
+                        && reply.status.is_redirection()
+                    {
+                        Error::new(ErrorClass::NotSettled).with_cause(error)
+                    } else {
+                        error
+                    };
+                sent(error, None)
             })?;
-        reply
-            .check_discarded_acknowledgement(request.id)
-            .map_err(|error| sent(self.screen(*error), None))?;
+        let check = if operation::opaque_delete(request.id) {
+            reply.check_opaque_acknowledgement(request.id)
+        } else {
+            reply.check_discarded_acknowledgement(request.id)
+        };
+        check.map_err(|error| sent(self.screen(*error), None))?;
         Ok(reply)
     }
 
@@ -535,33 +576,6 @@ pub(super) fn screen_value<T: Serialize>(row: &T, evidence: &Evidence) -> Result
         return Err(());
     }
     Ok(())
-}
-
-fn error_text(error: &Error) -> &str {
-    if let Some(message) = error
-        .api_error()
-        .map(ApiError::message)
-        .filter(|value| !value.is_empty())
-    {
-        return message;
-    }
-    match error.class() {
-        ErrorClass::Cancelled => "canceled",
-        ErrorClass::DeadlineExceeded => "timed out",
-        _ => "request failed",
-    }
-}
-
-fn withhold(error: Error, request: Request) -> Error {
-    if let Some(message) = request.withheld
-        && let Some(api_error) = error.api_error()
-        && api_error.is_for_operation(request.id)
-        && api_error.observed_response_status().is_some()
-    {
-        let code = SafeText::new(api_error.code(), &[]);
-        return error.with_api_diagnostic(code, SafeText::new(message, &[]));
-    }
-    error
 }
 
 pub(super) fn api(op: &'static str, status: Option<u16>, code: &str, message: &str) -> Error {

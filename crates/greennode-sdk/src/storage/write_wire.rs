@@ -82,14 +82,6 @@ impl<'a> Target<'a> {
     reason = "Write failures retain the error and dispatch state"
 )]
 impl Change {
-    pub(super) fn absence(&self) -> crate::wire::product::absence::AbsenceRoute {
-        crate::wire::product::absence::AbsenceRoute::global(
-            self.op,
-            self.method.as_str(),
-            self.route,
-        )
-    }
-
     fn operation(self) -> Operation {
         Operation {
             id: self.op,
@@ -111,8 +103,8 @@ impl Change {
             } else {
                 Reflection::Redact
             },
-            no_redirect: false,
-            report_redirect: matches!(self.retry, Retry::Once),
+            no_redirect: self.op == DELETE_KEY.op,
+            report_redirect: matches!(self.retry, Retry::Once) || self.op == DELETE_KEY.op,
             retry_config: retry::Config::default(),
         }
     }

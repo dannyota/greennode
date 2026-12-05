@@ -121,7 +121,7 @@ impl Client {
                     ).await?;
                     let server = self.server_guard_source_locked::<()>(
                         ctx, id, &mut evidence, (None, &sources, Some(&lock)),
-                    ).await.map_err(|error| Box::new(error.into_parts().0))?;
+                    ).await.map_err(|failure| Box::new(preflight_error(failure, id, &evidence).into_parts().0))?;
                     Ok::<_, Box<Error>>((server, sources))
                 }.await;
                 match pass {
@@ -189,7 +189,8 @@ impl Client {
                 &mut evidence,
             )
             .await
-            .map(drop)?;
+            .map(drop)
+            .map_err(write_error)?;
             if !input.no_wait {
                 let deleted_sources = match self
                     .settle_server_locked(
@@ -240,7 +241,7 @@ impl Client {
                             }
                             Err(error) => {
                                 if let Some(absence) =
-                                    error.absence_sources(VOLUME_ABSENCE, &[&volume_id])
+                                    error.message_id_absence_sources(VOLUME_ABSENCE, &[&volume_id])
                                 {
                                     decide_with_sources(&evidence, &absence, |_| ()).map_err(
                                         |error| {
@@ -253,6 +254,13 @@ impl Client {
                                     )?;
                                     volume_sources.extend(&absence);
                                     settlement_sources.extend(&absence);
+                                    continue;
+                                }
+                                if let Some(source) = error.absence_sources(VOLUME_ABSENCE, &[&volume_id]) {
+                                    decide_with_sources(&evidence, &source, |_| ()).map_err(|error| Failure::new(*error, None, WriteDispatch::MayHaveBeenSent))?;
+                                    volume_sources.extend(&source);
+                                    settlement_sources.extend(&source);
+                                    kept.push(volume_id);
                                     continue;
                                 }
                                 let partial = decide_with_sources(
@@ -348,3 +356,41 @@ pub(super) fn delete_output(
 
 pub(super) const VOLUME_ABSENCE: AbsenceRoute =
     AbsenceRoute::in_project("volume.GetVolume", "GET", "v2/{}/volumes/{}");
+
+pub(super) fn preflight_error(
+    failure: Failure<()>,
+    id: &str,
+    evidence: &Evidence,
+) -> Failure<super::DeleteServerOutput> {
+    let error = failure.into_parts().0;
+    if crate::wire::product::absence::is_not_found_diagnostic(&error) {
+        if error
+            .message_id_absence_sources(super::super::inventory::GET_SERVER_ABSENCE, &[id])
+            .is_some_and(|sources| decide_with_sources(evidence, &sources, |_| ()).is_ok())
+        {
+            return not_sent(crate::wire::product::absence::proven_not_found(
+                DELETE.id, evidence,
+            ));
+        }
+        return not_sent(crate::wire::product::operation::unsafe_guard_response(
+            DELETE.id,
+        ));
+    }
+    not_sent(error)
+}
+
+pub(super) fn write_error<O>(failure: Failure<O>) -> Failure<O> {
+    let (error, partial, dispatch) = failure.into_parts();
+    let error = if crate::wire::product::absence::is_not_found_diagnostic(&error) {
+        crate::wire::product::operation::unsafe_guard_response(DELETE.id)
+    } else if error
+        .api_error()
+        .and_then(crate::ApiError::observed_status)
+        .is_some_and(|status| (300..400).contains(&status))
+    {
+        Error::new(ErrorClass::NotSettled).with_cause(error)
+    } else {
+        error
+    };
+    Failure::new(error, partial, dispatch)
+}

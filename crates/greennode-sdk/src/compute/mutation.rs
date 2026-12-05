@@ -152,6 +152,8 @@ impl Client {
                     | "compute.RenameServer"
                     | "compute.CreateServerGroup"
                     | "compute.CreateSSHKey"
+                    | "compute.DeleteSSHKey"
+                    | "compute.DeleteServer"
                     | "compute.ImportSSHKey"
             ),
             keep_status: false,
@@ -169,6 +171,8 @@ impl Client {
                     | "compute.RenameServer"
                     | "compute.ImportSSHKey"
                     | "compute.CreateSSHKey"
+                    | "compute.DeleteSSHKey"
+                    | "compute.DeleteServer"
             ),
             report_redirect: matches!(
                 mutation.id,
@@ -180,6 +184,8 @@ impl Client {
                     | "compute.RenameServer"
                     | "compute.ImportSSHKey"
                     | "compute.CreateSSHKey"
+                    | "compute.DeleteSSHKey"
+                    | "compute.DeleteServer"
             ),
             retry_config: retry::Config::default(),
         };
@@ -220,6 +226,8 @@ impl Client {
                                 | "compute.RenameServer"
                                 | "compute.ImportSSHKey"
                                 | "compute.CreateSSHKey"
+                                | "compute.DeleteSSHKey"
+                                | "compute.DeleteServer"
                         ) =>
                 {
                     api(
@@ -236,6 +244,11 @@ impl Client {
             Failure::new(evidence.screen_error(error), None, dispatch)
         })?;
         if operation.success.contains(&reply.status) {
+            if mutation.id == "compute.DeleteServer" {
+                reply
+                    .check_opaque_acknowledgement(operation.id)
+                    .map_err(|error| Failure::new(*error, None, WriteDispatch::MayHaveBeenSent))?;
+            }
             if matches!(
                 mutation.id,
                 "compute.CreateServer" | "compute.RenameServer" | "compute.CreateServerGroup"
@@ -363,10 +376,16 @@ impl Client {
             }
             match result {
                 Err(error) if matches!(mode, Settlement::Deleted | Settlement::Created(_)) => {
-                    let Some(absence) = error
-                        .error()
-                        .absence_sources(super::inventory::GET_SERVER_ABSENCE, &[id])
-                    else {
+                    let absence = if matches!(mode, Settlement::Deleted) {
+                        error
+                            .error()
+                            .message_id_absence_sources(super::inventory::GET_SERVER_ABSENCE, &[id])
+                    } else {
+                        error
+                            .error()
+                            .absence_sources(super::inventory::GET_SERVER_ABSENCE, &[id])
+                    };
+                    let Some(absence) = absence else {
                         return Err(Box::new(error.into_parts().0));
                     };
                     decide_with_sources(evidence, &absence, |_| ())?;

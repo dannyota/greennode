@@ -1,5 +1,21 @@
 use super::*;
 
+pub(super) struct Child<'a> {
+    pub(super) operation: &'static str,
+    pub(super) kind: &'static str,
+    pub(super) read: Read,
+    pub(super) ids: &'a [(&'static str, &'a str)],
+    pub(super) load_balancer: &'a str,
+    pub(super) id: &'a str,
+}
+
+pub(in crate::loadbalancer) fn valid_progress(progress: &str) -> bool {
+    let mut bytes = progress.bytes();
+    progress.len() <= 64
+        && bytes.next().is_some_and(|b| b.is_ascii_uppercase())
+        && bytes.all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || matches!(b, b'_' | b'-'))
+}
+
 pub(super) fn busy(progress: &str, parent: bool) -> bool {
     matches!(progress, "CREATING" | "UPDATING" | "DELETING")
         || (parent && progress == "CREATING-BILLING")
@@ -57,6 +73,91 @@ const POLICY: Shape<'_> = shape!("uuid", "name", "description", "redirectPoolId"
     "createdAt", "updatedAt", "progressStatus"; "l7Rules" => Shape::Array(&RULE));
 
 impl Client {
+    pub(super) async fn child_listed(
+        &self,
+        ctx: &RequestContext,
+        child: &Child<'_>,
+        (sources, target_lock): (&SourceSet, Option<&crate::wire::product::target_lock::TargetLock>),
+        evidence: &mut Evidence,
+    ) -> Result<Guarded<bool>, Box<Error>> {
+        let read = if child.kind == "listener" {
+            Read {
+                id: "loadbalancer.ListListeners",
+                route: "v2/{}/loadBalancers/{}/listeners",
+            }
+        } else {
+            Read {
+                id: "loadbalancer.ListPools",
+                route: "v2/{}/loadBalancers/{}/pools",
+            }
+        };
+        self.read_guard_locked(
+            ctx,
+            super::super::wire::GuardRead(&read),
+            &[("LoadBalancerID", child.load_balancer)],
+            &[],
+            (sources, target_lock),
+            evidence,
+            |text, evidence| {
+                if text.len() > 1 << 20 {
+                    return Err(read.decode_error(evidence, DecodeError::InvalidShape));
+                }
+                let wrapper = Envelope::parse(text, &read, evidence)?;
+                let raw = wrapper.canonical_raw(&read, evidence, "data")?;
+                if raw == "null" {
+                    return Err(read.decode_error(evidence, DecodeError::InvalidShape));
+                }
+                let rows: Vec<&RawValue> = serde_json::from_str(raw)
+                    .map_err(|_| read.decode_error(evidence, DecodeError::InvalidShape))?;
+                if rows.len() > 1000 {
+                    return Err(read.decode_error(evidence, DecodeError::InvalidShape));
+                }
+                let number = |name| -> Result<Option<i64>, Box<Error>> {
+                    serde_json::from_str(wrapper.canonical_raw(&read, evidence, name)?)
+                        .map_err(|_| read.decode_error(evidence, DecodeError::InvalidShape))
+                };
+                let page = number("page")?;
+                let total_page = number("totalPage")?;
+                let total_item = number("totalItem")?;
+                let has_more: Option<bool> =
+                    serde_json::from_str(wrapper.canonical_raw(&read, evidence, "hasMore")?)
+                        .map_err(|_| read.decode_error(evidence, DecodeError::InvalidShape))?;
+                if page.is_some_and(|n| n != 1)
+                    || total_page
+                        .is_some_and(|n| !(0..=1).contains(&n) || n == 0 && !rows.is_empty())
+                    || total_item.is_some_and(|n| usize::try_from(n).ok() != Some(rows.len()))
+                    || has_more == Some(true)
+                {
+                    return Err(read.decode_error(evidence, DecodeError::InvalidShape));
+                }
+                let mut ids = BTreeSet::new();
+                for row in rows {
+                    let fields = Envelope::parse(row.get(), &read, evidence)?;
+                    let id: String = canonical_field(&fields, &read, evidence, "uuid")?;
+                    if !PathIds::Strict.allows(&id) || !ids.insert(id) {
+                        return Err(read.decode_error(evidence, DecodeError::InvalidShape));
+                    }
+                }
+                Ok(ids.contains(child.id))
+            },
+        )
+        .await
+        .map_err(|error| {
+            if error
+                .api_error()
+                .and_then(crate::ApiError::observed_status)
+                .is_some_and(|status| status >= 400)
+            {
+                Box::new((*error).with_api_diagnostic(
+                    crate::error::SafeText::new("", &[]),
+                    crate::error::SafeText::new("decision request failed", &[]),
+                ))
+            } else {
+                error
+            }
+        })
+    }
+
     pub(super) async fn check_pool_in_use(
         &self,
         ctx: &RequestContext,
@@ -176,5 +277,125 @@ impl Client {
                 |row: ZonedLoadBalancer| row.0
             ),
         }
+    }
+}
+
+impl Client {
+    pub(super) async fn confirm_listed_step(
+        &self,
+        wait: &RequestContext,
+        child: &Child<'_>,
+        evidence: &mut Evidence,
+        continuation: &mut SourceSet,
+        target_lock: Option<&crate::wire::product::target_lock::TargetLock>,
+    ) -> Result<bool, Box<Error>> {
+        let lb_ids = [("LoadBalancerID", child.load_balancer)];
+        let list = if child.kind == "listener" { ("loadbalancer.ListListeners", "v2/{}/loadBalancers/{}/listeners") } else { ("loadbalancer.ListPools", "v2/{}/loadBalancers/{}/pools") };
+        if let Some(lock) = target_lock {
+            *continuation = crate::wire::product::target_lock::verify_route_after(
+                &self.session, wait, lock, evidence, (list.0, Method::GET, list.1), continuation,
+            ).await.map_err(|error| child.unconfirmed(evidence, *error))?;
+        }
+        let listed = self
+            .child_listed(wait, child, (&*continuation, target_lock), evidence)
+            .await
+            .map_err(|error| child.unconfirmed(evidence, *error))?;
+        let mut sources = continuation.clone();
+        sources.extend(listed
+            .sources()
+            .map_err(|error| child.unconfirmed(evidence, *error))?);
+        let present = listed
+            .into_checked(evidence)
+            .map_err(|error| child.unconfirmed(evidence, *error))?;
+        let (read, ids, id) = if present {
+            (&child.read, child.ids, child.id)
+        } else {
+            (&LOAD_BALANCER, &lb_ids[..], child.load_balancer)
+        };
+        if let Some(lock) = target_lock {
+            sources = crate::wire::product::target_lock::verify_route_after(
+                &self.session, wait, lock, evidence, (read.id, Method::GET, read.route), &sources,
+            ).await.map_err(|error| child.unconfirmed(evidence, *error))?;
+        }
+        let state = self
+            .read_progress(wait, read, ids, id, (&sources, target_lock), evidence)
+            .await
+            .map_err(|error| child.unconfirmed(evidence, *error))?;
+        sources.extend(
+            state
+                .sources()
+                .map_err(|error| child.unconfirmed(evidence, *error))?,
+        );
+        let status = state
+            .into_checked(evidence)
+            .map_err(|error| child.unconfirmed(evidence, *error))?;
+        decide_with_sources(evidence, &sources, |_| ())
+            .map_err(|error| child.unconfirmed(evidence, *error))?;
+        if !valid_progress(&status) {
+            return Err(
+                child.unconfirmed(evidence, operation::unsafe_guard_response(child.operation))
+            );
+        }
+        if status == "ERROR" {
+            return Err(if present {
+                child.failed(child.kind, child.id, evidence)
+            } else {
+                child.failed("load balancer", child.load_balancer, evidence)
+            });
+        }
+        *continuation = sources;
+        Ok(!present && status == "CREATED")
+    }
+}
+
+impl Child<'_> {
+    pub(super) fn in_use_refusal(&self, error: Error, evidence: &Evidence) -> Error {
+        let Some(PoolInUseRefusal(_private_message)) = error.detail::<PoolInUseRefusal>() else {
+            return error;
+        };
+        let Some(PoolInUseSource(sources)) = error.receipt_detail::<PoolInUseSource>().cloned()
+        else {
+            return error;
+        };
+        let id = safe_text(self.id, evidence);
+        let reason = error
+            .api_error()
+            .map_or_else(String::new, |api| format!(": {}", api.go_text()));
+        let message = format!(
+            "loadbalancer: resource in use: {}: {} {id}{reason}",
+            self.operation, self.kind
+        );
+        decide_with_sources(evidence, &sources, |decision| {
+            resource_in_use(
+                decision,
+                local(ErrorClass::Api, &message, evidence).with_cause(error),
+            )
+        })
+        .unwrap_or_else(|error| *error)
+    }
+
+    pub(super) fn failed(&self, kind: &str, id: &str, evidence: &Evidence) -> Box<Error> {
+        let id = safe_text(id, evidence);
+        let message = format!(
+            "vngcloud: write failed: {}: {kind} {id} is ERROR",
+            self.operation
+        );
+        Box::new(local(ErrorClass::Failed, &message, evidence))
+    }
+
+    pub(super) fn unconfirmed(&self, evidence: &Evidence, cause: Error) -> Box<Error> {
+        let id = safe_text(self.id, evidence);
+        let reason = match cause.api_error() {
+            Some(api) if cause.detail::<DecodeError>().is_some() && !api.message().is_empty() => {
+                api.message().to_owned()
+            }
+            Some(api) => api.go_text(),
+            None => "confirmation read failed".into(),
+        };
+        let message = format!(
+            "vngcloud: write outcome not confirmed: {}: {} {id}: {reason}",
+            self.operation, self.kind
+        );
+        Box::new(local(ErrorClass::NotSettled, &message, evidence).with_cause(cause))
     }
 }

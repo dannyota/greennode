@@ -30,7 +30,8 @@ const DELETE: Request = Request::new(
     &Method::DELETE,
     &[StatusCode::OK],
 )
-.repeatable();
+.repeatable()
+.withheld("request failed; response withheld");
 const ENABLE_DNS: Request = Request::new(
     "network.EnableVPCPrivateDNS",
     "v2/{}/networks/{}/enableDns",
@@ -163,7 +164,28 @@ impl Client {
                 .begin_locked_delete(DELETE, id, "networks", "network.GetVPC")
                 .await
                 .map_err(not_sent)?;
-            let row = write.locked_vpc(ctx, id).await.map_err(not_sent)?;
+            let row = write.locked_vpc(ctx, id).await.map_err(|error| {
+                if crate::wire::product::absence::is_not_found_diagnostic(&error) {
+                    if error
+                        .message_id_absence_sources(super::wire::VPC_ABSENCE, &[id])
+                        .is_some_and(|sources| {
+                            crate::wire::product::guard::decide_with_sources(
+                                write.evidence(),
+                                &sources,
+                                |_| (),
+                            )
+                            .is_ok()
+                        })
+                    {
+                        return not_sent(crate::wire::product::absence::proven_not_found(
+                            DELETE.id,
+                            write.evidence(),
+                        ));
+                    }
+                    return not_sent(write.invalid(DELETE.id));
+                }
+                not_sent(error)
+            })?;
             if row.server_count > 0 || row.volume_count > 0 {
                 let message = format!(
                     "{}: VPC has {} server(s) and {} volume(s); delete them first",
@@ -181,14 +203,7 @@ impl Client {
                 return Err(not_sent(write.in_use(&message)));
             }
             write.activate_locked_delete().await.map_err(not_sent)?;
-            let _ = write.send(DELETE, &[id], None).await.map_err(|failure: Failure<DeleteVpcOutput>| {
-            if failure.error().api_error().is_some_and(|api| crate::go_text::go_lower(api.message()).contains("contains the subnet")) {
-                let (error, _, dispatch) = failure.into_parts();
-                let message = format!("{}: {resource}: {}; a subnet deleted in the last 15 minutes can still block this delete, a rerun is safe",
-                    DELETE.id, error.api_error().map_or("", crate::ApiError::message));
-                Failure::new(write.in_use(&message).with_cause(error), None, dispatch)
-            } else { failure }
-        })?;
+            let _ = write.send(DELETE, &[id], None).await?;
             if input.no_wait {
                 return Ok(DeleteVpcOutput {});
             }
@@ -197,7 +212,7 @@ impl Client {
             async |write, ctx| match write.vpc(ctx, id).await {
                 Ok(row) if row.status == "ERROR" => Err(write.status_error(DELETE.id, &resource)),
                 Ok(_) => Ok(None),
-                Err(error) if write.use_absence(&error, super::wire::VPC_ABSENCE, &[id])? => Ok(Some(())),
+                Err(error) if write.use_message_absence(&error, super::wire::VPC_ABSENCE, &[id])? => Ok(Some(())),
                 Err(error) => Err(write.settled_error(&format!("{}: {resource}", DELETE.id), error)),
             }).await;
             write.outcome(DELETE.id, (), result, |()| DeleteVpcOutput {})

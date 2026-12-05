@@ -171,7 +171,10 @@ async fn delete_requires_explicit_detachment_and_settles_on_not_found() {
     let server = Server::start(vec![
         response(AVAILABLE),
         reply(ACCEPTED, ""),
-        reply("404 Not Found", "{}"),
+        reply(
+            "404 Not Found",
+            r#"{"message":"The volume volume-1 was not found in the requested project inventory"}"#,
+        ),
     ]);
     client(&server, "hcm-3")
         .delete_volume(&ctx, input)
@@ -691,8 +694,14 @@ mod guard_tests {
     #[tokio::test]
     async fn a_reflecting_volume_404_does_not_confirm_deletion() {
         for (body, allowed) in [
-            ("{}", true),
-            (r#"{"note":"synthetic-volume-bearer"}"#, false),
+            (
+                r#"{"message":"The volume volume-1 was not found in the requested project inventory"}"#,
+                true,
+            ),
+            (
+                r#"{"message":"The volume volume-1 was not found; synthetic-volume-bearer was reflected"}"#,
+                false,
+            ),
         ] {
             let server = Server::start(vec![
                 response(AVAILABLE),

@@ -72,9 +72,23 @@ async fn child_deletes_match_go_goldens_after_confirming_absence() {
                 ("GET", LB.to_owned(), "200 OK", LB_READY),
                 ("GET", route.clone(), "200 OK", child),
                 ("DELETE", route.clone(), "202 Accepted", ""),
-                ("GET", route, "404 Not Found", "{}"),
-                ("GET", LB.to_owned(), "200 OK", LB_READY),
             ]);
+            if command == DELETE_POLICY {
+                plan.push(("GET", route, "404 Not Found", "{}"));
+            } else {
+                let collection = if command == DELETE_POOL {
+                    "pools"
+                } else {
+                    "listeners"
+                };
+                plan.push((
+                    "GET",
+                    format!("{LB}/{collection}"),
+                    "200 OK",
+                    r#"{"data":[]}"#,
+                ));
+            }
+            plan.push(("GET", LB.to_owned(), "200 OK", LB_READY));
             let server = Server::start(
                 plan.iter()
                     .map(|(_, _, status, body)| response(status, body))

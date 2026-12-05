@@ -507,7 +507,10 @@ async fn delete_volume_write_and_settlement_recheck_preflight_and_continuation()
         volume_body("AVAILABLE", 1, None, LATE),
         http(ACCEPTED, ""),
         volume_body("DELETING", 1, None, ORDINARY),
-        http("404 Not Found", "{}"),
+        http(
+            "404 Not Found",
+            r#"{"message":"The volume volume-1 was not found in the requested project inventory"}"#,
+        ),
     ]);
     let result = flow(
         "delete_poll2_retires_preflight",

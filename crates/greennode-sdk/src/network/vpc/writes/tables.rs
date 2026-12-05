@@ -21,7 +21,8 @@ const DELETE: Request = Request::new(
     &Method::DELETE,
     &[StatusCode::ACCEPTED],
 )
-.repeatable();
+.repeatable()
+.withheld("decision request failed");
 const CREATE_ADVICE: &str =
     "the table may exist, list route tables and match the name exactly before creating it again";
 
@@ -124,7 +125,28 @@ impl Client {
                 .begin_locked_delete(DELETE, id, "route-table", "network.GetRouteTable")
                 .await
                 .map_err(not_sent)?;
-            let table = write.locked_table(ctx, id).await.map_err(not_sent)?;
+            let table = write.locked_table(ctx, id).await.map_err(|error| {
+                if crate::wire::product::absence::is_not_found_diagnostic(&error) {
+                    if error
+                        .message_id_absence_sources(super::wire::ROUTE_TABLE_ABSENCE, &[id])
+                        .is_some_and(|sources| {
+                            crate::wire::product::guard::decide_with_sources(
+                                write.evidence(),
+                                &sources,
+                                |_| (),
+                            )
+                            .is_ok()
+                        })
+                    {
+                        return not_sent(crate::wire::product::absence::proven_not_found(
+                            op,
+                            write.evidence(),
+                        ));
+                    }
+                    return not_sent(write.invalid(op));
+                }
+                not_sent(error)
+            })?;
             let vpc = write.vpc(ctx, &table.network_id).await.map_err(not_sent)?;
             let subnets = write
                 .subnets(ctx, &table.network_id)
@@ -153,7 +175,7 @@ impl Client {
             async |write, ctx| match write.table(ctx, id).await {
                 Ok(row) if row.status == "ERROR" => Err(write.status_error(op, &format!("route table {id}"))),
                 Ok(_) => Ok(None),
-                Err(error) if write.use_absence(&error, super::wire::ROUTE_TABLE_ABSENCE, &[id])? => Ok(Some(())),
+                Err(error) if write.use_message_absence(&error, super::wire::ROUTE_TABLE_ABSENCE, &[id])? => Ok(Some(())),
                 Err(error) => Err(write.settled_error(&format!("{op}: route table {id}"), error)),
             }).await;
             write.outcome(op, (), result, |()| DeleteRouteTableOutput {})

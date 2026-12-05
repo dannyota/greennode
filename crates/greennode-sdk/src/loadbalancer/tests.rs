@@ -286,7 +286,10 @@ async fn quote_posts_only_priced_fields_to_portal() {
 
 #[tokio::test]
 async fn load_balancer_delete_reports_preflight_absence_without_sending() {
-    let server = Server::start(vec![response("404 Not Found", "{}")]);
+    let server = Server::start(vec![response(
+        "404 Not Found",
+        r#"{"message":"The load balancer lb-1 was not found in the requested project inventory"}"#,
+    )]);
     let client = client(&server, CANARY);
     let (ctx, _) = RequestContext::new();
     let error = client
@@ -460,7 +463,10 @@ async fn load_balancer_delete_retries_the_delete_before_polling() {
         lb_status("CREATED"),
         response("502 Bad Gateway", "{}"),
         response("202 Accepted", ""),
-        response("404 Not Found", "{}"),
+        response(
+            "404 Not Found",
+            r#"{"message":"The load balancer lb-1 was not found in the requested project inventory"}"#,
+        ),
     ]);
     let client = client(&server, CANARY);
     let (ctx, _) = RequestContext::new();
@@ -531,7 +537,10 @@ async fn certificate_rejection_uses_only_screened_message() {
     let lb = Server::start(vec![
         lb_status("CREATED"),
         response("202 Accepted", ""),
-        response("404 Not Found", "{}"),
+        response(
+            "404 Not Found",
+            r#"{"message":"The load balancer lb-1 was not found in the requested project inventory"}"#,
+        ),
     ]);
     let cert = Server::start(vec![
         response("200 OK", r#"{"uuid":"cert-1","inUse":false}"#),

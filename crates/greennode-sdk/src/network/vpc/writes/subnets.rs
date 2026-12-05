@@ -293,6 +293,9 @@ impl Write<'_> {
                 {
                     return Err(self.invalid(op));
                 }
+                Err(error) if crate::wire::product::absence::is_not_found_diagnostic(&error) => {
+                    return Err(self.invalid(op));
+                }
                 Err(error) => {
                     return Err(self
                         .local(

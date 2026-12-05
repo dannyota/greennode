@@ -502,7 +502,15 @@ impl Client {
                 match pass {
                     Ok(result) => break result,
                     Err(_) if lock.restart_after_unauthorized() => continue,
-                    Err(error) => return Err(not_sent(error)),
+                    Err(error) => {
+                        if crate::wire::product::absence::is_not_found_diagnostic(&error) {
+                            if error.message_id_absence_sources(super::inventory::VOLUME_ABSENCE, &[id]).is_some_and(|sources| decide_with_sources(&evidence, &sources, |_| ()).is_ok()) {
+                                return Err(not_sent(Box::new(crate::wire::product::absence::proven_not_found(DELETE.id, &evidence))));
+                            }
+                            return Err(not_sent(Box::new(crate::wire::product::operation::unsafe_guard_response(DELETE.id))));
+                        }
+                        return Err(not_sent(error));
+                    },
                 }
             };
             let mut write_sources = guarded.sources().map_err(not_sent)?.clone();
@@ -555,7 +563,29 @@ impl Client {
                 (&write_sources, Some(&lock)),
                 &mut evidence,
             )
-            .await?;
+            .await
+            .map_err(|failure| {
+                let (error, partial, dispatch) = failure.into_parts();
+                if crate::wire::product::absence::is_not_found_diagnostic(&error) {
+                    Failure::new(
+                        crate::wire::product::operation::unsafe_guard_response(DELETE.id),
+                        partial,
+                        dispatch,
+                    )
+                } else if error
+                    .api_error()
+                    .and_then(crate::ApiError::observed_status)
+                    .is_some_and(|status| (300..400).contains(&status))
+                {
+                    Failure::new(
+                        Error::new(ErrorClass::NotSettled).with_cause(error),
+                        partial,
+                        dispatch,
+                    )
+                } else {
+                    Failure::new(error, partial, dispatch)
+                }
+            })?;
             let result = if input.no_wait {
                 Ok(())
             } else {

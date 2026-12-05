@@ -511,15 +511,21 @@ async fn send_route<T>(
         }
     };
     evidence.absorb(&response.credentials);
-    response
-        .check_write_acknowledgement(operation)
-        .map_err(|error| {
-            crate::Failure::new(
-                evidence.screen_error(*error),
-                None,
-                crate::WriteDispatch::MayHaveBeenSent,
-            )
-        })?;
+    let acknowledgement = if operation.no_output
+        && operation.success.contains(&response.status)
+        && opaque_delete(operation.id)
+    {
+        response.check_opaque_acknowledgement(operation.id)
+    } else {
+        response.check_write_acknowledgement(operation)
+    };
+    acknowledgement.map_err(|error| {
+        crate::Failure::new(
+            evidence.screen_error(*error),
+            None,
+            crate::WriteDispatch::MayHaveBeenSent,
+        )
+    })?;
     #[cfg(any(test, feature = "test-support"))]
     if let Some(request) = response.request.as_mut() {
         if !response.status.is_success() || !operation.success.contains(&response.status) {
@@ -650,6 +656,22 @@ fn decode<T: Output>(body: &[u8], allow_empty: bool, cap: usize) -> Result<T, ()
 
 #[cfg(test)]
 pub(crate) use tests::status_flags::assert_nat_region_matches_go;
+
+pub(crate) fn opaque_delete(id: &str) -> bool {
+    matches!(
+        id,
+        "compute.DeleteServer"
+            | "volume.DeleteVolume"
+            | "network.DeleteVPC"
+            | "network.DeleteRouteTable"
+            | "loadbalancer.DeleteLoadBalancer"
+            | "loadbalancer.DeleteListener"
+            | "loadbalancer.DeletePool"
+            | "globalloadbalancer.DeleteLoadBalancer"
+            | "globalloadbalancer.DeleteListener"
+            | "globalloadbalancer.DeletePool"
+    )
+}
 
 #[cfg(test)]
 mod tests {

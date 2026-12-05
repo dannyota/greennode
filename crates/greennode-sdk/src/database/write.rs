@@ -168,14 +168,17 @@ impl Client {
                     (Some(instance), current)
                 }
                 Err(failure) => {
-                    let Some(absence) = failure.error().absence_sources(
-                        crate::wire::product::absence::AbsenceRoute::global(
-                            "GetDatabaseInstance",
-                            "GET",
-                            "vdb-relational/v1/database-instances/id/{}",
-                        ),
-                        &[id],
-                    ) else {
+                    let route = crate::wire::product::absence::AbsenceRoute::global(
+                        "GetDatabaseInstance",
+                        "GET",
+                        "vdb-relational/v1/database-instances/id/{}",
+                    );
+                    let absence = if matches!(target, ConfirmationTarget::Explicit(_)) {
+                        failure.error().database_absence_sources(route, &[id])
+                    } else {
+                        failure.error().absence_sources(route, &[id])
+                    };
+                    let Some(absence) = absence else {
                         let error = Box::new(failure.into_parts().0);
                         return Err(refusal(error));
                     };

@@ -64,10 +64,12 @@ of JSON values before any retry; one that starts as structured JSON and breaks
 is indeterminate, while plain text and HTML are text. The result is clean,
 reflected or indeterminate, and only clean permits a decision; budget or depth
 exhaustion is indeterminate. A 404 proves absence only when its body screens
-clean: before a write an unclean 404 refuses with nothing sent, after acceptance
-it leaves the outcome `NotSettled`. A safe status stays visible as a diagnostic
-(`HttpStatus`) but is never itself proof. A proof is bound to the request it
-answered. Plain-text and HTML 404 bodies that screen clean are clean.
+clean and, on a delete route, matches the route's observed missing shape
+([sources](sdk-sources.md#classified-responses)): before a write an unclean 404
+refuses with nothing sent, after acceptance it leaves the outcome `NotSettled`.
+A safe status stays visible as a diagnostic (`HttpStatus`) but is never itself
+proof. A proof is bound to the request it answered. Plain-text and HTML 404
+bodies that screen clean are clean.
 
 Credentials are of three kinds. Transport credentials (bearers, client IDs and
 secrets, Basic and Cookie headers, CSRF values, one-time codes) make a guard

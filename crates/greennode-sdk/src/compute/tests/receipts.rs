@@ -332,7 +332,10 @@ async fn delete_preflight_rechecks_volume_inventory_before_delete() {
             response(r#"{"data":{"uuid":"server-1","bootVolumeId":"volume-boot"}}"#),
             response(&inventory),
             http("202 Accepted", ""),
-            http("404 Not Found", "{}"),
+            http(
+                "404 Not Found",
+                r#"{"message":"The server server-1 was not found in the requested project inventory"}"#,
+            ),
             response(r#"{"data":{"uuid":"volume-kept","status":"AVAILABLE"}}"#),
         ]);
         let client = receipt_client(&server, 2);
@@ -378,7 +381,10 @@ async fn delete_settlement_rechecks_volume_inventory() {
             response(r#"{"data":{"uuid":"server-1","bootVolumeId":"volume-boot"}}"#),
             response(&inventory),
             http("202 Accepted", ""),
-            http("404 Not Found", "{}"),
+            http(
+                "404 Not Found",
+                r#"{"message":"The server server-1 was not found in the requested project inventory"}"#,
+            ),
             response(r#"{"data":{"uuid":"volume-kept","status":"AVAILABLE"}}"#),
         ]);
         let client = receipt_client(&server, 4);

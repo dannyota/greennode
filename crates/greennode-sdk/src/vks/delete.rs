@@ -151,6 +151,7 @@ impl Client {
             (self.session.region(), "vks", None, false),
         )
         .map_err(|error| not_sent(*error))?;
+        let target = crate::wire::product::absence::AbsenceRoute::global("vks.GetCluster", "GET", "v1/clusters/{}");
         let preflight = loop {
             let pass = async {
                 let sources = crate::wire::product::target_lock::verify_route(
@@ -164,7 +165,15 @@ impl Client {
             match pass {
                 Ok(result) => break result,
                 Err(_) if lock.restart_after_unauthorized() => continue,
-                Err(error) => return Err(not_sent(*error)),
+                Err(error) => {
+                    if crate::wire::product::absence::is_not_found_diagnostic(&error) {
+                        if error.empty_absence_sources(target, &[&input.cluster_id]).is_some_and(|sources| decide_with_sources(&evidence, &sources, |_| ()).is_ok()) {
+                            return Err(not_sent(crate::wire::product::absence::proven_not_found("vks.DeleteCluster", &evidence)));
+                        }
+                        return Err(not_sent(operation::unsafe_guard_response("vks.GetCluster")));
+                    }
+                    return Err(not_sent(*error));
+                },
             }
         };
         let preflight_sources = preflight
@@ -243,14 +252,9 @@ impl Client {
                     .await
                 {
                     Err(error) => {
-                        let Some(absence) = error.absence_sources(
-                            crate::wire::product::absence::AbsenceRoute::global(
-                                "vks.GetCluster",
-                                "GET",
-                                "v1/clusters/{}",
-                            ),
-                            &[&input.cluster_id],
-                        ) else {
+                        let Some(absence) =
+                            error.empty_absence_sources(target, &[&input.cluster_id])
+                        else {
                             return Err(error);
                         };
                         sources.extend(&absence);

@@ -401,7 +401,9 @@ impl Child<'_> {
                         }
                         proofs.extend(groups.sources()?);
                     }
-                    GuardReply::Absent { sources, .. } => proofs.extend(&sources),
+                    GuardReply::Absent { .. } => {
+                        return Err(refuse("the member group list is unavailable"));
+                    }
                 }
             }
             Kind::Listener => {

@@ -429,7 +429,7 @@ async fn storage_project_confirmation_rechecks_acknowledgement_before_resend() {
 async fn key_cleanup_requires_a_clean_absence_response() {
     let gone = r#"{"success":false,"code":114}"#;
     for (reply, deleted) in [
-        (status_response("500 Internal Server Error", gone), true),
+        (status_response("500 Internal Server Error", gone), false),
         (
             status_response(
                 "500 Internal Server Error",
@@ -438,7 +438,7 @@ async fn key_cleanup_requires_a_clean_absence_response() {
             false,
         ),
         (response(gone), true),
-        (status_response("404 Not Found", "{}"), true),
+        (status_response("404 Not Found", "{}"), false),
         (
             status_response("404 Not Found", r#"{"message":"toy-storage-token"}"#),
             false,

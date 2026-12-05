@@ -52,7 +52,11 @@ impl Output for Acknowledgement {
             false,
         )?;
         if operation.method != Method::POST {
-            reply.check_discarded_acknowledgement(operation.id)?;
+            if operation::opaque_delete(operation.id) {
+                reply.check_opaque_acknowledgement(operation.id)?;
+            } else {
+                reply.check_discarded_acknowledgement(operation.id)?;
+            }
             return Ok(Self::default());
         }
         if reply.empty_body() {
@@ -185,14 +189,14 @@ impl Client {
             cap: CAP,
             allow_recovery: !mutation.once,
             allow_empty: true,
-            no_output: mutation.method != Method::POST,
+            no_output: mutation.method != Method::POST && !operation::opaque_delete(mutation.id),
             keep_status: false,
             raw_body: false,
             overflow_overrides_status: false,
             sensitive: false,
             reflection: crate::wire::product::operation::Reflection::Redact,
-            no_redirect: false,
-            report_redirect: mutation.once,
+            no_redirect: mutation.id == "volume.DeleteVolume",
+            report_redirect: mutation.once || mutation.id == "volume.DeleteVolume",
             retry_config: retry::Config::default(),
         };
         let options = Options {
@@ -348,8 +352,12 @@ impl Settlement<'_> {
     ) -> Result<bool, Box<Error>> {
         match read {
             Err(error) if matches!(self, Self::Created(_) | Self::Deleted) => {
-                let Some(absence) = error.absence_sources(super::inventory::VOLUME_ABSENCE, &[id])
-                else {
+                let absence = if matches!(self, Self::Deleted) {
+                    error.message_id_absence_sources(super::inventory::VOLUME_ABSENCE, &[id])
+                } else {
+                    error.absence_sources(super::inventory::VOLUME_ABSENCE, &[id])
+                };
+                let Some(absence) = absence else {
                     return Err(error);
                 };
                 let mut decision = poll_sources.clone();

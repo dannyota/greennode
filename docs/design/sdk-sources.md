@@ -84,7 +84,12 @@ checks the expected target (operation, method, route and the request's own path
 IDs; the project segment comes from the session) and binds the proof to the
 decision's result. A public error keeps only the body-free `confirms_absence`
 witness, which may choose error wording but never authorizes a send or a write
-outcome.
+outcome. A delete route for which Go v1.8.7 observes a missing-resource reply
+shape (`wire/product/absence/shapes.rs`: the vServer message and ID, the VKS
+empty body without `Content-Type`, the vDB and load-balancer replies) also
+requires that shape. Any other clean 404 is `InvalidResponse` with nothing sent
+at the preflight and `NotSettled` after the mutation; an unproven volume DELETE
+404 is `InvalidResponse`.
 
 An absence receipt is carried: it is rechecked before every later attempt of the
 operation, reads included, until a later receipt supersedes it. So a 404 that

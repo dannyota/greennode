@@ -430,10 +430,17 @@ impl Response {
             policy,
         )
         .with_slot(pool, &self.receipt, &self.work);
-        Some(
-            body.classified()
-                .map(|proof| absence::ClassifiedSource::new(request, self.status, proof)),
-        )
+        Some(body.classified().map(|proof| {
+            absence::ClassifiedSource::new(
+                request,
+                self.status,
+                proof,
+                &self.body,
+                self.headers
+                    .get(http::header::CONTENT_TYPE)
+                    .map_or("", |value| value.to_str().unwrap_or("\u{fffd}")),
+            )
+        }))
     }
 
     pub(crate) fn classify_normalized_json(
@@ -595,6 +602,19 @@ impl Response {
         } else {
             Err(self.unconfirmed_acknowledgement(operation))
         }
+    }
+
+    pub(crate) fn check_opaque_acknowledgement(
+        &self,
+        operation: &'static str,
+    ) -> Result<(), Box<crate::Error>> {
+        (self.approval_current()
+            && self.work.charge(0)
+            && response::BodyMatcher::shared(&self.credentials.wire_credentials(), &self.work)
+                .scan(&self.body, false)
+                .is_clean())
+        .then_some(())
+        .ok_or_else(|| self.unconfirmed_acknowledgement(operation))
     }
 
     fn unconfirmed_acknowledgement(&self, operation: &'static str) -> Box<crate::Error> {

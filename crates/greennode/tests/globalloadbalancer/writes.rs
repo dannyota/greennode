@@ -37,10 +37,18 @@ async fn parent_writes_match_go_success_goldens() {
             response("202 Accepted", ACCEPTED),
             response("200 OK", DETAIL),
         ]);
+        let body = r#"{"code":"global_load_balancer_not_found","error":"not found"}"#;
         let delete = Server::start(vec![
             response("200 OK", DETAIL),
             response("202 Accepted", ""),
-            response("404 Not Found", "{}"),
+            Response::Http {
+                status: "404 Not Found".into(),
+                headers: vec![
+                    ("Content-Type".into(), "application/json".into()),
+                    ("Content-Length".into(), body.len().to_string()),
+                ],
+                body: body.as_bytes().to_vec(),
+            },
         ]);
         for (args, server, requests) in [(CREATE, &create, 2), (DELETE, &delete, 3)] {
             let args = [args, &["--yes", "--output", format]].concat();
