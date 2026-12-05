@@ -369,3 +369,25 @@ async fn unrelated_dirty_receipt_does_not_block_database_reads() {
     .await;
     assert_eq!(server.requests(), 7);
 }
+
+#[tokio::test]
+async fn flavor_reply_rejects_noncanonical_known_key() {
+    let server = Server::start(vec![response(
+        "200 OK",
+        br#"{"code":200,"data":[{"id":1,"Name":"small"}]}"#,
+    )]);
+    let result = client(&server)
+        .list_database_flavors(
+            &RequestContext::new().0,
+            ListDatabaseFlavorsInput {
+                engine: "mysql".into(),
+                engine_version: "8".into(),
+                zone_id: "zone-1".into(),
+            },
+        )
+        .await;
+    assert_eq!(
+        result.unwrap_err().error().api_error().unwrap().code(),
+        "InvalidResponse"
+    );
+}

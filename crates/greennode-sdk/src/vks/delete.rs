@@ -55,7 +55,17 @@ crate::wire::product::output::public_fields!(DeleteClusterOutput { deleted });
 struct Acknowledgement {}
 
 impl Output for Acknowledgement {
-    const SCHEMA: Shape<'static> = Shape::Any;
+    const SCHEMA: Shape<'static> = Shape::Object(&[]);
+
+    fn decode_response(
+        operation: &Operation,
+        response: &crate::wire::product::sender::Response,
+    ) -> Result<Self, Box<Error>> {
+        if operation.success.contains(&response.status) {
+            response.check_discarded_acknowledgement(operation.id)?;
+        }
+        operation::decode_response(operation, response)
+    }
 }
 
 #[expect(
@@ -345,7 +355,7 @@ fn delete_operation() -> Operation {
         cap: 8 << 20,
         allow_recovery: false,
         allow_empty: true,
-        no_output: true,
+        no_output: false,
         keep_status: false,
         raw_body: false,
         overflow_overrides_status: false,

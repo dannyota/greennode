@@ -290,26 +290,45 @@ impl Client {
     ) -> Result<GetDefaultVolumeTypeOutput, Failure<GetDefaultVolumeTypeOutput>> {
         crate::wire::product::exit::finish!("volume.GetDefaultVolumeType", async {
             crate::wire::product::exit::record_origins!(self.session, input, GetDefaultVolumeTypeInput; zone_id);
-            output(async {
-                if !super::inventory::response_id(&input.zone_id) {
-                    return Err(invalid("vngcloud: invalid input: volume.GetDefaultVolumeType requires ZoneID to match ^[A-Za-z0-9_-]+$"));
+            output(
+                async {
+                    path_id(DEFAULT_TYPE.id, "ZoneID", &input.zone_id)?;
+                    let mut evidence = Evidence::new();
+                    let project = self.project(ctx, &mut evidence).await?;
+                    let mut result: GetVolumeTypeOutput = self
+                        .read_value(
+                            ctx,
+                            DEFAULT_TYPE,
+                            &[&project],
+                            &[("zoneId", &input.zone_id)],
+                            &mut evidence,
+                            |raw, names| {
+                                let fields = Object::parse(raw, names)?;
+                                let id: String = fields.value("volumeTypeId")?;
+                                let zone: String = fields.value("volumeTypeZoneId")?;
+                                Ok(GetVolumeTypeOutput {
+                                    volume_type: VolumeType {
+                                        id: id.clone(),
+                                        volume_type_id: id,
+                                        zone_id: zone.clone(),
+                                        volume_type_zone_id: zone,
+                                        ..VolumeType::default()
+                                    },
+                                })
+                            },
+                        )
+                        .await?;
+                    if result.volume_type.id.is_empty() {
+                        return Err(Box::new(
+                            Error::new(ErrorClass::NotFound)
+                                .with_detail("vngcloud: not found: default volume type"),
+                        ));
+                    }
+                    result.volume_type.redact(&evidence);
+                    screen(&evidence, result, DEFAULT_TYPE.id)
                 }
-                let mut evidence = Evidence::new();
-                let project = self.project(ctx, &mut evidence).await?;
-                let mut result: GetVolumeTypeOutput = self.read_value(ctx, DEFAULT_TYPE, &[&project], &[("zoneId", &input.zone_id)], &mut evidence, |raw, names| {
-                    let fields = Object::parse(raw, names)?;
-                    let id: String = fields.value("volumeTypeId")?;
-                    let zone: String = fields.value("volumeTypeZoneId")?;
-                    Ok(GetVolumeTypeOutput { volume_type: VolumeType {
-                        id: id.clone(), volume_type_id: id, zone_id: zone.clone(), volume_type_zone_id: zone, ..VolumeType::default()
-                    }})
-                }).await?;
-                if result.volume_type.id.is_empty() {
-                    return Err(Box::new(Error::new(ErrorClass::NotFound).with_detail("vngcloud: not found: default volume type")));
-                }
-                result.volume_type.redact(&evidence);
-                screen(&evidence, result, DEFAULT_TYPE.id)
-            }.await)
+                .await,
+            )
         })
     }
 

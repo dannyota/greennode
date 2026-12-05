@@ -631,6 +631,15 @@ impl Output for CreateReply {
     ]);
 
     fn decode_response(operation: &Operation, response: &Response) -> Result<Self, Box<Error>> {
+        if response.status == StatusCode::OK {
+            response.decode_projection(|body| {
+                let text = crate::model::wire::go_json(body);
+                if !super::wire::canonical_json(&text) {
+                    return Err(Box::new(super::wire::invalid_response(operation)));
+                }
+                Ok(())
+            })?;
+        }
         operation::decode_response(operation, response).map_err(|error| {
             if response.status.is_client_error() {
                 Box::new(error.with_detail(RejectedFields(response.database_rejected_fields())))

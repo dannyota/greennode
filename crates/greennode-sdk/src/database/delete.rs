@@ -611,10 +611,11 @@ impl Output for DeleteReply {
     const SCHEMA: Shape<'static> = Shape::Any;
 
     fn decode_response(operation: &Operation, response: &Response) -> Result<Self, Box<Error>> {
-        let body = if response.status.is_success() && response.empty_body() {
+        let empty = response.status.is_success() && response.empty_body();
+        let body = if empty {
             response.decode_projection(|_| Ok(Value::Null))?
         } else {
-            operation::decode_response::<DeleteBody>(operation, response)
+            let body = operation::decode_response::<DeleteBody>(operation, response)
                 .map(|reply| reply.0)
                 .map_err(|error| {
                     if response.status.is_success() && !response.malformed_json() {
@@ -622,8 +623,17 @@ impl Output for DeleteReply {
                     } else {
                         error
                     }
-                })?
+                })?;
+            response.decode_projection(|raw| {
+                serde_json::from_slice::<Value>(raw)
+                    .map(|_| ())
+                    .map_err(|_| Box::new(super::wire::invalid_response(operation)))
+            })?;
+            body
         };
+        if !empty && !valid_delete_reply(&body) {
+            return Err(Box::new(super::wire::invalid_response(operation)));
+        }
         let guarded = response
             .clean_receipt()
             .map(|receipt| {
@@ -633,6 +643,34 @@ impl Output for DeleteReply {
             .transpose()?;
         Ok(Self { body, guarded })
     }
+}
+
+fn valid_delete_reply(body: &Value) -> bool {
+    let Value::Object(object) = body else {
+        return false;
+    };
+    object.iter().all(|(key, data)| {
+        if key != "data" {
+            return !crate::wire::strict_json::field_matches("data", key);
+        }
+        if data.is_null() {
+            return true;
+        }
+        let Some(rows) = data.as_array() else {
+            return false;
+        };
+        rows.iter().all(|row| match row {
+            Value::Null => true,
+            Value::Object(fields) => fields.iter().all(|(key, value)| {
+                if crate::wire::strict_json::field_matches("success", key) {
+                    key == "success" && (value.is_null() || value.is_boolean())
+                } else {
+                    true
+                }
+            }),
+            _ => false,
+        })
+    })
 }
 
 const SUCCESS_2XX: [StatusCode; 100] = {

@@ -1,4 +1,5 @@
 mod delete_absence;
+mod regressions;
 
 use super::*;
 use crate::wire::test_server::{Response, Server};
