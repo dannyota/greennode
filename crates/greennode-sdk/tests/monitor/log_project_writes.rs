@@ -448,3 +448,23 @@ async fn log_order_requires_a_clean_acknowledgement_even_without_an_id() {
     assert_eq!(failure.write_dispatch(), WriteDispatch::MayHaveBeenSent);
     assert_eq!(server.requests(), 4);
 }
+
+#[tokio::test]
+async fn log_order_returns_decimal_order_reference() {
+    let server = Server::start(vec![
+        response("200 OK", EMPTY),
+        response("200 OK", CLASSES),
+        response("200 OK", QUOTE),
+        response("201 Created", r#"{"orderId":4001.0}"#),
+    ]);
+    let (ctx, _) = RequestContext::new();
+    let mut input = CreateLogProjectInput::new("Logs");
+    input.max_price = 5.0;
+    input.no_wait = true;
+    let output = client(&server)
+        .create_log_project(&ctx, input)
+        .await
+        .unwrap();
+    assert_eq!(output.order_id, "4001.0");
+    assert_eq!(server.requests(), 4);
+}

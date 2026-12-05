@@ -223,7 +223,7 @@ impl Client {
             let mut rows = Vec::with_capacity(kinds.len());
             let mut causes = Vec::new();
             let mut row_proofs = Vec::with_capacity(kinds.len());
-            for kind in kinds {
+            for (index, kind) in kinds.iter().enumerate() {
                 match status_row(*kind, now, &mut reader).await {
                     Ok(row) => {
                         rows.push(row);
@@ -233,6 +233,16 @@ impl Client {
                         rows.push(unavailable_row(*kind, &error));
                         row_proofs.push(Default::default());
                         let scoped_failure = crate::wire::product::operation::is_scoped_read_failure(&error);
+                        if !scoped_failure
+                            && matches!(error.class(), ErrorClass::Cancelled | ErrorClass::DeadlineExceeded)
+                            && let Some(end) = ctx.check(self.session.clock())
+                        {
+                            let end_error = Error::from(end);
+                            for remaining in &kinds[index + 1..] {
+                                rows.push(unavailable_row(*remaining, &end_error));
+                                row_proofs.push(Default::default());
+                            }
+                        }
                         causes.push(error);
                         if !scoped_failure {
                             break;

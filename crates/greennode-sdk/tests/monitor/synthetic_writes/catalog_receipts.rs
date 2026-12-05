@@ -52,3 +52,26 @@ async fn synthetic_order_accepts_reordered_catalogue_month_periods() {
     assert_eq!(output.outcome.stage, "accepted");
     assert_eq!(server.requests(), 12);
 }
+
+#[tokio::test]
+async fn synthetic_order_preserves_opaque_order_reference() {
+    let mut replies = vec![response("404 Not Found", ABSENT)];
+    replies.extend(catalog(SETTINGS));
+    replies.push(response("200 OK", FREE));
+    replies.extend(catalog(SETTINGS));
+    replies.extend([
+        response("404 Not Found", ABSENT),
+        response("200 OK", r#"{"orderId":"4001.0","paymentUrl":""}"#),
+    ]);
+    let server = Server::start(replies);
+    let (ctx, _) = RequestContext::new();
+    let mut input = CreateSyntheticQuotaInput::new("class-1", "unit_1", 10);
+    input.no_wait = true;
+    let accepted = client(&server)
+        .create_synthetic_quota(&ctx, input)
+        .await
+        .unwrap();
+    assert_eq!(accepted.order_id, "4001.0");
+    assert_eq!(accepted.outcome.stage, "accepted");
+    assert_eq!(server.requests(), 12);
+}
