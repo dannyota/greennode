@@ -647,12 +647,17 @@ fn write_operation(
     template: &'static str,
     success: &'static [StatusCode],
 ) -> Operation {
+    let retry = match id {
+        "containerregistry.CreateRepository" => Retry::NonIdempotent,
+        "containerregistry.DeleteRepository" | "containerregistry.DeleteUser" => Retry::Repeatable,
+        _ => Retry::Once,
+    };
     Operation {
         method,
         class: Classification::Write,
-        retry: Retry::Once,
+        retry,
         success,
-        allow_recovery: false,
+        allow_recovery: !matches!(retry, Retry::Once),
         report_redirect: id == "containerregistry.CreateUser",
         ..read_operation(id, template)
     }

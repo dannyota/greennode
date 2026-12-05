@@ -154,7 +154,28 @@ async fn delete_user_confirms_absence_without_replaying_delete() {
 }
 
 #[tokio::test]
-async fn mutation_503_is_never_replayed() {
+async fn delete_repository_retries_503() {
+    let server = Server::start(vec![
+        response("200 OK", r#"{"uuid":"repo-1","imageCount":0}"#),
+        response("503 Service Unavailable", "{}"),
+        response("202 Accepted", "{}"),
+    ]);
+    let mut input = DeleteRepositoryInput::new("repo-1");
+    input.no_wait = true;
+    let result = client_with(
+        &server,
+        ConfigOptions::default()
+            .with_static_token(Secret::new("synthetic-registry-token"))
+            .with_clock(crate::testing::retry_clock()),
+    )
+    .delete_repository(&RequestContext::new().0, input)
+    .await;
+    assert!(result.is_ok());
+    assert_eq!(server.requests(), 3);
+}
+
+#[tokio::test]
+async fn create_repository_503_is_never_replayed() {
     let ctx = RequestContext::new().0;
     let server = Server::start(vec![response("503 Service Unavailable", "{}")]);
     let error = client(&server)
@@ -164,18 +185,6 @@ async fn mutation_503_is_never_replayed() {
     assert_eq!(error.write_dispatch(), WriteDispatch::MayHaveBeenSent);
     assert!(error.partial().is_none());
     assert_eq!(server.requests(), 1);
-
-    let server = Server::start(vec![
-        response("200 OK", r#"{"uuid":"repo-1","imageCount":0}"#),
-        response("503 Service Unavailable", "{}"),
-    ]);
-    let error = client(&server)
-        .delete_repository(&ctx, DeleteRepositoryInput::new("repo-1"))
-        .await
-        .unwrap_err();
-    assert_eq!(error.write_dispatch(), WriteDispatch::MayHaveBeenSent);
-    assert!(error.partial().is_none());
-    assert_eq!(server.requests(), 2);
 }
 
 #[tokio::test]

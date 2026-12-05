@@ -1,6 +1,6 @@
 use super::*;
 use crate::wire::product::operation::Output;
-use crate::wire::strict_json::{Shape, field_matches};
+use crate::wire::strict_json::{Shape, ShapeField, field_matches};
 use serde::{Deserialize, Deserializer, de};
 
 /// Selects all project zones.
@@ -125,11 +125,12 @@ impl<T> Default for Collection<T> {
         Self(Vec::new())
     }
 }
-impl<'de, T: Deserialize<'de>> Deserialize<'de> for Collection<T> {
+impl<'de, T: Deserialize<'de> + RetainedRow> Deserialize<'de> for Collection<T> {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         let raw = <&serde_json::value::RawValue>::deserialize(deserializer)?;
         let text = raw.get();
         if text.trim_start().starts_with('[') {
+            validate_rows::<T>(text).map_err(de::Error::custom)?;
             return serde_json::from_str(text)
                 .map(Self)
                 .map_err(de::Error::custom);
@@ -170,22 +171,79 @@ impl<'de, T: Deserialize<'de>> Deserialize<'de> for Collection<T> {
         if !raw.get().trim_start().starts_with('[') {
             return Err(de::Error::custom("invalid portal list"));
         }
+        validate_rows::<T>(raw.get()).map_err(de::Error::custom)?;
         serde_json::from_str(raw.get())
             .map(Self)
             .map_err(de::Error::custom)
     }
 }
+
+fn validate_rows<T: RetainedRow>(text: &str) -> Result<(), &'static str> {
+    crate::wire::strict_json::validate_shape(text.as_bytes(), &Shape::Array(&T::SCHEMA), text.len())
+        .map_err(|_| "invalid portal list rows")
+}
+
 trait RetainedRow: Serialize {
+    const SCHEMA: Shape<'static>;
     fn reflects(&self, evidence: &crate::wire::product::evidence::Evidence) -> bool;
 }
 
 impl RetainedRow for Zone {
+    const SCHEMA: Shape<'static> = Shape::Object(&[
+        ShapeField {
+            name: "id",
+            shape: Shape::Any,
+        },
+        ShapeField {
+            name: "uuid",
+            shape: Shape::Any,
+        },
+        ShapeField {
+            name: "name",
+            shape: Shape::Any,
+        },
+        ShapeField {
+            name: "zoneType",
+            shape: Shape::Any,
+        },
+        ShapeField {
+            name: "isDefault",
+            shape: Shape::Any,
+        },
+        ShapeField {
+            name: "description",
+            shape: Shape::Any,
+        },
+        ShapeField {
+            name: "isEnabled",
+            shape: Shape::Any,
+        },
+        ShapeField {
+            name: "volumeCount",
+            shape: Shape::Any,
+        },
+        ShapeField {
+            name: "serverCount",
+            shape: Shape::Any,
+        },
+        ShapeField {
+            name: "openstackZone",
+            shape: Shape::Any,
+        },
+        ShapeField {
+            name: "ipRanges",
+            shape: Shape::Any,
+        },
+    ]);
+
     fn reflects(&self, evidence: &crate::wire::product::evidence::Evidence) -> bool {
         evidence.serialized_output_reflects(self)
     }
 }
 
 impl RetainedRow for QuotaRow {
+    const SCHEMA: Shape<'static> = Shape::Any;
+
     fn reflects(&self, evidence: &crate::wire::product::evidence::Evidence) -> bool {
         evidence.serialized_output_reflects(&self.0.fields)
     }
