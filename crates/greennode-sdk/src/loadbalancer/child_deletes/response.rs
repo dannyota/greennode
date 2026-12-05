@@ -293,6 +293,7 @@ impl Client {
         wait: &RequestContext,
         child: &Child<'_>,
         evidence: &mut Evidence,
+        gate: &SourceSet,
         continuation: &mut SourceSet,
         target_lock: Option<&crate::wire::product::target_lock::TargetLock>,
     ) -> Result<bool, Box<Error>> {
@@ -321,7 +322,14 @@ impl Client {
             .child_listed(wait, child, (&*continuation, target_lock), evidence)
             .await
             .map_err(|error| child.unconfirmed(evidence, *error))?;
-        let mut sources = continuation.clone();
+        let mut sources = gate.clone();
+        if let Some(lock) = target_lock {
+            sources.extend(
+                &lock
+                    .sources()
+                    .map_err(|error| child.unconfirmed(evidence, *error))?,
+            );
+        }
         sources.extend(
             listed
                 .sources()

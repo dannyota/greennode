@@ -70,7 +70,7 @@ const ZONE: Shape<'_> = shape!("uuid";);
 pub(super) const LOAD_BALANCER: Shape<'_> = shape!(
     "uuid", "name", "displayStatus", "address", "privateSubnetId", "privateSubnetCidr",
     "type", "displayType", "loadBalancerSchema", "packageId", "description", "location",
-    "createdAt", "updateAt", "progressStatus", "status", "backendSubnetId", "internal",
+    "createdAt", "updatedAt", "progressStatus", "status", "backendSubnetId", "internal",
     "autoScalable", "zoneId", "minSize", "maxSize", "totalNodes";
     "nodes" => Shape::Array(&NODE), "zone" => ZONE,
 );
