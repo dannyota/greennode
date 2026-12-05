@@ -148,7 +148,7 @@ impl ConfigOptions {
     }
     /// Enables disk token caching in the specified directory.
     pub fn with_token_cache(mut self, path: std::path::PathBuf) -> Self {
-        self.token_cache = Some(path);
+        self.token_cache = (!path.as_os_str().is_empty()).then_some(path);
         self
     }
     /// Selects the management region.
@@ -276,9 +276,7 @@ impl Config {
         let profile = settings::select_profile(&settings_options, &source)
             .map_err(|_| crate::Error::new(crate::ErrorClass::InvalidConfig))?;
         let credential_options = options.credential_options();
-        let kind = credentials::select_options(&credential_options)
-            .map_err(|e| *e)?
-            .ok_or_else(|| crate::Error::new(crate::ErrorClass::NoCredentials))?;
+        let kind = credentials::select_new_options(&credential_options)?;
         let cdn_key = credentials::validate_cdn(credential_options.cdn_key).map_err(|e| *e)?;
         let selected = credentials::Selected {
             source: credentials::Source::Options,
@@ -291,7 +289,9 @@ impl Config {
             &region,
             profile,
             options.project_id,
-            options.token_cache,
+            options
+                .token_cache
+                .map(|path| load::anchor_cache(path, std::path::absolute(".").ok().as_deref())),
             None,
             (options.iam_details, options.endpoint_overrides, clock),
         )?;

@@ -6,6 +6,17 @@ use std::sync::{
     atomic::{AtomicBool, Ordering},
 };
 
+pub(super) fn anchor_cache(
+    path: std::path::PathBuf,
+    cwd: Option<&std::path::Path>,
+) -> std::path::PathBuf {
+    if path.is_relative() {
+        cwd.map_or(path.clone(), |cwd| cwd.join(&path))
+    } else {
+        path
+    }
+}
+
 const CREDENTIAL_VARIABLES: [&str; 16] = [
     "GREENNODE_ACCESS_TOKEN",
     "GREENNODE_CLIENT_ID",
@@ -171,13 +182,9 @@ fn load_local(
         region,
         resolved.profile,
         resolved.project_id,
-        options.token_cache.map(|path| {
-            if path.is_relative() {
-                cwd.as_ref().map_or(path.clone(), |cwd| cwd.join(&path))
-            } else {
-                path
-            }
-        }),
+        options
+            .token_cache
+            .map(|path| anchor_cache(path, cwd.as_deref())),
         source.home.filter(|path| path.is_absolute()),
         (options.iam_details, options.endpoint_overrides, clock),
     )?;
