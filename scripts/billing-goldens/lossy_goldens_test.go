@@ -8,7 +8,6 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
-	"unicode/utf8"
 )
 
 func TestBillingLossyGoldens(t *testing.T) {
@@ -60,12 +59,6 @@ func TestBillingLossyGoldens(t *testing.T) {
 				if err := root.ExecuteContext(context.Background()); err != nil || stderr.Len() != 0 {
 					t.Fatalf("%s %s %s %q failed: %v", test.command, input.name, output.format, output.query, err)
 				}
-				if test.route == "resources" && input.name == "invalid-byte" && output.format == "json" && output.query == "" {
-					if utf8.Valid(stdout.Bytes()) {
-						t.Fatal("expected the Go RawMessage output to preserve the invalid byte")
-					}
-					continue
-				}
 				cases = append(cases, golden{test.command, input.name, output.format, output.query, stdout.String()})
 			}
 		}
@@ -74,7 +67,7 @@ func TestBillingLossyGoldens(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(out, "lossy-go-v1.8.0.json"), append(data, '\n'), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(out, "lossy-go-v1.8.7.json"), append(data, '\n'), 0o644); err != nil {
 		t.Fatal(err)
 	}
 }

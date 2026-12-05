@@ -364,7 +364,7 @@ and exclusive options (`--zone-id` against `--volume-type-zone-id`).
 `make wiki-check`, run by `make check` and required CI, fails if regenerated
 pages differ and names only the files; it and `make wiki` refuse symlinks.
 `tests/help_parity.rs` checks each shipped command's CLI help and wiki notes
-separately against Go-rendered `tests/parity/help-v1.8.0.json`, allowing only
+separately against Go-rendered `tests/parity/help-v1.8.7.json`, allowing only
 `help-exceptions.json`. Test `configure` syntax, key positions and masking.
 Generate `crates/greennode/tests/parity/shipped-commands.json` with the hidden
 `__command-inventory` command: a JSON array of visible command lines as typed,
@@ -386,15 +386,15 @@ file selection, guard priority, quote reads, EOF, cancellation, echo
 restoration, Windows prompt refusal and pipe input, lock contention, permissions
 and atomic replacement. Test projections against [goldens].
 
-[baseline]: https://github.com/dannyota/vngcloud/blob/v1.8.0/docs/design/cli.md
+[baseline]: https://github.com/dannyota/vngcloud/blob/v1.8.7/docs/design/cli.md
 [reads]:
-  https://github.com/dannyota/vngcloud/blob/v1.8.0/docs/design/cli-reads.md
+  https://github.com/dannyota/vngcloud/blob/v1.8.7/docs/design/cli-reads.md
 [usability]:
-  https://github.com/dannyota/vngcloud/blob/v1.8.0/docs/design/cli-usability.md
+  https://github.com/dannyota/vngcloud/blob/v1.8.7/docs/design/cli-usability.md
 [writes]:
-  https://github.com/dannyota/vngcloud/blob/v1.8.0/docs/adr/0002-write-api-conventions.md
+  https://github.com/dannyota/vngcloud/blob/v1.8.7/docs/adr/0002-write-api-conventions.md
 [toggles]:
-  https://github.com/dannyota/vngcloud/blob/v1.8.0/docs/adr/0003-toggle-writes.md
+  https://github.com/dannyota/vngcloud/blob/v1.8.7/docs/adr/0003-toggle-writes.md
 [password]: https://docs.rs/rpassword/7.5.5/rpassword/
 [file-lock]: https://doc.rust-lang.org/std/fs/struct.File.html#method.try_lock
 [goldens]: cli-output.md#goldens

@@ -37,7 +37,7 @@ surcharge on the flavor, 85,140 VND a month on s2-general-1x2 live, not on disk
 size.
 
 The command that finds each ID create-server takes is on
-[IDs for Create Server](https://github.com/dannyota/vngcloud/blob/v1.8.0/docs/wiki/IDs-for-Create-Server.md).
+[IDs for Create Server](https://github.com/dannyota/vngcloud/blob/v1.8.7/docs/wiki/IDs-for-Create-Server.md).
 
 If this resource is managed by OpenTofu or Terraform, a write made here drifts
 from that tracked state; keep such a resource's writes in the tool that manages
@@ -130,7 +130,10 @@ PrivateKey field always reads "[redacted]", and a SecretFile field names the
 path. --secret-file must not already exist, symlink included, checked before any
 request. If writing it fails after the create, the new key is deleted through
 the SDK and the command exits 1 with error code SecretFileFailed; if that delete
-also fails, the message names the key only by its ID.
+also fails, the message names the key only by its ID. The key counts as deleted
+only when the delete succeeds or the service answers its 400 "Cannot get ssh key
+with id \<id>" for that exact ID; a 404, a redirect or any other failure is
+reported as a failed delete, and no second delete is sent.
 
 | Flag            | Type     | Required |
 | --------------- | -------- | -------- |
@@ -145,19 +148,15 @@ greennode compute create-ssh-key --name <name> --secret-file <secret-file>
 
 Kind: Write, destructive.
 
-Destroys the server; there is no undo. Without --delete-volumes, every attached
-data volume stays and keeps being billed. The boot volume always goes with the
-server, with or without --delete-volumes. Without --no-wait, this command reads
-each kept volume back after the delete settles and prints the still-existing
-ones as KeptVolumeIDs, so nothing costing money goes unnoticed; with --no-wait,
-KeptVolumeIDs instead names every volume the server held before the delete,
-unconfirmed. With --delete-volumes, every attached volume is sent for deletion
-with the server, data included, and DeletedVolumeIDs names them; a timeout or
-ERROR during the wait below still prints DeletedVolumeIDs, but only as requested
-for deletion, not confirmed deleted. Without --no-wait, waits up to 10 minutes
-for the server to reach 404 or DELETED; a timeout, or ERROR during that wait, is
-NotSettled or WriteFailed, but a rerun is always safe, since this command reads
-the server first every time.
+Destroys the server; there is no undo. Without --delete-volumes, attached data
+volumes remain billable and the boot volume is deleted with the server. After a
+settled delete, KeptVolumeIDs includes each data volume unless a verified 404
+proves it absent; --no-wait lists the pre-delete volumes without confirmation.
+With --delete-volumes, DeletedVolumeIDs names volumes requested for deletion,
+not confirmed deleted. Without --no-wait, waits up to 10 minutes for a verified
+404 or DELETED; an unverified 404 or timeout returns NotSettled (exit 1), and
+ERROR returns WriteFailed. A vServer endpoint override is refused before any
+request.
 
 If this resource is managed by OpenTofu or Terraform, a write made here drifts
 from that tracked state; keep such a resource's writes in the tool that manages
@@ -216,7 +215,7 @@ reject unsafe partial data. Guarded operations suppress response captures and
 recheck retained server output. The SDK limits each operation to 256 credentials
 and 256 KiB of credentials, 1,024 wire forms and 1 MiB, and 256 redaction values
 and 128 KiB. CLI JSON adds PublicIP; strict JSON consumers may need updates. See
-[Public address](https://github.com/dannyota/vngcloud/blob/v1.8.0/docs/wiki/Compute-Servers.md#public-address).
+[Public address](https://github.com/dannyota/vngcloud/blob/v1.8.7/docs/wiki/Compute-Servers.md#public-address).
 
 Read the bare address with:
 
@@ -391,7 +390,7 @@ Sold-out flavors stay listed with IsSoldOut true; drop them with --query
 "Items[?!IsSoldOut]".
 
 The command that finds each ID create-server takes is on
-[IDs for Create Server](https://github.com/dannyota/vngcloud/blob/v1.8.0/docs/wiki/IDs-for-Create-Server.md).
+[IDs for Create Server](https://github.com/dannyota/vngcloud/blob/v1.8.7/docs/wiki/IDs-for-Create-Server.md).
 
 | Flag               | Type     | Required |
 | ------------------ | -------- | -------- |
@@ -418,7 +417,7 @@ greennode compute list-gpu-images
 Kind: Read.
 
 The command that finds each ID create-server takes is on
-[IDs for Create Server](https://github.com/dannyota/vngcloud/blob/v1.8.0/docs/wiki/IDs-for-Create-Server.md).
+[IDs for Create Server](https://github.com/dannyota/vngcloud/blob/v1.8.7/docs/wiki/IDs-for-Create-Server.md).
 
 | Flag        | Type     | Required |
 | ----------- | -------- | -------- |
@@ -497,7 +496,7 @@ reject unsafe partial data. Guarded operations suppress response captures and
 recheck retained server output. The SDK limits each operation to 256 credentials
 and 256 KiB of credentials, 1,024 wire forms and 1 MiB, and 256 redaction values
 and 128 KiB. CLI JSON adds PublicIP; strict JSON consumers may need updates. See
-[Public address](https://github.com/dannyota/vngcloud/blob/v1.8.0/docs/wiki/Compute-Servers.md#public-address).
+[Public address](https://github.com/dannyota/vngcloud/blob/v1.8.7/docs/wiki/Compute-Servers.md#public-address).
 
 Select addresses with `--query 'Items[].PublicIP'`.
 
@@ -565,7 +564,7 @@ surcharge on the flavor, 85,140 VND a month on s2-general-1x2 live, not on disk
 size.
 
 The command that finds each ID create-server takes is on
-[IDs for Create Server](https://github.com/dannyota/vngcloud/blob/v1.8.0/docs/wiki/IDs-for-Create-Server.md).
+[IDs for Create Server](https://github.com/dannyota/vngcloud/blob/v1.8.7/docs/wiki/IDs-for-Create-Server.md).
 
 --attach-floating-ip includes the IP only for monthly creates in han-1 and
 hcm-3, using the resolved region before quoting. There, MaxPrice and

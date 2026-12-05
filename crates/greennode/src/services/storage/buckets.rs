@@ -417,7 +417,7 @@ operation!(
     &[],
     &[REGION],
     bucket_notes!(
-        "Prints `{\"Policy\": \"<document as a string>\"}`, and an empty string for a bucket with no policy. The server re-serializes the document, so compare decoded documents, not bytes. The policy template, which grants object work and nothing on the bucket's settings, is on the SDK page [Bucket policy](https://github.com/dannyota/vngcloud/blob/v1.8.0/docs/wiki/Storage-Bucket-Policy.md)."
+        "Prints `{\"Policy\": \"<document as a string>\"}`, and an empty string for a bucket with no policy. The server re-serializes the document, so compare decoded documents, not bytes. The policy template, which grants object work and nothing on the bucket's settings, is on the SDK page [Bucket policy](https://github.com/dannyota/vngcloud/blob/v1.8.7/docs/wiki/Storage-Bucket-Policy.md)."
     ),
     &[]
 );
@@ -522,7 +522,7 @@ pub(super) const PUT_POLICY: Operation = Operation {
     extra_flags: &[],
     json_fields: &[REGION],
     notes: bucket_notes!(
-        "`--policy` takes the document as JSON text or as `file://<path>`. A put replaces the whole policy. A document that is not a JSON object with a non-empty `Statement` array is refused with exit 2 before any request. The server refuses a document it cannot parse with error code `400` or `114` (exit 1). The server does not check principals: a policy that names no real principal is accepted and grants nothing, so copy `PrincipalARN` from ensure-service-account-principal and check access with the attached key. Needs `--yes` when an `Allow` statement's `Principal` contains `*` (the string, or the `AWS` string or list): that can let anyone on the internet use the bucket as the statement allows. A `Deny` statement with `*` needs no `--yes`. Other policies need no `--yes`, since a repeat put or a delete-bucket-policy undoes them. The data plane follows within about a second. The policy template, which grants object work and nothing on the bucket's settings, is on the SDK page [Bucket policy](https://github.com/dannyota/vngcloud/blob/v1.8.0/docs/wiki/Storage-Bucket-Policy.md)."
+        "`--policy` takes the document as JSON text or as `file://<path>`. A put replaces the whole policy. A document that is not a JSON object with a non-empty `Statement` array is refused with exit 2 before any request. The server refuses a document it cannot parse with error code `400` or `114` (exit 1). The server does not check principals: a policy that names no real principal is accepted and grants nothing, so copy `PrincipalARN` from ensure-service-account-principal and check access with the attached key. Needs `--yes` when an `Allow` statement's `Principal` contains `*` (the string, or the `AWS` string or list): that can let anyone on the internet use the bucket as the statement allows. A `Deny` statement with `*` needs no `--yes`. Other policies need no `--yes`, since a repeat put or a delete-bucket-policy undoes them. The data plane follows within about a second. The policy template, which grants object work and nothing on the bucket's settings, is on the SDK page [Bucket policy](https://github.com/dannyota/vngcloud/blob/v1.8.7/docs/wiki/Storage-Bucket-Policy.md)."
     ),
     handler: Some(Handler::new(
         &PUT_POLICY_INPUT,

@@ -16,6 +16,10 @@ func TestLoadBalancerPortChildDeletePartial(t *testing.T) {
 		lb: func(w http.ResponseWriter, r *http.Request) {
 			_, _ = w.Write([]byte(`{"data":{"uuid":"lb-1","progressStatus":"CREATED"}}`))
 		},
+		lb + "/listeners": func(w http.ResponseWriter, r *http.Request) {
+			w.WriteHeader(http.StatusForbidden)
+			_, _ = w.Write([]byte(`{"message":"lookup denied"}`))
+		},
 		lb + "/listeners/listener-1": func(w http.ResponseWriter, r *http.Request) {
 			if r.Method == http.MethodDelete {
 				deleted.Store(true)
@@ -28,7 +32,7 @@ func TestLoadBalancerPortChildDeletePartial(t *testing.T) {
 			}
 		},
 	})
-	root, stdout, stderr := newSvcRoot(t, fixture)
+	root, stdout, stderr := lockedGoldenRoot(t, fixture)
 	root.SetArgs([]string{"--region", "hcm-3", "--project-id", "proj-1", "loadbalancer", "delete-listener", "--load-balancer-id", "lb-1", "--listener-id", "listener-1", "--yes"})
 	err := root.Execute()
 	if err == nil || !deleted.Load() {
@@ -62,6 +66,9 @@ func TestLoadBalancerPortChildDeletes(t *testing.T) {
 					lb + "/listeners": func(w http.ResponseWriter, r *http.Request) {
 						_, _ = w.Write([]byte(`{"data":[]}`))
 					},
+					lb + "/pools": func(w http.ResponseWriter, r *http.Request) {
+						_, _ = w.Write([]byte(`{"data":[]}`))
+					},
 					lb + c.path: func(w http.ResponseWriter, r *http.Request) {
 						switch r.Method {
 						case http.MethodGet:
@@ -78,7 +85,7 @@ func TestLoadBalancerPortChildDeletes(t *testing.T) {
 						}
 					},
 				})
-				root, stdout, stderr := newSvcRoot(t, fixture)
+				root, stdout, stderr := lockedGoldenRoot(t, fixture)
 				root.SetArgs(append([]string{"--region", "hcm-3", "--project-id", "proj-1", "--output", format, "loadbalancer", c.name, "--load-balancer-id", "lb-1", "--yes"}, c.args...))
 				if err := root.Execute(); err != nil {
 					t.Fatal(err)

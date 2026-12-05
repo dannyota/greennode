@@ -111,7 +111,7 @@ pub(super) const SERVICE: Service = Service {
     name: "backup",
     short_help: "Backup backends and policies",
     notes: &[
-        "Works in `hcm-3` and `han-1`. `--project-id` does not scope these reads.\nBackup Center is separate from `volume` snapshots; see\n[Backup Center](https://github.com/dannyota/vngcloud/blob/v1.8.0/docs/wiki/Backup.md).",
+        "Works in `hcm-3` and `han-1`. `--project-id` does not scope these reads.\nBackup Center is separate from `volume` snapshots; see\n[Backup Center](https://github.com/dannyota/vngcloud/blob/v1.8.7/docs/wiki/Backup.md).",
         "Every list prints `{\"Items\": [...]}` with page metadata beside `Items`,\nso a `--query` starts with `Items`.",
     ],
     error_rules: &[],

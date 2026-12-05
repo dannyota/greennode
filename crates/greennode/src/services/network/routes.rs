@@ -245,7 +245,7 @@ pub(super) const LIST_VPN_CONNECTIONS: Operation = read!(
         "  --query \"Items[].{ID:UUID,Name:VPNName,Sites:length(VPNSites),\\\n",
         "Status:Status,Tunnels:length(VPNSites[].Tunnels[])}\" --output table"
     )),
-    &["Reads one page in `hcm-3` or `han-1`. Read-only profiles can run this command.\n`--page` defaults to 1 and `--size` defaults to 10. No automatic paging occurs.\nLive multi-page behavior remains unverified. Sites and tunnels are inline.\nTable and text output use one row per VPN with compact JSON for nested fields.\nThe example selects site and tunnel counts instead. Status describes\nprovisioning, not working VPN connectivity. Pre-shared keys are omitted.\nServer error messages and codes are withheld. See [Network VPN](https://github.com/dannyota/vngcloud/blob/v1.8.0/docs/wiki/Network-VPN.md)."],
+    &["Reads one page in `hcm-3` or `han-1`. Read-only profiles can run this command.\n`--page` defaults to 1 and `--size` defaults to 10. No automatic paging occurs.\nLive multi-page behavior remains unverified. Sites and tunnels are inline.\nTable and text output use one row per VPN with compact JSON for nested fields.\nThe example selects site and tunnel counts instead. Status describes\nprovisioning, not working VPN connectivity. Pre-shared keys are omitted.\nServer error messages and codes are withheld. See [Network VPN](https://github.com/dannyota/vngcloud/blob/v1.8.7/docs/wiki/Network-VPN.md)."],
     [PAGE => int_field!("Page", PAGE, page), SIZE => int_field!("Size", SIZE, size)]
 );
 

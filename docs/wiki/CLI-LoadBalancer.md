@@ -189,10 +189,10 @@ greennode loadbalancer create-pool --load-balancer-id <load-balancer-id> --name 
 
 Kind: Write, destructive.
 
-Guard reads may run. Refuses before sending the mutation a certificate a
-listener still uses (error code ResourceInUse), read first with get-certificate.
-A deleted certificate needs its key again to re-import, and the key may no
-longer exist anywhere else, so this needs --yes.
+Reads the certificate. Refuses before deletion when a certificate a listener
+still uses (error code ResourceInUse), read first with get-certificate. A
+deleted certificate needs its key again to re-import, and the key may no longer
+exist anywhere else, so this needs --yes.
 
 | Flag               | Type     | Required |
 | ------------------ | -------- | -------- |
@@ -208,7 +208,11 @@ Kind: Write, destructive.
 
 Waits, within the pre-write bound, until the load balancer and the listener are
 both not busy (error code ResourceBusy, nothing sent, past that bound), then
-sends the DELETE.
+sends the DELETE as a guarded write that a caller change refuses. The first read
+of the load balancer fixes the project and is NotFound only for a proven 404;
+any other 404 sends nothing. Without --no-wait, it waits until the load
+balancer's listener list omits the listener, the listener is not ERROR, and the
+load balancer is CREATED; any other reply is NotSettled.
 
 | Flag                 | Type     | Required |
 | -------------------- | -------- | -------- |
@@ -228,7 +232,8 @@ Reads the load balancer first: an unknown --load-balancer-id is NotFound, and
 one already DELETING is waited on rather than sent a second DELETE. Deleting a
 load balancer loses its address and its prepaid time for good; what happens to
 its listeners and pools, if any exist, is unverified live. Without --no-wait,
-waits up to 15 minutes for the load balancer to 404; ERROR during that wait is
+waits up to 15 minutes for the load balancer to 404, counted only when the JSON
+message names it; any other 404 is NotSettled; ERROR during that wait is
 WriteFailed, and a timeout is NotSettled, but a rerun is always safe: this
 command reads first.
 
@@ -264,10 +269,15 @@ greennode loadbalancer delete-policy --load-balancer-id <load-balancer-id> --lis
 
 Kind: Write, destructive.
 
-Guard reads may run. Refuses before sending the mutation a pool a listener still
-names as its default pool (error code ResourceInUse), found by listing the load
+Lists listeners. Refuses before deletion when a pool a listener still names as
+its default pool (error code ResourceInUse), found by listing the load
 balancer's listeners; a policy that redirects to the pool is left to the
-server's own refusal, which this command maps the same way.
+server's own refusal, which this command maps the same way. Without --no-wait,
+it waits until the load balancer's pool list omits the pool, the pool is not
+ERROR, and the load balancer is CREATED; any other reply is NotSettled. The
+DELETE is a guarded write that a caller change refuses. The first read of the
+load balancer fixes the project and is NotFound only for a proven 404; any other
+404 sends nothing.
 
 | Flag                 | Type     | Required |
 | -------------------- | -------- | -------- |

@@ -176,7 +176,7 @@ fn resources_list_matches_baseline_goldens() {
 }
 
 #[test]
-fn lossy_billing_strings_match_go_goldens_and_recorded_differences() {
+fn lossy_billing_strings_match_go_goldens() {
     #[derive(serde::Deserialize)]
     struct Golden {
         command: String,
@@ -187,7 +187,7 @@ fn lossy_billing_strings_match_go_goldens_and_recorded_differences() {
     }
 
     let goldens: Vec<Golden> =
-        serde_json::from_str(include_str!("../fixtures/billing/lossy-go-v1.8.0.json")).unwrap();
+        serde_json::from_str(include_str!("../fixtures/billing/lossy-go-v1.8.7.json")).unwrap();
     let resources = RESOURCES.replacen("10000000.123456789", "123", 1);
     for golden in goldens {
         let token = match golden.input.as_str() {
@@ -235,21 +235,7 @@ fn lossy_billing_strings_match_go_goldens_and_recorded_differences() {
         for invalid in bytes.iter_mut().filter(|byte| **byte == 0) {
             *invalid = 0xff;
         }
-        if golden.command == "list-resources"
-            && golden.input == "surrogate"
-            && golden.format == "json"
-            && golden.query.is_empty()
-        {
-            let other = resources.replacen(r#""status": 1"#, "\"status\": \"\0\"", 1);
-            let mut other = other.into_bytes();
-            *other.iter_mut().find(|byte| **byte == 0).unwrap() = 0xff;
-            let expected = golden.stdout.replace(r#""\ud800""#, "\"�\"");
-            assert_ne!(expected, golden.stdout);
-            run(other, &expected);
-            run(bytes, &expected);
-        } else {
-            run(bytes, &golden.stdout);
-        }
+        run(bytes, &golden.stdout);
     }
 }
 

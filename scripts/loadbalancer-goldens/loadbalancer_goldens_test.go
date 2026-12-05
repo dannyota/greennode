@@ -111,7 +111,9 @@ func TestLoadBalancerPortDeletes(t *testing.T) {
 					switch r.Method {
 					case http.MethodGet:
 						if deleted.Load() {
+							w.Header().Set("Content-Type", "application/json")
 							w.WriteHeader(http.StatusNotFound)
+							_, _ = fmt.Fprintf(w, `{"message":"Cannot get load balancer with id %s in this project or it was deleted"}`, c.id)
 							return
 						}
 						_, _ = w.Write([]byte(c.detail))
@@ -122,7 +124,7 @@ func TestLoadBalancerPortDeletes(t *testing.T) {
 						t.Error("unexpected method")
 					}
 				}})
-				root, stdout, stderr := newSvcRoot(t, fixture)
+				root, stdout, stderr := lockedGoldenRoot(t, fixture)
 				root.SetArgs([]string{"--region", "hcm-3", "--project-id", "proj-1", "--output", format, "loadbalancer", c.name, c.idFlag, c.id, "--yes"})
 				if err := root.Execute(); err != nil {
 					t.Fatal(err)

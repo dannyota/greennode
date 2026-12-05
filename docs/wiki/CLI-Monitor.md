@@ -215,7 +215,7 @@ concurrent matching create can satisfy it without order identity proof.
 --no-wait leaves an open unconfirmed attempt. --query refuses. Serialize writes
 and retain a durable pending marker; use read-only reconciliation after
 uncertainty. No raw create success body was retained. See
-[free Synthetic create](https://github.com/dannyota/vngcloud/blob/v1.8.0/docs/wiki/Monitor-Synthetic-Quota.md#free-synthetic-create).
+[free Synthetic create](https://github.com/dannyota/vngcloud/blob/v1.8.7/docs/wiki/Monitor-Synthetic-Quota.md#free-synthetic-create).
 
 | Flag           | Type      | Required |
 | -------------- | --------- | -------- |
@@ -313,8 +313,11 @@ Deletes an ACTIVE Email or SMS quota with auto-renew and POC off. Requires
 --yes; read-only refuses before requests. --expected-quota-id binds the intended
 snapshot, but the kind-wide server request has no conditional identity guard.
 Deleted quotas cannot be recovered by these commands. Purge remains unavailable.
-Partial output includes Stage on uncertain errors. Reconcile with reads and
-console billing; never retry automatically. See Monitor Quotas.
+Verifies the principal before and after the single DELETE, refuses redirects,
+and confirms deletion only from the quota read's exact 404 body; any other 404
+is InvalidResponse before the send and NotSettled after it. Partial output
+includes Stage on uncertain errors. Reconcile with reads and console billing;
+never retry automatically. See Monitor Quotas.
 
 | Flag                                  | Type     | Required |
 | ------------------------------------- | -------- | -------- |
@@ -335,10 +338,11 @@ and --expected-quota-id. Only ACTIVE unexpired quotas with POC and auto-renew
 off are supported. Purge and --query refuse. Read-only refuses before requests.
 Every return prints Quota, Stage, Purged false, and Effect, including preflight
 errors. Sends the ID-less DELETE once and confirms only exact quota-route
-absence within 60 seconds. The target snapshot cannot prove which resource the
-server deleted; a replacement race remains. NotSettled retains the attempt.
-Never recreate checks or quota automatically; use read-only reconciliation. See
-[Synthetic deletion](https://github.com/dannyota/vngcloud/blob/v1.8.0/docs/wiki/Monitor-Synthetic-Quota.md#delete).
+absence under the same verified principal within 60 seconds; an unproven 404 is
+never NotFound. The target snapshot cannot prove which resource the server
+deleted; a replacement race remains. NotSettled retains the attempt. Never
+recreate checks or quota automatically; use read-only reconciliation. See
+[Synthetic deletion](https://github.com/dannyota/vngcloud/blob/v1.8.7/docs/wiki/Monitor-Synthetic-Quota.md#delete).
 
 | Flag                  | Type     | Required |
 | --------------------- | -------- | -------- |
@@ -369,7 +373,7 @@ selected action. --no-wait leaves an unconfirmed attempt. A renew-only identity
 gets Forbidden (exit 1) with Action recover on expired trash. Serialize jobs,
 persist a durable pending marker, and reconcile missing or unconfirmed output
 with reads before further writes. See
-[Monitor Synthetic Quota](https://github.com/dannyota/vngcloud/blob/v1.8.0/docs/wiki/Monitor-Synthetic-Quota.md#synthetic-ensure).
+[Monitor Synthetic Quota](https://github.com/dannyota/vngcloud/blob/v1.8.7/docs/wiki/Monitor-Synthetic-Quota.md#synthetic-ensure).
 
 | Flag                  | Type      | Required |
 | --------------------- | --------- | -------- |
@@ -529,7 +533,7 @@ create-synthetic-quota for a free quota. Auto-renew enable sends once; the
 observed free Basic quota returned BadRequest (400, exit 1). Disable remains
 unavailable. Guarded free create, recovery, renewal, and destructive delete are
 available. See
-[Monitor Synthetic Quota](https://github.com/dannyota/vngcloud/blob/v1.8.0/docs/wiki/Monitor-Synthetic-Quota.md).
+[Monitor Synthetic Quota](https://github.com/dannyota/vngcloud/blob/v1.8.7/docs/wiki/Monitor-Synthetic-Quota.md).
 
 No fields.
 
@@ -830,7 +834,7 @@ the account's catalog. Only Basic with 10 API tests and one location is
 live-verified. Ignores MaxPrice and NoWait; their flags are hidden. Uses class
 unit prices, never v1 prices. Paid classes refuse. Read-only permits this quote;
 it never sends an order. See
-[free Synthetic create](https://github.com/dannyota/vngcloud/blob/v1.8.0/docs/wiki/Monitor-Synthetic-Quota.md#free-synthetic-create).
+[free Synthetic create](https://github.com/dannyota/vngcloud/blob/v1.8.7/docs/wiki/Monitor-Synthetic-Quota.md#free-synthetic-create).
 
 | Flag                                     | Type      | Required |
 | ---------------------------------------- | --------- | -------- |
@@ -851,7 +855,7 @@ Kind: Read.
 Estimates one frozen month from the ACTIVE quota and identity-checked detail.
 Requires RFC 3339 ExpectedEndTime. Ignores MaxPrice, MaxDaysLeft, and NoWait;
 their flags are hidden. A quote never authorizes a write. See
-[Monitor Synthetic Quota](https://github.com/dannyota/vngcloud/blob/v1.8.0/docs/wiki/Monitor-Synthetic-Quota.md#synthetic-recovery-and-renewal).
+[Monitor Synthetic Quota](https://github.com/dannyota/vngcloud/blob/v1.8.7/docs/wiki/Monitor-Synthetic-Quota.md#synthetic-recovery-and-renewal).
 
 | Flag                                        | Type      | Required |
 | ------------------------------------------- | --------- | -------- |
@@ -880,7 +884,7 @@ ACTIVE read-back with a later expiry confirms. --no-wait leaves an open
 unconfirmed attempt. Uncertainty is NotSettled, exit 1, even over auth or
 NotFound. Serialize per account/kind and retain a durable pending marker.
 Reconcile with reads and console billing, never blind retries. See
-[Monitor Synthetic Quota](https://github.com/dannyota/vngcloud/blob/v1.8.0/docs/wiki/Monitor-Synthetic-Quota.md#unattended-ci)
+[Monitor Synthetic Quota](https://github.com/dannyota/vngcloud/blob/v1.8.7/docs/wiki/Monitor-Synthetic-Quota.md#unattended-ci)
 for the outcome and exit table. --expected-quota-id is required. Recovery
 requires expired IN-TRASH and starts a new term at recovery time.
 
@@ -910,7 +914,7 @@ ACTIVE read-back with a later expiry confirms. --no-wait leaves an open
 unconfirmed attempt. Uncertainty is NotSettled, exit 1, even over auth or
 NotFound. Serialize per account/kind and retain a durable pending marker.
 Reconcile with reads and console billing, never blind retries. See
-[Monitor Synthetic Quota](https://github.com/dannyota/vngcloud/blob/v1.8.0/docs/wiki/Monitor-Synthetic-Quota.md#unattended-ci)
+[Monitor Synthetic Quota](https://github.com/dannyota/vngcloud/blob/v1.8.7/docs/wiki/Monitor-Synthetic-Quota.md#unattended-ci)
 for the outcome and exit table. --expected-end-time is required as RFC 3339.
 ACTIVE future expiry is required. --max-days-left 7 avoids the visible early 409
 Conflict.

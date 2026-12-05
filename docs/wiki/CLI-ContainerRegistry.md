@@ -64,9 +64,9 @@ greennode containerregistry create-user --name <name> --secret-file <secret-file
 
 Kind: Write, destructive.
 
-Guard reads may run. Refuses before sending the mutation a repository that still
-holds images (error code RepositoryNotEmpty); delete the images with docker or
-the console first. Attached users are not a guard: they keep existing and lose
+Reads the repository. Refuses before deletion when a repository still holds
+images (error code RepositoryNotEmpty); delete the images with docker or the
+console first. Attached users are not a guard: they keep existing and lose
 access to the deleted repository. Without --no-wait, waits up to 60 seconds for
 a read of the repository to report it gone; a timeout, or any other failure
 during that wait, is NotSettled, but this command always reads first, so a rerun

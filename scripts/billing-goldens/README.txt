@@ -1,4 +1,4 @@
-Baseline: vngcloud v1.7.0, commit 8cc8463df39a9c72fa32dcfb359c09618402288f.
+Baseline: vngcloud v1.8.7, commit 2c3824a6bac41ed07999e14d4a0e3ede3207f922.
 
 Archive the tag into an empty temporary directory. Copy billing_goldens_test.go
 into its internal/cli directory. Set BILLING_GOLDEN_DIR to an empty output
@@ -31,21 +31,19 @@ For the six budget and threshold writes, use '^TestBillingBudgetWriteGoldens$'
 with billing_goldens_test.go and the same setup. Copy the eighteen files to
 crates/greennode/tests/fixtures/billing/.
 
-For the response validation corpus, use vngcloud v1.8.0, commit
-85458dfb6b373116be410ec8be845257ad545f96, with Go 1.27.4 and its default
+For the response validation corpus, use vngcloud v1.8.7, commit
+2c3824a6bac41ed07999e14d4a0e3ede3207f922, with Go 1.27.4 and its default
 JSON implementation. Copy billing_goldens_test.go into the archived module's
 internal/cli directory and run go test ./internal/cli
 -run '^TestBillingValidationGoldens$' -count=1 with the same offline setup.
-Copy validation-go-v1.8.0.json to crates/greennode/tests/fixtures/billing/.
+Copy validation-go-v1.8.7.json to crates/greennode/tests/fixtures/billing/.
 The generator runs all 17 billing commands against loopback responses and
 records full stdout, exit codes, and Go CLI error diagnostics. The generator
 and Rust replay default to the toy bearer test-token. Cases can override it
 to exercise short-credential redaction.
 
-For malformed response strings, use the same v1.8.0 and Go 1.27.4 setup.
+For malformed response strings, use the same v1.8.7 and Go 1.27.4 setup.
 Copy lossy_goldens_test.go into internal/cli and run go test ./internal/cli
--run '^TestBillingLossyGoldens$' -count=1. Copy lossy-go-v1.8.0.json to
-crates/greennode/tests/fixtures/billing/. The generator verifies that Go
-preserves invalid UTF-8 in direct RawMessage JSON. The Rust test expects
-U+FFFD for invalid bytes and lone surrogate escapes in direct raw JSON.
-It compares the agreeing cases with the Go goldens byte for byte.
+-run '^TestBillingLossyGoldens$' -count=1. Copy lossy-go-v1.8.7.json to
+crates/greennode/tests/fixtures/billing/. The generator records Go output for invalid UTF-8 and lone surrogate escapes.
+The Rust test compares the cases with the Go goldens byte for byte.

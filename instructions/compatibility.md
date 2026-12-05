@@ -4,7 +4,7 @@ Rules for building a command or service that is compatible with the Go SDK and C
 
 ## Baseline
 
-The baseline is [vngcloud](https://github.com/dannyota/vngcloud) at tag `v1.8.0`, commit `85458dfb6b373116be410ec8be845257ad545f96`. `make reference` clones that tag into `.reference/vngcloud` in the checkout where it runs. The directory is git-ignored and read-only. A brief gives its absolute path, because a worktree does not contain it.
+The baseline is [vngcloud](https://github.com/dannyota/vngcloud) at tag `v1.8.7`, commit `2c3824a6bac41ed07999e14d4a0e3ede3207f922`. `make reference` clones that tag into `.reference/vngcloud` in the checkout where it runs. The directory is git-ignored and read-only. A brief gives its absolute path, because a worktree does not contain it.
 
 Read only the tag. A newer vngcloud commit is not the contract until the owner moves the baseline and the [architecture](../docs/design/architecture.md#baseline) records it.
 
@@ -49,7 +49,7 @@ Billing is the template; copy its shape:
 - CLI: `src/services/<service>.rs` or `<service>/`, one input descriptor per operation with `pre_guard` set, registered in `services/mod.rs`; output keys, table columns and text come from the SDK projection.
 - Goldens: JSON, table and text for every command, generated in-process from the baseline with `scripts/billing-goldens/` (copy it per service), stored under `crates/greennode/tests/fixtures/<service>/`.
 - Tests: SDK loopback tests per operation; CLI in-process tests that build `Config` through the SDK `test-support` feature and compare stdout with the goldens; built-binary tests only for offline paths.
-- Finish with `shipped-commands.json` entries and `make wiki` to regenerate `docs/wiki` from `gen-docs` with the repository’s Markdown formatting. `make wiki-check` compares the result with the committed pages. Help must match the Go-rendered `tests/parity/help-v1.8.0.json` (regenerate with `scripts/help-goldens/`); a deliberate difference goes in `help-exceptions.json` with its reason.
+- Finish with `shipped-commands.json` entries and `make wiki` to regenerate `docs/wiki` from `gen-docs` with the repository’s Markdown formatting. `make wiki-check` compares the result with the committed pages. Help must match the Go-rendered `tests/parity/help-v1.8.7.json` (regenerate with `scripts/help-goldens/`); a deliberate difference goes in `help-exceptions.json` with its reason.
 
 ## Limits of fixture tests
 

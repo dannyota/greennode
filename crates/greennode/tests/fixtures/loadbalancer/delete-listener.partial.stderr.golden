@@ -1,1 +1,1 @@
-{"error":{"code":"NotSettled","message":"vngcloud: write outcome not confirmed: loadbalancer.DeleteListener: listener listener-1: loadbalancer.ListListeners: decision request failed (status 403)"}}
+{"error":{"code":"NotSettled","message":"vngcloud: write outcome not confirmed: loadbalancer.DeleteListener: listener listener-1: loadbalancer.DeleteListener: decision request failed (status 403)"}}

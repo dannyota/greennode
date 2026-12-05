@@ -7,14 +7,16 @@ use serde_json::{Value, value::RawValue};
 use super::*;
 use crate::cli::dispatch::LocalError;
 use crate::cli::input::{
-    DuplicateKey, JsonChecks, JsonObject, JsonSetter, JsonShape, NestedField, decode_list,
-    decode_struct, document_text, raw_members, validate_unique_keys,
+    JsonChecks, JsonObject, JsonSetter, JsonShape, NestedField, decode_list, decode_struct,
+    document_text, raw_members, validate_unique_keys,
 };
 use crate::cli::render::decode_string;
 
 const DOCUMENT_FILE: Field = flag("document-file", "string", false);
 const MISSING_STATEMENTS: &str = "create-policy needs Statements: pass --document-file <path> or set Statements with --cli-input-json";
 const DOCUMENT_SIZE: u64 = 64 * 1024;
+const DOCUMENT_ERROR: &str =
+    "--document-file must name a readable file containing a valid policy JSON document";
 
 struct PolicyInput<T> {
     sdk: T,
@@ -181,7 +183,7 @@ pub(super) const CREATE: Operation = Operation {
     json_fields: &[flag("Statements", "[]iam.Statement", true)],
     extra_flags: &[DOCUMENT_FILE],
     notes: &[
-        "Guard reads may run. Refuses before sending the mutation with error code PrivilegedChange when the statements grant an IAM write action; see the IAM design's guard rules. Never retried after a failure that may have already reached the server: list policies by --name before creating it again rather than repeating this command.",
+        "Reads the caller and IAM actions. Refuses before the create, with error code PrivilegedChange when the statements grant an IAM write action; see the IAM design's guard rules. Never retried after a failure that may have already reached the server: list policies by --name before creating it again rather than repeating this command.",
         "Statements has no flag of its own; set it with --document-file <path>, a JSON object in the console's own form, or --cli-input-json (Statements, its exact Go field name). --document-file wins when both are given. The file must be a regular file of at most 64 KiB, opened without following a FIFO or other special file, and is decoded with unknown fields refused: an AWS-style document (top-level Version and Statement, or a statement's own Action and Resource) exits 2 before any request instead of reaching the server as an empty policy. Keys match without regard to case, so get-policy's own Go field names (Statements, Effect, Actions, Resources) decode the same way as the console's lower-case ones. Repeated array and object fields are refused in nested structs in --cli-input-json and in policy documents supplied via --document-file. Example, granting a read-only vServer action:",
         "```json\n{\"statements\": [{\"effect\": \"allow\", \"actions\": [\"vserver:ListServers\"], \"resources\": [\"*\"]}]}\n```",
     ],
@@ -229,7 +231,7 @@ pub(super) const UPDATE: Operation = Operation {
     json_fields: &[flag("Statements", "*[]iam.Statement", false)],
     extra_flags: &[DOCUMENT_FILE],
     notes: &[
-        "Guard reads may run before the mutation. A managed policy returns ManagedPolicy. For other policies, SelfChange takes precedence over PrivilegedChange when the policy is attached to the caller directly, when the caller belongs to an attached group, or when the caller is a service account and the policy is attached to any service account. Otherwise, current or proposed IAM write permissions, or attachment to a protected principal or group, return PrivilegedChange. Sends a full PUT, filling any field left unset (Name, Description, Statements) from the policy's own current state first, so leaving out --document-file keeps the current statements rather than clearing them. The snapshot must explicitly identify the policy and carry its name and description. Sends once; an uncertain replacement returns NotSettled with the policy ID. Read and reconcile before another write.",
+        "Reads the caller, policy, IAM actions, and attachments. Refuses before the update, with error code ManagedPolicy when the policy is managed, SelfChange when it affects the caller's own rights, and PrivilegedChange when its current or proposed statements grant an IAM write action, or it is attached to a protected principal or group; see the IAM design's guard rules. Sends a full PUT, filling any field left unset (Name, Description, Statements) from the policy's own current state first, so leaving out --document-file keeps the current statements rather than clearing them. The snapshot must explicitly identify the policy and carry its name and description. Sends once; an uncertain replacement returns NotSettled with the policy ID. Read and reconcile before another write.",
         "Statements has no flag of its own; set it with --document-file <path>, a JSON object in the console's own form, or --cli-input-json (Statements, its exact Go field name). --document-file wins when both are given. The file must be a regular file of at most 64 KiB, opened without following a FIFO or other special file, and is decoded with unknown fields refused: an AWS-style document (top-level Version and Statement, or a statement's own Action and Resource) exits 2 before any request instead of reaching the server as an empty policy. Keys match without regard to case, so get-policy's own Go field names (Statements, Effect, Actions, Resources) decode the same way as the console's lower-case ones. Repeated array and object fields are refused in nested structs in --cli-input-json and in policy documents supplied via --document-file. Example, granting a read-only vServer action:",
         "```json\n{\"statements\": [{\"effect\": \"allow\", \"actions\": [\"vserver:ListServers\"], \"resources\": [\"*\"]}]}\n```",
     ],
@@ -267,35 +269,37 @@ async fn load_document(path: &str) -> Result<Option<Vec<sdk::Statement>>, LocalE
     let path = path.to_owned();
     tokio::task::spawn_blocking(move || read_document(&path))
         .await
-        .map_err(|_| LocalError::usage("--document-file: cannot read file"))?
+        .map_err(|_| LocalError::usage(DOCUMENT_ERROR))?
         .map(Some)
 }
 
 fn read_document(path: &str) -> Result<Vec<sdk::Statement>, LocalError> {
-    let file =
-        open_document(path).map_err(|_| LocalError::usage("--document-file: cannot open file"))?;
-    if !file.metadata().is_ok_and(|metadata| metadata.is_file()) {
-        return Err(LocalError::usage("--document-file: file must be regular"));
+    let file = open_document(path).map_err(|_| LocalError::usage(DOCUMENT_ERROR))?;
+    let metadata = file
+        .metadata()
+        .map_err(|_| LocalError::usage(DOCUMENT_ERROR))?;
+    if !metadata.is_file() {
+        return Err(LocalError::usage(
+            "--document-file must name a regular file",
+        ));
     }
     let mut bytes = Vec::new();
     file.take(DOCUMENT_SIZE + 1)
         .read_to_end(&mut bytes)
-        .map_err(|_| LocalError::usage("--document-file: cannot read file"))?;
+        .map_err(|_| LocalError::usage(DOCUMENT_ERROR))?;
     if bytes.len() as u64 > DOCUMENT_SIZE {
-        return Err(LocalError::usage("--document-file: file exceeds 64 KiB"));
+        return Err(LocalError::usage(
+            "--document-file file exceeds 65536 bytes",
+        ));
     }
-    let invalid = |_| LocalError::usage("--document-file: invalid policy document");
+    let invalid = |_| LocalError::usage(DOCUMENT_ERROR);
     let text = document_text(&bytes);
     let raw: Option<&RawValue> = serde_json::from_str(&text).map_err(|_| invalid(()))?;
     raw.map_or_else(
         || Ok(Vec::new()),
         |raw| {
-            validate_unique_keys(raw, |key| DOCUMENT_FIELDS.member(key)).map_err(|error| {
-                LocalError::usage(match error {
-                    DuplicateKey::Key => "--document-file: duplicate or invalid JSON key",
-                    DuplicateKey::Field => "--document-file: duplicate JSON field",
-                })
-            })?;
+            validate_unique_keys(raw, |key| DOCUMENT_FIELDS.member(key))
+                .map_err(|_| invalid(()))?;
             policy_document(raw).map_err(invalid)
         },
     )

@@ -1,4 +1,4 @@
-Baseline: vngcloud v1.8.0, commit 85458dfb6b373116be410ec8be845257ad545f96.
+Baseline: vngcloud v1.8.7, commit 2c3824a6bac41ed07999e14d4a0e3ede3207f922.
 
 Archive the pinned tag into an empty temporary directory and copy
 pricing_goldens_test.go into its internal/cli directory. Set PRICING_GOLDEN_DIR

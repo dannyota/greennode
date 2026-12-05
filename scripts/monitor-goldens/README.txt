@@ -1,4 +1,4 @@
-Baseline: vngcloud v1.8.0, commit 85458dfb6b373116be410ec8be845257ad545f96.
+Baseline: vngcloud v1.8.7, commit 2c3824a6bac41ed07999e14d4a0e3ede3207f922.
 
 Archive the tag into an empty temporary directory and copy
 monitor_goldens_test.go into internal/cli. Set MONITOR_FIXTURE_DIR to the
@@ -55,13 +55,15 @@ module. Use the same fixture directory and an empty output directory.
 
 Copy the four JSON files into crates/greennode-sdk/tests/fixtures/monitor/.
 
-For the four `delete-channel-*.stderr.golden` files, use a separate archive
-of vngcloud v1.8.3 (0c21540fbd2c2fa4a9a815230c8a76637d2ce463) with the same
+For the four `delete-channel-*.stderr.golden` files, use the pinned archive with the same
 temporary HOME, cache settings, and loopback access. Run:
 
     GOPROXY=off GOTOOLCHAIN=local go test ./internal/cli -run '^TestMonitorChannelDeleteErrorGoldens$' -count=1
 
-With the same v1.8.3 archive and settings, generate
+With the same pinned archive and settings, generate
 `resend-duplicate-folded.stderr.golden` with:
 
     GOPROXY=off GOTOOLCHAIN=local go test ./internal/cli -run '^TestMonitorDuplicateInputErrorGolden$' -count=1
+
+Copy scripts/lock-goldens/lock_goldens_test.go into internal/cli alongside the
+generator. Its transport serves canonical endpoint requests in memory.

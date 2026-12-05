@@ -78,7 +78,7 @@ pub(super) const DELETE_CLUSTER: Operation = Operation {
     json_fields: &[],
     extra_flags: &[],
     notes: &[
-        "Deletes the cluster named by exact ID, public or private. A 404 after a successful preflight read confirms deletion. Deletion does not promise a refund.",
+        "Deletes the cluster named by exact ID, public or private. The preflight, the delete and the confirmation use one credential; a missing cluster is NotFound only for an empty 404 with no content type. Only an empty 404 with no content type, under that credential, confirms deletion; any other 404, or a credential change, is NotSettled and `Deleted` stays false. Deletion does not promise a refund.",
     ],
     handler: Some(Handler::new(&INPUT, |operation, matches, invocation| {
         Box::pin(dispatch::management(

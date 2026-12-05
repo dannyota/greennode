@@ -117,7 +117,11 @@ func TestVolumeGoldens(t *testing.T) {
 		for _, format := range []string{"json", "table", "text"} {
 			t.Run(tc.command+"/"+format, func(t *testing.T) {
 				fixture := newSvcFixture(tc.routes)
-				root, stdout, stderr := newSvcRoot(t, fixture)
+				makeRoot := newSvcRoot
+				if tc.command == "delete-volume" {
+					makeRoot = lockedGoldenRoot
+				}
+				root, stdout, stderr := makeRoot(t, fixture)
 				if tc.command == "list-snapshot-backends" || tc.command == "list-snapshot-policies" {
 					root, stdout, stderr = newSnapshotReadRoot(t, fixture)
 				}

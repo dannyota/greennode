@@ -1,4 +1,4 @@
-Baseline: vngcloud v1.8.0, commit 85458dfb6b373116be410ec8be845257ad545f96.
+Baseline: vngcloud v1.8.7, commit 2c3824a6bac41ed07999e14d4a0e3ede3207f922.
 
 Archive the pinned tag into an empty temporary directory. Copy
 `iam_goldens_test.go` into the archive's `internal/cli` directory and copy
@@ -33,12 +33,10 @@ It reads and writes `user-writes/` in the same fixture directory. Run:
 
     GOPROXY=off GOTOOLCHAIN=local go test ./internal/cli -run '^TestIAMUserWritePortGoldens$' -count=1
 
-For the eight `policy-writes/policy-duplicate-*.stderr.golden` files, use a separate archive
-of vngcloud v1.8.3 (0c21540fbd2c2fa4a9a815230c8a76637d2ce463) with the same
+For the eight `policy-writes/policy-duplicate-*.stderr.golden` files, use the pinned archive with the same
 temporary HOME, cache settings, and loopback access. Run:
 
     GOPROXY=off GOTOOLCHAIN=local go test ./internal/cli -run '^TestIAMPolicyDuplicateErrorGoldens$' -count=1
 
 Copy `iam_writes_goldens_test.go` into `internal/cli` and create
-`$IAM_GOLDEN_DIR/policy-writes` first. The generator removes the temporary
-path from the Go `--document-file` diagnostic.
+`$IAM_GOLDEN_DIR/policy-writes` first. The generator checks that the Go `--document-file` diagnostic omits the path.

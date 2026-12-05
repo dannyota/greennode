@@ -182,7 +182,7 @@ func TestStorageBucketGoldens(t *testing.T) {
 		if result.err == nil || exitCode(result.err) != 2 || result.fixture.requestCount() != 0 || result.stdout != "" || classify(result.err).Code != "InvalidUsage" {
 			t.Fatal("missing policy file did not win over the read-only guard")
 		}
-		if !strings.Contains(classify(result.err).Message, "--policy:") {
+		if !strings.Contains(classify(result.err).Message, "--policy") {
 			t.Fatal("missing policy file did not report the policy flag")
 		}
 	})

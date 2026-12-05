@@ -259,7 +259,7 @@ fn authenticated_writer_refuses_reflected_pricing_coverage_diagnostics() {
 #[test]
 fn estimate_allow_partial_keeps_quotes_on_both_sides_of_a_storage_112() {
     let cases: Vec<serde_json::Value> = serde_json::from_str(include_str!(
-        "../../greennode-sdk/tests/fixtures/price_catalogue/go-v1.8.0.json"
+        "../../greennode-sdk/tests/fixtures/price_catalogue/go-v1.8.7.json"
     ))
     .unwrap();
     let case = cases

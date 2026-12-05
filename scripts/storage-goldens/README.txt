@@ -1,4 +1,4 @@
-Baseline: vngcloud v1.8.0, commit 85458dfb6b373116be410ec8be845257ad545f96.
+Baseline: vngcloud v1.8.7, commit 2c3824a6bac41ed07999e14d4a0e3ede3207f922.
 
 In an empty directory containing the baseline source, copy
 all *_test.go files from this directory into internal/cli.
@@ -15,7 +15,7 @@ into crates/greennode/tests/fixtures/storage/.
 Object goldens run the Go CLI against fixture clients or local guard
 refusals. The download destination is normalized to @destination@.
 
-Use vngcloud v1.8.4, commit ec33b5b19c710f67dc862d48f6534166da3e30b8,
+Use the pinned archive
 to regenerate put-bucket-policy-spelling.stderr.golden:
 
     go test ./internal/cli -run '^TestStorageBucketGoldens$/^policy-member-spelling$' -count=1

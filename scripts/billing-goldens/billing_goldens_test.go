@@ -288,7 +288,7 @@ func TestBillingValidationGoldens(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(os.Getenv("BILLING_GOLDEN_DIR"), "validation-go-v1.8.0.json"), append(data, '\n'), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(os.Getenv("BILLING_GOLDEN_DIR"), "validation-go-v1.8.7.json"), append(data, '\n'), 0o600); err != nil {
 		t.Fatal(err)
 	}
 }

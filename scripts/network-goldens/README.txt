@@ -1,4 +1,4 @@
-Baseline: vngcloud v1.8.0, commit 85458dfb6b373116be410ec8be845257ad545f96.
+Baseline: vngcloud v1.8.7, commit 2c3824a6bac41ed07999e14d4a0e3ede3207f922.
 
 Archive the tag into an empty directory and copy network_goldens_test.go into
 internal/cli. Set NETWORK_GOLDEN_DIR to the absolute path of
@@ -25,3 +25,6 @@ network_vpc_write_goldens_test.go into internal/cli and run:
 
 This generator reads vpc-writes.json from NETWORK_GOLDEN_DIR. The Rust CLI
 tests use the same sequence of synthetic responses and expected requests.
+
+Copy vpc_goldens_test.go into internal/cli and run the same command with
+`-run '^TestNetworkVPCGoldens$'` to generate the VPC inventory goldens.

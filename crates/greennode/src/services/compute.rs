@@ -208,7 +208,7 @@ pub(super) const SERVICE: Service = Service {
         operation!(
             GetServerInput, || sdk::GetServerInput::new(""), get_server, "get-server", "GetServer",
             "Get server", &[
-            "PublicIP is the canonical floating address derived from internal interfaces.\nExternal Interfaces never supply it; empty or ambiguous values do not prove\nthat no IP is allocated. Server read and rename responses are limited to\n8 MiB and reject unsafe partial data. Guarded operations suppress response captures and recheck retained server output. The SDK limits each operation to 256 credentials and 256 KiB of credentials, 1,024 wire forms and 1 MiB, and 256 redaction values and 128 KiB.\nCLI JSON adds PublicIP; strict JSON consumers may need updates. See [Public address](https://github.com/dannyota/vngcloud/blob/v1.8.0/docs/wiki/Compute-Servers.md#public-address).",
+            "PublicIP is the canonical floating address derived from internal interfaces.\nExternal Interfaces never supply it; empty or ambiguous values do not prove\nthat no IP is allocated. Server read and rename responses are limited to\n8 MiB and reject unsafe partial data. Guarded operations suppress response captures and recheck retained server output. The SDK limits each operation to 256 credentials and 256 KiB of credentials, 1,024 wire forms and 1 MiB, and 256 redaction values and 128 KiB.\nCLI JSON adds PublicIP; strict JSON consumers may need updates. See [Public address](https://github.com/dannyota/vngcloud/blob/v1.8.7/docs/wiki/Compute-Servers.md#public-address).",
             "Read the bare address with:",
             "```sh\ngreennode compute get-server --server-id <server-id> \\\n  --query Server.PublicIP --output text\n```",
         ], false, [
@@ -248,7 +248,7 @@ pub(super) const SERVICE: Service = Service {
             ListFlavorsInput, sdk::ListFlavorsInput::default, list_flavors, "list-flavors", "ListFlavors",
             "List flavors", &[
             "Set exactly one of --flavor-zone-id and --zone-id: neither, or both, exits 2 with the SDK's message before any request. --flavor-zone-id makes one request. --zone-id (a network zone, from portal list-zones) first lists that zone's flavor zones, then lists the flavors of each, one at a time: 1+N requests for N flavor zones. --name keeps only flavors whose Name equals it exactly, case included; use --query with contains() for a partial match. Rows follow the flavor zone order. FlavorZoneID distinguishes flavor zones; the SDK preserves the API's value and fills an empty value from the flavor zone used for that request. The provider's ZoneID is an internal zone UUID; if omitted by the API, the SDK fills ZoneID from --zone-id; with only --flavor-zone-id, it stays empty. Sold-out flavors stay listed with IsSoldOut true; drop them with --query \"Items[?!IsSoldOut]\".",
-            "The command that finds each ID create-server takes is on [IDs for Create Server](https://github.com/dannyota/vngcloud/blob/v1.8.0/docs/wiki/IDs-for-Create-Server.md).",
+            "The command that finds each ID create-server takes is on [IDs for Create Server](https://github.com/dannyota/vngcloud/blob/v1.8.7/docs/wiki/IDs-for-Create-Server.md).",
         ], false, [
                 FLAVOR_ZONE_ID => string_field!(sdk::ListFlavorsInput, flavor_zone_id, FLAVOR_ZONE_ID, "FlavorZoneID", Requirement::Optional),
                 ZONE_ID => string_field!(sdk::ListFlavorsInput, zone_id, ZONE_ID, "ZoneID", Requirement::Optional),
@@ -268,7 +268,7 @@ pub(super) const SERVICE: Service = Service {
         ),
         operation!(
             ListOsImagesInput, sdk::ListOsImagesInput::default, list_os_images, "list-os-images", "ListOSImages",
-            "List os images", &["The command that finds each ID create-server takes is on [IDs for Create Server](https://github.com/dannyota/vngcloud/blob/v1.8.0/docs/wiki/IDs-for-Create-Server.md)."], false, [
+            "List os images", &["The command that finds each ID create-server takes is on [IDs for Create Server](https://github.com/dannyota/vngcloud/blob/v1.8.7/docs/wiki/IDs-for-Create-Server.md)."], false, [
                 ZONE_ID => string_field!(sdk::ListOsImagesInput, zone_id, ZONE_ID, "ZoneID", Requirement::Optional),
             ]
         ),
@@ -320,7 +320,7 @@ pub(super) const SERVICE: Service = Service {
         operation!(
             ListServersInput, sdk::ListServersInput::default, list_servers, "list-servers", "ListServers",
             "List servers", &[
-            "PublicIP is the canonical floating address derived from internal interfaces.\nExternal Interfaces never supply it; empty or ambiguous values do not prove\nthat no IP is allocated. Server read and rename responses are limited to\n8 MiB and reject unsafe partial data. Guarded operations suppress response captures and recheck retained server output. The SDK limits each operation to 256 credentials and 256 KiB of credentials, 1,024 wire forms and 1 MiB, and 256 redaction values and 128 KiB.\nCLI JSON adds PublicIP; strict JSON consumers may need updates. See [Public address](https://github.com/dannyota/vngcloud/blob/v1.8.0/docs/wiki/Compute-Servers.md#public-address).",
+            "PublicIP is the canonical floating address derived from internal interfaces.\nExternal Interfaces never supply it; empty or ambiguous values do not prove\nthat no IP is allocated. Server read and rename responses are limited to\n8 MiB and reject unsafe partial data. Guarded operations suppress response captures and recheck retained server output. The SDK limits each operation to 256 credentials and 256 KiB of credentials, 1,024 wire forms and 1 MiB, and 256 redaction values and 128 KiB.\nCLI JSON adds PublicIP; strict JSON consumers may need updates. See [Public address](https://github.com/dannyota/vngcloud/blob/v1.8.7/docs/wiki/Compute-Servers.md#public-address).",
             "Select addresses with `--query 'Items[].PublicIP'`.",
         ], false, [
                 PAGE => int_field!(page, PAGE, "Page"),

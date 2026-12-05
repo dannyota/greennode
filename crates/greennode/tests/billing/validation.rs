@@ -28,9 +28,9 @@ impl ConfigSource for ValidationSource {
 }
 
 #[test]
-fn billing_response_validation_matches_go_v1_8_0() {
+fn billing_response_validation_matches_go_v1_8_7() {
     let cases: Vec<Case> = serde_json::from_str(include_str!(
-        "../fixtures/billing/validation-go-v1.8.0.json"
+        "../fixtures/billing/validation-go-v1.8.7.json"
     ))
     .unwrap();
     let mut mismatches = Vec::new();
