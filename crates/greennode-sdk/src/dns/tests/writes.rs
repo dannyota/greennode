@@ -418,9 +418,27 @@ async fn preflight_deadlines_cancel_stalled_reads_and_keep_dispatch_not_sent() {
 }
 
 #[tokio::test]
-async fn write_does_not_replay_retryable_responses_or_follow_redirects() {
-    for reply in [
+async fn create_zone_retries_rate_limit() {
+    let created = include_str!("../../../tests/fixtures/dns/create_hosted_zone.json");
+    let server = Server::start(vec![
         response("429 Too Many Requests", ""),
+        response("200 OK", created),
+    ]);
+    let input = CreateHostedZoneInput {
+        no_wait: true,
+        ..CreateHostedZoneInput::new("example.test", vec!["vpc-1".into()])
+    };
+    let result =
+        sources::rotating_client(&server, BEARER, usize::MAX, crate::testing::retry_clock())
+            .create_hosted_zone(&RequestContext::new().0, input)
+            .await;
+    assert!(result.is_ok());
+    assert_eq!(server.requests(), 2);
+}
+
+#[tokio::test]
+async fn create_zone_does_not_replay_gateway_errors_or_follow_redirects() {
+    for reply in [
         response("503 Service Unavailable", ""),
         Response::Raw(b"HTTP/1.1 307 Temporary Redirect\r\nLocation: /another-zone\r\nContent-Length: 0\r\n\r\n".to_vec()),
     ] {
