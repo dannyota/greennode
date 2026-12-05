@@ -3,7 +3,8 @@ mod identity;
 mod monitor;
 mod project;
 mod rebind;
-use identity::CallerIdentity;
+use super::decision::CallerIdentity;
+pub(super) use super::decision::UnauthorizedAction;
 pub(crate) use identity::{verify_route, verify_route_after, verify_route_after_screened};
 pub(crate) use project::UNRESOLVED_PROJECT;
 
@@ -99,13 +100,6 @@ impl TargetRequest {
             })
         })
     }
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum UnauthorizedAction {
-    Active,
-    Restart,
-    Exhausted,
 }
 
 struct State {
@@ -499,15 +493,7 @@ impl TargetLock {
 
     fn record_caller(&self, caller: &CallerIdentity) -> Result<(), Box<Error>> {
         let refusal = || Box::new(operation::unsafe_guard_response(self.write.operation));
-        let mut mac = Hmac::<Sha256>::new_from_slice(self.key.as_ref()).map_err(|_| refusal())?;
-        mac.update(b"greennode caller\0");
-        let user_len = u64::try_from(caller.user_id.len()).map_err(|_| refusal())?;
-        let type_len = u64::try_from(caller.user_type.len()).map_err(|_| refusal())?;
-        mac.update(&user_len.to_be_bytes());
-        mac.update(caller.user_id.as_bytes());
-        mac.update(&caller.account_id.to_be_bytes());
-        mac.update(&type_len.to_be_bytes());
-        mac.update(caller.user_type.as_bytes());
+        let mac = caller.mac(self.key.as_ref()).ok_or_else(refusal)?;
         let mut state = self.state.lock().map_err(|_| refusal())?;
         if state.revoked {
             return Err(refusal());

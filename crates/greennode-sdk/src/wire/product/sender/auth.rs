@@ -2,7 +2,7 @@ use super::super::unauthorized;
 use super::{Auth, BearerSource, BearerToken, Error, Operation, SentCredentials, bounded};
 use crate::{Clock, RequestContext};
 
-pub(super) async fn acquire_bearer(
+pub(in crate::wire::product) async fn acquire_bearer(
     ctx: &RequestContext,
     clock: &dyn Clock,
     source: &dyn BearerSource,
@@ -52,6 +52,33 @@ pub(super) fn locked_refusal(
         ));
     }
     Error::Provider(error)
+}
+
+pub(super) fn before_credential(
+    inputs: &super::RouteInputs<'_>,
+    discovery: Option<&crate::discovery::Discovery>,
+) -> Result<(), Error> {
+    if let Some(lock) = inputs.target_lock {
+        lock.before_credential(discovery).map_err(Error::Provider)?;
+    }
+    if let Some(pass) = inputs.decision {
+        pass.before_send().map_err(Error::Provider)?;
+    }
+    Ok(())
+}
+
+pub(super) fn unauthorized_action(
+    inputs: &super::RouteInputs<'_>,
+    can_restart: bool,
+) -> Option<crate::wire::product::decision::UnauthorizedAction> {
+    inputs
+        .target_lock
+        .map(|lock| lock.unauthorized_action(can_restart))
+        .or_else(|| {
+            inputs
+                .decision
+                .map(|pass| pass.unauthorized_action(can_restart))
+        })
 }
 
 pub(super) fn active_request_context(error: Error) -> Error {

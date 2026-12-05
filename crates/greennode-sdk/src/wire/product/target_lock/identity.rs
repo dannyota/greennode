@@ -1,68 +1,27 @@
+use super::super::{decision, options::Options};
 use super::*;
-use crate::wire::strict_json::{Shape, ShapeField};
-use serde::{Deserialize, Serialize};
 
-#[derive(Default, Deserialize, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub(crate) struct CallerIdentity {
-    pub(super) user_id: String,
-    pub(super) account_id: i64,
-    pub(super) user_type: String,
-}
-
-crate::error::debug_record!(CallerIdentity unit);
-
-impl super::super::output::PublicOutput for CallerIdentity {
-    fn public_reflects(
-        &self,
-        scan: &super::super::output::FieldScan<'_>,
-        identifier: bool,
-    ) -> bool {
-        scan.field(&self.user_id, identifier, "userId", "user_id")
-            || scan.field(&self.account_id, identifier, "accountId", "account_id")
-            || scan.field(&self.user_type, identifier, "userType", "user_type")
+impl decision::Gate for TargetLock {
+    fn operation(&self) -> &'static str {
+        self.write.operation
     }
-}
 
-impl operation::Output for CallerIdentity {
-    const SCHEMA: Shape<'static> = Shape::Object(&[
-        ShapeField {
-            name: "userId",
-            shape: Shape::Any,
-        },
-        ShapeField {
-            name: "accountId",
-            shape: Shape::Any,
-        },
-        ShapeField {
-            name: "userType",
-            shape: Shape::Any,
-        },
-    ]);
-}
+    fn options<'a>(&'a self, options: Options<'a>) -> Options<'a> {
+        Options {
+            target_lock: Some(self),
+            ..options
+        }
+    }
 
-#[derive(Default, Deserialize)]
-#[cfg_attr(any(test, feature = "test-support"), derive(Serialize))]
-struct CallerReply {
-    #[serde(skip)]
-    guarded: Option<Guarded<CallerIdentity>>,
-}
+    fn accept_caller(&self, caller: &CallerIdentity) -> Result<(), Box<Error>> {
+        self.record_caller(caller)?;
+        decision::record_caller(self.write.operation, caller)
+            .unwrap_or(Ok(()))
+            .inspect_err(|_| self.revoke())
+    }
 
-impl operation::Output for CallerReply {
-    const SCHEMA: Shape<'static> = <CallerIdentity as operation::Output>::SCHEMA;
-
-    fn decode_response(
-        op: &operation::Operation,
-        response: &super::super::sender::Response,
-    ) -> Result<Self, Box<Error>> {
-        response.classify(op.id, op.success, (true, op.sensitive, op.retry), false)?;
-        let evidence = Evidence::from_credentials(&response.credentials);
-        let guarded = response.decode_source(&evidence, |_| {
-            operation::decode_response::<CallerIdentity>(op, response)
-        })?;
-        Ok(Self {
-            guarded: Some(guarded),
-        })
+    fn refuse(&self) {
+        self.revoke();
     }
 }
 
@@ -213,7 +172,7 @@ async fn verify_route_inner(
         }
         state.sources.extend(prerequisites);
     }
-    let caller = read_caller_with_source(
+    let caller = decision::read_caller(
         session,
         ctx,
         lock,
@@ -254,7 +213,7 @@ pub(crate) async fn read_caller(
     evidence: &mut Evidence,
     sources: &SourceSet,
 ) -> Result<Guarded<CallerIdentity>, Box<Error>> {
-    read_caller_with_source(
+    decision::read_caller(
         session,
         ctx,
         lock,
@@ -263,80 +222,4 @@ pub(crate) async fn read_caller(
         session.bearer_source(),
     )
     .await
-}
-
-async fn read_caller_with_source(
-    session: &crate::config::Session,
-    ctx: &crate::RequestContext,
-    lock: &TargetLock,
-    evidence: &mut Evidence,
-    sources: &SourceSet,
-    source: &dyn super::super::sender::BearerSource,
-) -> Result<Guarded<CallerIdentity>, Box<Error>> {
-    use super::super::{
-        options::Options,
-        redirect::{Classification, Retry},
-        retry,
-    };
-    let base = session
-        .endpoints()
-        .dashboard
-        .as_ref()
-        .ok_or_else(|| Box::new(operation::unsafe_guard_response("iam.GetCallerIdentity")))?;
-    let op = operation::Operation {
-        id: "iam.GetCallerIdentity",
-        template: "accounts-api/v1/auth/userinfo",
-        method: Method::GET,
-        class: Classification::Read,
-        retry: Retry::Once,
-        success: &[http::StatusCode::OK],
-        cap: 256 << 10,
-        allow_recovery: false,
-        allow_empty: false,
-        no_output: false,
-        keep_status: false,
-        raw_body: false,
-        overflow_overrides_status: false,
-        sensitive: true,
-        reflection: operation::Reflection::Guard,
-        no_redirect: true,
-        report_redirect: true,
-        retry_config: retry::Config::default(),
-    };
-    let options = Options {
-        target_lock: Some(lock),
-        ..Options::with_sources(sources)
-    };
-    let mut jitter = || session.retry_jitter();
-    let runtime = session.runtime(ctx, &mut jitter)?;
-    let (_, reply) = operation::execute_with_evidence::<CallerReply>(
-        runtime,
-        base,
-        &op,
-        &options,
-        &[],
-        &[],
-        source,
-        bytes::Bytes::new(),
-        evidence,
-    )
-    .await
-    .map_err(|failure| Box::new(failure.into_parts().0))?;
-    let caller = reply
-        .guarded
-        .ok_or_else(|| Box::new(operation::unsafe_guard_response(op.id)))?;
-    caller.try_map(evidence, |caller| {
-        if caller.user_id.trim().is_empty()
-            || caller.account_id <= 0
-            || !matches!(
-                caller.user_type.as_str(),
-                "iam-user" | "root-user" | "user-sa"
-            )
-        {
-            lock.revoke();
-            return Err(Box::new(operation::unsafe_guard_response(op.id)));
-        }
-        lock.record_caller(&caller)?;
-        Ok(caller)
-    })
 }

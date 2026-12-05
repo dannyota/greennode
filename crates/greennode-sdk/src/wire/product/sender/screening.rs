@@ -19,6 +19,7 @@ pub(in crate::wire::product) struct RouteInputs<'a> {
     pub(in crate::wire::product) receipt_policy: super::super::guard::ReceiptPolicy,
     pub(in crate::wire::product) sources: Option<&'a guard::SourceSet>,
     pub(in crate::wire::product) target_lock: Option<&'a super::super::target_lock::TargetLock>,
+    pub(in crate::wire::product) decision: Option<&'a super::super::decision::Pass>,
     pub(in crate::wire::product) catalogue_guard: bool,
     pub(in crate::wire::product) terminal_redirect: bool,
     #[cfg(test)]
