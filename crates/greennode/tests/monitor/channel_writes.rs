@@ -299,6 +299,9 @@ fn folded_sms_type_reaches_sdk_validation_without_requests() {
     assert_eq!(status, ExitCode::from(2));
     let error: serde_json::Value = serde_json::from_slice(&stderr).unwrap();
     assert_eq!(error["error"]["code"], "InvalidUsage");
-    assert!(String::from_utf8_lossy(&stderr).contains("Type must be"));
+    assert!(
+        String::from_utf8_lossy(&stderr)
+            .contains("requires Type Email, Slack, SMS, Telegram, or Webhook")
+    );
     assert_eq!(server.requests(), 0);
 }

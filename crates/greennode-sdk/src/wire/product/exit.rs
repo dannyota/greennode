@@ -44,7 +44,7 @@ pub(crate) fn current_index() -> Option<super::evidence::SharedIndex> {
 }
 
 pub(crate) async fn scope<T>(future: impl Future<Output = T>) -> T {
-    scope_with(super::evidence::SharedIndex::default(), future).await
+    scope_with(super::evidence::SharedIndex::default(), Box::pin(future)).await
 }
 
 pub(crate) async fn isolated_scope<T>(future: impl Future<Output = T>) -> T {
@@ -122,6 +122,7 @@ pub async fn matcher_fixture_scope<T>(future: impl Future<Output = T>) -> T {
 #[cfg(any(test, feature = "test-support"))]
 #[allow(missing_docs)]
 pub async fn credential_limit_fixture<T>(remaining: usize, future: impl Future<Output = T>) -> T {
+    let future = Box::pin(future);
     scope(async move {
         let mut credentials = SentCredentials::default();
         for index in 0..256 - remaining {
@@ -269,7 +270,7 @@ pub(crate) fn observe_authenticated(
 pub(crate) fn authenticate_error(error: Error, configured: &SentCredentials) -> Error {
     if admission_exhausted() {
         observe_refused(configured);
-        return exhausted_failure::<()>("", Some(&error), WriteDispatch::NotAWrite)
+        return exhausted_failure::<()>("", Some(error), WriteDispatch::NotAWrite)
             .into_parts()
             .0;
     }
@@ -363,7 +364,7 @@ macro_rules! finish {
     ($operation:literal, $future:expr; monitor) => {
         $crate::wire::product::exit::finish!(
             $operation,
-            $crate::wire::product::response::monitor_projection($future)
+            $crate::wire::product::response::monitor_projection(Box::pin($future))
         )
     };
     ($operation:literal, $future:expr) => {
@@ -377,7 +378,7 @@ pub(crate) use finish;
 
 fn exhaustion_error(
     public_operation: &'static str,
-    earlier: Option<&Error>,
+    earlier: Option<Error>,
     dispatch: WriteDispatch,
 ) -> Error {
     use crate::{
@@ -386,7 +387,7 @@ fn exhaustion_error(
         monitor::ErrorDetail,
     };
 
-    let quota = earlier.is_some_and(|error| {
+    let quota = earlier.as_ref().is_some_and(|error| {
         error.internal_detail::<ErrorDetail>() == Some(&ErrorDetail::QuotaStatusIncomplete)
     });
     let operation = OPERATION
@@ -395,6 +396,7 @@ fn exhaustion_error(
         .or((!public_operation.is_empty()).then_some(public_operation))
         .unwrap_or_else(|| {
             earlier
+                .as_ref()
                 .and_then(Error::api_error)
                 .map_or("", |api| api.operation())
         });
@@ -423,7 +425,7 @@ fn exhaustion_error(
     } else {
         api.with_request_cause(SafeText::new("network request failed", &[]))
     });
-    let decided = earlier.map(Error::class).filter(|class| {
+    let decided = earlier.as_ref().map(Error::class).filter(|class| {
         matches!(
             class,
             ErrorClass::Failed | ErrorClass::PriceAboveMax | ErrorClass::Unpriced
@@ -433,6 +435,10 @@ fn exhaustion_error(
         api.with_outer_detail(ErrorDetail::QuotaStatusIncomplete)
     } else if let Some(class) = decided {
         Error::new(class).with_cause(api)
+    } else if let Some(pending) = earlier.filter(|error| {
+        dispatch == WriteDispatch::MayHaveBeenSent && error.has_class(ErrorClass::NotSettled)
+    }) {
+        Error::new(ErrorClass::NotSettled).with_cause(api.with_cause(pending))
     } else if dispatch == WriteDispatch::MayHaveBeenSent {
         Error::new(ErrorClass::NotSettled).with_cause(api)
     } else {
@@ -462,19 +468,18 @@ fn with_refusal_screen<T>(
 
 fn exhausted_failure<T>(
     operation: &'static str,
-    earlier: Option<&Error>,
+    earlier: Option<Error>,
     dispatch: WriteDispatch,
 ) -> Failure<T> {
+    screen_refusal(exhaustion_error(operation, earlier, dispatch), dispatch)
+}
+
+fn screen_refusal<T>(error: Error, dispatch: WriteDispatch) -> Failure<T> {
     let budget = ScanBudget::new(0);
     with_refusal_screen(&budget, |reflects| {
         let diagnostic = |text: &str| !budget.credit(text.len()) || reflects(text.as_bytes());
         budget.with_debug(|| {
-            Failure::new(
-                exhaustion_error(operation, earlier, dispatch),
-                None,
-                dispatch,
-            )
-            .screen_exit(
+            Failure::new(error, None, dispatch).screen_exit(
                 |error| error.screen_public(&diagnostic),
                 |_| true,
                 |_| true,
@@ -514,7 +519,7 @@ pub(crate) fn verify_with_completed_error<T: Serialize + super::output::PublicOu
                 _ => state.write.unwrap_or(WriteDispatch::NotAWrite),
             };
             let completed = result.is_ok();
-            let refused = |earlier: Option<&Error>| {
+            let refused = |earlier: Option<Error>| {
                 if admission_exhausted() {
                     let dispatch = if state.subordinate_mutation {
                         WriteDispatch::MayHaveBeenSent
@@ -522,6 +527,12 @@ pub(crate) fn verify_with_completed_error<T: Serialize + super::output::PublicOu
                         dispatch
                     };
                     return Err(Box::new(exhausted_failure(operation, earlier, dispatch)));
+                }
+                if let Some(pending) = earlier.filter(|error| {
+                    dispatch == WriteDispatch::MayHaveBeenSent
+                        && error.has_class(ErrorClass::NotSettled)
+                }) {
+                    return Err(Box::new(screen_refusal(pending, dispatch)));
                 }
                 let error = if completed {
                     completed_error(ErrorClass::InvalidInput)
@@ -537,7 +548,7 @@ pub(crate) fn verify_with_completed_error<T: Serialize + super::output::PublicOu
                 if outer {
                     close_admission();
                 }
-                return refused(result.as_ref().err().map(Failure::error));
+                return refused(result.err().map(|failure| failure.into_parts().0));
             }
             let generation = index
                 .as_ref()
@@ -553,7 +564,7 @@ pub(crate) fn verify_with_completed_error<T: Serialize + super::output::PublicOu
                 if approved {
                     result
                 } else {
-                    refused(result.as_ref().err().map(|failure| failure.error()))
+                    refused(result.err().map(|failure| failure.into_parts().0))
                 }
             };
             if state.public.is_empty() {
@@ -650,6 +661,62 @@ mod tests {
         assert!(failure.error().has_identity(ErrorClass::Failed));
         assert_eq!(failure.write_dispatch(), WriteDispatch::MayHaveBeenSent);
         assert!(failure.partial().is_none());
+    }
+
+    #[tokio::test]
+    async fn pending_write_guidance_survives_exhaustion_and_screens_refused_credentials() {
+        for (credential, retained) in [("unrelated-to-guidance", true), ("reconcile", false)] {
+            let failure = credential_limit_fixture(
+                0,
+                verify("test.Write", async {
+                    let pending = Error::new(ErrorClass::NotSettled)
+                        .with_outer_detail("reconcile before another write".to_owned());
+                    let overflow = SentCredentials::for_test(vec![crate::Secret::new(credential)]);
+                    assert!(!admit_registered(&overflow, false));
+                    observe_refused(&overflow);
+                    Err::<(), _>(Failure::new(pending, None, WriteDispatch::MayHaveBeenSent))
+                }),
+            )
+            .await
+            .unwrap_err();
+            assert!(failure.error().has_class(ErrorClass::NotSettled));
+            assert!(failure.error().is_credential_exhaustion());
+            assert_eq!(failure.write_dispatch(), WriteDispatch::MayHaveBeenSent);
+            assert_eq!(
+                failure
+                    .error()
+                    .detail::<String>()
+                    .is_some_and(|text| text == "reconcile before another write"),
+                retained
+            );
+            if !retained {
+                assert!(!failure.error().to_string().contains(credential));
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn pending_write_survives_indeterminate_screening() {
+        let failure = verify("test.Write", async {
+            assert!(close_admission());
+            Err::<(), _>(Failure::new(
+                Error::new(ErrorClass::NotSettled)
+                    .with_outer_detail("reconcile before another write".to_owned()),
+                None,
+                WriteDispatch::MayHaveBeenSent,
+            ))
+        })
+        .await
+        .unwrap_err();
+        assert!(failure.error().has_class(ErrorClass::NotSettled));
+        assert_eq!(failure.write_dispatch(), WriteDispatch::MayHaveBeenSent);
+        assert!(failure.partial().is_none());
+        assert!(
+            failure
+                .error()
+                .detail::<String>()
+                .is_none_or(String::is_empty)
+        );
     }
 
     #[tokio::test]

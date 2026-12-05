@@ -17,6 +17,65 @@ const CLASSES: &str = include_str!("../fixtures/monitor/remaining_log_classes.js
 const QUOTE: &str = include_str!("../fixtures/monitor/remaining_log_quote.json");
 
 #[tokio::test]
+async fn invalid_max_price_uses_baseline_diagnostic_before_requests() {
+    let server = Server::start(vec![]);
+    let (ctx, _) = RequestContext::new();
+    let mut input = CreateLogProjectInput::new("Logs");
+    input.max_price = f64::NAN;
+    let failure = client(&server)
+        .create_log_project(&ctx, input)
+        .await
+        .unwrap_err();
+    assert_eq!(failure.error().class(), ErrorClass::InvalidInput);
+    assert_eq!(
+        failure.error().detail::<String>().map(String::as_str),
+        Some(
+            "vngcloud: invalid input: monitor.CreateLogProject requires MaxPrice a non-negative, finite number"
+        )
+    );
+    assert_eq!(server.requests(), 0);
+}
+
+#[tokio::test]
+async fn duplicate_log_project_uses_baseline_diagnostic() {
+    let server = Server::start(vec![response(
+        "200 OK",
+        r#"{"content":[{"id":"project-1","name":"Logs"}],"currentPage":0,"pageSize":100,"totalPages":1,"totalElements":1}"#,
+    )]);
+    let (ctx, _) = RequestContext::new();
+    let failure = client(&server)
+        .create_log_project(&ctx, CreateLogProjectInput::new("Logs"))
+        .await
+        .unwrap_err();
+    assert_eq!(
+        failure.error().detail::<String>().map(String::as_str),
+        Some(
+            "vngcloud: invalid input: monitor.CreateLogProject requires Name a name not already used by a log project"
+        )
+    );
+    assert_eq!(server.requests(), 1);
+}
+
+#[tokio::test]
+async fn log_order_overflow_uses_baseline_diagnostic_before_price_request() {
+    let server = Server::start(vec![response("200 OK", EMPTY), response("200 OK", CLASSES)]);
+    let (ctx, _) = RequestContext::new();
+    let mut input = CreateLogProjectInput::new("Logs");
+    input.gb_per_day = i64::MAX;
+    let failure = client(&server)
+        .create_log_project(&ctx, input)
+        .await
+        .unwrap_err();
+    assert_eq!(
+        failure.error().detail::<String>().map(String::as_str),
+        Some(
+            "vngcloud: invalid input: monitor.CreateLogProject GBPerDay and RetentionDays produce an overflowing quantity"
+        )
+    );
+    assert_eq!(server.requests(), 2);
+}
+
+#[tokio::test]
 async fn guarded_log_project_lookup_passes_the_ordinary_receipt_limit() {
     let mut responses: Vec<_> = (0..513)
         .map(|page| {

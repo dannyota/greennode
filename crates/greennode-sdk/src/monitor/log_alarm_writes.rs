@@ -97,10 +97,9 @@ impl Client {
                 .await
                 .map_err(not_sent)?;
             if existing.is_some() {
-                return Err(not_sent(usage(
-                    CREATE.id,
-                    "a log alarm with that name already exists",
-                )));
+                return Err(not_sent(super::wire::input_error(format!(
+                    "vngcloud: invalid input: {} requires Name a name not already used by a log alarm", CREATE.id
+                ))));
             }
             let (project, project_source) = self
                 .read_guarded_log_project(ctx, &CREATE, &detail.log_project_id, &mut evidence, &sources)
@@ -240,10 +239,9 @@ impl Client {
                 )));
             }
             let mut detail = alarm.log.take().ok_or_else(|| {
-                not_sent(usage(
-                    UPDATE.id,
-                    "alarm read carries no log alarm detail to update from",
-                ))
+                not_sent(super::wire::input_error(format!(
+                    "vngcloud: invalid input: {} requires AlarmID an alarm whose read includes log alarm detail", UPDATE.id
+                )))
             })?;
             if [
                 &alarm.name,
@@ -258,10 +256,9 @@ impl Client {
             .any(|value| value.is_empty())
                 || number(detail.time_frame) == Some(0)
             {
-                return Err(not_sent(usage(
-                    UPDATE.id,
-                    "alarm read is missing a field the create body always sends; refusing a full-replace update",
-                )));
+                return Err(not_sent(super::wire::input_error(format!(
+                    "vngcloud: invalid input: {} requires AlarmID an alarm whose read includes the fields needed for an update", UPDATE.id
+                ))));
             }
             let project = if let Some(id) = &input.log_project_id {
                 let (project, project_source) = self

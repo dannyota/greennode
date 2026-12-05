@@ -94,6 +94,9 @@ ALLOW = {
     "greennode-sdk/src/monitor/quota/quotes.rs": (
         'reader.read.error(Some(404), "NotFound", "quota response withheld", false, &reader.evidence,)',
     ),
+    "greennode-sdk/src/monitor/quota/writes/state.rs": (
+        "!(status == 404 && matches!(goal, Goal::Delete { .. }))",
+    ),
     "greennode/src/cli/errors.rs": ("let not_found = error.has_class(ErrorClass::NotFound);",),
 }
 PROOF_MODULE = "greennode-sdk/src/wire/product/absence.rs"

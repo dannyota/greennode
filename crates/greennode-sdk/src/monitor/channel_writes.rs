@@ -353,10 +353,10 @@ impl Client {
             )
             .map_err(not_sent)?;
             if channel.r#type == "Webhook" && !input.otp.expose_secret().is_empty() {
-                return Err(not_sent(invalid(
-                    UPDATE.id,
-                    "Webhook channels take no OTPRef or OTP",
-                )));
+                return Err(not_sent(input_error(format!(
+                    "vngcloud: invalid input: {} requires OTPRef and OTP empty values for a Webhook channel",
+                    UPDATE.id
+                ))));
             }
             if let Some(name) = input.name {
                 channel.name = name;
@@ -549,14 +549,14 @@ fn invalid(op: &str, message: &str) -> Error {
     input_error(format!("vngcloud: invalid input: {op}: {message}"))
 }
 fn invalid_type(op: &str, webhook: bool) -> Error {
-    invalid(
-        op,
-        if webhook {
-            "Type must be Email, Slack, SMS, Telegram, or Webhook"
-        } else {
-            "Type must be Email, Slack, SMS, or Telegram"
-        },
-    )
+    let expected = if webhook {
+        "Email, Slack, SMS, Telegram, or Webhook"
+    } else {
+        "Email, Slack, SMS, or Telegram"
+    };
+    input_error(format!(
+        "vngcloud: invalid input: {op} requires Type {expected}"
+    ))
 }
 fn valid_type(value: &str, webhook: bool) -> bool {
     matches!(value, "Email" | "Slack" | "SMS" | "Telegram") || webhook && value == "Webhook"

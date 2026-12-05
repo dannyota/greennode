@@ -328,7 +328,11 @@ impl Client {
                 input.kind,
                 input.op,
                 &mut evidence,
-                (true, false, &mut sources),
+                (
+                    true,
+                    matches!(input.action, LifecycleAction::Delete),
+                    &mut sources,
+                ),
             )
             .await
             .and_then(|(observation, proof)| {
@@ -410,7 +414,11 @@ impl Client {
                 input.kind,
                 input.op,
                 &mut evidence,
-                (true, false, &mut sources),
+                (
+                    true,
+                    matches!(input.action, LifecycleAction::Delete),
+                    &mut sources,
+                ),
             )
             .await
             .and_then(|(observation, _)| observation.present());

@@ -8,6 +8,96 @@ const PROJECT: &str = include_str!("../fixtures/monitor/remaining_log_project.js
 const ALARM: &str = include_str!("../fixtures/monitor/log_alarm_guard.json");
 
 #[tokio::test]
+async fn invalid_threshold_uses_baseline_diagnostic_before_requests() {
+    let server = Server::start(vec![]);
+    let (ctx, _) = RequestContext::new();
+    let input = CreateLogAlarmInput::new("Read alarm", "project-1", f64::NAN);
+    let failure = client(&server)
+        .create_log_alarm(&ctx, input)
+        .await
+        .unwrap_err();
+    assert_eq!(failure.error().class(), ErrorClass::InvalidInput);
+    assert_eq!(
+        failure.error().detail::<String>().map(String::as_str),
+        Some(
+            "vngcloud: invalid input: monitor.CreateLogAlarm requires ThresholdValue a finite number"
+        )
+    );
+    assert_eq!(server.requests(), 0);
+}
+
+#[tokio::test]
+async fn duplicate_log_alarm_uses_baseline_diagnostic() {
+    let page = r#"{"lstData":[{"id":"alarm-1","name":"Read alarm"}],"page":1,"pageSize":10000,"totalItem":1,"totalPage":1}"#;
+    let server = Server::start(vec![response("200 OK", page)]);
+    let (ctx, _) = RequestContext::new();
+    let failure = client(&server)
+        .create_log_alarm(
+            &ctx,
+            CreateLogAlarmInput::new("Read alarm", "project-1", 0.0),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(
+        failure.error().detail::<String>().map(String::as_str),
+        Some(
+            "vngcloud: invalid input: monitor.CreateLogAlarm requires Name a name not already used by a log alarm"
+        )
+    );
+    assert_eq!(server.requests(), 1);
+}
+
+#[tokio::test]
+async fn non_log_alarm_uses_baseline_diagnostic() {
+    let metric = ALARM.replace("LOG", "METRIC");
+    let server = Server::start(vec![response("200 OK", &metric)]);
+    let (ctx, _) = RequestContext::new();
+    let failure = client(&server)
+        .delete_log_alarm(&ctx, DeleteLogAlarmInput::new("alarm-1"))
+        .await
+        .unwrap_err();
+    assert_eq!(
+        failure.error().detail::<String>().map(String::as_str),
+        Some("vngcloud: invalid input: monitor.DeleteLogAlarm requires AlarmID a log alarm")
+    );
+    assert_eq!(server.requests(), 1);
+}
+
+#[tokio::test]
+async fn incomplete_log_alarm_guard_uses_baseline_diagnostics() {
+    for (missing_detail, expected) in [
+        (
+            false,
+            "vngcloud: invalid input: monitor.UpdateLogAlarm requires AlarmID an alarm whose read includes the fields needed for an update",
+        ),
+        (
+            true,
+            "vngcloud: invalid input: monitor.UpdateLogAlarm requires AlarmID an alarm whose read includes log alarm detail",
+        ),
+    ] {
+        let mut alarm: serde_json::Value = serde_json::from_str(ALARM).unwrap();
+        if missing_detail {
+            alarm["data"]["alarmLog"] = serde_json::Value::Null;
+        } else {
+            alarm["data"]["alarmLog"]["logProjectName"] = "".into();
+        }
+        let server = Server::start(vec![response("200 OK", &alarm.to_string())]);
+        let (ctx, _) = RequestContext::new();
+        let mut input = UpdateLogAlarmInput::new("alarm-1");
+        input.description = Some("Changed".into());
+        let failure = client(&server)
+            .update_log_alarm(&ctx, input)
+            .await
+            .unwrap_err();
+        assert_eq!(
+            failure.error().detail::<String>().map(String::as_str),
+            Some(expected)
+        );
+        assert_eq!(server.requests(), 1);
+    }
+}
+
+#[tokio::test]
 async fn guarded_log_alarm_lookup_passes_the_ordinary_receipt_limit() {
     let mut responses: Vec<_> = (1..=513)
         .map(|page| {

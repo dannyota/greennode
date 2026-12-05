@@ -105,6 +105,8 @@ const GO_FLAGS: &[(&str, &str, u8)] = &[
     ("loadbalancer.DeleteListener", "DELETE", NO_FOLLOW),
     ("loadbalancer.DeleteLoadBalancer", "DELETE", NO_FOLLOW),
     ("loadbalancer.DeletePool", "DELETE", NO_FOLLOW),
+    ("monitor.DeleteNotificationQuota", "GET", NO_FOLLOW),
+    ("monitor.DeleteSyntheticQuota", "GET", NO_FOLLOW),
     ("monitor.GetDashboard", "GET", NO_FOLLOW),
     ("monitor.ListDashboards", "GET", NO_FOLLOW),
     ("monitor.ListSyntheticPackages", "GET", NO_FOLLOW),

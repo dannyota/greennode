@@ -96,6 +96,15 @@ pub fn classify<'a>(error: &'a Error, rules: &'a [Rule]) -> Classified<'a> {
                 == Some(&greennode_sdk::monitor::ErrorDetail::QuotaStatusIncomplete)
             {
                 Cow::Borrowed(api.message())
+            } else if api.operation().starts_with("monitor.")
+                && error.has_identity(ErrorClass::NotSettled)
+                && let Some(guidance) = error.detail::<String>().filter(|guidance| {
+                    guidance.strip_prefix(api.operation()) == Some(
+                        ": quota attempt remains unresolved; reconcile reads and inspect billing before another write"
+                    )
+                })
+            {
+                Cow::Borrowed(guidance.as_str())
             } else {
                 Cow::Owned(api.to_string())
             }
