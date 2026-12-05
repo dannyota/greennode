@@ -36,6 +36,20 @@ impl<'a> Write<'a> {
         Ok(true)
     }
 
+    pub(super) fn use_message_absence(
+        &mut self,
+        error: &Error,
+        target: AbsenceRoute,
+        ids: &[&str],
+    ) -> Result<bool, Error> {
+        let Some(sources) = error.message_id_absence_sources(target, ids) else {
+            return Ok(false);
+        };
+        decide_with_sources(self.evidence(), &sources, |_| ()).map_err(|error| *error)?;
+        self.keep_sources(&sources);
+        Ok(true)
+    }
+
     pub(super) fn keep_sources(&mut self, sources: &SourceSet) {
         if let Some(poll) = &mut self.sources.poll {
             poll.current

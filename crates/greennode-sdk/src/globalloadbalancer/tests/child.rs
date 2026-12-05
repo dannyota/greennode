@@ -1,3 +1,4 @@
+mod delete_absence;
 mod guard_case_tests;
 
 use super::*;
@@ -217,7 +218,7 @@ async fn delete_listener_confirms_list_and_detail_then_preserves_pool_and_group(
     glb.extend([ok(&f["listener"]), ok(&json!([f["listener"]]))]);
     glb.extend(chain(&f));
     glb.extend([
-        response("202 Accepted", ""),
+        response("202 Accepted", "accepted"),
         empty(),
         gone(),
         ok(&f["parent"]),
@@ -237,76 +238,6 @@ async fn delete_listener_confirms_list_and_detail_then_preserves_pool_and_group(
     assert!(glb.heads()[9].starts_with(format!("DELETE {ROOT}{LISTENER} ").as_bytes()));
     assert_eq!(glb.requests(), 16);
     assert_eq!(regional.requests(), 0);
-}
-
-#[tokio::test]
-async fn reflective_internal_error_cannot_settle_a_pool_delete() {
-    let f = child_fixture();
-    let mut glb = catalog(&f);
-    glb.extend([
-        ok(&json!([f["pool"]])),
-        ok(&f["pool"]),
-        empty(),
-        ok(&json!([f["group"]])),
-        ok(&f["group"]),
-        response("202 Accepted", ""),
-        empty(),
-        internal(),
-        ok(&f["parent"]),
-        response(
-            "500 Internal Server Error",
-            json!({"code":"internal_error","message":TOKEN}).to_string(),
-        ),
-    ]);
-    let (client, glb, _) = servers(glb, vec![], true, TOKEN);
-    let failure = client
-        .delete_pool(
-            &RequestContext::new().0,
-            DeletePoolInput::new("glb-1", "pool-1"),
-        )
-        .await
-        .unwrap_err();
-    assert_eq!(glb.requests(), 13);
-    assert!(failure.error().has_identity(ErrorClass::NotSettled));
-}
-
-#[tokio::test]
-async fn delete_pool_accepts_complete_internal_error_only_after_pool_disappears() {
-    let f = child_fixture();
-    for code in ["internal_error", "other_error"] {
-        let mut glb = catalog(&f);
-        glb.extend([
-            ok(&json!([f["pool"]])),
-            ok(&f["pool"]),
-            empty(),
-            ok(&json!([f["group"]])),
-            ok(&f["group"]),
-            response("202 Accepted", ""),
-            empty(),
-            internal(),
-            ok(&f["parent"]),
-            response(
-                "500 Internal Server Error",
-                json!({"code": code}).to_string(),
-            ),
-        ]);
-        let (client, glb, regional) = servers(glb, vec![], true, TOKEN);
-        let (ctx, _) = RequestContext::new();
-        let result = client
-            .delete_pool(&ctx, DeletePoolInput::new("glb-1", "pool-1"))
-            .await;
-        if code == "internal_error" {
-            assert!(result.unwrap().deleted);
-        } else {
-            let failure = result.unwrap_err();
-            assert!(failure.error().has_identity(ErrorClass::NotSettled));
-            assert_eq!(failure.write_dispatch(), WriteDispatch::MayHaveBeenSent);
-            assert!(!failure.partial().unwrap().deleted);
-        }
-        assert!(glb.heads()[8].starts_with(format!("DELETE {ROOT}{POOL} ").as_bytes()));
-        assert_eq!(glb.requests(), 13);
-        assert_eq!(regional.requests(), 0);
-    }
 }
 
 #[tokio::test]

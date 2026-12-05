@@ -1,3 +1,4 @@
+mod delete_absence;
 mod receipt_tests;
 
 use super::*;
@@ -75,29 +76,6 @@ async fn quote_server_actions_only_send_priced_fields_to_portal() {
             }})
         ]
     );
-}
-
-#[tokio::test]
-async fn delete_rejects_reflected_credential_in_server_detail_before_volume_listing() {
-    let server = TestServer::start(vec![
-        response(r#"{"data":{"uuid":"server-1","name":"toy%2Dsecret"}}"#),
-        response("[]"),
-        http("202 Accepted", ""),
-    ]);
-    let (ctx, _) = RequestContext::new();
-    let failure = client(&server)
-        .delete_server(
-            &ctx,
-            DeleteServerInput {
-                server_id: "server-1".into(),
-                no_wait: true,
-                ..Default::default()
-            },
-        )
-        .await
-        .unwrap_err();
-    assert_eq!(failure.write_dispatch(), crate::WriteDispatch::NotSent);
-    assert_eq!(server.heads().len(), 1);
 }
 
 #[tokio::test]
@@ -240,7 +218,10 @@ async fn delete_server_guards_each_kept_volume_confirmation() {
             response(r#"{"data":{"uuid":"server-1","bootVolumeId":"vol-boot"}}"#),
             response(r#"[{"uuid":"vol-boot"},{"uuid":"vol-data"}]"#),
             http("202 Accepted", ""),
-            http("404 Not Found", "{}"),
+            http(
+                "404 Not Found",
+                r#"{"message":"The server server-1 was not found in the requested project inventory"}"#,
+            ),
             response(&detail),
         ]);
         let result = client(&server)
@@ -735,7 +716,10 @@ mod kept_volume_proofs {
             response(r#"{"data":{"uuid":"server-1","bootVolumeId":"vol-boot"}}"#),
             response(r#"[{"uuid":"vol-boot"},{"uuid":"vol-a"},{"uuid":"vol-b"}]"#),
             http("202 Accepted", ""),
-            http("404 Not Found", "{}"),
+            http(
+                "404 Not Found",
+                r#"{"message":"The server server-1 was not found in the requested project inventory"}"#,
+            ),
         ]
     }
 

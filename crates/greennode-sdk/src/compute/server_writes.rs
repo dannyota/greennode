@@ -21,6 +21,7 @@ use super::wire::{api, invalid_input};
 use super::{Client, CreateServerInput, Server, UnexpectedStatus};
 
 mod create;
+mod delete;
 use create::{create_body, create_error};
 
 const CREATE: Mutation = Mutation {
@@ -354,7 +355,7 @@ impl Client {
             let server_guarded = self
                 .server_guard_source::<()>(ctx, id, &mut evidence, None, &empty)
                 .await
-                .map_err(|error| not_sent(error.into_parts().0))?;
+                .map_err(|failure| delete::preflight_error(failure, id, &evidence))?;
             let server_sources = server_guarded
                 .sources()
                 .map_err(|error| not_sent(*error))?
@@ -407,7 +408,8 @@ impl Client {
                 &mut evidence,
             )
             .await
-            .map(drop)?;
+            .map(drop)
+            .map_err(delete::write_error)?;
             if !input.no_wait {
                 let deleted_sources = match self
                     .settle_server(
@@ -458,7 +460,7 @@ impl Client {
                             }
                             Err(error) => {
                                 if let Some(absence) =
-                                    error.absence_sources(VOLUME_ABSENCE, &[&volume_id])
+                                    error.message_id_absence_sources(VOLUME_ABSENCE, &[&volume_id])
                                 {
                                     decide_with_sources(&evidence, &absence, |_| ()).map_err(
                                         |error| {
@@ -471,6 +473,23 @@ impl Client {
                                     )?;
                                     volume_sources.extend(&absence);
                                     settlement_sources.extend(&absence);
+                                    continue;
+                                }
+                                if let Some(source) =
+                                    error.absence_sources(VOLUME_ABSENCE, &[&volume_id])
+                                {
+                                    decide_with_sources(&evidence, &source, |_| ()).map_err(
+                                        |error| {
+                                            Failure::new(
+                                                *error,
+                                                None,
+                                                WriteDispatch::MayHaveBeenSent,
+                                            )
+                                        },
+                                    )?;
+                                    volume_sources.extend(&source);
+                                    settlement_sources.extend(&source);
+                                    kept.push(volume_id);
                                     continue;
                                 }
                                 let partial = decide_with_sources(

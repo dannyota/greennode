@@ -136,10 +136,11 @@ impl CreateS3KeyOutput {
                     let absence = error
                         .receipt_detail::<KeyAlreadyGone>()
                         .filter(|gone| gone.key == self.key.user_key_id)
-                        .map(|gone| gone.sources.clone())
-                        .or_else(|| {
-                            error.absence_sources(DELETE_KEY.absence(), &[&self.key.user_key_id])
-                        });
+                        .filter(|_| {
+                            error.api_error().and_then(crate::ApiError::observed_status)
+                                == Some(200)
+                        })
+                        .map(|gone| gone.sources.clone());
                     failure.write_dispatch() == WriteDispatch::MayHaveBeenSent
                         && absence.is_some_and(|absence| {
                             sources.extend(&absence);

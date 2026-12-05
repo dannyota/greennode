@@ -41,15 +41,15 @@ async fn delete_server_rechecks_preflight_inventory_and_settlement_sources() {
     }
 
     for (server_extra, deleted_reply, expected_requests, expect_ok) in [
-        (LATE, http("404 Not Found", "{}"), 4, false),
+        (LATE, http("404 Not Found", r#"{"message":"The server server-1 was not found in the requested project inventory"}"#), 4, false),
         (ORDINARY, server_body("DELETED", "flavor-1", LATE), 4, false),
         (
             ORDINARY,
-            http("404 Not Found", &json!({"ignored": LATE}).to_string()),
+            http("404 Not Found", &json!({"message":format!("The server server-1 was not found in the requested project inventory {LATE}")}).to_string()),
             4,
             false,
         ),
-        (ORDINARY, http("404 Not Found", "{}"), 5, true),
+        (ORDINARY, http("404 Not Found", r#"{"message":"The server server-1 was not found in the requested project inventory"}"#), 5, true),
     ] {
         let server = TestServer::start(vec![
             server_body("ACTIVE", "flavor-1", server_extra),
@@ -94,10 +94,13 @@ async fn delete_server_rechecks_preflight_inventory_and_settlement_sources() {
                 {"uuid": "volume-kept"},
             ])),
             http(ACCEPTED, ""),
-            http("404 Not Found", "{}"),
             http(
                 "404 Not Found",
-                &json!({"ignored": absence_extra}).to_string(),
+                r#"{"message":"The server server-1 was not found in the requested project inventory"}"#,
+            ),
+            http(
+                "404 Not Found",
+                &json!({"message":format!("The volume volume-gone was not found in the requested project inventory {absence_extra}")}).to_string(),
             ),
             reply(json!({"data": {"uuid": "volume-kept", "status": "AVAILABLE"}})),
         ]);
@@ -249,7 +252,10 @@ async fn server_settlement_continuation_rechecks_prior_poll_before_next_poll() {
             reply(json!([{"uuid": "volume-boot"}])),
             http(ACCEPTED, ""),
             server_body("DELETING", "flavor-1", extra),
-            http("404 Not Found", "{}"),
+            http(
+                "404 Not Found",
+                r#"{"message":"The server server-1 was not found in the requested project inventory"}"#,
+            ),
         ]);
         let client = sequenced_client(&server, "hcm-3", vec![EARLY, EARLY, EARLY, EARLY, LATE]);
         let result = flow(

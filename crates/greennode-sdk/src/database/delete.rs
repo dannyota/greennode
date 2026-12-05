@@ -124,6 +124,22 @@ impl Client {
                 {
                     return Err(not_sent(failure.into_parts().0));
                 }
+                Err(failure)
+                    if failure.write_dispatch() != WriteDispatch::NotSent
+                        && crate::wire::product::absence::is_not_found_diagnostic(
+                            failure.error(),
+                        ) =>
+                {
+                    return Err(unsettled(
+                        DELETE,
+                        Settlement::NotSettled(
+                            "vngcloud: write outcome not confirmed: delete request unconfirmed",
+                        ),
+                        Some(id),
+                        &evidence,
+                        unconfirmed,
+                    ));
+                }
                 Err(failure) => {
                     let reason = if failure.error().detail::<UnsafeReply>().is_some() {
                         "vngcloud: write outcome not confirmed: delete response withheld"
@@ -198,7 +214,35 @@ impl Client {
         let instance = self
             .get_instance_source::<()>(ctx, id, &empty, evidence)
             .await
-            .map_err(|failure| preflight(failure, "GetDatabaseInstance"))?;
+            .map_err(|failure| {
+                let error = failure.error();
+                let target = crate::wire::product::absence::AbsenceRoute::global(
+                    "GetDatabaseInstance",
+                    "GET",
+                    "vdb-relational/v1/database-instances/id/{}",
+                );
+                if crate::wire::product::absence::is_not_found_diagnostic(error) {
+                    if error
+                        .database_absence_sources(target, &[id])
+                        .is_some_and(|sources| {
+                            crate::wire::product::guard::decide_with_sources(
+                                evidence,
+                                &sources,
+                                |_| (),
+                            )
+                            .is_ok()
+                        })
+                    {
+                        return not_sent(crate::wire::product::absence::proven_not_found(
+                            DELETE, evidence,
+                        ));
+                    }
+                    return not_sent(crate::wire::product::operation::unsafe_guard_response(
+                        "GetDatabaseInstance",
+                    ));
+                }
+                preflight(failure, "GetDatabaseInstance")
+            })?;
         let mut carried = instance
             .sources()
             .map_err(|error| not_sent(*error))?

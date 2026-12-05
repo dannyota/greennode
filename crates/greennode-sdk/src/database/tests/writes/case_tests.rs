@@ -73,7 +73,7 @@ async fn delete_engine_guard_uses_go_fold() {
         .replace("MySQL", "MyſQL");
     replies[0] = response("200 OK", detail.as_bytes());
     replies.push(response("204 No Content", b""));
-    replies.push(response("404 Not Found", b"{}"));
+    replies.push(database_absent());
     let server = Server::start(replies);
     assert!(
         fixture(&server)

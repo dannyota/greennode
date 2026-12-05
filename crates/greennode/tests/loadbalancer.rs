@@ -484,7 +484,7 @@ async fn deletes_match_go_goldens_and_regional_routes() {
             let mut responses = vec![response("200 OK", detail), response(success, "")];
             let mut methods = vec!["GET", "DELETE"];
             if id == "lb-1" {
-                responses.push(response("404 Not Found", "{}"));
+                responses.push(response("404 Not Found", r#"{"message":"The load balancer lb-1 was not found in the requested project inventory"}"#));
                 methods.push("GET");
             }
             let server = Server::start(responses);

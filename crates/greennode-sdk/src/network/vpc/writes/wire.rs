@@ -23,6 +23,7 @@ use super::super::super::{Client, inventory::acknowledgement_refusal, wire::Fiel
 use super::super::wire::{Reads, attach_fallback_source};
 use super::poll::WriteSources;
 
+mod refusal;
 mod request;
 pub(super) use request::Request;
 
@@ -251,8 +252,10 @@ impl<'a> Write<'a> {
             overflow_overrides_status: false,
             sensitive: request.withheld.is_some(),
             reflection: Reflection::Redact,
-            no_redirect: matches!(request.retry, Retry::Once),
-            report_redirect: matches!(request.retry, Retry::Once),
+            no_redirect: matches!(request.retry, Retry::Once)
+                || matches!(request.id, "network.DeleteVPC" | "network.DeleteRouteTable"),
+            report_redirect: matches!(request.retry, Retry::Once)
+                || matches!(request.id, "network.DeleteVPC" | "network.DeleteRouteTable"),
             retry_config: retry::Config::default(),
         };
         let sources = self.request_sources();
@@ -292,12 +295,32 @@ impl<'a> Write<'a> {
             {
                 error = error.with_outer_detail(InterruptedResponse);
             }
-            Failure::new(self.screen(withhold(error, request)), None, dispatch)
+            let error = self.screen(withhold(error, request));
+            let error = if matches!(request.id, "network.DeleteVPC" | "network.DeleteRouteTable")
+                && crate::wire::product::absence::is_not_found_diagnostic(&error)
+            {
+                operation::unsafe_guard_response(request.id)
+            } else if matches!(request.id, "network.DeleteVPC" | "network.DeleteRouteTable")
+                && error
+                    .api_error()
+                    .and_then(crate::ApiError::observed_status)
+                    .is_some_and(|status| (300..400).contains(&status))
+            {
+                Error::new(ErrorClass::NotSettled).with_cause(error)
+            } else {
+                error
+            };
+            Failure::new(error, None, dispatch)
         })?;
         let rules = (true, request.withheld.is_some(), operation.retry);
         reply
             .classify(request.id, request.success, rules, false)
             .map_err(|error| {
+                if request.id == "network.DeleteVPC"
+                    && let Some(result) = refusal::vpc_refusal(&reply, self.evidence())
+                {
+                    return sent(result.unwrap_or_else(|error| *error), None);
+                }
                 let error = withhold(*error, request);
                 let error = if request.checks_inventory_on_server_error {
                     attach_fallback_source(
@@ -311,11 +334,27 @@ impl<'a> Write<'a> {
                 } else {
                     error
                 };
-                sent(self.screen(error), None)
+                let error = self.screen(error);
+                let error =
+                    if matches!(request.id, "network.DeleteVPC" | "network.DeleteRouteTable")
+                        && reply.status == http::StatusCode::NOT_FOUND
+                    {
+                        operation::unsafe_guard_response(request.id)
+                    } else if matches!(request.id, "network.DeleteVPC" | "network.DeleteRouteTable")
+                        && reply.status.is_redirection()
+                    {
+                        Error::new(ErrorClass::NotSettled).with_cause(error)
+                    } else {
+                        error
+                    };
+                sent(error, None)
             })?;
-        reply
-            .check_discarded_acknowledgement(request.id)
-            .map_err(|error| sent(self.screen(*error), None))?;
+        let check = if operation::opaque_delete(request.id) {
+            reply.check_opaque_acknowledgement(request.id)
+        } else {
+            reply.check_discarded_acknowledgement(request.id)
+        };
+        check.map_err(|error| sent(self.screen(*error), None))?;
         Ok(reply)
     }
 

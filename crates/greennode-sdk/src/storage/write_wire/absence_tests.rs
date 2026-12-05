@@ -62,6 +62,33 @@ async fn a_missing_key_reply_without_a_receipt_slot_is_a_typed_refusal() {
 }
 
 #[tokio::test]
+async fn delete_s3_key_refuses_redirect() {
+    let server = Server::start(vec![
+        reply("200 OK", REGIONS),
+        Response::Http {
+            status: "302 Found".into(),
+            headers: vec![
+                ("Location".into(), "/other".into()),
+                ("Content-Length".into(), "0".into()),
+            ],
+            body: Vec::new(),
+        },
+        reply("200 OK", r#"{"success":true}"#),
+    ]);
+    let result = client(&server)
+        .delete_s3_key(
+            &RequestContext::new().0,
+            crate::storage::DeleteS3KeyInput::new("project-1", "key-1"),
+        )
+        .await;
+    assert_eq!(
+        result.unwrap_err().error().api_error().unwrap().status(),
+        Some(302)
+    );
+    assert_eq!(server.requests(), 2);
+}
+
+#[tokio::test]
 async fn a_discarded_key_keeps_no_response_receipts() {
     for (status, body) in [
         ("404 Not Found", "{}"),
@@ -77,7 +104,7 @@ async fn a_discarded_key_keeps_no_response_receipts() {
             .create_s3_key(&ctx, crate::storage::CreateS3KeyInput::new("project-1"))
             .await
             .unwrap();
-        assert!(issued.discard_after_delivery_failure().await, "{status}");
+        assert!(!issued.discard_after_delivery_failure().await, "{status}");
         assert_eq!(server.requests(), 3);
     }
 }

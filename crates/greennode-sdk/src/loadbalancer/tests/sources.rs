@@ -1,3 +1,4 @@
+mod delete_absence;
 mod writes;
 
 use super::*;
@@ -36,6 +37,7 @@ impl Clock for PollClock {
 struct RotateAfter {
     calls: AtomicUsize,
     after: usize,
+    late: &'static str,
 }
 
 impl CredentialsProvider for RotateAfter {
@@ -46,7 +48,7 @@ impl CredentialsProvider for RotateAfter {
         let value = if self.calls.fetch_add(1, Ordering::Relaxed) < self.after {
             CANARY
         } else {
-            LATE
+            self.late
         };
         Box::pin(ready(Ok(Token::new(Secret::new(value), None))))
     }
@@ -61,6 +63,10 @@ impl CredentialsProvider for RotateAfter {
 }
 
 fn rotating(server: &Server, after: usize) -> Client {
+    rotating_with_late(server, after, LATE)
+}
+
+fn rotating_with_late(server: &Server, after: usize, late: &'static str) -> Client {
     let clock = PollClock(TestClock::new(time::OffsetDateTime::UNIX_EPOCH));
     client_with_options(
         server,
@@ -70,6 +76,7 @@ fn rotating(server: &Server, after: usize) -> Client {
             .with_credentials_provider(Arc::new(RotateAfter {
                 calls: AtomicUsize::new(0),
                 after,
+                late,
             })),
     )
 }

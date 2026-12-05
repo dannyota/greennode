@@ -12,6 +12,19 @@ fn response(status: &str, body: &[u8]) -> Response {
         body: body.to_vec(),
     }
 }
+#[cfg(feature = "test-support")]
+fn database_absent() -> Response {
+    let body = br#"{"code":404,"message":"not_found","errors":[{"message":"Resource not found","fieldError":null,"typeError":null,"action":null,"request":null}]}"#;
+    Response::Http {
+        status: "404 Not Found".into(),
+        headers: vec![
+            ("Content-Type".into(), "application/json".into()),
+            ("Content-Length".into(), body.len().to_string()),
+        ],
+        body: body.to_vec(),
+    }
+}
+
 fn client(server: &Server) -> Client {
     let config = Config::new(
         ConfigOptions::default()

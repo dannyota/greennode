@@ -117,7 +117,29 @@ impl Client {
             let current = self
                 .load_balancer_progress(ctx, id, &SourceSet::default(), &mut evidence)
                 .await
-                .map_err(|error| not_sent(*error))?;
+                .map_err(|error| {
+                    let target =
+                        AbsenceRoute::in_project("loadbalancer.GetLoadBalancer", "GET", LB_ROUTE);
+                    if crate::wire::product::absence::is_not_found_diagnostic(&error) {
+                        if error
+                            .message_id_absence_sources(target, &[id])
+                            .is_some_and(|sources| {
+                                decide_with_sources(&evidence, &sources, |_| ()).is_ok()
+                            })
+                        {
+                            return not_sent(crate::wire::product::absence::proven_not_found(
+                                DELETE_LB, &evidence,
+                            ));
+                        }
+                        return not_sent(operation::unsafe_guard_response(DELETE_LB));
+                    }
+                    if error.detail::<DecodeError>().is_some() {
+                        return not_sent(
+                            operation::unsafe_guard_response(DELETE_LB).with_cause(*error),
+                        );
+                    }
+                    not_sent(*error)
+                })?;
             let current_sources = current.sources().map_err(|error| not_sent(*error))?.clone();
             let dispatch = if current
                 .recheck(&evidence)
@@ -136,7 +158,22 @@ impl Client {
                     &mut evidence,
                 )
                 .await
-                .map(drop)?;
+                .map(drop)
+                .map_err(|failure| {
+                    let (error, partial, dispatch) = failure.into_parts();
+                    let error = if crate::wire::product::absence::is_not_found_diagnostic(&error) {
+                        operation::unsafe_guard_response(DELETE_LB)
+                    } else if error
+                        .api_error()
+                        .and_then(crate::ApiError::observed_status)
+                        .is_some_and(|status| (300..400).contains(&status))
+                    {
+                        Error::new(ErrorClass::NotSettled).with_cause(error)
+                    } else {
+                        error
+                    };
+                    Failure::new(error, partial, dispatch)
+                })?;
                 WriteDispatch::MayHaveBeenSent
             };
             if input.no_wait {
@@ -185,7 +222,7 @@ impl Client {
                     Ok((status.into_checked(&evidence)?, sources))
                 }) {
                     Err(error) => {
-                        if let Some(absence) = error.absence_sources(
+                        if let Some(absence) = error.message_id_absence_sources(
                             AbsenceRoute::in_project(
                                 "loadbalancer.GetLoadBalancer",
                                 "GET",
@@ -401,7 +438,8 @@ impl Client {
                     let body = data.canonical_raw(&read, evidence, "data")?;
                     let ZonedLoadBalancer(row) =
                         super::guard::parse(&read, body, &super::guard::LOAD_BALANCER, evidence)?;
-                    if row.uuid != id || row.progress_status.is_empty() {
+                    if row.uuid != id || !super::child_deletes::valid_progress(&row.progress_status)
+                    {
                         return Err(read.decode_error(evidence, DecodeError::InvalidShape));
                     }
                     screen_input(evidence, [&*row.uuid, &row.progress_status])?;
@@ -465,8 +503,8 @@ impl Client {
             overflow_overrides_status: false,
             sensitive: false,
             reflection: crate::wire::product::operation::Reflection::Redact,
-            no_redirect: false,
-            report_redirect: false,
+            no_redirect: id == DELETE_LB,
+            report_redirect: id == DELETE_LB,
             retry_config: retry::Config::default(),
         };
         let result = operation::execute_raw(

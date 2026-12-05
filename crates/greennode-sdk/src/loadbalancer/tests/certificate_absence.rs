@@ -296,3 +296,17 @@ async fn invalid_pem_types_are_absent_from_both_error_formats() {
     }
     assert_eq!(server.requests(), 0);
 }
+
+#[tokio::test]
+async fn opaque_load_balancer_delete_accepts_plain_text() {
+    let server = Server::start(vec![
+        lb_status("CREATED"),
+        response("202 Accepted", "accepted"),
+    ]);
+    assert!(
+        client(&server, CANARY)
+            .delete_load_balancer(&RequestContext::new().0, delete_input(true))
+            .await
+            .is_ok()
+    );
+}

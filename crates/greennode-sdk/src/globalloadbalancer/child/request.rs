@@ -27,6 +27,18 @@ impl Child<'_> {
             .await?
         {
             GuardReply::Present(value) => Ok(value),
+            GuardReply::Absent { error, .. }
+                if crate::wire::product::absence::is_not_found_diagnostic(&error)
+                    && matches!(
+                        self.0.id,
+                        "globalloadbalancer.DeleteListener" | "globalloadbalancer.DeletePool"
+                    )
+                    && matches!(template, super::LISTENER | super::POOL) =>
+            {
+                Err(Box::new(
+                    crate::wire::product::operation::unsafe_guard_response(self.0.id),
+                ))
+            }
             GuardReply::Absent { error, .. } => Err(error),
         }
     }
@@ -82,9 +94,39 @@ impl Child<'_> {
                 Some(PROVIDER_TEXT),
             )));
             let absence = AbsenceRoute::global(op.id, "GET", op.template);
-            let sources = error
-                .absence_sources(absence, path)
-                .or_else(|| internal_error_sources(&reply, &op, base?, path, &self.0.evidence));
+            if template == super::PARENT
+                && matches!(
+                    self.0.id,
+                    "globalloadbalancer.DeleteListener" | "globalloadbalancer.DeletePool"
+                )
+            {
+                if let Some(sources) = error.glb_absence_sources(absence, path) {
+                    if decide_with_sources(&self.0.evidence, &sources, |_| ()).is_err() {
+                        return Err(Box::new(
+                            crate::wire::product::operation::unsafe_guard_response(self.0.id),
+                        ));
+                    }
+                    return Ok(GuardReply::Absent {
+                        error: Box::new(crate::wire::product::absence::proven_not_found(
+                            self.0.id,
+                            &self.0.evidence,
+                        )),
+                        sources,
+                    });
+                }
+                if crate::wire::product::absence::is_not_found_diagnostic(&error) {
+                    return Err(Box::new(
+                        crate::wire::product::operation::unsafe_guard_response(self.0.id),
+                    ));
+                }
+            }
+            let report_500 = matches!(
+                self.0.id,
+                "globalloadbalancer.DeleteListener" | "globalloadbalancer.DeletePool"
+            ) && matches!(template, super::LISTENER | super::POOL);
+            let sources = error.absence_sources(absence, path).or_else(|| {
+                internal_error_sources(&reply, &op, base?, path, &self.0.evidence, report_500)
+            });
             return match sources {
                 Some(sources) => Ok(GuardReply::Absent { error, sources }),
                 None => Err(error),
@@ -136,6 +178,17 @@ impl Child<'_> {
             .await
         {
             Ok(reply) if op.success.contains(&reply.status) => Ok(reply),
+            Ok(reply)
+                if reply.status == StatusCode::NOT_FOUND
+                    && matches!(
+                        self.0.id,
+                        "globalloadbalancer.DeleteListener" | "globalloadbalancer.DeletePool"
+                    ) =>
+            {
+                Err(self
+                    .0
+                    .finish(Settlement::Unknown("request unconfirmed"), partial(self)))
+            }
             Ok(reply) if reply.status.is_client_error() => Err(Failure::new(
                 rejected_response(&op, &reply, None, Some(PROVIDER_TEXT)),
                 None,
@@ -175,23 +228,26 @@ fn internal_error_sources(
     base: &Base,
     path: &[&str],
     evidence: &Evidence,
+    report_500: bool,
 ) -> Option<SourceSet> {
     if reply.status != StatusCode::INTERNAL_SERVER_ERROR || !reply.reflection.is_clean() {
         return None;
     }
-    let shape = Shape::Object(&[ShapeField {
-        name: "code",
-        shape: Shape::Any,
-    }]);
-    #[derive(Default, serde::Deserialize)]
-    struct Code {
-        code: Option<String>,
-    }
-    let envelope = reply
-        .decode_projection(|body| decode_canonical::<Code>(operation, body, &shape))
-        .ok()?;
-    if envelope.code.as_deref() != Some("internal_error") {
-        return None;
+    if !report_500 {
+        let shape = Shape::Object(&[ShapeField {
+            name: "code",
+            shape: Shape::Any,
+        }]);
+        #[derive(Default, serde::Deserialize)]
+        struct Code {
+            code: Option<String>,
+        }
+        let envelope = reply
+            .decode_projection(|body| decode_canonical::<Code>(operation, body, &shape))
+            .ok()?;
+        if envelope.code.as_deref() != Some("internal_error") {
+            return None;
+        }
     }
     let mut parts = operation.template.split("{}");
     let mut rendered = parts.next()?.to_owned();

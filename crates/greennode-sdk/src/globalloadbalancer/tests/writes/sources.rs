@@ -175,7 +175,7 @@ async fn delete_load_balancer_rechecks_preflight_before_delete() {
     let server = Server::start(vec![
         response("200 OK", detail_with("ACTIVE", Some(LATE))),
         response("202 Accepted", ""),
-        response("404 Not Found", "{}"),
+        glb_absent(),
     ]);
     let failure = rotating_client(&server, 1)
         .delete_load_balancer(&RequestContext::new().0, DeleteLoadBalancerInput::new(GLB))
@@ -192,7 +192,7 @@ async fn delete_load_balancer_settlement_is_independent_of_preflight_and_recheck
     let independent = Server::start(vec![
         response("200 OK", detail_with("ACTIVE", Some(LATE))),
         response("202 Accepted", ""),
-        response("404 Not Found", "{}"),
+        glb_absent(),
     ]);
     let output = rotating_client(&independent, 2)
         .delete_load_balancer(&RequestContext::new().0, DeleteLoadBalancerInput::new(GLB))
@@ -205,7 +205,7 @@ async fn delete_load_balancer_settlement_is_independent_of_preflight_and_recheck
         response("200 OK", DETAIL),
         response("202 Accepted", ""),
         response("200 OK", detail_with("DELETING", Some(LATE))),
-        response("404 Not Found", "{}"),
+        glb_absent(),
     ]);
     let failure = rotating_client(&continuation, 3)
         .delete_load_balancer(&RequestContext::new().0, DeleteLoadBalancerInput::new(GLB))
@@ -224,7 +224,7 @@ async fn delete_load_balancer_settlement_retires_superseded_poll_receipts() {
         response("202 Accepted", ""),
         response("200 OK", detail_with("DELETING", Some(LATE))),
         response("200 OK", detail_with("DELETING", None)),
-        response("404 Not Found", "{}"),
+        glb_absent(),
     ]);
     let output = rotating_client(&server, 4)
         .delete_load_balancer(&RequestContext::new().0, DeleteLoadBalancerInput::new(GLB))

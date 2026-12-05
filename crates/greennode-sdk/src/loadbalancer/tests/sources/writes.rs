@@ -410,12 +410,16 @@ async fn busy_retry_rechecks_member_write_and_delete_pool_sources_independently(
                 listeners_doc(dirty_pool),
                 lb("CREATED", "package-1", false),
                 pool_doc("CREATED", false),
-                response("409 Conflict", busy_body(!dirty_pool)),
+                response(
+                    "409 Conflict",
+                    r#"{"message":"pool id pool-1 is updating"}"#,
+                ),
                 lb("CREATED", "package-1", false),
                 pool_doc("CREATED", false),
                 response("202 Accepted", ""),
             ]);
-            let failure = rotating(&server, rotate_at)
+            let late = if dirty_pool { LATE } else { "updating" };
+            let failure = rotating_with_late(&server, rotate_at, late)
                 .delete_pool(&RequestContext::new().0, delete_pool_input())
                 .await
                 .unwrap_err();
