@@ -1,5 +1,21 @@
 use super::*;
 
+fn caller() -> crate::testing::Response {
+    response(
+        "200 OK",
+        None,
+        r#"{"userId":"user-1","accountId":1,"userType":"iam-user"}"#,
+    )
+}
+
+fn project() -> crate::testing::Response {
+    response(
+        "200 OK",
+        None,
+        r#"{"projects":[{"projectId":"project-1","region":"hcm-3"}]}"#,
+    )
+}
+
 struct ChangingProvider(AtomicUsize, usize);
 impl CredentialsProvider for ChangingProvider {
     fn token<'a>(
@@ -91,7 +107,7 @@ async fn write_fixture_refuses_unregistered_builtin_signin() {
 
 #[tokio::test]
 async fn volume_delete_401_after_ambiguous_send_is_not_settled() {
-    let provider = Arc::new(ChangingProvider(AtomicUsize::new(0), 4));
+    let provider = Arc::new(ChangingProvider(AtomicUsize::new(0), 6));
     let server = crate::testing::Server::start(vec![
         response(
             "200 OK",
@@ -108,6 +124,8 @@ async fn volume_delete_401_after_ambiguous_send_is_not_settled() {
             None,
             r#"{"data":{"uuid":"volume-1","name":"toy-volume","size":1,"status":"AVAILABLE","volumeTypeId":"type-1","serverId":null,"serverIdList":[]}}"#,
         ),
+        caller(),
+        project(),
         response("502 Bad Gateway", None, ""),
         response("401 Unauthorized", None, ""),
     ]);
@@ -133,12 +151,12 @@ async fn volume_delete_401_after_ambiguous_send_is_not_settled() {
         .await
         .unwrap_err();
     assert_eq!(failure.error().class(), ErrorClass::NotSettled);
-    assert_eq!(server.requests(), 5);
+    assert_eq!(server.requests(), 7);
 }
 
 #[tokio::test]
 async fn volume_delete_only_401_is_unauthorized_after_refresh_refusal() {
-    let provider = Arc::new(ChangingProvider(AtomicUsize::new(0), 4));
+    let provider = Arc::new(ChangingProvider(AtomicUsize::new(0), 6));
     let server = crate::testing::Server::start(vec![
         response(
             "200 OK",
@@ -155,6 +173,8 @@ async fn volume_delete_only_401_is_unauthorized_after_refresh_refusal() {
             None,
             r#"{"data":{"uuid":"volume-1","name":"toy-volume","size":1,"status":"AVAILABLE","volumeTypeId":"type-1","serverId":null,"serverIdList":[]}}"#,
         ),
+        caller(),
+        project(),
         response("401 Unauthorized", None, ""),
     ]);
     let options = crate::testing::with_write_loopback(
@@ -178,7 +198,7 @@ async fn volume_delete_only_401_is_unauthorized_after_refresh_refusal() {
         .await
         .unwrap_err();
     assert_eq!(failure.error().class(), ErrorClass::Auth);
-    assert_eq!(server.requests(), 4);
+    assert_eq!(server.requests(), 6);
 }
 
 #[tokio::test]
@@ -211,6 +231,7 @@ async fn database_delete_locks_post_and_confirmation() {
             r#"{"code":200,"data":[{"uuid":"zone-1","status":"ACTIVE"}]}"#,
         ),
         response("200 OK", None, r#"{"code":200,"data":[]}"#),
+        caller(),
         response("204 No Content", None, ""),
         crate::testing::Response::Http {
             status: "404 Not Found".into(),
@@ -239,9 +260,9 @@ async fn database_delete_locks_post_and_confirmation() {
         .await
         .unwrap();
     assert!(output.deleted);
-    assert_eq!(server.requests(), 8);
+    assert_eq!(server.requests(), 9);
     assert!(
-        server.heads()[6].starts_with(b"POST /vdb-relational/v1/database-instances/db-1/delete ")
+        server.heads()[7].starts_with(b"POST /vdb-relational/v1/database-instances/db-1/delete ")
     );
 }
 
@@ -302,6 +323,8 @@ async fn vpc_and_route_table_deletes_keep_guard_order_under_lock() {
             r#"{"id":"vpc-1","status":"ACTIVE","serverCount":0,"volumeCount":0}"#,
         ));
         replies.push(response("200 OK", None, "[]"));
+        replies.push(caller());
+        replies.push(project());
         replies.push(response(
             if route_table {
                 "202 Accepted"
@@ -345,7 +368,7 @@ async fn vpc_and_route_table_deletes_keep_guard_order_under_lock() {
                 .map_err(|error| error.error().class())
         };
         assert!(result.is_ok());
-        assert_eq!(server.requests(), if route_table { 6 } else { 5 });
+        assert_eq!(server.requests(), if route_table { 8 } else { 7 });
     }
 }
 
@@ -410,6 +433,8 @@ async fn server_delete_locks_target_after_guarded_inventory() {
             r#"{"data":{"uuid":"server-1","status":"ACTIVE"}}"#,
         ),
         response("200 OK", None, "[]"),
+        caller(),
+        project(),
         response("202 Accepted", None, ""),
     ]);
     let options = crate::testing::with_write_loopback(
@@ -433,8 +458,8 @@ async fn server_delete_locks_target_after_guarded_inventory() {
         )
         .await;
     assert!(result.is_ok());
-    assert_eq!(server.requests(), 5);
-    assert!(server.heads()[4].starts_with(b"DELETE /v2/project-1/servers/server-1 "));
+    assert_eq!(server.requests(), 7);
+    assert!(server.heads()[6].starts_with(b"DELETE /v2/project-1/servers/server-1 "));
 }
 
 #[tokio::test]

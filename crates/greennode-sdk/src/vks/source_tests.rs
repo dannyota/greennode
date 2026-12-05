@@ -12,6 +12,7 @@ use std::time::Duration;
 
 const EARLY: &str = "toy-vks-early-bearer";
 const LATE: &str = "toy-vks-late-bearer";
+const CALLER: &str = r#"{"userId":"user-1","accountId":1,"userType":"iam-user"}"#;
 
 struct Sequence {
     tokens: Vec<&'static str>,
@@ -294,6 +295,7 @@ async fn assert_delete_rejects_rotated_bearer(
                 r#"{"userId":"user-1","accountId":1,"userType":"iam-user"}"#,
             ),
             response("200 OK", r#"{"id":"cluster-1","status":"ACTIVE"}"#),
+            response("200 OK", CALLER),
             response("202 Accepted", ""),
             response("404 Not Found", ""),
         ]);
@@ -326,7 +328,7 @@ async fn delete_refuses_bearer_change_before_mutation() {
 
 #[tokio::test]
 async fn delete_refuses_bearer_change_before_confirmation() {
-    assert_delete_rejects_rotated_bearer(vec![EARLY, EARLY, EARLY, LATE], 3, true).await;
+    assert_delete_rejects_rotated_bearer(vec![EARLY, EARLY, EARLY, EARLY, LATE], 4, true).await;
 }
 
 #[tokio::test]
@@ -343,8 +345,13 @@ async fn delete_rechecks_caller_for_the_mutation_route() {
     let mut input = DeleteClusterInput::new("cluster-1");
     input.no_wait = true;
     let output = flow_check_scope("vks delete mutation identity", &[], None, async {
-        exit::finish!("vks.DeleteCluster", client.delete_cluster_inner(&ctx, input))
-    }).await.unwrap();
+        exit::finish!(
+            "vks.DeleteCluster",
+            client.delete_cluster_inner(&ctx, input)
+        )
+    })
+    .await
+    .unwrap();
     assert!(!output.deleted);
     assert_eq!(server.requests(), 4);
     assert!(server.heads()[2].starts_with(b"GET /dashboard/accounts-api/v1/auth/userinfo "));
@@ -435,10 +442,11 @@ async fn delete_restarts_preflight_after_first_probe_401() {
             r#"{"userId":"user-1","accountId":1,"userType":"iam-user"}"#,
         ),
         response("200 OK", r#"{"id":"cluster-1","status":"ACTIVE"}"#),
+        response("200 OK", CALLER),
         response("202 Accepted", ""),
         response("404 Not Found", ""),
     ]);
-    let client = client_with_tokens(&server, vec![EARLY, LATE, LATE, LATE, LATE]);
+    let client = client_with_tokens(&server, vec![EARLY, LATE, LATE, LATE, LATE, LATE]);
     let (ctx, _) = RequestContext::new();
     let result = flow_check_scope("vks delete 401 restart", &[], None, async {
         exit::finish!(
@@ -449,7 +457,7 @@ async fn delete_restarts_preflight_after_first_probe_401() {
     .await
     .unwrap();
     assert!(result.deleted);
-    assert_eq!(server.requests(), 5);
+    assert_eq!(server.requests(), 6);
     assert!(server.heads()[0].starts_with(b"GET /dashboard/accounts-api/v1/auth/userinfo "));
     assert!(server.heads()[1].starts_with(b"GET /dashboard/accounts-api/v1/auth/userinfo "));
 }
@@ -486,13 +494,14 @@ async fn delete_cluster_write_rechecks_preflight_state_receipt() {
                 r#"{"userId":"user-1","accountId":1,"userType":"iam-user"}"#,
             ),
             response("200 OK", &dirty_preflight),
+            response("200 OK", CALLER),
             response("202 Accepted", ""),
             response("404 Not Found", ""),
         ]);
         let tokens = if rotated {
             vec![EARLY, EARLY, LATE, LATE]
         } else {
-            vec![EARLY, EARLY, EARLY, EARLY]
+            vec![EARLY, EARLY, EARLY, EARLY, EARLY]
         };
         let client = client_with_tokens(&server, tokens);
         let (ctx, _) = RequestContext::new();
@@ -509,7 +518,7 @@ async fn delete_cluster_write_rechecks_preflight_state_receipt() {
             assert_eq!(server.requests(), 2);
         } else {
             assert!(result.unwrap().deleted);
-            assert_eq!(server.requests(), 4);
+            assert_eq!(server.requests(), 5);
         }
     }
 }
@@ -524,11 +533,12 @@ async fn delete_cluster_polling_rechecks_continuation_and_preflight() {
     let server = Server::start(vec![
         response("200 OK", caller),
         response("200 OK", clean_active),
+        response("200 OK", caller),
         response("202 Accepted", ""),
         response("200 OK", &dirty_deleting),
         response("404 Not Found", ""),
     ]);
-    let client = client_with_tokens(&server, vec![EARLY, EARLY, EARLY, EARLY, LATE]);
+    let client = client_with_tokens(&server, vec![EARLY, EARLY, EARLY, EARLY, EARLY, LATE]);
     let (ctx, _) = RequestContext::new();
     let failure = flow_check_scope("vks delete continuation source", &[], None, async {
         exit::finish!(
@@ -540,16 +550,17 @@ async fn delete_cluster_polling_rechecks_continuation_and_preflight() {
     .unwrap_err();
     assert_eq!(failure.error().class(), ErrorClass::NotSettled);
     assert_eq!(failure.write_dispatch(), WriteDispatch::MayHaveBeenSent);
-    assert_eq!(server.requests(), 4);
+    assert_eq!(server.requests(), 5);
 
     let server = Server::start(vec![
         response("200 OK", caller),
         response("200 OK", clean_active),
+        response("200 OK", caller),
         response("202 Accepted", ""),
         response("200 OK", &dirty_deleting),
         response("404 Not Found", ""),
     ]);
-    let client = client_with_tokens(&server, vec![EARLY, EARLY, EARLY, EARLY, EARLY]);
+    let client = client_with_tokens(&server, vec![EARLY, EARLY, EARLY, EARLY, EARLY, EARLY]);
     let output = flow_check_scope("vks delete continuation clean", &[], None, async {
         exit::finish!(
             "vks.DeleteCluster",
@@ -559,15 +570,16 @@ async fn delete_cluster_polling_rechecks_continuation_and_preflight() {
     .await
     .unwrap();
     assert!(output.deleted);
-    assert_eq!(server.requests(), 5);
+    assert_eq!(server.requests(), 6);
 
     let server = Server::start(vec![
         response("200 OK", caller),
         response("200 OK", &dirty_active),
+        response("200 OK", caller),
         response("202 Accepted", ""),
         response("404 Not Found", ""),
     ]);
-    let client = client_with_tokens(&server, vec![EARLY, EARLY, EARLY, LATE]);
+    let client = client_with_tokens(&server, vec![EARLY, EARLY, EARLY, EARLY, LATE]);
     let failure = flow_check_scope("vks delete poll1 rechecks preflight", &[], None, async {
         exit::finish!(
             "vks.DeleteCluster",
@@ -578,16 +590,17 @@ async fn delete_cluster_polling_rechecks_continuation_and_preflight() {
     .unwrap_err();
     assert_eq!(failure.error().class(), ErrorClass::NotSettled);
     assert_eq!(failure.write_dispatch(), WriteDispatch::MayHaveBeenSent);
-    assert_eq!(server.requests(), 3);
+    assert_eq!(server.requests(), 4);
 
     let server = Server::start(vec![
         response("200 OK", caller),
         response("200 OK", &dirty_active),
+        response("200 OK", caller),
         response("202 Accepted", ""),
         response("200 OK", r#"{"id":"cluster-1","status":"DELETING"}"#),
         response("404 Not Found", ""),
     ]);
-    let client = client_with_tokens(&server, vec![EARLY, EARLY, EARLY, EARLY, LATE]);
+    let client = client_with_tokens(&server, vec![EARLY, EARLY, EARLY, EARLY, EARLY, LATE]);
     let failure = flow_check_scope("vks delete poll2 retains preflight", &[], None, async {
         exit::finish!(
             "vks.DeleteCluster",
@@ -597,16 +610,17 @@ async fn delete_cluster_polling_rechecks_continuation_and_preflight() {
     .await
     .unwrap_err();
     assert_eq!(failure.error().class(), ErrorClass::NotSettled);
-    assert_eq!(server.requests(), 4);
+    assert_eq!(server.requests(), 5);
 
     let dirty_404 = format!(r#"{{"message":"{EARLY}"}}"#);
     let server = Server::start(vec![
         response("200 OK", caller),
         response("200 OK", clean_active),
+        response("200 OK", caller),
         response("202 Accepted", ""),
         response("404 Not Found", &dirty_404),
     ]);
-    let client = client_with_tokens(&server, vec![EARLY, EARLY, EARLY, EARLY]);
+    let client = client_with_tokens(&server, vec![EARLY, EARLY, EARLY, EARLY, EARLY]);
     let failure = flow_check_scope("vks delete dirty absence", &[], None, async {
         exit::finish!(
             "vks.DeleteCluster",
@@ -617,5 +631,5 @@ async fn delete_cluster_polling_rechecks_continuation_and_preflight() {
     .unwrap_err();
     assert_eq!(failure.error().class(), ErrorClass::NotSettled);
     assert_eq!(failure.write_dispatch(), WriteDispatch::MayHaveBeenSent);
-    assert_eq!(server.requests(), 4);
+    assert_eq!(server.requests(), 5);
 }

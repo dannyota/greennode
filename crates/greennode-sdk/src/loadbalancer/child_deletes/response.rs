@@ -61,15 +61,19 @@ impl Client {
         &self,
         ctx: &RequestContext,
         child: &Child<'_>,
+        (sources, target_lock): (
+            &SourceSet,
+            Option<&crate::wire::product::target_lock::TargetLock>,
+        ),
         evidence: &mut Evidence,
     ) -> Result<SourceSet, Box<Error>> {
         let guarded = self
-            .read_guard(
+            .read_guard_locked(
                 ctx,
                 super::super::wire::GuardRead(&LISTENERS),
                 &[("LoadBalancerID", child.load_balancer)],
                 &[],
-                &SourceSet::default(),
+                (sources, target_lock),
                 evidence,
                 |text, evidence| {
                     let wrapper = Envelope::parse(text, &LISTENERS, evidence)?;
@@ -124,18 +128,21 @@ impl Client {
         read: &Read,
         ids: &[(&str, &str)],
         id: &str,
-        sources: &SourceSet,
+        (sources, target_lock): (
+            &SourceSet,
+            Option<&crate::wire::product::target_lock::TargetLock>,
+        ),
         evidence: &mut Evidence,
     ) -> Result<Guarded<String>, Box<Error>> {
         macro_rules! read_typed {
             ($wire:ty, $shape:expr, $unwrap:expr) => {{
                 let row = self
-                    .read_guard(
+                    .read_guard_locked(
                         ctx,
                         super::super::wire::GuardRead(read),
                         ids,
                         &[],
-                        sources,
+                        (sources, target_lock),
                         evidence,
                         |text, evidence| {
                             let wrapper = Envelope::parse(text, read, evidence)?;

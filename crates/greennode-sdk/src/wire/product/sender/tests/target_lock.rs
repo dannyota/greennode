@@ -39,7 +39,11 @@ async fn revocation_between_final_check_and_handoff_sends_nothing() {
         ("hcm-3", "vks", None, false),
     )
     .unwrap();
+    lock.mark_verified_for_test("vks.GetCluster", Method::GET, "v1/clusters/{}");
+    let called = AtomicBool::new(false);
+    let sources = SourceSet::default();
     let hook = || {
+        called.store(true, Ordering::SeqCst);
         assert!(
             lock.check(
                 (
@@ -50,7 +54,7 @@ async fn revocation_between_final_check_and_handoff_sends_nothing() {
                     &[]
                 ),
                 &Secret::new("toy-first"),
-                None,
+                Some(&sources),
                 None,
                 false
             )
@@ -65,7 +69,6 @@ async fn revocation_between_final_check_and_handoff_sends_nothing() {
     let mut jitter = || 0;
     let mut op = operation(Method::GET, redirect::Retry::Once);
     op.guard = Some("vks.GetCluster");
-    let sources = SourceSet::default();
     let result = super::super::run(
         Runtime {
             configured_credentials: None,
@@ -89,6 +92,7 @@ async fn revocation_between_final_check_and_handoff_sends_nothing() {
         },
     )
     .await;
+    assert!(called.load(Ordering::SeqCst));
     assert!(result.is_err());
     assert_eq!(server.requests(), 0);
 }

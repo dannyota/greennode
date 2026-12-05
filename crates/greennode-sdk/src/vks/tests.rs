@@ -106,6 +106,7 @@ async fn delete_preflights_sends_once_and_confirms_absence() {
     let server = Server::start(vec![
         response("200 OK", CALLER),
         response("200 OK", r#"{"id":"cluster-1","status":"ACTIVE"}"#),
+        response("200 OK", CALLER),
         response("202 Accepted", ""),
         response("404 Not Found", ""),
     ]);
@@ -117,11 +118,12 @@ async fn delete_preflights_sends_once_and_confirms_absence() {
         .unwrap();
     assert!(output.deleted);
     let heads = server.heads();
-    assert_eq!(heads.len(), 4);
+    assert_eq!(heads.len(), 5);
     assert!(heads[0].starts_with(b"GET /dashboard/accounts-api/v1/auth/userinfo "));
     assert!(heads[1].starts_with(b"GET /vks-api/v1/clusters/cluster-1 "));
-    assert!(heads[2].starts_with(b"DELETE /vks-api/v1/clusters/cluster-1 "));
-    assert!(heads[3].starts_with(b"GET /vks-api/v1/clusters/cluster-1 "));
+    assert!(heads[2].starts_with(b"GET /dashboard/accounts-api/v1/auth/userinfo "));
+    assert!(heads[3].starts_with(b"DELETE /vks-api/v1/clusters/cluster-1 "));
+    assert!(heads[4].starts_with(b"GET /vks-api/v1/clusters/cluster-1 "));
 }
 
 #[tokio::test]
@@ -132,6 +134,7 @@ async fn delete_single_unauthorized_send_is_auth() {
             r#"{"userId":"user-1","accountId":1,"userType":"iam-user"}"#,
         ),
         response("200 OK", r#"{"id":"cluster-1","status":"ACTIVE"}"#),
+        response("200 OK", CALLER),
         response("401 Unauthorized", ""),
     ]);
     let (ctx, _) = RequestContext::new();
@@ -140,7 +143,7 @@ async fn delete_single_unauthorized_send_is_auth() {
         .await
         .unwrap_err();
     assert_eq!(failure.error().class(), ErrorClass::Auth);
-    assert_eq!(server.requests(), 3);
+    assert_eq!(server.requests(), 4);
 }
 
 #[tokio::test]
@@ -148,6 +151,7 @@ async fn delete_failure_preserves_dispatch_and_partial_output() {
     let server = Server::start(vec![
         response("200 OK", CALLER),
         response("200 OK", r#"{"id":"cluster-1","status":"ACTIVE"}"#),
+        response("200 OK", CALLER),
         response("503 Service Unavailable", ""),
     ]);
     let client = test_client(&server, "hcm-3", BEARER);
@@ -164,7 +168,7 @@ async fn delete_failure_preserves_dispatch_and_partial_output() {
     assert!(message.contains("inspect inventory and billing"));
     assert_eq!(failure.write_dispatch(), WriteDispatch::MayHaveBeenSent);
     assert!(!failure.partial().unwrap().deleted);
-    assert_eq!(server.requests(), 3);
+    assert_eq!(server.requests(), 4);
 }
 
 #[tokio::test]
@@ -172,6 +176,7 @@ async fn delete_no_wait_returns_unconfirmed_and_preflight_failure_stops_write() 
     let server = Server::start(vec![
         response("200 OK", CALLER),
         response("200 OK", r#"{"id":"cluster-1","status":"ACTIVE"}"#),
+        response("200 OK", CALLER),
         response("202 Accepted", ""),
         response("200 OK", CALLER),
         response("404 Not Found", ""),
@@ -190,7 +195,7 @@ async fn delete_no_wait_returns_unconfirmed_and_preflight_failure_stops_write() 
     let failure = client.delete_cluster_inner(&ctx, input).await.unwrap_err();
     assert_eq!(failure.error().class(), ErrorClass::NotFound);
     assert_eq!(failure.write_dispatch(), WriteDispatch::NotSent);
-    assert_eq!(server.requests(), 5);
+    assert_eq!(server.requests(), 6);
 }
 
 fn response(status: &str, body: &str) -> Response {

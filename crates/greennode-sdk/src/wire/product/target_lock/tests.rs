@@ -99,6 +99,12 @@ fn declared_parent_guard_is_allowed_and_other_routes_are_refused() {
         "v2/project-1/certificates/cert-1",
     );
     assert!(lock.declare_guard(other).is_err());
+    lock.mark_verified_for_test(
+        "loadbalancer.GetLoadBalancer",
+        Method::GET,
+        "v2/{}/loadBalancers/{}",
+    );
+    let sources = SourceSet::default();
     assert!(
         lock.check(
             (
@@ -109,7 +115,7 @@ fn declared_parent_guard_is_allowed_and_other_routes_are_refused() {
                 &[]
             ),
             &Secret::new("toy"),
-            None,
+            Some(&sources),
             None,
             true
         )
@@ -117,13 +123,119 @@ fn declared_parent_guard_is_allowed_and_other_routes_are_refused() {
     );
 }
 
+#[tokio::test]
+async fn child_route_requires_parent_receipt_before_identity_probe() {
+    use crate::testing::{Product, Response, Server, with_write_loopback};
+    for declared in [false, true] {
+        let reply = |body: &str| Response::Http {
+            status: "200 OK".into(),
+            headers: vec![("Content-Length".into(), body.len().to_string())],
+            body: body.as_bytes().to_vec(),
+        };
+        let server = Server::start(vec![
+            reply(r#"{"userId":"user-1","accountId":1,"userType":"iam-user"}"#),
+            reply(r#"{"projects":[{"projectId":"project-1","region":"hcm-3"}]}"#),
+        ]);
+        let options = crate::ConfigOptions::default()
+            .with_region("hcm-3".into())
+            .with_project_id("project-1".into())
+            .with_static_token(Secret::new("toy-token"));
+        let options = with_write_loopback(Product::Vlb, options, &server);
+        let options = with_write_loopback(Product::Vserver, options, &server);
+        let options = with_write_loopback(Product::Dashboard, options, &server);
+        let config = crate::Config::new(options).unwrap();
+        let url = |path: &str| Url::parse(&format!("{}{path}", server.origin)).unwrap();
+        let spec = |id, method, route, path: &str| {
+            TargetRequest::new(id, method, route, url(path), bytes::Bytes::new())
+        };
+        let mut lock = TargetLock::new(
+            spec(
+                "loadbalancer.GetListener",
+                Method::GET,
+                "v2/{}/loadBalancers/{}/listeners/{}",
+                "/v2/project-1/loadBalancers/lb-1/listeners/listener-1",
+            ),
+            vec![
+                spec(
+                    "iam.GetCallerIdentity",
+                    Method::GET,
+                    "accounts-api/v1/auth/userinfo",
+                    "/accounts-api/v1/auth/userinfo",
+                ),
+                spec(
+                    "project.ListProjects",
+                    Method::GET,
+                    "v1/projects",
+                    "/v1/projects",
+                ),
+            ],
+            spec(
+                "loadbalancer.DeleteListener",
+                Method::DELETE,
+                "v2/{}/loadBalancers/{}/listeners/{}",
+                "/v2/project-1/loadBalancers/lb-1/listeners/listener-1",
+            ),
+            vec![],
+            (
+                "hcm-3",
+                "vlb",
+                Some(("project-1".into(), "hcm-3".into())),
+                true,
+            ),
+        )
+        .unwrap();
+        if declared {
+            lock.declare_guard(spec(
+                "loadbalancer.GetLoadBalancer",
+                Method::GET,
+                "v2/{}/loadBalancers/{}",
+                "/v2/project-1/loadBalancers/lb-1",
+            ))
+            .unwrap();
+        }
+        let mut evidence = Evidence::for_write();
+        let (ctx, _) = crate::RequestContext::new();
+        let result = verify_route_after(
+            config.session(),
+            &ctx,
+            &lock,
+            &mut evidence,
+            (
+                "loadbalancer.GetListener",
+                Method::GET,
+                "v2/{}/loadBalancers/{}/listeners/{}",
+            ),
+            &SourceSet::default(),
+        )
+        .await;
+        assert_eq!(server.requests(), 0);
+        assert!(result.is_err());
+    }
+}
+
 #[test]
 fn mutation_must_name_the_preflight_target() {
     let result = TargetLock::new(
-        request("vks.GetCluster", Method::GET, "v1/clusters/{}", "v1/clusters/cluster-1"),
-        vec![request("iam.GetCallerIdentity", Method::GET, "accounts-api/v1/auth/userinfo", "accounts-api/v1/auth/userinfo")],
-        request("vks.DeleteCluster", Method::DELETE, "v1/clusters/{}", "v1/clusters/cluster-2"),
-        vec![], ("hcm-3", "vks", None, false),
+        request(
+            "vks.GetCluster",
+            Method::GET,
+            "v1/clusters/{}",
+            "v1/clusters/cluster-1",
+        ),
+        vec![request(
+            "iam.GetCallerIdentity",
+            Method::GET,
+            "accounts-api/v1/auth/userinfo",
+            "accounts-api/v1/auth/userinfo",
+        )],
+        request(
+            "vks.DeleteCluster",
+            Method::DELETE,
+            "v1/clusters/{}",
+            "v1/clusters/cluster-2",
+        ),
+        vec![],
+        ("hcm-3", "vks", None, false),
     );
     assert!(result.is_err());
 }
@@ -154,6 +266,8 @@ fn inactive_lock_refuses_mutation() {
 #[test]
 fn changed_bearer_revokes_before_another_request() {
     let lock = lock();
+    lock.mark_verified_for_test("vks.GetCluster", Method::GET, "v1/clusters/{}");
+    let sources = SourceSet::default();
     let url = Url::parse("https://example.invalid/v1/clusters/cluster-1").unwrap();
     let request = (
         "vks.GetCluster",
@@ -163,11 +277,11 @@ fn changed_bearer_revokes_before_another_request() {
         &[][..],
     );
     assert!(
-        lock.check(request, &Secret::new("first"), None, None, true)
+        lock.check(request, &Secret::new("first"), Some(&sources), None, true)
             .is_ok()
     );
     assert!(
-        lock.check(request, &Secret::new("second"), None, None, false)
+        lock.check(request, &Secret::new("second"), Some(&sources), None, false)
             .is_err()
     );
     assert!(lock.before_credential(None).is_err());
@@ -190,12 +304,14 @@ fn changed_project_revokes_before_credential_selection() {
 #[test]
 fn changed_target_revokes_the_lock() {
     let lock = lock();
+    lock.mark_verified_for_test("vks.GetCluster", Method::GET, "v1/clusters/{}");
+    let sources = SourceSet::default();
     let url = Url::parse("https://example.invalid/v1/clusters/cluster-2").unwrap();
     assert!(
         lock.check(
             ("vks.GetCluster", &Method::GET, "v1/clusters/{}", &url, &[]),
             &Secret::new("toy"),
-            None,
+            Some(&sources),
             None,
             true
         )
