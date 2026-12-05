@@ -1,3 +1,10 @@
+mod delete_preflight;
+use delete_preflight::preflight_error;
+use super::wire::{DecodeError, Field, WireField, go_json, response_error};
+use super::write::{
+    Settlement, Write, guard_operation, not_sent, rejected_response, write_operation,
+};
+use super::{Client, LoadBalancer, invalid_input, path_ids};
 use crate::wire::product::{
     absence::AbsenceRoute,
     evidence::Evidence,
@@ -6,19 +13,12 @@ use crate::wire::product::{
     operation::Operation,
     output::{FieldScan, PublicOutput},
 };
-use std::time::Duration;
-
+use crate::wire::strict_json::{self, Shape, ShapeField};
+use crate::{Error, Failure, RequestContext, WriteDispatch};
 use http::{Method, StatusCode};
 use serde::{Deserialize, Serialize, Serializer, ser::SerializeStruct};
 use serde_json::{Value, json};
-
-use super::wire::{DecodeError, Field, WireField, go_json, response_error};
-use super::write::{
-    Settlement, Write, guard_operation, not_sent, rejected_response, write_operation,
-};
-use super::{Client, LoadBalancer, invalid_input, path_ids};
-use crate::wire::strict_json::{self, Shape, ShapeField};
-use crate::{Error, Failure, RequestContext, WriteDispatch};
+use std::time::Duration;
 
 const COLLECTION: &str = "v1/global-load-balancers";
 const RESOURCE: &str = "v1/global-load-balancers/{}";
@@ -299,33 +299,80 @@ impl Client {
             let path = path_ids(&operation, &[("LoadBalancerID", id)])
                 .map_err(|message| not_sent(invalid_input(message)))?;
             let mut write = self.start_write(DELETE)?;
+            if !self.session.locked_delete_endpoints_allowed() {
+                return Err(not_sent(Error::new(crate::ErrorClass::InvalidConfig)));
+            }
+            let invalid = || {
+                not_sent(crate::wire::product::operation::unsafe_guard_response(
+                    DELETE,
+                ))
+            };
+            let endpoints = self.session.endpoints();
+            let base = endpoints
+                .global_load_balancer
+                .as_ref()
+                .ok_or_else(invalid)?;
+            let dashboard = endpoints.dashboard.as_ref().ok_or_else(invalid)?;
+            let target = url::Url::parse(&base.route(COLLECTION, &[id]).map_err(|_| invalid())?)
+                .map_err(|_| invalid())?;
+            let caller = url::Url::parse(
+                &dashboard
+                    .route("accounts-api/v1/auth/userinfo", &[])
+                    .map_err(|_| invalid())?,
+            )
+            .map_err(|_| invalid())?;
+            let request = |op, method, route, url| {
+                crate::wire::product::target_lock::TargetRequest::new(
+                    op,
+                    method,
+                    route,
+                    url,
+                    bytes::Bytes::new(),
+                )
+            };
+            let lock = crate::wire::product::target_lock::TargetLock::new(
+                request(
+                    "globalloadbalancer.WriteDetail",
+                    Method::GET,
+                    RESOURCE,
+                    target.clone(),
+                ),
+                vec![request(
+                    "iam.GetCallerIdentity",
+                    Method::GET,
+                    "accounts-api/v1/auth/userinfo",
+                    caller,
+                )],
+                request(DELETE, Method::DELETE, RESOURCE, target.clone()),
+                vec![request(
+                    "globalloadbalancer.WriteDetail",
+                    Method::GET,
+                    RESOURCE,
+                    target,
+                )],
+                (self.session.region(), "glb", None, false),
+            )
+            .map_err(|error| not_sent(*error))?;
+            write.lock = Some(std::sync::Arc::new(lock));
             let no_sources = SourceSet::default();
-            let detail = write
+            let first = write
                 .load_balancer_detail(ctx, ConfirmationTarget::Explicit(id), &no_sources)
-                .await
-                .map_err(|error| {
-                    let target =
-                        AbsenceRoute::global("globalloadbalancer.WriteDetail", "GET", RESOURCE);
-                    if crate::wire::product::absence::is_not_found_diagnostic(&error) {
-                        if error
-                            .glb_absence_sources(target, &[id])
-                            .is_some_and(|sources| {
-                                decide_with_sources(&write.evidence, &sources, |_| ()).is_ok()
-                            })
-                        {
-                            return not_sent(crate::wire::product::absence::proven_not_found(
-                                DELETE,
-                                &write.evidence,
-                            ));
-                        }
-                        return not_sent(crate::wire::product::absence::keep_not_found_diagnostic(
-                            crate::wire::product::operation::unsafe_guard_response(DELETE),
-                            &error,
-                            &write.evidence,
-                        ));
-                    }
-                    not_sent(*error)
-                })?;
+                .await;
+            let detail = match first {
+                Ok(detail) => detail,
+                Err(_)
+                    if write
+                        .lock
+                        .as_ref()
+                        .is_some_and(|lock| lock.restart_after_unauthorized()) =>
+                {
+                    write
+                        .load_balancer_detail(ctx, ConfirmationTarget::Explicit(id), &no_sources)
+                        .await
+                        .map_err(|error| preflight_error(error, id, &write.evidence))?
+                }
+                Err(error) => return Err(preflight_error(error, id, &write.evidence)),
+            };
             let preflight_sources = detail.sources().map_err(|error| not_sent(*error))?.clone();
             let detail = detail
                 .into_checked(&write.evidence)
@@ -339,6 +386,21 @@ impl Client {
                     "preflight resource is not eligible for deletion".into(),
                 )));
             }
+            let origin_project = self
+                .session
+                .project_id_context(ctx)
+                .await
+                .map_err(|error| not_sent(*error))?;
+            write
+                .lock
+                .as_ref()
+                .ok_or_else(invalid)?
+                .activate(
+                    &write.evidence,
+                    &preflight_sources,
+                    origin_project.as_deref(),
+                )
+                .map_err(|error| not_sent(*error))?;
             let output = |write: &Write<'_>, deleted| delete_output(id, deleted, &write.evidence);
             let reply = match write
                 .request(ctx, &operation, &path, None, &preflight_sources)
@@ -625,22 +687,4 @@ fn delete_output(id: &str, deleted: bool, evidence: &Evidence) -> DeleteLoadBala
 }
 
 #[cfg(test)]
-mod typed_output_tests {
-    use super::*;
-
-    #[tokio::test]
-    async fn exit_withholds_the_typed_deleted_flag_hidden_by_serde() {
-        let failure = crate::wire::product::exit::finish!("", async {
-            let mut evidence = Evidence::new();
-            evidence.add_secret(&crate::Secret::new("true"));
-            let result = delete_output("glb-1", true, &evidence);
-            Err::<DeleteLoadBalancerOutput, _>(Failure::new(
-                Error::new(crate::ErrorClass::NotSettled),
-                Some(result),
-                crate::WriteDispatch::MayHaveBeenSent,
-            ))
-        })
-        .unwrap_err();
-        assert!(failure.partial().is_none());
-    }
-}
+mod typed_output_tests;

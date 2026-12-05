@@ -1,8 +1,9 @@
+mod glb;
 mod identity;
 mod project;
 mod rebind;
 use identity::CallerIdentity;
-pub(crate) use identity::{verify_route, verify_route_after};
+pub(crate) use identity::{verify_route, verify_route_after, verify_route_after_screened};
 pub(crate) use project::UNRESOLVED_PROJECT;
 
 use super::guard::{Guarded, SourceSet, decide_with_sources};
@@ -276,6 +277,50 @@ impl TargetLock {
             return Err(refusal());
         }
         drop(state);
+        if matches!(
+            self.write.operation,
+            "globalloadbalancer.DeleteListener" | "globalloadbalancer.DeletePool"
+        ) {
+            let child = if self.write.operation == "globalloadbalancer.DeleteListener" {
+                "/global-listeners/"
+            } else {
+                "/global-pools/"
+            };
+            let (parent_path, id) = self
+                .preflight
+                .url
+                .path()
+                .rsplit_once(child)
+                .ok_or_else(refusal)?;
+            if id.is_empty() || id.contains('/') || self.preflight.url.query().is_some() {
+                return Err(refusal());
+            }
+            let mut expected = self.preflight.url.clone();
+            let suffix = match guard.route {
+                "v1/global-load-balancers/{}" => String::new(),
+                "v1/global-load-balancers/{}/global-pools" => "/global-pools".to_owned(),
+                "v1/global-load-balancers/{}/global-listeners" => "/global-listeners".to_owned(),
+                "v1/global-load-balancers/{}/global-pools/{}/pool-members"
+                    if self.write.operation == "globalloadbalancer.DeletePool" =>
+                {
+                    format!("{child}{id}/pool-members")
+                }
+                _ => return Err(refusal()),
+            };
+            expected.set_path(&format!("{parent_path}{suffix}"));
+            if guard.operation != self.write.operation
+                || guard.method != Method::GET
+                || !guard.body.is_empty()
+                || guard.url != expected
+                || self.guards.iter().any(|existing| {
+                    existing.operation == guard.operation && existing.url == guard.url
+                })
+            {
+                return Err(refusal());
+            }
+            self.guards.push(guard);
+            return Ok(());
+        }
         let child = match self.write.operation {
             "loadbalancer.DeleteListener" => "/listeners/",
             "loadbalancer.DeletePool" => "/pools/",

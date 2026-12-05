@@ -269,6 +269,11 @@ fn changed_bearer_revokes_before_another_request() {
     lock.mark_verified_for_test("vks.GetCluster", Method::GET, "v1/clusters/{}");
     let sources = SourceSet::default();
     let url = Url::parse("https://example.invalid/v1/clusters/cluster-1").unwrap();
+    lock.state.lock().unwrap().verified_routes.push((
+        "vks.GetCluster",
+        Method::GET,
+        "v1/clusters/{}",
+    ));
     let request = (
         "vks.GetCluster",
         &Method::GET,
@@ -356,5 +361,317 @@ fn preactivation_401_restarts_only_once() {
     assert!(matches!(
         lock.unauthorized_action(true),
         UnauthorizedAction::Exhausted
+    ));
+}
+
+#[test]
+fn glb_listener_parent_guard_requires_exact_url() {
+    let mut lock = TargetLock::new(
+        request(
+            "globalloadbalancer.DeleteListener",
+            Method::GET,
+            "v1/global-load-balancers/{}/global-listeners/{}",
+            "v1/global-load-balancers/glb-1/global-listeners/listener-1",
+        ),
+        vec![request(
+            "iam.GetCallerIdentity",
+            Method::GET,
+            "accounts-api/v1/auth/userinfo",
+            "accounts-api/v1/auth/userinfo",
+        )],
+        request(
+            "globalloadbalancer.DeleteListener",
+            Method::DELETE,
+            "v1/global-load-balancers/{}/global-listeners/{}",
+            "v1/global-load-balancers/glb-1/global-listeners/listener-1",
+        ),
+        vec![],
+        ("hcm-3", "glb", None, false),
+    )
+    .unwrap();
+    assert!(
+        lock.declare_guard(request(
+            "globalloadbalancer.DeleteListener",
+            Method::GET,
+            "v1/global-load-balancers/{}",
+            "v1/global-load-balancers/glb-2"
+        ))
+        .is_err()
+    );
+    assert!(
+        lock.declare_guard(request(
+            "globalloadbalancer.DeleteListener",
+            Method::GET,
+            "v1/global-load-balancers/{}",
+            "v1/global-load-balancers/glb-1"
+        ))
+        .is_ok()
+    );
+}
+
+fn glb_lock_for_dashboard(server: &crate::testing::Server) -> TargetLock {
+    TargetLock::new(
+        request(
+            "globalloadbalancer.DeleteListener",
+            Method::GET,
+            "v1/global-load-balancers/{}/global-listeners/{}",
+            "v1/global-load-balancers/glb-1/global-listeners/listener-1",
+        ),
+        vec![TargetRequest::new(
+            "iam.GetCallerIdentity",
+            Method::GET,
+            "accounts-api/v1/auth/userinfo",
+            Url::parse(&format!("{}/accounts-api/v1/auth/userinfo", server.origin)).unwrap(),
+            bytes::Bytes::new(),
+        )],
+        request(
+            "globalloadbalancer.DeleteListener",
+            Method::DELETE,
+            "v1/global-load-balancers/{}/global-listeners/{}",
+            "v1/global-load-balancers/glb-1/global-listeners/listener-1",
+        ),
+        vec![],
+        ("hcm-3", "glb", None, false),
+    )
+    .unwrap()
+}
+
+fn caller_reply(user: &str) -> crate::testing::Response {
+    let body = format!(r#"{{"userId":"{user}","accountId":1,"userType":"iam-user"}}"#).into_bytes();
+    crate::testing::Response::Http {
+        status: "200 OK".into(),
+        headers: vec![("Content-Length".into(), body.len().to_string())],
+        body,
+    }
+}
+
+#[tokio::test]
+async fn glb_ordinary_route_probes_caller_but_does_not_admit_the_read() {
+    let server = crate::testing::Server::start(vec![caller_reply("user-1")]);
+    let options = crate::testing::with_write_loopback(
+        crate::testing::Product::Dashboard,
+        crate::ConfigOptions::default()
+            .with_region("hcm-3".into())
+            .with_static_token(Secret::new("toy-bearer")),
+        &server,
+    );
+    let config = crate::Config::new(options).unwrap();
+    let lock = glb_lock_for_dashboard(&server);
+    let mut evidence = Evidence::for_write();
+    let ctx = crate::RequestContext::new().0;
+    let sources = super::identity::verify_route_after(
+        config.session(),
+        &ctx,
+        &lock,
+        &mut evidence,
+        (
+            "globalloadbalancer.DeleteListener",
+            Method::GET,
+            "v1/global-load-balancers/{}/global-pools",
+        ),
+        &SourceSet::default(),
+    )
+    .await
+    .unwrap();
+    let url =
+        Url::parse("https://example.invalid/v1/global-load-balancers/glb-1/global-pools").unwrap();
+    assert!(
+        lock.check(
+            (
+                "globalloadbalancer.DeleteListener",
+                &Method::GET,
+                "v1/global-load-balancers/{}/global-pools",
+                &url,
+                &[]
+            ),
+            &Secret::new("toy-bearer"),
+            Some(&sources),
+            None,
+            true
+        )
+        .is_err()
+    );
+    assert_eq!(server.requests(), 1);
+}
+
+#[tokio::test]
+async fn glb_ordinary_route_refuses_a_different_caller() {
+    let server =
+        crate::testing::Server::start(vec![caller_reply("user-1"), caller_reply("user-2")]);
+    let options = crate::testing::with_write_loopback(
+        crate::testing::Product::Dashboard,
+        crate::ConfigOptions::default()
+            .with_region("hcm-3".into())
+            .with_static_token(Secret::new("toy-bearer")),
+        &server,
+    );
+    let config = crate::Config::new(options).unwrap();
+    let lock = glb_lock_for_dashboard(&server);
+    let mut evidence = Evidence::for_write();
+    let ctx = crate::RequestContext::new().0;
+    let first = super::identity::verify_route_after(
+        config.session(),
+        &ctx,
+        &lock,
+        &mut evidence,
+        (
+            "globalloadbalancer.DeleteListener",
+            Method::GET,
+            "v1/global-load-balancers/{}/global-pools",
+        ),
+        &SourceSet::default(),
+    )
+    .await
+    .unwrap();
+    assert!(
+        super::identity::verify_route_after(
+            config.session(),
+            &ctx,
+            &lock,
+            &mut evidence,
+            (
+                "globalloadbalancer.DeleteListener",
+                Method::GET,
+                "v1/global-load-balancers/{}/global-pools/{}"
+            ),
+            &first
+        )
+        .await
+        .is_err()
+    );
+    assert_eq!(server.requests(), 2);
+}
+
+#[tokio::test]
+async fn glb_ordinary_route_refuses_a_changed_bearer() {
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    };
+    struct Changing(AtomicUsize);
+    impl crate::CredentialsProvider for Changing {
+        fn token<'a>(
+            &'a self,
+            _: &'a crate::RequestContext,
+        ) -> std::pin::Pin<
+            Box<dyn std::future::Future<Output = Result<crate::Token, Error>> + Send + 'a>,
+        > {
+            Box::pin(async move {
+                let value = if self.0.fetch_add(1, Ordering::SeqCst) == 0 {
+                    "toy-first"
+                } else {
+                    "toy-second"
+                };
+                Ok(crate::Token::new(Secret::new(value), None))
+            })
+        }
+        fn invalidate<'a>(
+            &'a self,
+            _: &'a crate::RequestContext,
+            _: &'a Secret,
+        ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), Error>> + Send + 'a>>
+        {
+            Box::pin(async { Ok(()) })
+        }
+    }
+    let server =
+        crate::testing::Server::start(vec![caller_reply("user-1"), caller_reply("user-1")]);
+    let options = crate::testing::with_write_loopback(
+        crate::testing::Product::Dashboard,
+        crate::ConfigOptions::default()
+            .with_region("hcm-3".into())
+            .with_credentials_provider(Arc::new(Changing(AtomicUsize::new(0)))),
+        &server,
+    );
+    let config = crate::Config::new(options).unwrap();
+    let lock = glb_lock_for_dashboard(&server);
+    let mut evidence = Evidence::for_write();
+    let ctx = crate::RequestContext::new().0;
+    let first = super::identity::verify_route_after(
+        config.session(),
+        &ctx,
+        &lock,
+        &mut evidence,
+        (
+            "globalloadbalancer.DeleteListener",
+            Method::GET,
+            "v1/global-load-balancers/{}/global-pools",
+        ),
+        &SourceSet::default(),
+    )
+    .await
+    .unwrap();
+    assert!(
+        super::identity::verify_route_after(
+            config.session(),
+            &ctx,
+            &lock,
+            &mut evidence,
+            (
+                "globalloadbalancer.DeleteListener",
+                Method::GET,
+                "v1/global-load-balancers/{}/global-pools/{}"
+            ),
+            &first
+        )
+        .await
+        .is_err()
+    );
+    assert_eq!(server.requests(), 1);
+}
+
+#[test]
+fn ordinary_bearer_must_match_the_pinned_credential() {
+    let lock = lock();
+    let caller = Url::parse("https://example.invalid/accounts-api/v1/auth/userinfo").unwrap();
+    assert!(
+        lock.check(
+            (
+                "iam.GetCallerIdentity",
+                &Method::GET,
+                "accounts-api/v1/auth/userinfo",
+                &caller,
+                &[]
+            ),
+            &Secret::new("toy-first"),
+            Some(&SourceSet::default()),
+            None,
+            true
+        )
+        .is_ok()
+    );
+    assert!(
+        lock.check_ordinary_bearer(&Secret::new("toy-first"))
+            .is_ok()
+    );
+    assert!(
+        lock.check_ordinary_bearer(&Secret::new("toy-second"))
+            .is_err()
+    );
+}
+
+#[test]
+fn glb_wait_declarations_bind_pool_to_the_parent() {
+    let server = crate::testing::Server::start(vec![]);
+    let mut lock = glb_lock_for_dashboard(&server);
+    assert!(lock.declare_glb_pool_waits("../other").is_err());
+    assert!(lock.declare_glb_pool_waits("pool-1").is_ok());
+    let expected =
+        Url::parse("https://example.invalid/v1/global-load-balancers/glb-1/global-pools/pool-1")
+            .unwrap();
+    let wrong =
+        Url::parse("https://example.invalid/v1/global-load-balancers/glb-2/global-pools/pool-1")
+            .unwrap();
+    assert!(lock.admits_request(
+        "globalloadbalancer.DeleteListener",
+        &Method::GET,
+        "v1/global-load-balancers/{}/global-pools/{}",
+        &expected
+    ));
+    assert!(!lock.admits_request(
+        "globalloadbalancer.DeleteListener",
+        &Method::GET,
+        "v1/global-load-balancers/{}/global-pools/{}",
+        &wrong
     ));
 }
