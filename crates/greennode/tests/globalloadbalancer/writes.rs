@@ -14,12 +14,19 @@ const CREATE: &[&str] = &[
 const DELETE: &[&str] = &["delete-load-balancer", "--load-balancer-id", "glb-1"];
 
 async fn write(server: &Server, args: &[&str]) -> (ExitCode, Vec<u8>, Vec<u8>) {
-    invoke_with_options(
-        with_write_loopback(Product::GlobalLoadBalancer, options(server, BEARER), server),
-        BEARER,
-        args,
-    )
-    .await
+    let dashboard = Server::start(
+        (0..16)
+            .map(|_| {
+                response(
+                    "200 OK",
+                    r#"{"userId":"user-1","accountId":1,"userType":"iam-user"}"#,
+                )
+            })
+            .collect(),
+    );
+    let options = with_write_loopback(Product::GlobalLoadBalancer, options(server, BEARER), server);
+    let options = with_write_loopback(Product::Dashboard, options, &dashboard);
+    invoke_with_options(options, BEARER, args).await
 }
 
 fn golden(command: &str, format: &str) -> Vec<u8> {

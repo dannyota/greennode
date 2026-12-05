@@ -1,5 +1,5 @@
 use super::*;
-use greennode_sdk::testing::{Product, with_product_loopback, with_write_loopback};
+use greennode_sdk::testing::{Product, with_write_loopback};
 use serde_json::{Value, json};
 
 const FIXTURE: &str =
@@ -64,8 +64,19 @@ async fn invoke_child(
     regional: &Server,
     args: &[&str],
 ) -> (ExitCode, Vec<u8>, Vec<u8>) {
+    let dashboard = Server::start(
+        (0..16)
+            .map(|_| {
+                response(
+                    "200 OK",
+                    r#"{"userId":"user-1","accountId":1,"userType":"iam-user"}"#,
+                )
+            })
+            .collect(),
+    );
     let options = with_write_loopback(Product::GlobalLoadBalancer, options(glb, BEARER), glb);
-    let options = with_product_loopback(Product::Vserver, options, regional);
+    let options = with_write_loopback(Product::Vserver, options, regional);
+    let options = with_write_loopback(Product::Dashboard, options, &dashboard);
     invoke_with_options(options, BEARER, &[args, &["--region", "han-1"]].concat()).await
 }
 

@@ -30,6 +30,7 @@ pub(super) struct Write<'a> {
     pub(super) client: &'a Client,
     pub(super) id: &'static str,
     pub(super) evidence: Evidence,
+    pub(super) lock: Option<std::sync::Arc<crate::wire::product::target_lock::TargetLock>>,
 }
 
 pub(super) enum Settlement {
@@ -69,6 +70,7 @@ impl Client {
             client: self,
             id,
             evidence: Evidence::for_write(),
+            lock: None,
         })
     }
 }
@@ -129,10 +131,108 @@ impl Write<'_> {
         if reflected(&self.evidence, path, body) {
             return Err(not_sent(invalid_input(CREDENTIAL_INPUT.into())));
         }
+        let lock = self.lock.clone();
+        let mut sources = options.sources.clone();
+        let glb_base = session.endpoints().global_load_balancer.as_ref();
+        let is_glb = glb_base.is_some_and(|glb| glb.configured_url() == base.configured_url());
+        let target = if lock.is_some() && is_glb {
+            let mut parts = op.template.split("{}");
+            let mut rendered = parts.next().unwrap_or_default().to_owned();
+            for id in path {
+                rendered.push_str(id);
+                rendered.push_str(parts.next().unwrap_or_default());
+            }
+            Some(
+                url::Url::parse(
+                    &base
+                        .route(&rendered, &[])
+                        .map_err(|_| not_sent(Error::new(ErrorClass::InvalidInput)))?,
+                )
+                .map_err(|_| not_sent(Error::new(ErrorClass::InvalidInput)))?,
+            )
+        } else {
+            None
+        };
+        if target
+            .as_ref()
+            .is_some_and(|url| self.evidence.text_reflects(url.as_str()))
+        {
+            return Err(not_sent(invalid_input(CREDENTIAL_INPUT.into())));
+        }
+        let admitted = lock
+            .as_ref()
+            .zip(target.as_ref())
+            .is_some_and(|(lock, target)| {
+                lock.admits_request(op.id, &op.method, op.template, target)
+            });
+        if let Some(lock) = &lock
+            && !admitted
+            && (op.method != Method::GET || lock.is_active().map_err(|error| not_sent(*error))?)
+        {
+            return Err(not_sent(
+                crate::wire::product::operation::unsafe_guard_response(op.id),
+            ));
+        }
+        let ordinary = lock.is_some()
+            && is_glb
+            && op.method == Method::GET
+            && matches!(
+                op.template,
+                "v1/global-load-balancers/{}/global-pools"
+                    | "v1/global-load-balancers/{}/global-pools/{}"
+                    | "v1/global-load-balancers/{}/global-pools/{}/pool-members"
+            );
+        if let Some(lock) = &lock
+            && (admitted || ordinary)
+        {
+            let route = (op.id, op.method.clone(), op.template);
+            let identity = if op.method == Method::GET {
+                let source = GuardedSource {
+                    source: session.bearer_source(),
+                    path,
+                    body,
+                    target_url: target.as_ref().map(url::Url::as_str),
+                    ordinary_lock: None,
+                };
+                crate::wire::product::target_lock::verify_route_after_screened(
+                    session,
+                    ctx,
+                    lock,
+                    &mut self.evidence,
+                    route,
+                    &sources,
+                    &source,
+                )
+                .await
+            } else {
+                crate::wire::product::target_lock::verify_route_after(
+                    session,
+                    ctx,
+                    lock,
+                    &mut self.evidence,
+                    route,
+                    &sources,
+                )
+                .await
+            }
+            .map_err(|error| not_sent(*error))?;
+            sources.extend(&identity);
+        }
+        let options = Options {
+            sources: &sources,
+            target_lock: if admitted {
+                lock.as_deref()
+            } else {
+                options.target_lock
+            },
+            ..*options
+        };
         let guarded = GuardedSource {
             source: session.bearer_source(),
             path,
             body,
+            target_url: target.as_ref().map(url::Url::as_str),
+            ordinary_lock: if !admitted { lock.as_deref() } else { None },
         };
         let body = body
             .map(crate::model::sorted_value::to_vec)
@@ -143,7 +243,7 @@ impl Write<'_> {
             runtime,
             base,
             op,
-            options,
+            &options,
             path,
             &[],
             RouteAuth::Bearer(&guarded),
@@ -273,6 +373,8 @@ struct GuardedSource<'a> {
     source: &'a dyn BearerSource,
     path: &'a [&'a str],
     body: Option<&'a Value>,
+    target_url: Option<&'a str>,
+    ordinary_lock: Option<&'a crate::wire::product::target_lock::TargetLock>,
 }
 
 impl BearerSource for GuardedSource<'_> {
@@ -285,7 +387,14 @@ impl BearerSource for GuardedSource<'_> {
         ctx: &'a RequestContext,
     ) -> Pin<Box<dyn Future<Output = Result<BearerToken, Error>> + Send + 'a>> {
         Box::pin(async move {
+            if let Some(lock) = self.ordinary_lock {
+                lock.before_credential(None).map_err(|error| *error)?;
+            }
             let bearer = self.source.token(ctx).await?;
+            if let Some(lock) = self.ordinary_lock {
+                lock.check_ordinary_bearer(&bearer.token.access_token)
+                    .map_err(|error| *error)?;
+            }
             let mut evidence = Evidence::new();
             evidence.add_secret(&bearer.token.access_token);
             if let Some(credentials) = &bearer.signin_credentials {
@@ -293,7 +402,11 @@ impl BearerSource for GuardedSource<'_> {
                     .absorb_manifest(credentials)
                     .map_err(|error| *error)?;
             }
-            if reflected(&evidence, self.path, self.body) {
+            if reflected(&evidence, self.path, self.body)
+                || self
+                    .target_url
+                    .is_some_and(|url| evidence.text_reflects(url))
+            {
                 return Err(invalid_input(CREDENTIAL_INPUT.into()));
             }
             Ok(bearer)
@@ -306,7 +419,16 @@ impl BearerSource for GuardedSource<'_> {
         sent: &'a Secret,
         evict: bool,
     ) -> Pin<Box<dyn Future<Output = Result<(), Error>> + Send + 'a>> {
-        self.source.rejected(ctx, sent, evict)
+        Box::pin(async move {
+            self.source.rejected(ctx, sent, evict).await?;
+            if let Some(lock) = self.ordinary_lock
+                && self.source.refreshable()
+            {
+                let _ = lock.restart_ordinary_unauthorized();
+                return Err(Error::new(ErrorClass::Auth));
+            }
+            Ok(())
+        })
     }
 }
 

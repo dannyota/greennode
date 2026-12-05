@@ -59,7 +59,7 @@ impl CredentialsProvider for RotateAfter {
     }
 }
 
-fn rotating_client(server: &Server, after: usize) -> Client {
+fn rotating_client(server: &Server, after: usize) -> WriteTestClient {
     let options = with_write_loopback(
         Product::GlobalLoadBalancer,
         ConfigOptions::default()
@@ -78,7 +78,7 @@ fn rotating_client(server: &Server, after: usize) -> Client {
             }),
         server,
     );
-    Client::new(&Config::new(options).unwrap())
+    test_client(options)
 }
 
 fn detail_with(status: &str, note: Option<&str>) -> String {
@@ -177,7 +177,7 @@ async fn delete_load_balancer_rechecks_preflight_before_delete() {
         response("202 Accepted", ""),
         response("404 Not Found", "{}"),
     ]);
-    let failure = rotating_client(&server, 1)
+    let failure = rotating_client(&server, 2)
         .delete_load_balancer(&RequestContext::new().0, DeleteLoadBalancerInput::new(GLB))
         .await
         .unwrap_err();
@@ -188,13 +188,13 @@ async fn delete_load_balancer_rechecks_preflight_before_delete() {
 }
 
 #[tokio::test]
-async fn delete_load_balancer_settlement_is_independent_of_preflight_and_rechecks_continuation() {
+async fn delete_load_balancer_settlement_keeps_the_pinned_bearer() {
     let independent = Server::start(vec![
         response("200 OK", detail_with("ACTIVE", Some(LATE))),
         response("202 Accepted", ""),
         response("404 Not Found", "{}"),
     ]);
-    let output = rotating_client(&independent, 2)
+    let output = rotating_client(&independent, 99)
         .delete_load_balancer(&RequestContext::new().0, DeleteLoadBalancerInput::new(GLB))
         .await
         .unwrap();
@@ -207,7 +207,7 @@ async fn delete_load_balancer_settlement_is_independent_of_preflight_and_recheck
         response("200 OK", detail_with("DELETING", Some(LATE))),
         response("404 Not Found", "{}"),
     ]);
-    let failure = rotating_client(&continuation, 3)
+    let failure = rotating_client(&continuation, 5)
         .delete_load_balancer(&RequestContext::new().0, DeleteLoadBalancerInput::new(GLB))
         .await
         .unwrap_err();
@@ -218,7 +218,7 @@ async fn delete_load_balancer_settlement_is_independent_of_preflight_and_recheck
 }
 
 #[tokio::test]
-async fn delete_load_balancer_settlement_retires_superseded_poll_receipts() {
+async fn delete_load_balancer_settlement_survives_multiple_clean_polls() {
     let server = Server::start(vec![
         response("200 OK", DETAIL),
         response("202 Accepted", ""),
@@ -226,7 +226,7 @@ async fn delete_load_balancer_settlement_retires_superseded_poll_receipts() {
         response("200 OK", detail_with("DELETING", None)),
         response("404 Not Found", "{}"),
     ]);
-    let output = rotating_client(&server, 4)
+    let output = rotating_client(&server, 99)
         .delete_load_balancer(&RequestContext::new().0, DeleteLoadBalancerInput::new(GLB))
         .await
         .unwrap();
@@ -245,6 +245,7 @@ async fn empty_declaration_glb_write_is_not_blocked_by_unrelated_dirty_receipt()
         client: &client,
         id: "globalloadbalancer.CreateLoadBalancer",
         evidence: Evidence::for_write(),
+        lock: None,
     };
     let ctx = RequestContext::new().0;
     let base = client.session.endpoints().global_load_balancer.as_ref();

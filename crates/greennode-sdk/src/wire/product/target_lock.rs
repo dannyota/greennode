@@ -1,6 +1,7 @@
+mod glb;
 mod identity;
 use identity::CallerIdentity;
-pub(crate) use identity::verify_route;
+pub(crate) use identity::{verify_route, verify_route_after, verify_route_after_screened};
 
 use super::guard::{Guarded, SourceSet, decide_with_sources};
 use super::{evidence::Evidence, operation};
@@ -27,7 +28,11 @@ fn same_deletion_target(preflight: &TargetRequest, write: &TargetRequest) -> boo
     let Some((prefix, id)) = preflight.url.path().rsplit_once("/id/") else {
         return false;
     };
-    if id.is_empty() || !id.bytes().all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_')) {
+    if id.is_empty()
+        || !id
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
+    {
         return false;
     }
     let mut expected = preflight.url.clone();
@@ -254,6 +259,50 @@ impl TargetLock {
             return Err(refusal());
         }
         drop(state);
+        if matches!(
+            self.write.operation,
+            "globalloadbalancer.DeleteListener" | "globalloadbalancer.DeletePool"
+        ) {
+            let child = if self.write.operation == "globalloadbalancer.DeleteListener" {
+                "/global-listeners/"
+            } else {
+                "/global-pools/"
+            };
+            let (parent_path, id) = self
+                .preflight
+                .url
+                .path()
+                .rsplit_once(child)
+                .ok_or_else(refusal)?;
+            if id.is_empty() || id.contains('/') || self.preflight.url.query().is_some() {
+                return Err(refusal());
+            }
+            let mut expected = self.preflight.url.clone();
+            let suffix = match guard.route {
+                "v1/global-load-balancers/{}" => String::new(),
+                "v1/global-load-balancers/{}/global-pools" => "/global-pools".to_owned(),
+                "v1/global-load-balancers/{}/global-listeners" => "/global-listeners".to_owned(),
+                "v1/global-load-balancers/{}/global-pools/{}/pool-members"
+                    if self.write.operation == "globalloadbalancer.DeletePool" =>
+                {
+                    format!("{child}{id}/pool-members")
+                }
+                _ => return Err(refusal()),
+            };
+            expected.set_path(&format!("{parent_path}{suffix}"));
+            if guard.operation != self.write.operation
+                || guard.method != Method::GET
+                || !guard.body.is_empty()
+                || guard.url != expected
+                || self.guards.iter().any(|existing| {
+                    existing.operation == guard.operation && existing.url == guard.url
+                })
+            {
+                return Err(refusal());
+            }
+            self.guards.push(guard);
+            return Ok(());
+        }
         let child = match self.write.operation {
             "loadbalancer.DeleteListener" => "/listeners/",
             "loadbalancer.DeletePool" => "/pools/",
@@ -302,25 +351,42 @@ impl TargetLock {
         let refusal = || Box::new(operation::unsafe_guard_response(self.write.operation));
         let identity_sources = {
             let state = self.state.lock().map_err(|_| refusal())?;
-            if state.revoked || state.active || state.digest.is_none() || state.caller_digest.is_none()
-                || !state.verified_routes.iter().any(|(id, method, route)| *id == self.preflight.operation && method == &self.preflight.method && *route == self.preflight.route)
-                || self.guards.iter().any(|guard| !state.verified_routes.iter().any(|(id, method, route)| *id == guard.operation && method == &guard.method && *route == guard.route))
+            if state.revoked
+                || state.active
+                || state.digest.is_none()
+                || state.caller_digest.is_none()
+                || !state.verified_routes.iter().any(|(id, method, route)| {
+                    *id == self.preflight.operation
+                        && method == self.preflight.method
+                        && *route == self.preflight.route
+                })
+                || self.guards.iter().any(|guard| {
+                    !state.verified_routes.iter().any(|(id, method, route)| {
+                        *id == guard.operation && method == guard.method && *route == guard.route
+                    })
+                })
             {
                 return Err(refusal());
             }
             state.sources.clone()
         };
-        if self.project.as_ref().is_some_and(|(id, _)| Some(id.as_str()) != origin_project)
+        if self
+            .project
+            .as_ref()
+            .is_some_and(|(id, _)| Some(id.as_str()) != origin_project)
             || !self.preflight.in_sources(preflight)
             || self.guards.iter().any(|guard| !guard.in_sources(preflight))
-            || self.probes.iter().any(|probe| !probe.in_sources(&identity_sources))
+            || self
+                .probes
+                .iter()
+                .any(|probe| !probe.in_sources(&identity_sources))
         {
             self.revoke();
             return Err(refusal());
         }
         let mut sources = preflight.clone();
         sources.extend(&identity_sources);
-        decide_with_sources(evidence, &sources, |_| ()).map_err(|error| { self.revoke(); error })?;
+        decide_with_sources(evidence, &sources, |_| ()).inspect_err(|_| self.revoke())?;
         let mut state = self.state.lock().map_err(|_| refusal())?;
         if state.revoked || state.active || state.restart_pending {
             state.revoked = true;
@@ -350,7 +416,9 @@ impl TargetLock {
     fn probe_sources(&self) -> Result<SourceSet, Box<Error>> {
         let refusal = || Box::new(operation::unsafe_guard_response(self.write.operation));
         let state = self.state.lock().map_err(|_| refusal())?;
-        if state.revoked || state.restart_pending { return Err(refusal()); }
+        if state.revoked || state.restart_pending {
+            return Err(refusal());
+        }
         Ok(state.sources.clone())
     }
 
@@ -466,19 +534,37 @@ impl TargetLock {
                 return Err(refusal());
             }
         }
-        let probe = self.probes.iter().any(|request| request.matches(operation, method, route, url, body));
-        let verified = state.verified_routes.iter().any(|(id, verb, template)| *id == operation && verb == method && *template == route);
+        let probe = self
+            .probes
+            .iter()
+            .any(|request| request.matches(operation, method, route, url, body));
+        let verified = state
+            .verified_routes
+            .iter()
+            .any(|(id, verb, template)| *id == operation && verb == method && *template == route);
         let decision = if state.active {
             self.write.matches(operation, method, route, url, body)
-                || self.confirmations.iter().any(|request| request.matches(operation, method, route, url, body))
-                || self.guards.iter().any(|request| request.matches(operation, method, route, url, body))
+                || self
+                    .confirmations
+                    .iter()
+                    .any(|request| request.matches(operation, method, route, url, body))
+                || self
+                    .guards
+                    .iter()
+                    .any(|request| request.matches(operation, method, route, url, body))
         } else {
             self.preflight.matches(operation, method, route, url, body)
-                || self.guards.iter().any(|request| request.matches(operation, method, route, url, body))
+                || self
+                    .guards
+                    .iter()
+                    .any(|request| request.matches(operation, method, route, url, body))
         };
         let permitted = (probe || (decision && verified))
             && sources.is_some_and(|sources| {
-                state.sources.receipts().all(|receipt| sources.contains(receipt))
+                state
+                    .sources
+                    .receipts()
+                    .all(|receipt| sources.contains(receipt))
                     && sources.receipts().all(|receipt| {
                         state.sources.contains(receipt)
                             || receipt.request().is_some_and(|request| {
@@ -487,7 +573,14 @@ impl TargetLock {
                                     .chain(self.confirmations.iter())
                                     .chain(self.guards.iter())
                                     .chain(self.probes.iter())
-                                    .any(|allowed| request.matches_target(allowed.operation, allowed.method.as_str(), allowed.route, &allowed.url))
+                                    .any(|allowed| {
+                                        request.matches_target(
+                                            allowed.operation,
+                                            allowed.method.as_str(),
+                                            allowed.route,
+                                            &allowed.url,
+                                        )
+                                    })
                             })
                     })
             });

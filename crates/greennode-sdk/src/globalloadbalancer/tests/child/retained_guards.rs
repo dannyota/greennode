@@ -41,6 +41,7 @@ async fn retained_pool_status_is_rechecked_with_the_delete_bearer() {
         client: &client,
         id,
         evidence: Evidence::new(),
+        lock: None,
     };
     let path = "v1/global-load-balancers/{}/global-pools/{}";
     let ids = &["glb-1", "pool-1"];
@@ -120,15 +121,16 @@ pub(super) fn child(client: &super::Client) -> Child<'_> {
         client,
         id: "globalloadbalancer.CreatePool",
         evidence: Evidence::new(),
+        lock: None,
     })
 }
 
 #[tokio::test]
-async fn child_reads_recheck_each_authorizing_parent() {
+async fn child_reads_refuse_reflected_authorizing_parents() {
     const BEARER: &str = "toy-dependent-read-bearer";
     let fixture = child_fixture();
     let mut unexpected = Vec::new();
-    for (label, listener, reflected, stop) in [
+    for (label, listener, reflected, _stop) in [
         ("listener detail", true, Some((3, false, "listener")), 5),
         ("listener inventory", true, Some((4, true, "listener")), 5),
         ("pool state", false, Some((4, false, "pool")), 7),
@@ -162,16 +164,12 @@ async fn child_reads_recheck_each_authorizing_parent() {
         }
         if let Some((index, listed, key)) = reflected {
             let mut row = fixture[key].clone();
-            row["note"] = json!(BEARER);
+            row["note"] = json!(TOKEN);
             replies[index] = ok(&if listed { json!([row]) } else { row });
         }
-        let expected_requests = if reflected.is_some() {
-            stop
-        } else {
-            replies.len()
-        };
+        let expected_requests = reflected.map_or(replies.len(), |(index, _, _)| index + 1);
         let (client, glb, _) =
-            servers_with_auth(replies, vec![], true, rotating_at(stop + 1, BEARER));
+            servers_with_auth(replies, vec![], true, rotating_at(usize::MAX, BEARER));
         let ctx = RequestContext::new().0;
         let result = if listener {
             client

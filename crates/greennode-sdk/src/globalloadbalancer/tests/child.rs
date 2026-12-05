@@ -1,9 +1,8 @@
 mod guard_case_tests;
-
+mod locked_delete;
 use super::*;
-use crate::testing::{Product, with_product_loopback, with_write_loopback};
+use crate::testing::{Product, with_write_loopback};
 use serde_json::{Value, json};
-
 const ROOT: &str = "/glb-controller/v1/global-load-balancers/glb-1";
 const POOLS: &str = "/global-pools";
 const POOL: &str = "/global-pools/pool-1";
@@ -35,12 +34,25 @@ fn internal() -> Response {
     response("500 Internal Server Error", r#"{"code":"internal_error"}"#)
 }
 
+pub(in crate::globalloadbalancer) struct ChildTestClient {
+    client: Client,
+    _dashboard: Server,
+}
+
+impl std::ops::Deref for ChildTestClient {
+    type Target = Client;
+
+    fn deref(&self) -> &Client {
+        &self.client
+    }
+}
+
 fn servers(
     glb: Vec<Response>,
     regional: Vec<Response>,
     project: bool,
     token: &str,
-) -> (Client, Server, Server) {
+) -> (ChildTestClient, Server, Server) {
     servers_with_auth(
         glb,
         regional,
@@ -54,9 +66,19 @@ pub(in crate::globalloadbalancer) fn servers_with_auth(
     regional: Vec<Response>,
     project: bool,
     options: ConfigOptions,
-) -> (Client, Server, Server) {
+) -> (ChildTestClient, Server, Server) {
     let glb = Server::start(glb);
     let regional = Server::start(regional);
+    let dashboard = Server::start(
+        (0..32)
+            .map(|_| {
+                response(
+                    "200 OK",
+                    r#"{"userId":"user-1","accountId":1,"userType":"iam-user"}"#,
+                )
+            })
+            .collect(),
+    );
     let mut options =
         options
             .with_region("han-1".into())
@@ -68,8 +90,16 @@ pub(in crate::globalloadbalancer) fn servers_with_auth(
         options = options.with_project_id("project-1".into());
     }
     let options = with_write_loopback(Product::GlobalLoadBalancer, options, &glb);
-    let options = with_product_loopback(Product::Vserver, options, &regional);
-    (Client::new(&Config::new(options).unwrap()), glb, regional)
+    let options = with_write_loopback(Product::Vserver, options, &regional);
+    let options = with_write_loopback(Product::Dashboard, options, &dashboard);
+    (
+        ChildTestClient {
+            client: Client::new(&Config::new(options).unwrap()),
+            _dashboard: dashboard,
+        },
+        glb,
+        regional,
+    )
 }
 
 pub(in crate::globalloadbalancer) fn catalog(f: &Value) -> Vec<Response> {
