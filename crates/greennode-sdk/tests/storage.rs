@@ -1108,3 +1108,96 @@ mod writes;
 mod auto_renew;
 #[path = "storage/buckets.rs"]
 mod buckets;
+
+#[tokio::test]
+async fn project_quote_accepts_null_fields_in_unused_purchase() {
+    use greennode_sdk::storage::CreateProjectInput;
+    let purchases = PURCHASE_TYPES.replace(
+        "\"datas\": [",
+        "\"datas\": [{\"id\":9,\"name\":\"Other\",\"title\":null,\"status\":0},",
+    );
+    let mut replies = catalog_replies(&[GOLD_QUOTE]);
+    replies[2] = response(&purchases);
+    let server = Server::start(replies);
+    let (ctx, _) = RequestContext::new();
+    let quote = client(&server)
+        .quote_create_project(&ctx, CreateProjectInput::new("Gold", 30))
+        .await;
+    assert!(quote.is_ok());
+}
+
+#[tokio::test]
+async fn project_quote_reports_baseline_quota_limits() {
+    use greennode_sdk::storage::CreateProjectInput;
+    for (quota, expected) in [
+        (
+            29,
+            "greennode: invalid input: storage.QuoteCreateProject: QuotaGB must be at least 30 GB",
+        ),
+        (
+            1000000000,
+            "greennode: invalid input: storage.QuoteCreateProject: QuotaGB must be at most 2000000 GB",
+        ),
+    ] {
+        let server = Server::start(catalog_replies(&[]));
+        let (ctx, _) = RequestContext::new();
+        let failure = client(&server)
+            .quote_create_project(&ctx, CreateProjectInput::new("Gold", quota))
+            .await
+            .unwrap_err();
+        let api = failure.error().api_error().unwrap();
+        assert_eq!(api.message(), expected);
+    }
+}
+
+#[tokio::test]
+async fn catalogue_region_preflight_preserves_operation_errors() {
+    use greennode_sdk::storage::{
+        CreateProjectInput, ListProjectTypesInput, ListStoragePricesInput,
+    };
+    let server = Server::start(vec![]);
+    let options = ConfigOptions::default()
+        .with_region("unsupported".into())
+        .with_static_token(Secret::new("toy-storage-token"))
+        .with_endpoint_overrides(EndpointOverrides {
+            storage: Some(server.origin.clone()),
+            ..Default::default()
+        });
+    let client = Client::new(
+        &Config::new(with_product_loopback(Product::Storage, options, &server)).unwrap(),
+    );
+    let (ctx, _) = RequestContext::new();
+    let quote = client
+        .quote_create_project(&ctx, CreateProjectInput::new("Gold", 30))
+        .await
+        .unwrap_err();
+    let types = client
+        .list_project_types(&ctx, ListProjectTypesInput::default())
+        .await
+        .unwrap_err();
+    let prices = client
+        .list_storage_prices(&ctx, ListStoragePricesInput::default())
+        .await
+        .unwrap_err();
+    let projects = client
+        .list_projects(&ctx, ListProjectsInput::default())
+        .await
+        .unwrap_err();
+    for (failure, op) in [
+        (quote.error(), "storage.QuoteCreateProject"),
+        (types.error(), "storage.ListProjectTypes"),
+        (prices.error(), "storage.ListStoragePrices"),
+    ] {
+        assert_eq!(
+            failure.api_error().unwrap().message(),
+            format!(
+                "greennode: invalid input: {op} requires Region a supported config region or an explicit storage region"
+            )
+        );
+    }
+    assert_eq!(
+        projects.error().api_error().unwrap().message(),
+        "greennode: invalid input: storage.ListProjects requires Region an explicit vStorage region when the config region has no default"
+    );
+    assert_eq!(server.requests(), 0);
+}

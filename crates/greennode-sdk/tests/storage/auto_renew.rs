@@ -677,3 +677,6 @@ async fn known_http_refusals_return_without_reconciliation_or_resending() {
 mod region;
 #[path = "auto_renew/settlement.rs"]
 mod settlement;
+
+#[path = "auto_renew/price_cap.rs"]
+mod price_cap;

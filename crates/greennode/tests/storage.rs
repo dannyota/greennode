@@ -396,7 +396,7 @@ fn quote_missing_default_region_error_matches_go() {
     assert_eq!(error["error"]["code"], "InvalidUsage");
     assert_eq!(
         error["error"]["message"],
-        "vngcloud: invalid input: storage.QuoteCreateProject requires Region an explicit vStorage region when the config region has no default"
+        "greennode: invalid input: storage.QuoteCreateProject requires Region a supported config region or an explicit storage region"
     );
     assert_eq!(server.requests(), 0);
 }
@@ -423,7 +423,7 @@ fn quote_unknown_region_error_matches_go() {
     assert_eq!(error["error"]["code"], "InvalidUsage");
     assert_eq!(
         error["error"]["message"],
-        "vngcloud: invalid input: storage.QuoteCreateProject requires Region a known vStorage region"
+        "greennode: invalid input: storage.QuoteCreateProject requires Region a known vStorage region"
     );
     assert_eq!(server.requests(), 1);
 }
@@ -511,3 +511,39 @@ mod writes;
 mod auto_renew;
 #[path = "storage/buckets.rs"]
 mod buckets;
+
+#[test]
+fn catalogue_preflight_reports_unsupported_config_region_before_requests() {
+    for (operation, flags, sdk_op) in [
+        ("list-project-types", &[][..], "storage.ListProjectTypes"),
+        ("list-storage-prices", &[][..], "storage.ListStoragePrices"),
+    ] {
+        let server = Server::start(vec![]);
+        let mut args = vec!["--region", "sg-1", "storage", operation];
+        args.extend_from_slice(flags);
+        let (status, stdout, stderr) = run(&args, &server);
+        assert_eq!(status, ExitCode::from(2));
+        assert!(stdout.is_empty());
+        let error: serde_json::Value = serde_json::from_slice(&stderr).unwrap();
+        assert_eq!(
+            error["error"]["message"],
+            format!(
+                "greennode: invalid input: {sdk_op} requires Region a supported config region or an explicit storage region"
+            )
+        );
+        assert_eq!(server.requests(), 0);
+    }
+}
+
+#[test]
+fn ordinary_project_region_error_keeps_resolver_message() {
+    let server = Server::start(vec![]);
+    let (status, _, stderr) = run(&["--region", "sg-1", "storage", "list-projects"], &server);
+    assert_eq!(status, ExitCode::from(2));
+    let error: serde_json::Value = serde_json::from_slice(&stderr).unwrap();
+    assert_eq!(
+        error["error"]["message"],
+        "greennode: invalid input: storage.ListProjects requires Region an explicit vStorage region when the config region has no default"
+    );
+    assert_eq!(server.requests(), 0);
+}

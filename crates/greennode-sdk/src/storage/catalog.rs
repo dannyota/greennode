@@ -16,6 +16,7 @@ use crate::model::wire::{Field, WireField};
 use crate::quote::catalog::storage::{
     StorageCatalog, StoragePurchase, StorageResource, StorageType,
 };
+use crate::quote::catalog::wire_field;
 use crate::quote::input;
 use crate::wire::product::{
     evidence::Evidence,
@@ -39,9 +40,13 @@ const CONFIG_KEYS: [&str; 4] = [
 #[derive(Debug, Default, Deserialize, Serialize)]
 #[serde(default)]
 struct Purchase {
+    #[serde(deserialize_with = "wire_field")]
     id: i64,
+    #[serde(deserialize_with = "wire_field")]
     name: String,
+    #[serde(deserialize_with = "wire_field")]
     title: String,
+    #[serde(deserialize_with = "wire_field")]
     status: i64,
 }
 
@@ -140,6 +145,7 @@ impl Client {
         evidence: &mut Evidence,
     ) -> Result<QuoteCreateProjectOutput, Box<Error>> {
         validate_quote_input(QUOTE, input)?;
+        self.validate_catalog_region(QUOTE, &input.region)?;
         evidence.absorb(self.session.configured_credentials());
         if evidence.text_reflects(&input.type_name)
             || evidence.text_reflects(&input.quota_gb.to_string())
@@ -489,13 +495,12 @@ pub(super) fn resolve(
     evidence: &Evidence,
 ) -> Result<Spec, Box<Error>> {
     if quota < catalog.min_quota || quota > catalog.max_quota {
-        let (direction, bound, amount) = if quota < catalog.min_quota {
-            ("below", "minimum", catalog.min_quota)
+        let (bound, amount) = if quota < catalog.min_quota {
+            ("at least", catalog.min_quota)
         } else {
-            ("above", "maximum", catalog.max_quota)
+            ("at most", catalog.max_quota)
         };
-        let detail =
-            format!("{op}: QuotaGB {quota} is {direction} the region {bound} of {amount} GB");
+        let detail = format!("{op}: QuotaGB must be {bound} {amount} GB");
         return Err(invalid_input(if evidence.text_reflects(&detail) {
             "QuotaGB is outside the region limits"
         } else {

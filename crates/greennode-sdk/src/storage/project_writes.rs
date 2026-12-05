@@ -130,11 +130,11 @@ impl Client {
             .map_err(|error| not_sent(*error))?;
             if total > cap {
                 let detail = format!(
-                    "price above max: {CREATE}: total {:.0} VND exceeds MaxPrice {:.0} VND",
+                    "greennode: quoted price is above MaxPrice: {CREATE}: total {:.0} VND exceeds MaxPrice {:.0} VND",
                     total, cap
                 );
                 let detail = if evidence.text_reflects(&detail) {
-                    "price above max"
+                    "greennode: quoted price is above MaxPrice"
                 } else {
                     &detail
                 };

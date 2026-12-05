@@ -435,7 +435,7 @@ pub(super) fn invalid_input(message: &str) -> Box<Error> {
                 "",
                 None,
                 SafeText::new("InvalidUsage", &[]),
-                SafeText::new(&format!("vngcloud: invalid input: {message}"), &[]),
+                SafeText::new(&format!("greennode: invalid input: {message}"), &[]),
                 false,
             ),
         )),
