@@ -112,35 +112,71 @@ impl Client {
             let id = input.load_balancer_id.as_str();
             let ids = [("LoadBalancerID", id)];
             validate_ids(DELETE_LB, &ids, PathIds::Strict).map_err(|error| not_sent(*error))?;
+            if !self.session.locked_delete_endpoints_allowed() {
+                return Err(not_sent(Error::new(ErrorClass::InvalidConfig)));
+            }
             let _lock = self.lock_load_balancer(ctx, id).await.map_err(not_sent)?;
             let mut evidence = Evidence::for_write();
-            let current = self
-                .load_balancer_progress(ctx, id, &SourceSet::default(), &mut evidence)
+            let mut bound = self
+                .delete_lock(ctx, &mut evidence, DELETE_LB, id, None)
                 .await
-                .map_err(|error| {
-                    let target =
-                        AbsenceRoute::in_project("loadbalancer.GetLoadBalancer", "GET", LB_ROUTE);
-                    if crate::wire::product::absence::is_not_found_diagnostic(&error) {
-                        if error
-                            .message_id_absence_sources(target, &[id])
-                            .is_some_and(|sources| {
-                                decide_with_sources(&evidence, &sources, |_| ()).is_ok()
-                            })
-                        {
-                            return not_sent(crate::wire::product::absence::proven_not_found(
-                                DELETE_LB, &evidence,
+                .map_err(|error| not_sent(*error))?;
+            let current = loop {
+                let pass = async {
+                    let sources = crate::wire::product::target_lock::verify_route(
+                        &self.session,
+                        ctx,
+                        &bound.lock,
+                        &mut evidence,
+                        ("loadbalancer.GetLoadBalancer", Method::GET, LB_ROUTE),
+                    )
+                    .await?;
+                    self.load_balancer_progress(ctx, id, &sources, &mut evidence, &bound.lock)
+                        .await
+                }
+                .await;
+                match pass {
+                    Ok(current) => break current,
+                    Err(_) if bound.lock.restart_after_unauthorized() => {
+                        bound.project = bound
+                            .lock
+                            .bootstrap_project(&self.session, ctx, &mut evidence)
+                            .await
+                            .map_err(|error| not_sent(*error))?;
+                    }
+                    Err(error) => {
+                        let target = AbsenceRoute::in_project(
+                            "loadbalancer.GetLoadBalancer",
+                            "GET",
+                            LB_ROUTE,
+                        );
+                        if crate::wire::product::absence::is_not_found_diagnostic(&error) {
+                            if error.message_id_absence_sources(target, &[id]).is_some_and(
+                                |sources| decide_with_sources(&evidence, &sources, |_| ()).is_ok(),
+                            ) {
+                                return Err(not_sent(
+                                    crate::wire::product::absence::proven_not_found(
+                                        DELETE_LB, &evidence,
+                                    ),
+                                ));
+                            }
+                            return Err(not_sent(operation::unsafe_guard_response(DELETE_LB)));
+                        }
+                        if error.detail::<DecodeError>().is_some() {
+                            return Err(not_sent(
+                                operation::unsafe_guard_response(DELETE_LB).with_cause(*error),
                             ));
                         }
-                        return not_sent(operation::unsafe_guard_response(DELETE_LB));
+                        return Err(not_sent(*error));
                     }
-                    if error.detail::<DecodeError>().is_some() {
-                        return not_sent(
-                            operation::unsafe_guard_response(DELETE_LB).with_cause(*error),
-                        );
-                    }
-                    not_sent(*error)
-                })?;
+                }
+            };
             let current_sources = current.sources().map_err(|error| not_sent(*error))?.clone();
+            bound
+                .lock
+                .activate(&evidence, &current_sources, Some(&bound.project))
+                .map_err(|error| not_sent(*error))?;
+            let mut bound_sources = bound.lock.sources().map_err(|error| not_sent(*error))?;
             let dispatch = if current
                 .recheck(&evidence)
                 .map_err(|error| not_sent(*error))?
@@ -148,13 +184,22 @@ impl Client {
             {
                 WriteDispatch::NotSent
             } else {
-                self.send_delete(
+                bound_sources = crate::wire::product::target_lock::verify_route(
+                    &self.session,
+                    ctx,
+                    &bound.lock,
+                    &mut evidence,
+                    (DELETE_LB, Method::DELETE, LB_ROUTE),
+                )
+                .await
+                .map_err(|error| not_sent(*error))?;
+                self.send_delete_locked(
                     ctx,
                     DELETE_LB,
                     LB_ROUTE,
                     id,
                     &[StatusCode::OK, StatusCode::ACCEPTED],
-                    &current_sources,
+                    (&bound_sources, Some(&bound.lock)),
                     &mut evidence,
                 )
                 .await
@@ -178,7 +223,7 @@ impl Client {
             };
             if input.no_wait {
                 if dispatch == WriteDispatch::NotSent {
-                    decide_with_sources(&evidence, &current_sources, |_| ())
+                    decide_with_sources(&evidence, &bound_sources, |_| ())
                         .map_err(|error| not_sent(*error))?;
                 }
                 return Ok(DeleteLoadBalancerOutput {});
@@ -187,17 +232,13 @@ impl Client {
             let clock = self.session.clock();
             let settlement_deadline = clock.monotonic_now() + DELETE_BOUND;
             let wait = ctx.child_with_deadline(settlement_deadline);
-            let preflight_gate = if dispatch == WriteDispatch::NotSent {
-                current_sources.clone()
-            } else {
-                SourceSet::default()
-            };
+            let preflight_gate = bound_sources;
             let mut continuation = SourceSet::default();
             let (class, reason, cause) = guarded_poll!(evidence, {
                 let mut poll_sources = preflight_gate.clone();
                 poll_sources.extend(&continuation);
                 let poll = self
-                    .load_balancer_progress(&wait, id, &poll_sources, &mut evidence)
+                    .load_balancer_progress(&wait, id, &poll_sources, &mut evidence, &bound.lock)
                     .await;
                 if let Some(end) = wait.check(clock) {
                     let reason = match end {
@@ -256,6 +297,7 @@ impl Client {
                     Ok((progress, row_sources)) => {
                         if progress == "ERROR" {
                             let mut decision = current_sources.clone();
+                            decision.extend(&preflight_gate);
                             decision.extend(&row_sources);
                             match current.recheck(&evidence) {
                                 Ok(status) if status != "ERROR" => {
@@ -420,18 +462,19 @@ impl Client {
         id: &str,
         sources: &SourceSet,
         evidence: &mut Evidence,
+        target_lock: &crate::wire::product::target_lock::TargetLock,
     ) -> Result<Guarded<String>, Box<Error>> {
         let read = Read {
             id: "loadbalancer.GetLoadBalancer",
             route: LB_ROUTE,
         };
         let row = self
-            .read_guard(
+            .read_guard_locked(
                 ctx,
                 super::wire::GuardRead(&read),
                 &[("LoadBalancerID", id)],
                 &[],
-                sources,
+                (sources, Some(target_lock)),
                 evidence,
                 |text, evidence| {
                     let data = Envelope::parse(text, &read, evidence)?;
@@ -465,6 +508,27 @@ impl Client {
         resource: &str,
         success: &'static [StatusCode],
         sources: &SourceSet,
+        evidence: &mut Evidence,
+    ) -> Result<crate::wire::product::sender::Response, Failure<O>> {
+        self.send_delete_locked(ctx, id, route, resource, success, (sources, None), evidence)
+            .await
+    }
+
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "Locked deletes carry target, response policy and source receipts"
+    )]
+    async fn send_delete_locked<O>(
+        &self,
+        ctx: &RequestContext,
+        id: &'static str,
+        route: &'static str,
+        resource: &str,
+        success: &'static [StatusCode],
+        (sources, target_lock): (
+            &SourceSet,
+            Option<&crate::wire::product::target_lock::TargetLock>,
+        ),
         evidence: &mut Evidence,
     ) -> Result<crate::wire::product::sender::Response, Failure<O>> {
         let session = &self.session;
@@ -511,7 +575,10 @@ impl Client {
             runtime,
             base,
             &op,
-            &Options::with_sources(sources),
+            &Options {
+                target_lock,
+                ..Options::with_sources(sources)
+            },
             &path,
             &[],
             RouteAuth::Bearer(session.bearer_source()),

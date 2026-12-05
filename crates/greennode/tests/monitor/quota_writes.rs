@@ -148,12 +148,17 @@ fn quota_delete_unproven_404_exits_with_invalid_response() {
             2,
         ),
     ] {
-        let server = Server::start(replies);
+        let server = locked_server(replies);
         let (exit, _, stderr) = invoke(args, &server);
         assert_eq!(exit, ExitCode::from(1));
         let error: serde_json::Value = serde_json::from_slice(&stderr).unwrap();
         assert_eq!(error["error"]["code"], "InvalidResponse");
-        assert_eq!(server.requests(), requests);
+        assert_eq!(server.requests(), requests + 1);
+        if args[0] == "delete-synthetic-quota" {
+            assert_delete_trace(&server, "synthetic", &['C', 'Q', 'D']);
+        } else {
+            assert_delete_trace(&server, "email", &['C', 'Q']);
+        }
     }
 }
 
@@ -238,19 +243,32 @@ fn quota_lifecycle_writes_match_go_output_and_warning() {
         ),
     ] {
         for (format, golden) in ["json", "table", "text"].into_iter().zip(goldens) {
-            let server = Server::start(
-                replies
-                    .iter()
-                    .map(|(status, body)| response_with_status(status, body))
-                    .collect(),
-            );
+            let responses = replies
+                .iter()
+                .map(|(status, body)| response_with_status(status, body))
+                .collect();
+            let server = if op.starts_with("delete-") {
+                locked_server(responses)
+            } else {
+                Server::start(responses)
+            };
             let mut args = vec![op, "--output", format];
             args.extend(flags);
             let (status, stdout, stderr) = invoke(&args, &server);
             assert_eq!(status, ExitCode::SUCCESS, "{op}/{format}");
             assert_eq!(stderr, warn.as_bytes(), "{op}/{format}");
             assert_eq!(stdout, golden.as_bytes(), "{op}/{format}");
-            assert_eq!(server.requests(), replies.len());
+            if op == "delete-notification-quota" {
+                assert_delete_trace(&server, "email", &['C', 'Q', 'Q', 'C', 'X', 'Q']);
+            } else if op == "delete-synthetic-quota" {
+                assert_delete_trace(
+                    &server,
+                    "synthetic",
+                    &['C', 'Q', 'D', 'Q', 'D', 'C', 'X', 'Q'],
+                );
+            } else {
+                assert_eq!(server.requests(), replies.len());
+            }
         }
     }
 }
@@ -391,10 +409,47 @@ fn quota_refusals_match_go_error_envelopes() {
     ];
     for (args, replies, golden) in cases {
         let count = replies.len();
-        let server = Server::start(replies);
+        let server = if args[0] == "delete-notification-quota" {
+            locked_server(replies)
+        } else {
+            Server::start(replies)
+        };
         let (status, _, stderr) = invoke(args, &server);
         assert_eq!(status, ExitCode::from(1));
         assert!(stderr == golden);
-        assert_eq!(server.requests(), count);
+        if args[0] == "delete-notification-quota" {
+            assert_delete_trace(&server, "email", &['C', 'Q', 'Q', 'C', 'X']);
+        } else {
+            assert_eq!(server.requests(), count);
+        }
+    }
+}
+
+fn locked_server(replies: Vec<greennode_sdk::testing::Response>) -> Server {
+    Server::start_with_probes(
+        replies,
+        "/accounts-api/v1/auth/userinfo",
+        r#"{"userId":"user-1","accountId":1,"userType":"iam-user"}"#,
+        None,
+    )
+}
+
+fn assert_delete_trace(server: &Server, kind: &str, trace: &[char]) {
+    let quota = format!("/billing-api/v1/{kind}/quota");
+    let expected: Vec<_> = trace
+        .iter()
+        .map(|part| match part {
+            'C' => "GET /accounts-api/v1/auth/userinfo ".to_owned(),
+            'Q' => format!("GET {quota} "),
+            'D' => "GET /billing-api/v2/synthetic/quota-1/quota-detail ".to_owned(),
+            'X' => format!("DELETE {quota} "),
+            _ => panic!("invalid quota fixture trace"),
+        })
+        .collect();
+    let heads = server.heads();
+    assert_eq!(server.requests(), expected.len());
+    assert_eq!(heads.len(), expected.len());
+    for (head, expected) in heads.iter().zip(expected) {
+        assert!(head.starts_with(expected.as_bytes()));
     }
 }

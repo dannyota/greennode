@@ -29,6 +29,15 @@ pub(super) async fn invoke_async(
     let context = RequestContext::new().0;
     let (mut stdin, mut stdout, mut stderr) = (std::io::empty(), Vec::new(), Vec::new());
     let options = options.with_static_token(Secret::new(TOKEN));
+    let options = with_write_loopback(Product::Monitor, options, server);
+    let options = if matches!(
+        args.first(),
+        Some(&"delete-notification-quota" | &"delete-synthetic-quota")
+    ) {
+        with_write_loopback(Product::Dashboard, options, server)
+    } else {
+        options
+    };
     let status = run_invocation(Invocation {
         args: ["greennode", "monitor"]
             .into_iter()
@@ -36,7 +45,7 @@ pub(super) async fn invoke_async(
             .map(OsString::from)
             .collect(),
         source: &Source,
-        config_options: with_write_loopback(Product::Monitor, options, server),
+        config_options: options,
         stdin: &mut stdin,
         stdout: &mut stdout,
         stderr: &mut stderr,

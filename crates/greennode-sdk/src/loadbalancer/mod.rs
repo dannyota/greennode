@@ -3,6 +3,7 @@
 mod certificate_import;
 mod child_deletes;
 mod child_writes;
+mod delete_lock;
 mod deletes;
 mod guard;
 mod listener_output;

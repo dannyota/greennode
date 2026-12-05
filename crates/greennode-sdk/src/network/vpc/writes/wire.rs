@@ -1,4 +1,6 @@
+mod diagnostics;
 use crate::wire::product::absence::AbsenceRoute;
+use diagnostics::{error_text, withhold};
 use std::net::IpAddr;
 use std::time::Duration;
 
@@ -48,6 +50,7 @@ pub(super) struct Write<'a> {
     pub(super) reads: Reads<'a>,
     pub(super) acknowledged: Option<AcknowledgedId>,
     pub(super) sources: WriteSources,
+    pub(super) locked: Option<super::locked::LockedDelete>,
 }
 
 #[expect(
@@ -72,6 +75,7 @@ impl<'a> Write<'a> {
             ),
             acknowledged: None,
             sources: WriteSources::default(),
+            locked: None,
         })
     }
 
@@ -268,6 +272,11 @@ impl<'a> Write<'a> {
             })
         };
         let options = Options {
+            target_lock: self
+                .locked
+                .as_ref()
+                .filter(|locked| locked.write == request.id)
+                .map(|locked| &locked.lock),
             attempt_check: Some(AttemptCheck(&attempt)),
             identifier_paths: identifiers,
             ..Options::with_sources(&sources)
@@ -567,33 +576,6 @@ pub(super) fn screen_value<T: Serialize>(row: &T, evidence: &Evidence) -> Result
         return Err(());
     }
     Ok(())
-}
-
-fn error_text(error: &Error) -> &str {
-    if let Some(message) = error
-        .api_error()
-        .map(ApiError::message)
-        .filter(|value| !value.is_empty())
-    {
-        return message;
-    }
-    match error.class() {
-        ErrorClass::Cancelled => "canceled",
-        ErrorClass::DeadlineExceeded => "timed out",
-        _ => "request failed",
-    }
-}
-
-fn withhold(error: Error, request: Request) -> Error {
-    if let Some(message) = request.withheld
-        && let Some(api_error) = error.api_error()
-        && api_error.is_for_operation(request.id)
-        && api_error.observed_response_status().is_some()
-    {
-        let code = SafeText::new(api_error.code(), &[]);
-        return error.with_api_diagnostic(code, SafeText::new(message, &[]));
-    }
-    error
 }
 
 pub(super) fn api(op: &'static str, status: Option<u16>, code: &str, message: &str) -> Error {

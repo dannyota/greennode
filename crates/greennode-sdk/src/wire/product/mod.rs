@@ -12,6 +12,7 @@ pub(crate) mod request_roles;
 pub(crate) mod response;
 pub(crate) mod retry;
 pub(crate) mod sender;
+pub(crate) mod target_lock;
 pub(crate) mod unauthorized;
 
 use std::borrow::Cow;

@@ -1,0 +1,101 @@
+use super::super::unauthorized;
+use super::{Auth, BearerSource, BearerToken, Error, Operation, SentCredentials, bounded};
+use crate::{Clock, RequestContext};
+
+pub(super) async fn acquire_bearer(
+    ctx: &RequestContext,
+    clock: &dyn Clock,
+    source: &dyn BearerSource,
+    credentials: &mut SentCredentials,
+) -> Result<BearerToken, Error> {
+    let mut started = false;
+    let result = bounded(ctx, clock, || {
+        started = true;
+        source.token(ctx)
+    })
+    .await
+    .and_then(|result| result.map_err(|error| Error::Provider(Box::new(error))))
+    .and_then(
+        |bearer| match bearer.token.access_token.expose_secret().is_empty() {
+            true => Err(Error::Provider(Box::new(unauthorized::no_token()))),
+            false => Ok(bearer),
+        },
+    )
+    .inspect(|bearer| credentials.record(&bearer.token.access_token));
+    if started && result.is_err() {
+        credentials.mark_incomplete_signin();
+    }
+    result
+}
+
+pub(super) fn locked_refusal(
+    error: Box<crate::Error>,
+    operation: &'static str,
+    write_401: bool,
+    write_possible: bool,
+) -> Error {
+    if write_possible {
+        return Error::Provider(Box::new(
+            crate::Error::new(crate::ErrorClass::NotSettled).with_cause(*error),
+        ));
+    }
+    if write_401 {
+        let api = crate::ApiError::without_fallback(
+            operation,
+            Some(401),
+            crate::error::SafeText::new("Unauthorized", &[]),
+            crate::error::SafeText::new("request failed; response withheld", &[]),
+            false,
+        );
+        return Error::Provider(Box::new(
+            crate::Error::new(crate::ErrorClass::Auth).with_cause(crate::Error::from_api(api)),
+        ));
+    }
+    Error::Provider(error)
+}
+
+pub(super) fn active_request_context(error: Error) -> Error {
+    match error {
+        Error::Context(end) => Error::ActiveRequestContext(end),
+        error => error,
+    }
+}
+
+pub(super) fn unauthorized_decision<'a>(
+    auth: Auth<'_>,
+    bearer: Option<&'a BearerToken>,
+    op: &Operation<'_>,
+    body_error: bool,
+    recovered: bool,
+    clock: &dyn Clock,
+) -> unauthorized::Decision<'a> {
+    let current = match (auth, bearer) {
+        (Auth::Bearer(_), Some(bearer)) => {
+            let obtained_at = match &bearer.obtained_at {
+                Some(unauthorized::ObtainedAt::InProcess(t)) => {
+                    unauthorized::ObtainedAt::InProcess(*t)
+                }
+                Some(unauthorized::ObtainedAt::Disk(t)) => unauthorized::ObtainedAt::Disk(*t),
+                None => unauthorized::ObtainedAt::InProcess(clock.monotonic_now()),
+            };
+            unauthorized::Auth::Bearer {
+                sent: &bearer.token.access_token,
+                obtained_at,
+                built_in: bearer.obtained_at.is_some(),
+            }
+        }
+        (Auth::Key, _) => unauthorized::Auth::Key,
+        _ => unauthorized::Auth::Unauthenticated,
+    };
+    unauthorized::decide(
+        current,
+        op.retry,
+        op.allow_recovery,
+        body_error,
+        recovered,
+        unauthorized::Now {
+            monotonic: clock.monotonic_now(),
+            wall: clock.utc_now(),
+        },
+    )
+}

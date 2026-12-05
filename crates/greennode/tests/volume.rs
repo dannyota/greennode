@@ -2,7 +2,9 @@ use std::ffi::{OsStr, OsString};
 use std::process::ExitCode;
 
 use greennode::cli::{Invocation, run_invocation};
-use greennode_sdk::testing::{Response, Server, with_billing_loopback};
+use greennode_sdk::testing::{
+    Product, Response, Server, with_billing_loopback, with_write_loopback,
+};
 use greennode_sdk::{
     ConfigOptions, ConfigSource, EndpointOverrides, RequestContext, Secret, SystemClock,
 };
@@ -54,6 +56,15 @@ fn invoke_with_bearer(
         }),
         server,
     );
+    let config_options = if args.first() == Some(&"delete-volume") {
+        let options = with_write_loopback(Product::Vserver, config_options, server);
+        let options = with_write_loopback(Product::VserverBackup, options, server);
+        let options = with_write_loopback(Product::Portal, options, server);
+        let options = with_write_loopback(Product::Billing, options, server);
+        with_write_loopback(Product::Dashboard, options, server)
+    } else {
+        config_options
+    };
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
@@ -476,12 +487,15 @@ fn volume_write_output_matches_go() {
                     _ => include_str!(concat!("fixtures/volume/", $command, ".text.golden")),
                 };
                 let responses: &[(&str, &str)] = $responses;
-                let server = Server::start(
-                    responses
-                        .iter()
-                        .map(|(status, body)| response(status, body))
-                        .collect(),
-                );
+                let replies: Vec<_> = responses
+                    .iter()
+                    .map(|(status, body)| response(status, body))
+                    .collect();
+                let server = if $command == "delete-volume" {
+                    locked_delete_server(replies)
+                } else {
+                    Server::start(replies)
+                };
                 let args: &[&str] = $args;
                 let args: Vec<_> = [$command, "--no-wait", "--output", format]
                     .into_iter()
@@ -491,7 +505,11 @@ fn volume_write_output_matches_go() {
                 assert_eq!(status, ExitCode::SUCCESS, "{}/{format}", $command);
                 assert!(stderr.is_empty());
                 assert_eq!(stdout, expected.as_bytes(), "{}/{format}", $command);
-                assert_eq!(server.requests(), responses.len());
+                if $command == "delete-volume" {
+                    assert_delete_trace(&server, true, false);
+                } else {
+                    assert_eq!(server.requests(), responses.len());
+                }
             }
         };
     }
@@ -601,7 +619,11 @@ fn destructive_volume_commands_need_yes_and_retain_safety_codes() {
         ),
     ] {
         let count = replies.len();
-        let server = Server::start(replies);
+        let server = if command == "delete-volume" {
+            locked_delete_server(replies)
+        } else {
+            Server::start(replies)
+        };
         let args: Vec<_> = [command, "--yes", "--volume-id", "volume-1"]
             .into_iter()
             .chain(flags.iter().copied())
@@ -613,7 +635,11 @@ fn destructive_volume_commands_need_yes_and_retain_safety_codes() {
         assert_eq!(error["error"]["code"], code);
         assert!(error["error"].get("operation").is_none());
         assert!(error["error"].get("status").is_none());
-        assert_eq!(server.requests(), count);
+        if command == "delete-volume" {
+            assert_delete_trace(&server, false, false);
+        } else {
+            assert_eq!(server.requests(), count);
+        }
     }
 }
 
@@ -752,3 +778,39 @@ mod recovery;
 
 #[path = "volume/settlement.rs"]
 mod settlement;
+
+fn locked_delete_server(responses: Vec<Response>) -> Server {
+    Server::start_with_probes(
+        responses,
+        "/accounts-api/v1/auth/userinfo",
+        r#"{"userId":"user-1","accountId":1,"userType":"iam-user"}"#,
+        Some((
+            "/v1/projects",
+            r#"{"projects":[{"projectId":"proj-1","region":"hcm-3"}]}"#,
+        )),
+    )
+}
+
+fn assert_delete_trace(server: &Server, write: bool, confirmation: bool) {
+    let mut expected = vec![
+        "GET /accounts-api/v1/auth/userinfo ",
+        "GET /v1/projects ",
+        "GET /v2/proj-1/volumes/volume-1 ",
+    ];
+    if write {
+        expected.extend([
+            "GET /accounts-api/v1/auth/userinfo ",
+            "GET /v1/projects ",
+            "DELETE /v2/proj-1/volumes/volume-1 ",
+        ]);
+    }
+    if confirmation {
+        expected.push("GET /v2/proj-1/volumes/volume-1 ");
+    }
+    let heads = server.heads();
+    assert_eq!(server.requests(), expected.len());
+    assert_eq!(heads.len(), expected.len());
+    for (head, path) in heads.iter().zip(expected) {
+        assert!(head.starts_with(path.as_bytes()));
+    }
+}

@@ -1,3 +1,6 @@
+#[path = "vpc_writes/delete_fixture.rs"]
+mod delete_fixture;
+use delete_fixture::{assert_locked_trace, fixture, is_locked};
 use std::path::Path;
 
 use serde::Deserialize;
@@ -39,6 +42,14 @@ fn run(
         ConfigOptions::default().with_static_token(Secret::new(TOKEN)),
         server,
     );
+    let locked = matches!(command, "delete-vpc" | "delete-route-table");
+    let options = if locked {
+        let options =
+            greennode_sdk::testing::with_write_loopback(Product::Vserver, options, server);
+        greennode_sdk::testing::with_write_loopback(Product::Dashboard, options, server)
+    } else {
+        options
+    };
     invoke_in_mode(options, "proj-1", format, command, args, read_only)
 }
 
@@ -46,7 +57,7 @@ fn run(
 fn network_writes_match_go_commands_requests_and_goldens() {
     for case in cases() {
         for format in ["json", "table", "text"] {
-            let server = Server::start(
+            let server = fixture(
                 case.requests
                     .iter()
                     .map(|request| {
@@ -57,6 +68,7 @@ fn network_writes_match_go_commands_requests_and_goldens() {
                         response(&format!("{} Test", request.status), &body)
                     })
                     .collect(),
+                is_locked(&case.command),
             );
             let args: Vec<_> = case.args.iter().map(String::as_str).collect();
             let (exit, stdout, stderr) = run(&server, &case.command, &args, format, false);
@@ -76,10 +88,16 @@ fn network_writes_match_go_commands_requests_and_goldens() {
                 "{} ({format}) output differs",
                 case.command
             );
-            assert_eq!(server.requests(), case.requests.len(), "{}", case.command);
+            let indices = if is_locked(&case.command) {
+                assert_locked_trace(&server, &case.requests)
+            } else {
+                assert_eq!(server.requests(), case.requests.len(), "{}", case.command);
+                (0..case.requests.len()).collect()
+            };
             let heads = server.heads();
             let bodies = server.bodies();
-            for ((head, body), request) in heads.iter().zip(&bodies).zip(&case.requests) {
+            for (index, request) in indices.into_iter().zip(&case.requests) {
+                let (head, body) = (&heads[index], &bodies[index]);
                 let want = format!("{} /v2/proj-1/{} ", request.method, request.path);
                 assert!(
                     head.starts_with(want.as_bytes()),
@@ -504,11 +522,12 @@ fn network_resource_guard_refusals_omit_ids() {
         if path == ["1", "routeTableId"] {
             bodies[2] = serde_json::json!([{"uuid":"toy-subnet"}]);
         }
-        let server = Server::start(
+        let server = fixture(
             bodies
                 .iter()
                 .map(|body| response("200 OK", &body.to_string()))
                 .collect(),
+            is_locked(command),
         );
         let (status, stdout, stderr) = run(&server, command, &args, "json", false);
         assert_eq!(status, ExitCode::from(exit), "{command}");
@@ -521,7 +540,11 @@ fn network_resource_guard_refusals_omit_ids() {
             "{command}"
         );
         assert!(stderr.contains(phrase));
-        assert_eq!(server.requests(), reads);
+        if is_locked(command) {
+            assert_locked_trace(&server, &case.requests[..reads]);
+        } else {
+            assert_eq!(server.requests(), reads);
+        }
     }
 }
 
@@ -637,11 +660,12 @@ fn vpc_and_dhcp_guards_omit_local_and_provider_operands() {
         } else {
             bodies[index][field] = value;
         }
-        let server = Server::start(
+        let server = fixture(
             bodies
                 .iter()
                 .map(|body| response("200 OK", &body.to_string()))
                 .collect(),
+            is_locked(command),
         );
         let (status, stdout, stderr) = run(&server, command, &args, "json", false);
         assert_eq!(status, ExitCode::from(1));
@@ -653,7 +677,11 @@ fn vpc_and_dhcp_guards_omit_local_and_provider_operands() {
         let error: Value = serde_json::from_str(&stderr).unwrap();
         assert_eq!(error["error"]["code"], code);
         assert!(stderr.contains(phrase));
-        assert_eq!(server.requests(), index + 1);
+        if is_locked(command) {
+            assert_locked_trace(&server, &case.requests[..=index]);
+        } else {
+            assert_eq!(server.requests(), index + 1);
+        }
         assert!(server.heads().iter().all(|head| head.starts_with(b"GET ")));
     }
 }

@@ -247,6 +247,30 @@ impl Client {
         (sources, receipt_class): (&SourceSet, ReceiptClass),
         from_wire: impl FnOnce(&RawValue, FieldNames) -> ShapeResult<T>,
     ) -> Result<Guarded<T>, Box<Error>> {
+        self.read_source_locked(
+            ctx,
+            read,
+            target,
+            evidence,
+            (sources, receipt_class, None),
+            from_wire,
+        )
+        .await
+    }
+
+    async fn read_source_locked<T: Serialize + crate::wire::product::output::PublicOutput>(
+        &self,
+        ctx: &RequestContext,
+        read: Read,
+        target: Target<'_>,
+        evidence: &mut Evidence,
+        (sources, receipt_class, target_lock): (
+            &SourceSet,
+            ReceiptClass,
+            Option<&crate::wire::product::target_lock::TargetLock>,
+        ),
+        from_wire: impl FnOnce(&RawValue, FieldNames) -> ShapeResult<T>,
+    ) -> Result<Guarded<T>, Box<Error>> {
         let mut jitter = || self.session.retry_jitter();
         let (runtime, base) = self.prepare_read(ctx, read, target, evidence, &mut jitter)?;
         let operation = read.operation(Reflection::Guard);
@@ -256,6 +280,7 @@ impl Client {
             &operation,
             &Options {
                 receipt_class,
+                target_lock,
                 ..Options::with_sources(sources)
             },
             target.0,

@@ -1,16 +1,24 @@
+mod selection;
+
+#[cfg(test)]
+use crate::ErrorClass;
 use crate::wire::product::guard::{CachedProof, CachedValue, Guarded, ReceiptClass, SourceSet};
+#[cfg(test)]
+use crate::wire::product::redirect::Classification;
 use crate::wire::product::{
     DiscoveryDocument,
     evidence::Evidence,
-    operation::{self, Operation, Output, RouteAuth},
+    operation::{self, Output, RouteAuth},
     options::{Options, Pacing},
-    redirect::{Classification, Retry},
-    retry,
+    redirect::Retry,
     sender::{BearerSource, Runtime, SentCredentials},
 };
 use crate::wire::strict_json::{Shape, ShapeField};
-use crate::{Clock, Error, ErrorClass, Project, RequestContext};
-use http::{Method, StatusCode};
+use crate::{Clock, Error, Project, RequestContext};
+#[cfg(test)]
+use http::Method;
+use http::StatusCode;
+use selection::{projects_operation, select, select_locked};
 use std::{
     collections::{BTreeMap, HashSet},
     future::Future,
@@ -22,6 +30,7 @@ pub(crate) enum ProjectRead {
     Id,
     Metadata,
     GuardedMetadata,
+    DecisionBootstrap,
 }
 
 pub(crate) struct ProjectMetadata {
@@ -86,6 +95,13 @@ pub(crate) fn leads_with_session_project(discovery: Option<&Discovery>, path: &[
 }
 
 impl Discovery {
+    pub(crate) fn project_snapshot(&self) -> Result<Option<std::sync::Arc<str>>, ()> {
+        self.published
+            .read()
+            .map(|project| project.clone())
+            .map_err(|_| ())
+    }
+
     fn cached_proof(&self) -> Option<(std::sync::Arc<str>, CachedProof)> {
         let cache = self
             .proof
@@ -254,7 +270,26 @@ impl Discovery {
         region: &str,
         read: ProjectRead,
         evidence: &mut Evidence,
+        limits: Option<&mut dyn InventoryLimits>,
+    ) -> Result<(Project, Option<Guarded<()>>), Box<Error>> {
+        self.require_with_lock(runtime, base, source, region, read, evidence, limits, None)
+            .await
+    }
+
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "Project probes carry the same discovery inputs and lock"
+    )]
+    pub(crate) async fn require_with_lock(
+        &self,
+        runtime: Runtime<'_>,
+        base: &crate::endpoint::Base,
+        source: &dyn BearerSource,
+        region: &str,
+        read: ProjectRead,
+        evidence: &mut Evidence,
         mut limits: Option<&mut dyn InventoryLimits>,
+        lock: Option<(&crate::wire::product::target_lock::TargetLock, &SourceSet)>,
     ) -> Result<(Project, Option<Guarded<()>>), Box<Error>> {
         let ctx = runtime.ctx.child_with_deadline(runtime.deadline);
         let clock = runtime.clock;
@@ -270,7 +305,8 @@ impl Discovery {
         if let Some(limits) = limits.as_deref_mut() {
             limits.reserve()?;
         }
-        let declared = matches!(read, ProjectRead::GuardedMetadata);
+        let bootstrap = matches!(read, ProjectRead::DecisionBootstrap);
+        let declared = matches!(read, ProjectRead::GuardedMetadata) || bootstrap;
         let need_proof = declared || (!self.configured && state.is_none());
         let canonical = declared || evidence.guards_reads();
         let guard_scope = evidence.guard_reads();
@@ -280,13 +316,22 @@ impl Discovery {
             source,
             region,
             evidence,
-            limits,
+            (limits, lock),
             (canonical, need_proof),
         )
         .await;
         drop(guard_scope);
         let (projects, metadata) = selection?;
-        let selected = select(projects, region, state.as_ref())?;
+        let selected = if lock.is_some() {
+            let configured_or_bound = if bootstrap && !self.configured {
+                None
+            } else {
+                state.as_ref()
+            };
+            select_locked(projects, configured_or_bound)?
+        } else {
+            select(projects, region, state.as_ref())?
+        };
         if evidence.id_reflects(&selected.id) {
             return Err(invalid_response(StatusCode::OK));
         }
@@ -297,7 +342,7 @@ impl Discovery {
         if let Some(end) = ctx.check(clock) {
             return Err(Box::new(end.into()));
         }
-        if !self.configured && state.is_none() {
+        if !self.configured && (state.is_none() || bootstrap) {
             let proof = metadata
                 .as_ref()
                 .ok_or_else(|| Box::new(operation::unsafe_guard_response(LIST_PROJECTS)))?
@@ -333,7 +378,7 @@ pub(crate) async fn read_projects(
         source,
         region,
         &mut Evidence::new(),
-        None,
+        (None, None),
         (false, false),
     )
     .await
@@ -346,19 +391,30 @@ async fn read_projects_with_evidence(
     source: &dyn BearerSource,
     region: &str,
     evidence: &mut Evidence,
-    limits: Option<&mut dyn InventoryLimits>,
+    (limits, lock): (
+        Option<&mut dyn InventoryLimits>,
+        Option<(&crate::wire::product::target_lock::TargetLock, &SourceSet)>,
+    ),
     (canonical, declared): (bool, bool),
 ) -> Result<(Vec<Project>, Option<Guarded<()>>), Box<Error>> {
-    let op = projects_operation();
+    let mut op = projects_operation();
+    if lock.is_some() {
+        op.retry = Retry::Once;
+        op.no_redirect = true;
+        op.report_redirect = true;
+    }
     let ctx = runtime.ctx;
     let clock = runtime.clock;
     let pacing = limits.as_deref().map(InventoryLimits::pacing);
     let empty = SourceSet::default();
+    let (target_lock, sources) =
+        lock.map_or((None, &empty), |(lock, sources)| (Some(lock), sources));
     let options = Options {
         pacing,
+        target_lock,
         project_discovery: true,
         response_guard: pacing.map(|_| guard_estimate_project_response as _),
-        ..Options::with_sources(&empty)
+        ..Options::with_sources(sources)
     };
     let reply = operation::execute_raw(
         runtime,
@@ -426,10 +482,11 @@ async fn read_projects_with_evidence(
                     | "hasMore"
                     | "continuationToken"
             )
-        }) || projects
-            .iter()
-            .any(|project| project.id.is_empty() || !ids.insert(&project.id))
-        {
+        }) || projects.iter().any(|project| {
+            project.id.is_empty()
+                || (target_lock.is_some() && project.id.trim().is_empty())
+                || !ids.insert(&project.id)
+        }) {
             return Err(invalid_response(StatusCode::OK));
         }
         #[cfg(any(test, feature = "test-support"))]
@@ -588,57 +645,9 @@ fn contains_id(
 }
 
 const LIST_PROJECTS: &str = "project.ListProjects";
-const PROJECTS_OK: &[StatusCode] = &[StatusCode::OK];
 
 fn invalid_response(status: StatusCode) -> Box<Error> {
     crate::wire::product::response::project_discovery_error(LIST_PROJECTS, status)
-}
-
-fn select(
-    projects: Vec<Project>,
-    region: &str,
-    selected: Option<&Project>,
-) -> Result<Project, Box<Error>> {
-    let mut matches = projects.into_iter();
-    if let Some(selected) = selected {
-        return Ok(matches
-            .find(|project| project.id == selected.id)
-            .unwrap_or_else(|| Project {
-                id: selected.id.clone(),
-                region: region.to_owned(),
-                ..Default::default()
-            }));
-    }
-    let project = matches
-        .next()
-        .ok_or_else(|| Box::new(Error::new(ErrorClass::ProjectNotFound)))?;
-    if matches.next().is_some() {
-        return Err(Box::new(Error::new(ErrorClass::ProjectAmbiguous)));
-    }
-    Ok(project)
-}
-
-fn projects_operation() -> Operation {
-    Operation {
-        id: LIST_PROJECTS,
-        template: "v1/projects",
-        method: Method::GET,
-        class: Classification::Read,
-        retry: Retry::Repeatable,
-        success: PROJECTS_OK,
-        cap: 8 << 20,
-        allow_recovery: true,
-        allow_empty: false,
-        no_output: false,
-        keep_status: false,
-        raw_body: false,
-        overflow_overrides_status: false,
-        sensitive: true,
-        reflection: crate::wire::product::operation::Reflection::Refuse,
-        no_redirect: true,
-        report_redirect: true,
-        retry_config: retry::Config::default(),
-    }
 }
 
 #[derive(Default, serde::Deserialize)]

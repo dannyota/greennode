@@ -209,6 +209,7 @@ pub(super) struct Attempt {
     pub(super) order_sources: CachedSources,
     pub(super) poll_sources: CachedSources,
     pub(super) evidence: Evidence,
+    pub(super) target_lock: Option<std::sync::Arc<crate::wire::product::target_lock::TargetLock>>,
 }
 impl Attempt {
     pub(super) fn new(op: &'static str, kind: Kind, goal: Goal, evidence: Evidence) -> Self {
@@ -224,6 +225,7 @@ impl Attempt {
             order_sources: CachedSources::default(),
             poll_sources: CachedSources::default(),
             evidence,
+            target_lock: None,
         }
     }
     pub(super) fn sent(&self) -> &'static str {
@@ -271,6 +273,7 @@ impl Attempt {
             order_sources: self.order_sources.clone(),
             poll_sources: self.poll_sources.clone(),
             evidence: Evidence::from_credentials(&self.evidence.credentials().detached()),
+            target_lock: self.target_lock.clone(),
         }
     }
 }
@@ -327,6 +330,7 @@ impl Client {
                     sources: Some(&sources),
                     dispatch: Some(&observe),
                     privacy: None,
+                    target_lock: attempt.target_lock.as_deref(),
                 },
             )
             .await;

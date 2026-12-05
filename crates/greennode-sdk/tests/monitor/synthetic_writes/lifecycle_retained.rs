@@ -4,7 +4,7 @@ use greennode_sdk::monitor::{DeleteSyntheticQuotaInput, SetSyntheticQuotaAutoRen
 
 #[tokio::test]
 async fn renewal_with_matching_expiry_reconciles_delete_then_rejects_changed_intent() {
-    let server = Server::start(vec![
+    let server = crate::quota_writes::delete_fixture::server(vec![
         response("200 OK", ACTIVE),
         response("200 OK", DETAIL),
         response("200 OK", ACTIVE),
@@ -12,7 +12,7 @@ async fn renewal_with_matching_expiry_reconciles_delete_then_rejects_changed_int
         response("503 Service Unavailable", "{}"),
         response("404 Not Found", ABSENT),
     ]);
-    let client = client(&server);
+    let client = crate::quota_writes::delete_fixture::client(&server);
     let (ctx, _) = RequestContext::new();
     assert!(
         client
@@ -29,7 +29,11 @@ async fn renewal_with_matching_expiry_reconciles_delete_then_rejects_changed_int
         failure.error().detail::<ErrorDetail>(),
         Some(&ErrorDetail::QuotaChanged)
     );
-    assert_eq!(server.requests(), 6);
+    crate::quota_writes::delete_fixture::assert_trace(
+        &server,
+        "synthetic",
+        &['C', 'Q', 'D', 'Q', 'D', 'C', 'X', 'Q'],
+    );
 }
 
 #[tokio::test]

@@ -2,8 +2,10 @@ mod delete_refusals;
 
 use super::*;
 
+mod fixtures;
+use fixtures::{Server, client, rotating_client, settlement_client};
+
 const LISTENER_READY: &str = r#"{"data":{"uuid":"listener-1","progressStatus":"CREATED"}}"#;
-const LOAD_BALANCER: &str = "/regional/v2/proj-1/loadBalancers/lb-1";
 
 fn listener_input(no_wait: bool) -> DeleteListenerInput {
     DeleteListenerInput {
@@ -25,7 +27,7 @@ async fn listener_delete_rejects_unproven_parent_preflight_404() {
         "InvalidResponse"
     );
     assert_eq!(failure.write_dispatch(), WriteDispatch::NotSent);
-    assert_eq!(server.requests(), 1);
+    server.assert_trace(&['P']);
 }
 
 #[tokio::test]
@@ -44,16 +46,16 @@ async fn pool_delete_rejects_lone_case_variants_and_collisions() {
             false,
         ),
     ] {
-        let mut replies = vec![response("200 OK", listeners)];
+        let mut replies = vec![
+            lb_status("CREATED"),
+            response(
+                "200 OK",
+                r#"{"data":{"uuid":"pool-1","progressStatus":"CREATED"}}"#,
+            ),
+            response("200 OK", listeners),
+        ];
         if allowed {
-            replies.extend([
-                lb_status("CREATED"),
-                response(
-                    "200 OK",
-                    r#"{"data":{"uuid":"pool-1","progressStatus":"CREATED"}}"#,
-                ),
-                response("202 Accepted", ""),
-            ]);
+            replies.push(response("202 Accepted", ""));
         }
         let server = Server::start(replies);
         let client = client(&server, CANARY);
@@ -70,7 +72,7 @@ async fn pool_delete_rejects_lone_case_variants_and_collisions() {
             .await;
         if allowed {
             assert!(result.is_ok());
-            assert_eq!(server.requests(), 4);
+            server.assert_trace(&['P', 'U', 'L', 'X']);
         } else {
             let failure = result.unwrap_err();
             assert_eq!(failure.write_dispatch(), WriteDispatch::NotSent);
@@ -78,7 +80,7 @@ async fn pool_delete_rejects_lone_case_variants_and_collisions() {
                 failure.error().detail::<DecodeError>(),
                 Some(&DecodeError::InvalidShape)
             );
-            assert_eq!(server.requests(), 1);
+            server.assert_trace(&['P', 'U', 'L']);
         }
     }
 }
@@ -113,18 +115,7 @@ async fn a_busy_refusal_rereads_then_resends_the_delete_only_once() {
     );
     assert_eq!(failure.error().api_error().unwrap().status(), Some(409));
     assert_eq!(failure.write_dispatch(), WriteDispatch::MayHaveBeenSent);
-    assert_eq!(server.requests(), 6);
-    let listener = format!("{LOAD_BALANCER}/listeners/listener-1");
-    for (head, (method, path)) in server.heads().iter().zip([
-        ("GET", LOAD_BALANCER),
-        ("GET", &listener),
-        ("DELETE", &listener),
-        ("GET", LOAD_BALANCER),
-        ("GET", &listener),
-        ("DELETE", &listener),
-    ]) {
-        assert!(head.starts_with(format!("{method} {path} ").as_bytes()));
-    }
+    server.assert_trace(&['P', 'C', 'D', 'P', 'C', 'D']);
 }
 
 #[tokio::test]
@@ -146,7 +137,7 @@ async fn an_incomplete_404_does_not_confirm_child_absence() {
     assert!(failure.error().has_class(ErrorClass::NotSettled));
     assert_eq!(failure.write_dispatch(), WriteDispatch::MayHaveBeenSent);
     assert_eq!(failure.partial(), Some(&DeleteListenerOutput {}));
-    assert_eq!(server.requests(), 4);
+    server.assert_trace(&['P', 'C', 'D', 'L']);
 }
 
 #[tokio::test]
@@ -165,7 +156,7 @@ async fn listener_delete_rejects_incomplete_parent_collection() {
         .await
         .unwrap_err();
     assert!(failure.error().has_identity(ErrorClass::NotSettled));
-    assert_eq!(server.requests(), 4);
+    server.assert_trace(&['P', 'C', 'D', 'L']);
 }
 
 #[tokio::test]
@@ -186,7 +177,7 @@ async fn listener_delete_rejects_invalid_progress_without_another_poll() {
         .await
         .unwrap_err();
     assert!(failure.error().has_identity(ErrorClass::NotSettled));
-    assert_eq!(server.requests(), 5);
+    server.assert_trace(&['P', 'C', 'D', 'L', 'C']);
 }
 
 #[tokio::test]
@@ -206,7 +197,7 @@ async fn listener_delete_fails_immediately_on_listed_error() {
         .await
         .unwrap_err();
     assert!(failure.error().has_class(ErrorClass::Failed));
-    assert_eq!(server.requests(), 5);
+    server.assert_trace(&['P', 'C', 'D', 'L', 'C']);
 }
 
 #[tokio::test]
@@ -222,7 +213,7 @@ async fn listener_delete_confirms_from_complete_parent_list() {
         .delete_listener(&RequestContext::new().0, listener_input(false))
         .await
         .unwrap();
-    assert_eq!(server.requests(), 5);
+    server.assert_trace(&['P', 'C', 'D', 'L', 'P']);
 }
 
 #[tokio::test]
@@ -240,7 +231,7 @@ async fn a_child_list_404_does_not_confirm_deletion() {
         .await
         .unwrap_err();
     assert!(failure.error().has_class(ErrorClass::NotSettled));
-    assert_eq!(server.requests(), 4);
+    server.assert_trace(&['P', 'C', 'D', 'L']);
 }
 
 #[tokio::test]
@@ -263,7 +254,7 @@ async fn a_truncated_acceptance_does_not_start_confirmation() {
     assert!(failure.error().is_body_too_large());
     assert_eq!(failure.write_dispatch(), WriteDispatch::MayHaveBeenSent);
     assert!(failure.partial().is_none());
-    assert_eq!(server.requests(), 3);
+    server.assert_trace(&['P', 'C', 'D']);
 }
 
 const POOL_READY: &str = r#"{"data":{"uuid":"pool-1","progressStatus":"CREATED"}}"#;
@@ -278,9 +269,9 @@ fn pool_input(no_wait: bool) -> DeletePoolInput {
 
 fn pool_preflight() -> [Response; 3] {
     [
-        response("200 OK", r#"{"data":[]}"#),
         lb_status("CREATED"),
         response("200 OK", POOL_READY),
+        response("200 OK", r#"{"data":[]}"#),
     ]
 }
 
@@ -318,7 +309,7 @@ async fn malformed_parent_never_confirms_child_deletion() {
             .message(),
         "vngcloud: write outcome not confirmed: loadbalancer.DeleteListener: listener listener-1: loadbalancer.GetLoadBalancer: request failed: response failed to decode"
     );
-    assert_eq!(server.requests(), 5);
+    server.assert_trace(&['P', 'C', 'D', 'L', 'P']);
 
     let server = Server::start(vec![malformed()]);
     let failure = client(&server, CANARY)
@@ -330,7 +321,7 @@ async fn malformed_parent_never_confirms_child_deletion() {
         failure.error().detail::<DecodeError>(),
         Some(&DecodeError::InvalidShape)
     );
-    assert_eq!(server.requests(), 1);
+    server.assert_trace(&['P']);
 }
 
 #[tokio::test]
@@ -360,7 +351,7 @@ async fn pool_delete_withholds_classified_provider_message() {
             .message()
             .contains("provider-marker")
     );
-    assert_eq!(server.requests(), 4);
+    server.assert_trace(&['P', 'U', 'L', 'X']);
 }
 
 #[tokio::test]
@@ -393,16 +384,20 @@ async fn conflict_arrays_do_not_classify_provider_refusals() {
         assert_eq!(failure.error().api_error().unwrap().status(), Some(409));
         assert_eq!(failure.error().api_error().unwrap().message(), message);
         assert_eq!(failure.write_dispatch(), WriteDispatch::MayHaveBeenSent);
-        assert_eq!(server.requests(), 4);
+        server.assert_trace(&['P', 'U', 'L', 'X']);
     }
 }
 
 #[tokio::test]
 async fn reflected_listener_id_cannot_classify_the_pool_as_in_use() {
-    let server = Server::start(vec![response(
-        "200 OK",
-        r#"{"data":[{"uuid":"toy-secret","defaultPoolId":"pool-1"}]}"#,
-    )]);
+    let server = Server::start(vec![
+        lb_status("CREATED"),
+        response("200 OK", POOL_READY),
+        response(
+            "200 OK",
+            r#"{"data":[{"uuid":"toy-secret","defaultPoolId":"pool-1"}]}"#,
+        ),
+    ]);
     let (ctx, _) = RequestContext::new();
     let failure = client(&server, CANARY)
         .delete_pool(&ctx, pool_input(true))
@@ -410,7 +405,7 @@ async fn reflected_listener_id_cannot_classify_the_pool_as_in_use() {
         .unwrap_err();
     assert_eq!(failure.error().detail::<WriteError>(), None);
     assert_eq!(failure.write_dispatch(), WriteDispatch::NotSent);
-    assert_eq!(server.requests(), 1);
+    server.assert_trace(&['P', 'U', 'L']);
 }
 
 #[tokio::test]
@@ -442,7 +437,7 @@ async fn pool_delete_classifies_only_screened_messages_on_the_readiness_retry() 
     let message = failure.error().api_error().unwrap().message();
     assert!(!message.contains(CANARY));
     assert!(!message.contains("toy%2Dsecret"));
-    assert_eq!(server.requests(), 6);
+    server.assert_trace(&['P', 'U', 'L', 'X', 'P', 'U']);
 }
 
 #[tokio::test]
@@ -457,7 +452,10 @@ async fn child_delete_internal_bound_is_not_a_caller_deadline() {
     let (ctx, _) = RequestContext::new();
     let client = client(&server, CANARY);
     let (result, ()) = tokio::join!(client.delete_listener(&ctx, listener_input(false)), async {
-        poll_started.await.unwrap();
+        tokio::time::timeout(std::time::Duration::from_secs(5), poll_started)
+            .await
+            .expect("confirmation request did not reach the fixture")
+            .unwrap();
         tokio::time::pause();
         tokio::time::advance(std::time::Duration::from_secs(600)).await;
     });
@@ -471,6 +469,7 @@ async fn child_delete_internal_bound_is_not_a_caller_deadline() {
         .unwrap()
         .message();
     assert!(message.contains("did not settle within 10m0s"));
+    server.assert_trace(&['P', 'C', 'D', 'L']);
 }
 
 #[tokio::test]
@@ -499,7 +498,7 @@ async fn busy_delete_validates_the_full_child_before_resending() {
         Some(&DecodeError::InvalidShape)
     );
     assert_eq!(failure.write_dispatch(), WriteDispatch::MayHaveBeenSent);
-    assert_eq!(server.requests(), 5);
+    server.assert_trace(&['P', 'C', 'D', 'P', 'C']);
 }
 
 #[tokio::test]
@@ -518,7 +517,7 @@ async fn child_delete_does_not_retry_for_busy_text_that_reflects_a_bearer() {
     let result = client(&server, CANARY)
         .delete_listener(&RequestContext::new().0, listener_input(true))
         .await;
-    assert_eq!(server.requests(), 3);
+    server.assert_trace(&['P', 'C', 'D']);
     let failure = result.unwrap_err();
     assert_eq!(failure.error().api_error().unwrap().status(), Some(409));
 }
@@ -546,12 +545,12 @@ async fn child_delete_cannot_confirm_absence_from_an_oversized_404() {
         failure.error().http_status(),
         Some(http::StatusCode::NOT_FOUND)
     );
-    assert_eq!(server.requests(), 4);
+    server.assert_trace(&['P', 'C', 'D', 'L']);
 }
 
 #[tokio::test]
 async fn child_delete_rechecks_a_busy_receipt_after_readiness() {
-    for (rotates_at, expected_requests) in [(3, 3), (5, 5)] {
+    for (rotates_at, expected_requests) in [(11, 3), (13, 5)] {
         let server = Server::start(vec![
             lb_status("CREATED"),
             response("200 OK", LISTENER_READY),
@@ -563,17 +562,16 @@ async fn child_delete_rechecks_a_busy_receipt_after_readiness() {
             response("200 OK", LISTENER_READY),
             response("202 Accepted", ""),
         ]);
-        let failure =
-            super::receipt_fixtures::rotating_client_with_late(&server, rotates_at, "ready")
-                .delete_listener(&RequestContext::new().0, listener_input(true))
-                .await
-                .unwrap_err();
+        let failure = rotating_client(&server, rotates_at, "ready")
+            .delete_listener(&RequestContext::new().0, listener_input(true))
+            .await
+            .unwrap_err();
         assert_eq!(failure.write_dispatch(), WriteDispatch::MayHaveBeenSent);
-        assert_eq!(
-            server.requests(),
-            expected_requests,
-            "rotates_at={rotates_at}"
-        );
+        if expected_requests == 3 {
+            server.assert_trace(&['P', 'C', 'D']);
+        } else {
+            server.assert_trace(&['P', 'C', 'D', 'P', 'C']);
+        }
         assert!(
             failure
                 .error()
@@ -596,7 +594,7 @@ async fn no_wait_child_delete_refuses_transport_reflection_in_accepted_body() {
         .unwrap_err();
     assert_eq!(failure.write_dispatch(), WriteDispatch::MayHaveBeenSent);
     assert!(failure.error().has_identity(ErrorClass::NotSettled));
-    assert_eq!(server.requests(), 3);
+    server.assert_trace(&['P', 'C', 'D']);
 }
 
 #[tokio::test]
@@ -614,7 +612,7 @@ async fn receipt_regression_busy_delete_keeps_the_cap_refusal_and_dispatch() {
     let (ctx, _) = RequestContext::new();
     exit::scope(async {
         let retained = Evidence::new();
-        let _kept: Vec<_> = (0..510)
+        let _kept: Vec<_> = (0..502)
             .map(|_| retained.retain_test_receipt("test.guard", b"{}").unwrap())
             .collect();
         let failure = client
@@ -625,5 +623,5 @@ async fn receipt_regression_busy_delete_keeps_the_cap_refusal_and_dispatch() {
         assert!(failure.error().detail::<RefusedGuard>().is_some());
     })
     .await;
-    assert_eq!(server.requests(), 3);
+    server.assert_trace(&['P', 'C', 'D']);
 }

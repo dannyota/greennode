@@ -1,3 +1,5 @@
+mod locked;
+use locked::locked_rotating;
 mod review;
 
 use std::future::Future;
@@ -217,17 +219,25 @@ async fn network_fanout_rechecks_parent() {
 
 #[tokio::test]
 async fn vpc_preflight_rechecks_request_source() {
-    let table = Server::start(vec![
-        reply(
-            "200 OK",
-            &json!({"data":{"uuid":"table-1","status":"ACTIVE",
+    let table = Server::start_with_probes(
+        vec![
+            reply(
+                "200 OK",
+                &json!({"data":{"uuid":"table-1","status":"ACTIVE",
             "networkId":"vpc-1","routes":[],"ignored":LATE}})
-            .to_string(),
-        ),
-        reply("200 OK", r#"{"id":"vpc-1"}"#),
-        reply("200 OK", "[]"),
-        reply("200 OK", ""),
-    ]);
+                .to_string(),
+            ),
+            reply("200 OK", r#"{"id":"vpc-1"}"#),
+            reply("200 OK", "[]"),
+            reply("200 OK", ""),
+        ],
+        "/accounts-api/v1/auth/userinfo",
+        r#"{"userId":"user-1","accountId":1,"userType":"iam-user"}"#,
+        Some((
+            "/v1/projects",
+            r#"{"projects":[{"projectId":"proj-1","region":"hcm-3"}]}"#,
+        )),
+    );
     let dhcp = Server::start(vec![
         reply(
             "200 OK",
@@ -256,7 +266,7 @@ async fn vpc_preflight_rechecks_request_source() {
     let (ctx, _) = RequestContext::new();
     let mut route_input = DeleteRouteTableInput::new("table-1");
     route_input.no_wait = true;
-    let table_out = rotating(&table, 1)
+    let table_out = locked_rotating(&table, 3)
         .delete_route_table(&ctx, route_input)
         .await;
     let dhcp_out = rotating(&dhcp, 1)
@@ -277,8 +287,18 @@ async fn vpc_preflight_rechecks_request_source() {
             (first_acl.requests(), observed(first_out)),
             (second_acl.requests(), observed(second_out)),
         ],
-        [1, 1, 5, 6].map(|count| (count, Some((true, WriteDispatch::NotSent))))
+        [3, 1, 5, 6].map(|count| (count, Some((true, WriteDispatch::NotSent))))
     );
+    let heads = table.heads();
+    let expected = [
+        "GET /accounts-api/v1/auth/userinfo ",
+        "GET /v1/projects ",
+        "GET /v2/proj-1/route-table/table-1 ",
+    ];
+    assert_eq!(heads.len(), expected.len());
+    for (head, path) in heads.iter().zip(expected) {
+        assert!(head.starts_with(path.as_bytes()));
+    }
 }
 
 #[tokio::test]

@@ -162,6 +162,99 @@ region proof and quote bodies use the selected catalogue proofs. Monitor's
 scrub, wire-response accounting and subordinate dispatch classification still
 apply, and a refused admission check leaves dispatch observers untouched.
 
+### Target lock
+
+Deletes of a compute server, volume, VPC, route table, VKS cluster, vDB
+instance, vLB load balancer, listener or pool, and GLB load balancer, listener
+or pool, and the monitor email, SMS and synthetic quota deletes, with or without
+a wait, run under one crate-private `TargetLock` (in
+`wire/product/target_lock.rs`), matching Go's v1.8.7 `TargetLock`. Below, the
+mutation is the DELETE, or the POST Go uses for a vDB instance. With an endpoint
+override such a delete refuses before any sign-in or send. The only exception is
+a debug test build whose every override is a registered loopback fixture,
+checked through one session query: release builds refuse even if Cargo enables
+`test-support`. An explicit sign-in URL override always refuses, and a built-in
+service-account or IAM user provider is admitted only when its sign-in is itself
+a registered loopback fixture, so a real bearer never reaches a loopback
+product. Custom and built-in providers are admitted this way only in crate unit
+tests; the external `test-support` feature admits static providers alone, so no
+outside caller can pair a locked delete or paid write override with a custom or
+built-in provider.
+
+The operation first runs the identity probes Go sends, in Go's order, then reads
+the target; both refuse redirects and cookies. A missing target is `NotFound`
+only on the route's observed missing reply; any other 404 is `InvalidResponse`
+and nothing more is sent. The lock binds from that clean preflight and the
+identity receipts of the same operation: one region, product, verified caller,
+bearer and exact target, plus the project when the target is project-scoped, and
+it fails closed if any receipt is missing or they disagree. A target is
+project-scoped exactly when Go's decision target carries a project; the monitor
+quota targets carry none, so a session project resolved while such a delete is
+pending does not touch its lock. The caller comes from the identity probe Go
+sends. The project comes from a probe exactly on the routes where Go's v1.8.7
+decision routes send one (`projectProbes` in
+`internal/core/decision_routes*.go`); elsewhere it is the session-resolved
+project, configured or discovered under discovery's own admission. Like Go's
+identity cache, keyed by caller, project and decision route, the probes repeat
+before the first send on each decision route not yet seen, the mutation's and
+each confirmation's decision route included; a read Go pre-authorizes under an
+already probed route, such as the synthetic quota delete's detail read, adds no
+probe. After activation the probes carry the lock's sources and are checked
+against it. No probe Go does not send is added. Guard reads whose IDs come from
+earlier replies, such as a vLB child's readiness and a GLB listener's pools,
+stay ordinary guarded reads before binding, as Go binds after them, and the GLB
+pool wait routes they discover are declared before activation. Binding freezes
+the mutation and each declared wait read: method, exact URL, path IDs, absence
+and refusal rule, and source slots. A wait read may also carry the poll receipts
+the frozen wait descriptor declares, as Go's wait descriptors do. Reads Go keeps
+outside its lock stay outside ours: a compute server delete lists the server's
+volumes before binding and checks each volume's absence after the locked wait as
+a separate decision, as `compute/delete_server.go` does, and the synthetic quota
+detail read Go sends before its decision route stays an ordinary guarded read
+that activation takes as a preflight source. A read the operation sends after
+activation goes out under the lock even where Go leaves it unpinned, such as the
+synthetic quota delete's second detail read: it adds no request, compares the
+bearer pin like every locked send, and its receipt is consumed only inside that
+delete; this is a [difference](#differences-from-vngcloud) from Go.
+
+A vLB listener or pool delete refused as busy retries under a rebound lock, as
+Go's `BindTarget` makes a fresh lock: the rebind takes only the retry's fresh
+preflight and guard receipts plus the cached identity probes, keeps the key,
+bearer pin, caller digest, project and frozen URLs, rejects any receipt of the
+earlier attempt, and does not restore the 401 refresh an earlier pass used.
+
+The lock lives for one operation, except that an unresolved monitor email, SMS
+or synthetic quota delete keeps it in `monitor::Client`'s quota ledger, so a
+later quota call reconciles under the original delete's caller and bearer pin,
+with its detail reads locked. The ledger keeps the lock and the bound sources as
+cached proofs, as above, and no matcher or scope state.
+
+The lock keeps no bearer. Its 32-byte random key is made for the operation
+before the first identity probe and kept in zeroizing memory. That first send
+pins the HMAC-SHA256 of the raw bearer bytes. Before activation, a 401 allows
+Go's single refresh, which discards the pin and every receipt of the aborted
+pass and restarts the probes and preflight under the new bearer, keeping only a
+keyed digest of the caller when one was verified before the 401, so a different
+caller after the refresh revokes the lock, as Go keeps its bound principal; a
+second 401 is `Unauthorized` with no further refresh, and no other retry
+replaces the pin. The lock activates once the preflight and identity receipts
+bind. Every send after the pin is set compares the digest of the chosen
+credential in constant time before any header is built, and a revoked lock
+refuses before a credential is chosen. `TargetLock` has a redacted `Debug`.
+
+A caller, bearer or target mismatch revokes the lock for the operation and
+nothing more is sent. Before the mutation may have reached the provider the
+outcome is `InvalidResponse`, as Go's `decision identity revoked`; after it,
+`NotSettled` with nothing reported deleted. A mutation whose only send got 401
+stays `Unauthorized`. The preflight, probes, mutation and wait reads refuse
+redirects and send no cookies; a redirected mutation ends at once with no retry
+or poll and nothing reported deleted. Deletion is reported only on the route's
+observed absence reply under the locked URL, and the locked project for a
+project-scoped target; a monitor quota delete reports it as its quota output.
+Any other 404 or a redirect is `NotSettled`. The lock reuses the absence
+receipt's exact target binding and the per-attempt source recheck, adds no
+receipt slots and leaves the exhaustion classification unchanged.
+
 ## Bounds
 
 Live receipt bodies and decoded operands share one 64 MiB cap per operation.
@@ -263,4 +356,7 @@ The [architecture](architecture.md#differences-from-the-baseline) lists them:
 guard redirects end the operation where Go follows eligible same-origin
 redirects; a lone case variant, or a source reply that reflects a credential
 admitted later, refuses where Go continues; and source walks keep their receipts
-under the aggregate bounds above, which Go does not have.
+under the aggregate bounds above, which Go does not have. A read a delete sends
+after its [target lock](#target-lock) activates compares the bearer pin even
+where Go leaves that read unpinned, so a credential change before it refuses the
+read instead of sending it.

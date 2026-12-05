@@ -245,17 +245,17 @@ async fn certificate_inventory_redirect_preserves_unconfirmed_delete() {
 
 #[tokio::test]
 async fn no_wait_load_balancer_delete_checks_discarded_transport_credentials() {
-    let server = Server::start(vec![
+    let server = delete_fixture::server(vec![
         lb_status("CREATED"),
         response("202 Accepted", r#"{"ignored":"toy-secret"}"#),
     ]);
-    let failure = client(&server, CANARY)
+    let failure = delete_fixture::client(&server, CANARY)
         .delete_load_balancer(&RequestContext::new().0, delete_input(true))
         .await
         .unwrap_err();
     assert!(failure.error().has_identity(ErrorClass::NotSettled));
     assert_eq!(failure.write_dispatch(), WriteDispatch::MayHaveBeenSent);
-    assert_eq!(server.requests(), 2);
+    delete_fixture::assert_parent_requests(&server, true, false);
 }
 
 #[tokio::test]
@@ -299,14 +299,15 @@ async fn invalid_pem_types_are_absent_from_both_error_formats() {
 
 #[tokio::test]
 async fn opaque_load_balancer_delete_accepts_plain_text() {
-    let server = Server::start(vec![
+    let server = delete_fixture::server(vec![
         lb_status("CREATED"),
         response("202 Accepted", "accepted"),
     ]);
     assert!(
-        client(&server, CANARY)
+        delete_fixture::client(&server, CANARY)
             .delete_load_balancer(&RequestContext::new().0, delete_input(true))
             .await
             .is_ok()
     );
+    delete_fixture::assert_parent_requests(&server, true, false);
 }

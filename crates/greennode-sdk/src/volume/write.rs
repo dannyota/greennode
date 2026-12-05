@@ -144,6 +144,22 @@ impl Client {
         sources: &SourceSet,
         evidence: &mut Evidence,
     ) -> Result<Acknowledgement, Failure<O>> {
+        self.send_write_locked(ctx, mutation, path, body, (sources, None), evidence)
+            .await
+    }
+
+    pub(super) async fn send_write_locked<O>(
+        &self,
+        ctx: &RequestContext,
+        mutation: &Mutation,
+        path: &[&str],
+        body: Option<&Value>,
+        (sources, target_lock): (
+            &SourceSet,
+            Option<&crate::wire::product::target_lock::TargetLock>,
+        ),
+        evidence: &mut Evidence,
+    ) -> Result<Acknowledgement, Failure<O>> {
         self.guard_inputs(ctx, evidence, path, body)
             .map_err(not_sent)?;
         let base = self
@@ -183,7 +199,10 @@ impl Client {
             report_redirect: mutation.once || mutation.id == "volume.DeleteVolume",
             retry_config: retry::Config::default(),
         };
-        let options = Options::with_sources(sources);
+        let options = Options {
+            target_lock,
+            ..Options::with_sources(sources)
+        };
         operation::execute_with_evidence::<Acknowledgement>(
             runtime,
             base,
@@ -224,6 +243,29 @@ impl Client {
         latest: &mut Volume,
         evidence: &mut Evidence,
     ) -> Result<(), Box<Error>> {
+        self.settle_locked(
+            ctx,
+            (op, id),
+            settlement,
+            (initial_sources, None),
+            latest,
+            evidence,
+        )
+        .await
+    }
+
+    pub(super) async fn settle_locked(
+        &self,
+        ctx: &RequestContext,
+        (op, id): (&str, &str),
+        settlement: Settlement<'_>,
+        (initial_sources, target_lock): (
+            &SourceSet,
+            Option<&crate::wire::product::target_lock::TargetLock>,
+        ),
+        latest: &mut Volume,
+        evidence: &mut Evidence,
+    ) -> Result<(), Box<Error>> {
         let clock = self.session.clock();
         let deadline = clock.monotonic_now() + WAIT_BOUND;
         let wait = ctx.child_with_deadline(deadline);
@@ -239,8 +281,11 @@ impl Client {
             settlement.check_receipt(evidence)?;
             let mut poll_sources = stable.clone();
             poll_sources.extend(&carried);
+            if target_lock.is_some() {
+                poll_sources.extend(initial_sources);
+            }
             let read = self
-                .volume_source_with_sources(&wait, id, evidence, &poll_sources)
+                .volume_source_with_lock(&wait, id, evidence, &poll_sources, target_lock)
                 .await;
             #[cfg(any(test, feature = "test-support"))]
             clock.volume_confirmation_read_completed();

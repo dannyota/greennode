@@ -285,13 +285,13 @@ async fn redirected_volume_inventory_cannot_authorize_a_create() {
 
 #[tokio::test]
 async fn no_wait_volume_delete_refuses_transport_reflection_in_accepted_body() {
-    let server = Server::start(vec![
+    let server = super::delete_absence::locked_server(vec![
         response(AVAILABLE),
         reply(ACCEPTED, r#"{"ignored":"toy-bearer"}"#),
     ]);
     let options =
         crate::ConfigOptions::default().with_static_token(crate::Secret::new("toy-bearer"));
-    let failure = volume_with_options(&server, options, true)
+    let failure = super::delete_absence::volume_with_options(&server, options, true)
         .delete_volume(
             &RequestContext::new().0,
             DeleteVolumeInput {
@@ -303,5 +303,5 @@ async fn no_wait_volume_delete_refuses_transport_reflection_in_accepted_body() {
         .unwrap_err();
     assert_eq!(failure.write_dispatch(), WriteDispatch::MayHaveBeenSent);
     assert!(failure.error().has_identity(ErrorClass::NotSettled));
-    assert_eq!(server.requests(), 2);
+    super::delete_absence::assert_volume_requests(&server, true, false);
 }

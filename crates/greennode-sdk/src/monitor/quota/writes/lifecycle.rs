@@ -23,6 +23,7 @@ const RENEW_SYNTH: &str = "monitor.SetSyntheticQuotaAutoRenew";
 const OK: &[StatusCode] = &[StatusCode::OK];
 const NO_CONTENT: &[StatusCode] = &[StatusCode::NO_CONTENT];
 
+mod lock;
 mod model;
 pub use model::*;
 
@@ -211,6 +212,11 @@ impl Client {
             }
             lifecycle_not_sent(input.op, project, error, &Evidence::for_write())
         };
+        if matches!(input.action, LifecycleAction::Delete)
+            && !self.session.locked_delete_endpoints_allowed()
+        {
+            return initial(Error::new(ErrorClass::InvalidConfig));
+        }
         if let Err(error) = validate_profile(self, input.op) {
             return initial(error);
         }
@@ -321,23 +327,19 @@ impl Client {
             Err(error) => return initial(error),
         };
         evidence.absorb(initial_evidence.credentials());
+        let binding = if matches!(input.action, LifecycleAction::Delete) {
+            match self.quota_delete_lock(&input) {
+                Ok(binding) => Some(binding),
+                Err(error) => return initial(error),
+            }
+        } else {
+            None
+        };
         let mut sources = SourceSet::default();
         let (before, goal_sources) = match self
-            .observe_quota_sources(
-                ctx,
-                input.kind,
-                input.op,
-                &mut evidence,
-                (
-                    true,
-                    matches!(input.action, LifecycleAction::Delete),
-                    &mut sources,
-                ),
-            )
+            .quota_initial(ctx, &input, &mut evidence, &mut sources, binding.as_deref())
             .await
-            .and_then(|(observation, proof)| {
-                observation.present().map(|snapshot| (snapshot, proof))
-            }) {
+        {
             Ok(value) => value,
             Err(error) => return initial(error),
         };
@@ -408,8 +410,18 @@ impl Client {
             }
         }
         let mut out = LifecycleResult::prepared(before.quota.clone());
+        if let Some(lock) = &binding {
+            if let Err(error) = lock.activate(&evidence, &sources, None) {
+                return prepared_error(&input, project, out, *error, &evidence);
+            }
+            if input.kind == Kind::Synthetic
+                && let Err(error) = lock.authorize_monitor_detail()
+            {
+                return prepared_error(&input, project, out, *error, &evidence);
+            }
+        }
         let refreshed = self
-            .observe_quota_sources(
+            .observe_quota_sources_locked(
                 ctx,
                 input.kind,
                 input.op,
@@ -418,6 +430,7 @@ impl Client {
                     true,
                     matches!(input.action, LifecycleAction::Delete),
                     &mut sources,
+                    binding.as_deref(),
                 ),
             )
             .await
@@ -445,8 +458,22 @@ impl Client {
                 &evidence,
             );
         }
+        if let Some(lock) = &binding {
+            match crate::wire::product::target_lock::verify_route(
+                &self.session,
+                ctx,
+                lock,
+                &mut evidence,
+                (input.op, Method::DELETE, input.kind.current()),
+            )
+            .await
+            {
+                Ok(identity) => sources.extend(&identity),
+                Err(error) => return prepared_error(&input, project, out, *error, &evidence),
+            }
+        }
         let id = before.id().to_owned();
-        let (request, body, goal) = match input.action {
+        let (mut request, body, goal) = match input.action {
             LifecycleAction::Delete => (
                 mutation(
                     input.op,
@@ -464,11 +491,15 @@ impl Client {
                 Goal::RenewSetting { before, enabled },
             ),
         };
+        if matches!(input.action, LifecycleAction::Delete) {
+            request.no_redirect = true;
+        }
         let goal_sources = match goal_sources.into_cached() {
             Ok(cached) => cached,
             Err(error) => return prepared_error(&input, project, out, *error, &evidence),
         };
         let mut attempt = Attempt::new(input.op, input.kind, goal, evidence);
+        attempt.target_lock = binding;
         attempt.goal_sources = goal_sources;
         attempt.sources = sources;
         let parts = if body.is_some() {

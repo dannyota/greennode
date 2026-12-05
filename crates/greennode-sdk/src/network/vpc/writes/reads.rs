@@ -1,3 +1,6 @@
+mod identity;
+
+use identity::{identified, vpc_output};
 use std::collections::HashSet;
 
 use serde::Serialize;
@@ -178,23 +181,6 @@ fn decode<T: WireField>(raw: &str) -> Result<T, ()> {
         .map_err(|_| ())
 }
 
-fn identified<T>(row: T, id: &str, identity: impl FnOnce(&T) -> &str) -> Result<T, ()> {
-    if identity(&row) != id {
-        return Err(());
-    }
-    Ok(row)
-}
-
-fn vpc_output(raw: &str, id: &str) -> Result<Vpc, ()> {
-    let fields = exact(raw, VPC)?;
-    if let Some(zone) = fields.raw("zone")?.filter(|value| value.get() != "null") {
-        exact(zone.get(), ZONE)?;
-    }
-    let mut row: Vpc = identified(decode(raw)?, id, |row: &Vpc| &row.uuid)?;
-    row.zone.ip_ranges.get_or_insert_default();
-    Ok(row)
-}
-
 fn nested<'a>(raw: &'a str, required: &[&str], keys: &[&str]) -> Result<(&'a str, Fields<'a>), ()> {
     let data = exact(raw, &["data"])?.raw("data")?.ok_or(())?.get();
     let fields = exact(data, keys)?;
@@ -235,6 +221,11 @@ impl<'a> Write<'a> {
                 read,
                 (ids, &[]),
                 &Options {
+                    target_lock: self
+                        .locked
+                        .as_ref()
+                        .filter(|locked| locked.target_read == op)
+                        .map(|locked| &locked.lock),
                     attempt_check: Some(AttemptCheck(&attempt)),
                     ..Options::with_sources(&sources)
                 },
@@ -468,6 +459,11 @@ impl<'a> Write<'a> {
                     path: &[&project, id],
                     query: &[],
                     options: Options {
+                        target_lock: self
+                            .locked
+                            .as_ref()
+                            .filter(|locked| locked.target_read == ROUTE_TABLE.id)
+                            .map(|locked| &locked.lock),
                         attempt_check: Some(AttemptCheck(&attempt)),
                         ..Options::with_sources(&sources)
                     },

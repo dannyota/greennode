@@ -110,7 +110,7 @@ async fn subnet_delete_refuses_null_or_inconsistent_inventory_metadata() {
 
 #[tokio::test]
 async fn vpc_delete_rejects_a_nested_zone_alias_before_any_write() {
-    let server = Server::start(vec![
+    let server = super::delete_absence::locked_server(vec![
         reply("200 OK", r#"{"id":"vpc-1","zone":{"IsEnabled":true}}"#),
         reply("200 OK", "[]"),
         reply("200 OK", ""),
@@ -118,10 +118,13 @@ async fn vpc_delete_rejects_a_nested_zone_alias_before_any_write() {
     let (ctx, _) = RequestContext::new();
     let mut input = DeleteVpcInput::new("vpc-1");
     input.no_wait = true;
-    let error = client(&server).delete_vpc(&ctx, input).await.unwrap_err();
+    let error = super::delete_absence::client(&server)
+        .delete_vpc(&ctx, input)
+        .await
+        .unwrap_err();
     assert_eq!(error.write_dispatch(), WriteDispatch::NotSent);
     assert_eq!(error.error().api_error().unwrap().code(), "InvalidResponse");
-    assert_eq!(server.requests(), 1);
+    super::delete_absence::assert_locked_requests(&server, "vpc", false, false);
 }
 
 #[tokio::test]

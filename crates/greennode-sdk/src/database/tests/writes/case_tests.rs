@@ -74,9 +74,9 @@ async fn delete_engine_guard_uses_go_fold() {
     replies[0] = response("200 OK", detail.as_bytes());
     replies.push(response("204 No Content", b""));
     replies.push(database_absent());
-    let server = Server::start(replies);
+    let server = delete_absence::locked_server(replies);
     assert!(
-        fixture(&server)
+        delete_absence::fixture(&server)
             .delete_database_instance(
                 &RequestContext::new().0,
                 DeleteDatabaseInstanceInput::new("db-1")
@@ -84,7 +84,7 @@ async fn delete_engine_guard_uses_go_fold() {
             .await
             .is_ok()
     );
-    assert_eq!(server.requests(), 7);
+    delete_absence::assert_database_requests(&server, true, true);
 }
 
 #[tokio::test]

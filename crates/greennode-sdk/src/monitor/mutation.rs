@@ -166,6 +166,7 @@ pub(super) struct SendGuard<'a> {
     pub(super) sources: Option<&'a SourceSet>,
     pub(super) privacy: Option<&'a Evidence>,
     pub(super) dispatch: Option<DispatchObserver<'a>>,
+    pub(super) target_lock: Option<&'a crate::wire::product::target_lock::TargetLock>,
 }
 
 impl Client {
@@ -279,6 +280,7 @@ impl Client {
             &Options {
                 subordinate_write: mutation.route == super::channel_writes::VALIDATE_ROUTE,
                 dispatch_observer: guard.dispatch.map(DispatchObservation),
+                target_lock: guard.target_lock,
                 identifier_values: identifiers,
                 identifier_paths: identifier_paths(mutation),
                 receipt_policy: crate::wire::product::guard::ReceiptPolicy::Transport,

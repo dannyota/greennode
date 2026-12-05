@@ -402,35 +402,141 @@ impl Client {
     ) -> Result<DeleteVolumeOutput, Failure<DeleteVolumeOutput>> {
         crate::wire::product::exit::finish!("volume.DeleteVolume", async {
             crate::wire::product::exit::record_origins!(self.session, input, DeleteVolumeInput; volume_id, no_wait);
+            if !self.session.locked_delete_endpoints_allowed() {
+                return Err(not_sent(Box::new(Error::new(ErrorClass::InvalidConfig))));
+            }
             let mut evidence = Evidence::for_write();
             let id = &input.volume_id;
             path_id(DELETE.id, "VolumeID", id).map_err(not_sent)?;
             self.guard_inputs(ctx, &mut evidence, &[id], None)
                 .map_err(not_sent)?;
-            let guarded = self
-                .volume_detail_source(ctx, id, &mut evidence, &SourceSet::default())
-                .await
-                .map_err(|error| {
-                    if crate::wire::product::absence::is_not_found_diagnostic(&error) {
-                        if error
-                            .message_id_absence_sources(super::inventory::VOLUME_ABSENCE, &[id])
-                            .is_some_and(|sources| {
-                                decide_with_sources(&evidence, &sources, |_| ()).is_ok()
-                            })
-                        {
-                            return not_sent(Box::new(
-                                crate::wire::product::absence::proven_not_found(
-                                    DELETE.id, &evidence,
-                                ),
-                            ));
+            let project = self.project(ctx, &mut evidence).await.map_err(not_sent)?;
+            let base = self
+                .session
+                .endpoints()
+                .vserver
+                .as_ref()
+                .ok_or_else(|| not_sent(Box::new(Error::new(ErrorClass::InvalidConfig))))?;
+            let dashboard = self
+                .session
+                .endpoints()
+                .dashboard
+                .as_ref()
+                .ok_or_else(|| not_sent(Box::new(Error::new(ErrorClass::InvalidConfig))))?;
+            let invalid = || {
+                not_sent(Box::new(
+                    crate::wire::product::operation::unsafe_guard_response(DELETE.id),
+                ))
+            };
+            let target_url = url::Url::parse(
+                &base
+                    .route("v2", &[&project, "volumes", id])
+                    .map_err(|_| invalid())?,
+            )
+            .map_err(|_| invalid())?;
+            let project_url =
+                url::Url::parse(&base.route("v1/projects", &[]).map_err(|_| invalid())?)
+                    .map_err(|_| invalid())?;
+            let caller_url = url::Url::parse(
+                &dashboard
+                    .route("accounts-api/v1/auth/userinfo", &[])
+                    .map_err(|_| invalid())?,
+            )
+            .map_err(|_| invalid())?;
+            let request = |operation, method, route, url| {
+                crate::wire::product::target_lock::TargetRequest::new(
+                    operation,
+                    method,
+                    route,
+                    url,
+                    bytes::Bytes::new(),
+                )
+            };
+            let lock = crate::wire::product::target_lock::TargetLock::new(
+                request(
+                    "volume.GetVolume",
+                    Method::GET,
+                    "v2/{}/volumes/{}",
+                    target_url.clone(),
+                ),
+                vec![
+                    request(
+                        "iam.GetCallerIdentity",
+                        Method::GET,
+                        "accounts-api/v1/auth/userinfo",
+                        caller_url,
+                    ),
+                    request(
+                        "project.ListProjects",
+                        Method::GET,
+                        "v1/projects",
+                        project_url,
+                    ),
+                ],
+                request(DELETE.id, Method::DELETE, DELETE.route, target_url.clone()),
+                vec![request(
+                    "volume.GetVolume",
+                    Method::GET,
+                    "v2/{}/volumes/{}",
+                    target_url,
+                )],
+                (
+                    self.session.region(),
+                    "vserver",
+                    Some((project.clone(), self.session.region().to_owned())),
+                    true,
+                ),
+            )
+            .map_err(not_sent)?;
+            let (guarded, identity_sources) = loop {
+                let pass = async {
+                    let sources = crate::wire::product::target_lock::verify_route(
+                        &self.session,
+                        ctx,
+                        &lock,
+                        &mut evidence,
+                        ("volume.GetVolume", Method::GET, "v2/{}/volumes/{}"),
+                    )
+                    .await?;
+                    let guarded = self
+                        .volume_detail_source_with_lock(
+                            ctx,
+                            id,
+                            &mut evidence,
+                            &sources,
+                            Some(&lock),
+                        )
+                        .await?;
+                    Ok::<_, Box<Error>>((guarded, sources))
+                }
+                .await;
+                match pass {
+                    Ok(result) => break result,
+                    Err(_) if lock.restart_after_unauthorized() => continue,
+                    Err(error) => {
+                        if crate::wire::product::absence::is_not_found_diagnostic(&error) {
+                            if error
+                                .message_id_absence_sources(super::inventory::VOLUME_ABSENCE, &[id])
+                                .is_some_and(|sources| {
+                                    decide_with_sources(&evidence, &sources, |_| ()).is_ok()
+                                })
+                            {
+                                return Err(not_sent(Box::new(
+                                    crate::wire::product::absence::proven_not_found(
+                                        DELETE.id, &evidence,
+                                    ),
+                                )));
+                            }
+                            return Err(not_sent(Box::new(
+                                crate::wire::product::operation::unsafe_guard_response(DELETE.id),
+                            )));
                         }
-                        return not_sent(Box::new(
-                            crate::wire::product::operation::unsafe_guard_response(DELETE.id),
-                        ));
+                        return Err(not_sent(error));
                     }
-                    not_sent(error)
-                })?;
-            let write_sources = guarded.sources().map_err(not_sent)?.clone();
+                }
+            };
+            let mut write_sources = guarded.sources().map_err(not_sent)?.clone();
+            write_sources.extend(&identity_sources);
             let detail = guarded.recheck(&evidence).map_err(not_sent)?;
             let volume = &detail.volume;
             let attachment_known = detail.attachment_known;
@@ -465,14 +571,24 @@ impl Client {
                     .map_err(not_sent)?,
                 ));
             }
-            let project = self.project(ctx, &mut evidence).await.map_err(not_sent)?;
+            lock.activate(&evidence, &write_sources, Some(&project))
+                .map_err(not_sent)?;
+            let write_sources = crate::wire::product::target_lock::verify_route(
+                &self.session,
+                ctx,
+                &lock,
+                &mut evidence,
+                (DELETE.id, Method::DELETE, DELETE.route),
+            )
+            .await
+            .map_err(not_sent)?;
             let mut volume = guarded.into_checked(&evidence).map_err(not_sent)?.volume;
-            self.send_write(
+            self.send_write_locked(
                 ctx,
                 &DELETE,
                 &[&project, id],
                 None,
-                &write_sources,
+                (&write_sources, Some(&lock)),
                 &mut evidence,
             )
             .await
@@ -501,11 +617,11 @@ impl Client {
             let result = if input.no_wait {
                 Ok(())
             } else {
-                self.settle(
+                self.settle_locked(
                     ctx,
                     (DELETE.id, id),
                     Settlement::Deleted,
-                    &write_sources,
+                    (&write_sources, Some(&lock)),
                     &mut volume,
                     &mut evidence,
                 )

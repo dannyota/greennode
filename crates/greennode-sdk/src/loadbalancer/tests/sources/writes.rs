@@ -33,15 +33,15 @@ async fn paid_writes_recheck_all_sources_independently_before_dispatch() {
 
 #[tokio::test]
 async fn delete_writes_recheck_all_sources_independently_before_dispatch() {
-    let server = Server::start(vec![
+    let server = delete_fixture::server(vec![
         lb("CREATED", "package-1", true),
         response("202 Accepted", ""),
     ]);
-    let failure = rotating(&server, 1)
+    let failure = locked_rotating(&server, 5)
         .delete_load_balancer(&RequestContext::new().0, delete_input(true))
         .await
         .unwrap_err();
-    assert_eq!(server.requests(), 1);
+    delete_fixture::assert_parent_requests(&server, false, false);
     assert_eq!(failure.write_dispatch(), WriteDispatch::NotSent);
 
     let server = Server::start(vec![
@@ -61,13 +61,13 @@ async fn delete_writes_recheck_all_sources_independently_before_dispatch() {
     assert_eq!(failure.write_dispatch(), WriteDispatch::NotSent);
 
     for dirty in 0..3 {
-        let server = Server::start(vec![
-            listeners_doc(dirty == 0),
+        let server = delete_fixture::server(vec![
             lb("CREATED", "package-1", dirty == 1),
             pool_doc("CREATED", dirty == 2),
+            listeners_doc(dirty == 0),
             response("202 Accepted", ""),
         ]);
-        let failure = rotating(&server, 3)
+        let failure = locked_rotating(&server, 11)
             .delete_pool(
                 &RequestContext::new().0,
                 DeletePoolInput {
@@ -78,17 +78,17 @@ async fn delete_writes_recheck_all_sources_independently_before_dispatch() {
             )
             .await
             .unwrap_err();
-        assert_eq!(server.requests(), 3, "dirty={dirty}");
+        delete_fixture::assert_child_before_write(&server, true);
         assert_eq!(failure.write_dispatch(), WriteDispatch::NotSent);
     }
 
     for dirty in 0..2 {
-        let server = Server::start(vec![
+        let server = delete_fixture::server(vec![
             lb("CREATED", "package-1", dirty == 0),
             listener_doc("CREATED", dirty == 1),
             response("202 Accepted", ""),
         ]);
-        let failure = rotating(&server, 2)
+        let failure = locked_rotating(&server, 8)
             .delete_listener(
                 &RequestContext::new().0,
                 DeleteListenerInput {
@@ -99,7 +99,7 @@ async fn delete_writes_recheck_all_sources_independently_before_dispatch() {
             )
             .await
             .unwrap_err();
-        assert_eq!(server.requests(), 2, "listener dirty={dirty}");
+        delete_fixture::assert_child_before_write(&server, false);
         assert_eq!(failure.write_dispatch(), WriteDispatch::NotSent);
 
         let server = Server::start(vec![
@@ -405,29 +405,26 @@ async fn busy_retry_rechecks_member_write_and_delete_pool_sources_independently(
         no_wait: true,
     };
     for dirty_pool in [true, false] {
-        for (rotate_at, expected) in [(4, 4), (6, 6)] {
-            let server = Server::start(vec![
-                listeners_doc(dirty_pool),
+        for (rotate_at, expected) in [(14, 14), (16, 16)] {
+            let server = delete_fixture::server(vec![
                 lb("CREATED", "package-1", false),
                 pool_doc("CREATED", false),
+                listeners_doc(dirty_pool),
                 response(
                     "409 Conflict",
                     r#"{"message":"pool id pool-1 is updating"}"#,
                 ),
                 lb("CREATED", "package-1", false),
                 pool_doc("CREATED", false),
+                listeners_doc(false),
                 response("202 Accepted", ""),
             ]);
             let late = if dirty_pool { LATE } else { "updating" };
-            let failure = rotating_with_late(&server, rotate_at, late)
+            let failure = locked_rotating_with_late(&server, rotate_at, late)
                 .delete_pool(&RequestContext::new().0, delete_pool_input())
                 .await
                 .unwrap_err();
-            assert_eq!(
-                server.requests(),
-                expected,
-                "delete_pool dirty_pool={dirty_pool} rotate_at={rotate_at}"
-            );
+            delete_fixture::assert_pool_retry(&server, expected);
             assert_eq!(failure.write_dispatch(), WriteDispatch::MayHaveBeenSent);
             assert!(failure.error().detail::<RefusedGuard>().is_some());
         }

@@ -328,7 +328,7 @@ async fn delete_preflight_rechecks_volume_inventory_before_delete() {
     for (note, expected_requests) in [("ordinary", 5), ("later-receipt-bearer", 2)] {
         let inventory =
             format!(r#"[{{"uuid":"volume-boot"}},{{"uuid":"volume-kept","note":"{note}"}}]"#);
-        let server = TestServer::start(vec![
+        let server = locked_server(vec![
             response(r#"{"data":{"uuid":"server-1","bootVolumeId":"volume-boot"}}"#),
             response(&inventory),
             http("202 Accepted", ""),
@@ -338,7 +338,7 @@ async fn delete_preflight_rechecks_volume_inventory_before_delete() {
             ),
             response(r#"{"data":{"uuid":"volume-kept","status":"AVAILABLE"}}"#),
         ]);
-        let client = receipt_client(&server, 2);
+        let client = locked_receipt_client(&server, if note == "ordinary" { 99 } else { 4 });
         let (ctx, _) = RequestContext::new();
         let result = crate::testing::flow_check_scope(
             "compute delete settlement",
@@ -353,19 +353,29 @@ async fn delete_preflight_rechecks_volume_inventory_before_delete() {
             ),
         )
         .await;
-        assert_eq!(server.requests(), expected_requests);
+        let expected_requests = if expected_requests == 2 {
+            4
+        } else {
+            expected_requests + 4
+        };
+        assert_locked_delete_requests(&server, expected_requests);
         let heads = server.heads();
-        assert!(heads[0].starts_with(b"GET /v2/project-1/servers/server-1 "));
-        assert!(heads[1].starts_with(b"GET /v2/project-1/volumes/servers/server-1 "));
-        if expected_requests == 5 {
-            assert!(heads[2].starts_with(b"DELETE /v2/project-1/servers/server-1 "));
-            assert!(heads[3].starts_with(b"GET /v2/project-1/servers/server-1 "));
-            assert!(heads[4].starts_with(b"GET /v2/project-1/volumes/volume-kept "));
+        assert!(heads[2].starts_with(b"GET /v2/project-1/servers/server-1 "));
+        assert!(heads[3].starts_with(b"GET /v2/project-1/volumes/servers/server-1 "));
+        if expected_requests == 9 {
+            assert!(heads[6].starts_with(b"DELETE /v2/project-1/servers/server-1 "));
+            assert!(heads[7].starts_with(b"GET /v2/project-1/servers/server-1 "));
+            assert!(heads[8].starts_with(b"GET /v2/project-1/volumes/volume-kept "));
             assert_eq!(result.unwrap().kept_volume_ids, ["volume-kept"]);
         } else {
             let failure = result.unwrap_err();
             assert_eq!(failure.write_dispatch(), crate::WriteDispatch::NotSent);
-            assert!(failure.error().has_identity(ErrorClass::InvalidInput));
+            assert!(
+                failure
+                    .error()
+                    .detail::<crate::wire::product::operation::RefusedGuard>()
+                    .is_some()
+            );
             assert!(failure.partial().is_none());
             assert!(!format!("{failure:?}").contains("later-receipt-bearer"));
         }
@@ -377,7 +387,7 @@ async fn delete_settlement_rechecks_volume_inventory() {
     for (note, expected_requests) in [("ordinary", 5), ("later-receipt-bearer", 4)] {
         let inventory =
             format!(r#"[{{"uuid":"volume-boot"}},{{"uuid":"volume-kept","note":"{note}"}}]"#);
-        let server = TestServer::start(vec![
+        let server = locked_server(vec![
             response(r#"{"data":{"uuid":"server-1","bootVolumeId":"volume-boot"}}"#),
             response(&inventory),
             http("202 Accepted", ""),
@@ -387,7 +397,7 @@ async fn delete_settlement_rechecks_volume_inventory() {
             ),
             response(r#"{"data":{"uuid":"volume-kept","status":"AVAILABLE"}}"#),
         ]);
-        let client = receipt_client(&server, 4);
+        let client = locked_receipt_client(&server, 8);
         let (ctx, _) = RequestContext::new();
         let result = crate::testing::flow_check_scope(
             "compute delete settlement",
@@ -402,12 +412,17 @@ async fn delete_settlement_rechecks_volume_inventory() {
             ),
         )
         .await;
-        assert_eq!(server.requests(), expected_requests);
+        let expected_requests = if expected_requests == 2 {
+            4
+        } else {
+            expected_requests + 4
+        };
+        assert_locked_delete_requests(&server, expected_requests);
         let heads = server.heads();
-        assert!(heads[2].starts_with(b"DELETE /v2/project-1/servers/server-1 "));
-        assert!(heads[3].starts_with(b"GET /v2/project-1/servers/server-1 "));
-        if expected_requests == 5 {
-            assert!(heads[4].starts_with(b"GET /v2/project-1/volumes/volume-kept "));
+        assert!(heads[6].starts_with(b"DELETE /v2/project-1/servers/server-1 "));
+        assert!(heads[7].starts_with(b"GET /v2/project-1/servers/server-1 "));
+        if expected_requests == 9 {
+            assert!(heads[8].starts_with(b"GET /v2/project-1/volumes/volume-kept "));
             assert_eq!(result.unwrap().kept_volume_ids, ["volume-kept"]);
         } else {
             let failure = result.unwrap_err();
@@ -519,5 +534,59 @@ async fn grouped_reference_quote_rechecks_each_parent() {
             assert_eq!(info["rootDiskTypeId"], "disk-1");
             assert_eq!(info["rootDiskSize"], 15);
         }
+    }
+}
+
+fn locked_server(responses: Vec<Response>) -> TestServer {
+    TestServer::start_with_probes(
+        responses,
+        "/accounts-api/v1/auth/userinfo",
+        r#"{"userId":"user-1","accountId":1,"userType":"iam-user"}"#,
+        Some((
+            "/v1/projects",
+            r#"{"projects":[{"projectId":"project-1","region":"hcm-3"}]}"#,
+        )),
+    )
+}
+
+fn locked_receipt_client(server: &TestServer, rotates_at: usize) -> Client {
+    use crate::testing::{Product, with_write_loopback};
+    let options = ConfigOptions::default()
+        .with_clock(crate::testing::retry_clock())
+        .with_region("hcm-3".into())
+        .with_project_id("project-1".into())
+        .with_credentials_provider(std::sync::Arc::new(ReceiptBearer(
+            0.into(),
+            rotates_at,
+            "later-receipt-bearer",
+        )))
+        .with_endpoint_overrides(EndpointOverrides {
+            vserver: Some(format!("{}/", server.origin)),
+            portal: Some(format!("{}/portal/", server.origin)),
+            ..Default::default()
+        });
+    let options = with_write_loopback(Product::Vserver, options, server);
+    let options = with_write_loopback(Product::Portal, options, server);
+    let options = with_write_loopback(Product::Dashboard, options, server);
+    Client::new(&Config::new(options).unwrap())
+}
+
+fn assert_locked_delete_requests(server: &TestServer, count: usize) {
+    let expected = [
+        "GET /accounts-api/v1/auth/userinfo ",
+        "GET /v1/projects ",
+        "GET /v2/project-1/servers/server-1 ",
+        "GET /v2/project-1/volumes/servers/server-1 ",
+        "GET /accounts-api/v1/auth/userinfo ",
+        "GET /v1/projects ",
+        "DELETE /v2/project-1/servers/server-1 ",
+        "GET /v2/project-1/servers/server-1 ",
+        "GET /v2/project-1/volumes/volume-kept ",
+    ];
+    let heads = server.heads();
+    assert_eq!(server.requests(), count);
+    assert_eq!(heads.len(), count);
+    for (head, expected) in heads.iter().zip(&expected[..count]) {
+        assert!(head.starts_with(expected.as_bytes()));
     }
 }

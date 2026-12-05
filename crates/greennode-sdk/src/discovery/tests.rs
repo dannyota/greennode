@@ -1,3 +1,5 @@
+mod locked_selection;
+
 use super::*;
 use crate::wire::{
     connection::{HeadLimit, OneSendClient, PooledClient, Trust},
@@ -224,7 +226,7 @@ async fn paced_discovery_rejects_plain_text_on_a_nonaccepted_201() {
         &Source,
         "han-1",
         &mut Evidence::new(),
-        Some(&mut limit),
+        (Some(&mut limit), None),
         (false, false),
     )
     .await

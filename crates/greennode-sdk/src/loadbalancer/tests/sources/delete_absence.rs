@@ -2,8 +2,8 @@ use super::*;
 
 #[tokio::test]
 async fn delete_load_balancer_rejects_unproven_preflight_404() {
-    let server = Server::start(vec![response("404 Not Found", "{}")]);
-    let failure = rotating(&server, 5)
+    let server = delete_fixture::server(vec![response("404 Not Found", "{}")]);
+    let failure = delete_fixture::client(&server, CANARY)
         .delete_load_balancer(&RequestContext::new().0, delete_input(true))
         .await
         .unwrap_err();
@@ -12,13 +12,13 @@ async fn delete_load_balancer_rejects_unproven_preflight_404() {
         "InvalidResponse"
     );
     assert_eq!(failure.write_dispatch(), WriteDispatch::NotSent);
-    assert_eq!(server.requests(), 1);
+    delete_fixture::assert_parent_requests(&server, false, false);
 }
 
 #[tokio::test]
 async fn delete_load_balancer_rejects_invalid_preflight_progress() {
-    let server = Server::start(vec![lb("bad", "package-1", false)]);
-    let failure = rotating(&server, 5)
+    let server = delete_fixture::server(vec![lb("bad", "package-1", false)]);
+    let failure = delete_fixture::client(&server, CANARY)
         .delete_load_balancer(&RequestContext::new().0, delete_input(true))
         .await
         .unwrap_err();
@@ -27,12 +27,12 @@ async fn delete_load_balancer_rejects_invalid_preflight_progress() {
         "InvalidResponse"
     );
     assert_eq!(failure.write_dispatch(), WriteDispatch::NotSent);
-    assert_eq!(server.requests(), 1);
+    delete_fixture::assert_parent_requests(&server, false, false);
 }
 
 #[tokio::test]
 async fn delete_load_balancer_refuses_redirect() {
-    let server = Server::start(vec![
+    let server = delete_fixture::server(vec![
         lb("CREATED", "package-1", false),
         Response::Http {
             status: "302 Found".into(),
@@ -43,11 +43,11 @@ async fn delete_load_balancer_refuses_redirect() {
             body: Vec::new(),
         },
     ]);
-    let failure = rotating(&server, 5)
+    let failure = delete_fixture::client(&server, CANARY)
         .delete_load_balancer(&RequestContext::new().0, delete_input(true))
         .await
         .unwrap_err();
     assert!(failure.error().has_identity(ErrorClass::NotSettled));
     assert_eq!(failure.error().api_error().unwrap().status(), Some(302));
-    assert_eq!(server.requests(), 2);
+    delete_fixture::assert_parent_requests(&server, true, false);
 }

@@ -344,22 +344,18 @@ async fn database_delete_rechecks_all_preflight_reads_with_the_write_bearer() {
         }
         replies.push(response("204 No Content", b""));
         replies.push(database_absent());
-        let server = Server::start(replies);
-        let client = Client::new(
-            &Config::new(with_write_loopback(
-                Product::Database,
-                ConfigOptions::default()
-                    .with_region("hcm-3".into())
-                    .with_project_id("project-1".into())
-                    .with_credentials_provider(Arc::new(Rotating(
-                        0.into(),
-                        5,
-                        "toy-delete-bearer",
-                    ))),
-                &server,
-            ))
-            .unwrap(),
-        );
+        let server = delete_absence::locked_server(replies);
+        let options = ConfigOptions::default()
+            .with_region("hcm-3".into())
+            .with_project_id("project-1".into())
+            .with_credentials_provider(Arc::new(Rotating(
+                0.into(),
+                if read.is_some() { 6 } else { 99 },
+                "toy-delete-bearer",
+            )));
+        let options = with_write_loopback(Product::Database, options, &server);
+        let options = with_write_loopback(Product::Dashboard, options, &server);
+        let client = Client::new(&Config::new(options).unwrap());
         let result = client
             .delete_database_instance(
                 &RequestContext::new().0,
@@ -377,7 +373,11 @@ async fn database_delete_rechecks_all_preflight_reads_with_the_write_bearer() {
             },
             "{read:?}"
         );
-        assert_eq!(server.requests(), if read.is_some() { 5 } else { 7 });
+        if read.is_some() {
+            delete_absence::assert_preflight_requests(&server, 5);
+        } else {
+            delete_absence::assert_database_requests(&server, true, true);
+        }
     }
 }
 
@@ -392,19 +392,23 @@ async fn delete_proves_project_across_pages_and_checks_backups() {
         if !backed_up {
             responses.extend([response("204 No Content", b""), database_absent()]);
         }
-        let server = Server::start(responses);
+        let server = delete_absence::locked_server(responses);
         let (ctx, _) = RequestContext::new();
-        let result = fixture(&server)
+        let result = delete_absence::fixture(&server)
             .delete_database_instance(&ctx, DeleteDatabaseInstanceInput::new("db-1"))
             .await;
-        assert_eq!(server.requests(), if backed_up { 5 } else { 7 });
+        if backed_up {
+            delete_absence::assert_preflight_requests(&server, 5);
+        } else {
+            delete_absence::assert_database_requests(&server, true, true);
+        }
         let heads = server.heads();
         assert!(
-            heads[2].starts_with(
+            heads[3].starts_with(
                 b"GET /vdb-relational/v1/database-instances?pageNumber=2&pageSize=100 "
             )
         );
-        assert!(heads[4].starts_with(b"GET /vdb-relational/v1/backups/insId/db-1 "));
+        assert!(heads[5].starts_with(b"GET /vdb-relational/v1/backups/insId/db-1 "));
         if backed_up {
             let failure = result.unwrap_err();
             assert_eq!(
@@ -415,9 +419,9 @@ async fn delete_proves_project_across_pages_and_checks_backups() {
         } else {
             assert!(result.unwrap().deleted);
             assert!(
-                heads[5].starts_with(b"POST /vdb-relational/v1/database-instances/db-1/delete ")
+                heads[7].starts_with(b"POST /vdb-relational/v1/database-instances/db-1/delete ")
             );
-            let body: serde_json::Value = serde_json::from_slice(&server.bodies()[5]).unwrap();
+            let body: serde_json::Value = serde_json::from_slice(&server.bodies()[7]).unwrap();
             assert_eq!(
                 body,
                 serde_json::json!({"databaseInstances":[{"instancesId":"db-1","config":{"createFinalBackup":false,"deleteAllBackup":false}}],"action":"delete","resType":"dbaas"})
@@ -438,12 +442,12 @@ async fn delete_refuses_noncanonical_safety_fields() {
         let mut responses = delete_reads(br#"{"code":200,"data":[]}"#);
         responses[step] = response("200 OK", body.as_bytes());
         responses.extend([response("204 No Content", b""), response("404 Not Found", b"{}")]);
-        let server = Server::start(responses);
+        let server = delete_absence::locked_server(responses);
         let (ctx, _) = RequestContext::new();
-        let result = fixture(&server).delete_database_instance(&ctx, DeleteDatabaseInstanceInput::new("db-1")).await;
+        let result = delete_absence::fixture(&server).delete_database_instance(&ctx, DeleteDatabaseInstanceInput::new("db-1")).await;
         assert!(result.is_err());
         assert_eq!(result.unwrap_err().write_dispatch(), WriteDispatch::NotSent);
-        assert_eq!(server.requests(), step + 1);
+        delete_absence::assert_preflight_requests(&server, step + 1);
     }
 }
 
@@ -455,9 +459,9 @@ async fn delete_requires_an_integer_backup_envelope_code() {
         response("204 No Content", b""),
         response("404 Not Found", b"{}"),
     ]);
-    let server = Server::start(responses);
+    let server = delete_absence::locked_server(responses);
     let (ctx, _) = RequestContext::new();
-    let result = fixture(&server)
+    let result = delete_absence::fixture(&server)
         .delete_database_instance(&ctx, DeleteDatabaseInstanceInput::new("db-1"))
         .await;
     assert!(result.is_err());
@@ -467,7 +471,7 @@ async fn delete_requires_an_integer_backup_envelope_code() {
         "InvalidResponse"
     );
     assert_eq!(failure.write_dispatch(), WriteDispatch::NotSent);
-    assert_eq!(server.requests(), 5);
+    delete_absence::assert_preflight_requests(&server, 5);
 }
 
 #[tokio::test]
@@ -477,9 +481,9 @@ async fn delete_does_not_confirm_absence_from_a_truncated_404() {
         response("204 No Content", b""),
         Response::RawClose(b"HTTP/1.1 404 Not Found\r\nContent-Length: 9\r\n\r\n{}".to_vec()),
     ]);
-    let server = Server::start(responses);
+    let server = delete_absence::locked_server(responses);
     let (ctx, _) = RequestContext::new();
-    let result = fixture(&server)
+    let result = delete_absence::fixture(&server)
         .delete_database_instance(&ctx, DeleteDatabaseInstanceInput::new("db-1"))
         .await;
     assert!(result.is_err());
@@ -489,7 +493,7 @@ async fn delete_does_not_confirm_absence_from_a_truncated_404() {
         failure.partial().map(|out| (out.id.as_str(), out.deleted)),
         Some(("db-1", false))
     );
-    assert_eq!(server.requests(), 7);
+    delete_absence::assert_database_requests(&server, true, true);
 }
 
 #[tokio::test]
@@ -520,15 +524,15 @@ async fn reflected_database_404_does_not_confirm_deletion() {
             response("204 No Content", b""),
             response("404 Not Found", body.as_bytes()),
         ]);
-        let server = Server::start(replies);
-        let result = fixture(&server)
+        let server = delete_absence::locked_server(replies);
+        let result = delete_absence::fixture(&server)
             .delete_database_instance(
                 &RequestContext::new().0,
                 DeleteDatabaseInstanceInput::new("db-1"),
             )
             .await;
         assert_eq!(result.is_ok(), allowed);
-        assert_eq!(server.requests(), 7);
+        delete_absence::assert_database_requests(&server, true, true);
     }
 }
 
@@ -544,22 +548,18 @@ async fn database_early_refusal_rechecks_prior_proofs() {
             "200 OK",
             br#"{"code":200,"data":[{"uuid":"other-zone","status":"ACTIVE"}]}"#,
         );
-        let server = Server::start(replies);
-        let client = Client::new(
-            &Config::new(with_write_loopback(
-                Product::Database,
-                ConfigOptions::default()
-                    .with_region("hcm-3".into())
-                    .with_project_id("project-1".into())
-                    .with_credentials_provider(Arc::new(Rotating(
-                        0.into(),
-                        3,
-                        "toy-delete-bearer",
-                    ))),
-                &server,
-            ))
-            .unwrap(),
-        );
+        let server = delete_absence::locked_server(replies);
+        let options = ConfigOptions::default()
+            .with_region("hcm-3".into())
+            .with_project_id("project-1".into())
+            .with_credentials_provider(Arc::new(Rotating(
+                0.into(),
+                if reflects { 4 } else { 99 },
+                "toy-delete-bearer",
+            )));
+        let options = with_write_loopback(Product::Database, options, &server);
+        let options = with_write_loopback(Product::Dashboard, options, &server);
+        let client = Client::new(&Config::new(options).unwrap());
         let result = client
             .delete_database_instance(
                 &RequestContext::new().0,
@@ -573,7 +573,7 @@ async fn database_early_refusal_rechecks_prior_proofs() {
             result.error().detail::<DeleteRefused>().is_some(),
             !reflects
         );
-        assert_eq!(server.requests(), if reflects { 3 } else { 4 });
+        delete_absence::assert_preflight_requests(&server, if reflects { 3 } else { 4 });
     }
 }
 
@@ -585,8 +585,8 @@ async fn database_indeterminate_404_retains_status_without_confirming_absence() 
         response("204 No Content", b""),
         response("404 Not Found", deep.as_bytes()),
     ]);
-    let server = Server::start(replies);
-    let result = fixture(&server)
+    let server = delete_absence::locked_server(replies);
+    let result = delete_absence::fixture(&server)
         .delete_database_instance(
             &RequestContext::new().0,
             DeleteDatabaseInstanceInput::new("db-1"),
@@ -603,27 +603,27 @@ async fn database_indeterminate_404_retains_status_without_confirming_absence() 
         Some(404)
     );
     assert!(!failure.partial().unwrap().deleted);
-    assert_eq!(server.requests(), 7);
+    delete_absence::assert_database_requests(&server, true, true);
 }
 
 #[tokio::test]
 async fn delete_preserves_the_sender_refusal_before_mutation() {
-    let server = Server::start(delete_reads(br#"{"code":200,"data":[]}"#));
-    let config = Config::new(with_write_loopback(
+    let server = delete_absence::locked_server(delete_reads(br#"{"code":200,"data":[]}"#));
+    let options = with_write_loopback(
         Product::Database,
         ConfigOptions::default()
             .with_region("hcm-3".into())
             .with_project_id("project-1".into())
             .with_static_token(Secret::new("dbaas")),
         &server,
-    ))
-    .unwrap();
+    );
+    let config = Config::new(with_write_loopback(Product::Dashboard, options, &server)).unwrap();
     let (ctx, _) = RequestContext::new();
     let failure = Client::new(&config)
         .delete_database_instance(&ctx, DeleteDatabaseInstanceInput::new("db-1"))
         .await
         .unwrap_err();
-    assert_eq!(server.requests(), 5);
+    delete_absence::assert_preflight_with_probe(&server, 5, true);
     assert_eq!(failure.write_dispatch(), WriteDispatch::NotSent);
     assert_eq!(failure.error().class(), ErrorClass::InvalidInput);
     assert!(failure.error().api_error().is_none());
@@ -636,9 +636,9 @@ async fn delete_cannot_confirm_absence_from_an_oversized_404() {
         response("204 No Content", b""),
         Server::oversized("404 Not Found"),
     ]);
-    let server = Server::start(responses);
+    let server = delete_absence::locked_server(responses);
     let (ctx, _) = RequestContext::new();
-    let result = fixture(&server)
+    let result = delete_absence::fixture(&server)
         .delete_database_instance(&ctx, DeleteDatabaseInstanceInput::new("db-1"))
         .await;
     let failure = result.unwrap_err();
@@ -649,5 +649,5 @@ async fn delete_cannot_confirm_absence_from_an_oversized_404() {
         Some(http::StatusCode::NOT_FOUND)
     );
     assert!(!failure.partial().unwrap().deleted);
-    assert_eq!(server.requests(), 7);
+    delete_absence::assert_database_requests(&server, true, true);
 }

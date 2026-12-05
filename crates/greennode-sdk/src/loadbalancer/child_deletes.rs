@@ -4,9 +4,13 @@ use crate::wire::product::guard::{
 };
 #[path = "child_deletes/response.rs"]
 mod reply;
+mod send;
 mod timing;
+mod types;
 pub(super) use reply::valid_progress;
 use reply::{Child, busy, message_has_phrase};
+pub use types::*;
+
 use timing::{check_confirm_time, check_ready_time};
 
 use std::{collections::BTreeSet, time::Duration};
@@ -45,81 +49,6 @@ const INTERVAL: Duration = Duration::from_secs(5);
 const BOUND: Duration = Duration::from_secs(10 * 60);
 
 use super::write::BusyRefusal;
-
-/// Identifies a pool to delete and controls confirmation.
-#[derive(Clone, Default)]
-#[cfg_attr(any(test, feature = "test-support"), derive(Serialize))]
-pub struct DeletePoolInput {
-    /// Parent load balancer identifier.
-    pub load_balancer_id: String,
-    /// Target pool identifier.
-    pub pool_id: String,
-    /// Returns after the provider accepts the delete.
-    pub no_wait: bool,
-}
-
-crate::error::debug_record!(DeletePoolInput {
-    load_balancer_id,
-    pool_id,
-    no_wait
-});
-
-/// A pool delete has no output fields.
-#[derive(Clone, Default, PartialEq, Eq, Serialize)]
-pub struct DeletePoolOutput {}
-
-crate::wire::product::output::public_fields!(DeletePoolOutput {});
-
-/// Identifies a listener to delete and controls confirmation.
-#[derive(Clone, Default)]
-#[cfg_attr(any(test, feature = "test-support"), derive(Serialize))]
-pub struct DeleteListenerInput {
-    /// Parent load balancer identifier.
-    pub load_balancer_id: String,
-    /// Target listener identifier.
-    pub listener_id: String,
-    /// Returns after the provider accepts the delete.
-    pub no_wait: bool,
-}
-
-crate::error::debug_record!(DeleteListenerInput {
-    load_balancer_id,
-    listener_id,
-    no_wait
-});
-
-/// A listener delete has no output fields.
-#[derive(Clone, Default, PartialEq, Eq, Serialize)]
-pub struct DeleteListenerOutput {}
-
-crate::wire::product::output::public_fields!(DeleteListenerOutput {});
-
-/// Identifies a policy to delete and controls confirmation.
-#[derive(Clone, Default)]
-#[cfg_attr(any(test, feature = "test-support"), derive(Serialize))]
-pub struct DeletePolicyInput {
-    /// Parent load balancer identifier.
-    pub load_balancer_id: String,
-    /// Parent listener identifier.
-    pub listener_id: String,
-    /// Target policy identifier.
-    pub policy_id: String,
-    /// Returns after the provider accepts the delete.
-    pub no_wait: bool,
-}
-
-crate::error::debug_record!(DeletePolicyInput {
-    load_balancer_id,
-    listener_id,
-    policy_id,
-    no_wait
-});
-
-/// A policy delete has no output fields.
-#[derive(Clone, Default, PartialEq, Eq, Serialize)]
-pub struct DeletePolicyOutput {}
-
-crate::wire::product::output::public_fields!(DeletePolicyOutput {});
 
 type ChildFailure<T> = Result<T, Failure<T>>;
 
@@ -234,6 +163,9 @@ impl Client {
         let mut evidence = Evidence::for_write();
         validate_ids(child.operation, child.ids, PathIds::Strict)
             .map_err(|error| not_sent(*error))?;
+        if child.kind != "policy" && !self.session.locked_delete_endpoints_allowed() {
+            return Err(not_sent(Error::new(ErrorClass::InvalidConfig)));
+        }
         let mut jitter = || self.session.retry_jitter();
         let runtime = self
             .session
@@ -248,22 +180,99 @@ impl Client {
             .lock_load_balancer(ctx, child.load_balancer)
             .await
             .map_err(not_sent)?;
-        let pool_sources = if child.kind == "pool" {
-            self.check_pool_in_use(ctx, &child, &mut evidence)
-                .await
-                .map_err(|error| not_sent(*error))?
+        let mut bound = if child.kind == "policy" {
+            None
         } else {
-            SourceSet::default()
+            let kind = if child.kind == "pool" {
+                "pools"
+            } else {
+                "listeners"
+            };
+            Some(
+                self.delete_lock(
+                    ctx,
+                    &mut evidence,
+                    child.operation,
+                    child.load_balancer,
+                    Some((kind, child.id)),
+                )
+                .await
+                .map_err(|error| not_sent(*error))?,
+            )
         };
-        let ready_sources = self
-            .wait_child_ready(ctx, &child, &pool_sources, &mut evidence)
+        let mut write_sources = loop {
+            let pass: Result<SourceSet, Box<Error>> = async {
+                let lock = bound.as_ref().map(|bound| &bound.lock);
+                let ready = self
+                    .wait_child_ready(ctx, &child, &SourceSet::default(), &mut evidence, lock)
+                    .await?;
+                if child.kind == "pool" {
+                    let sources = if let Some(lock) = lock {
+                        crate::wire::product::target_lock::verify_route_after(
+                            &self.session,
+                            ctx,
+                            lock,
+                            &mut evidence,
+                            (LISTENERS.id, Method::GET, LISTENERS.route),
+                            &ready,
+                        )
+                        .await?
+                    } else {
+                        ready.clone()
+                    };
+                    let pool = self
+                        .check_pool_in_use(ctx, &child, (&sources, lock), &mut evidence)
+                        .await?;
+                    let mut combined = ready;
+                    combined.extend(&pool);
+                    Ok(combined)
+                } else {
+                    Ok(ready)
+                }
+            }
+            .await;
+            match pass {
+                Ok(sources) => break sources,
+                Err(_)
+                    if bound
+                        .as_ref()
+                        .is_some_and(|bound| bound.lock.restart_after_unauthorized()) =>
+                {
+                    let bound = bound.as_mut().expect("lock exists");
+                    bound.project = bound
+                        .lock
+                        .bootstrap_project(&self.session, ctx, &mut evidence)
+                        .await
+                        .map_err(|error| not_sent(*error))?;
+                }
+                Err(error) => return Err(not_sent(*error)),
+            }
+        };
+        if let Some(bound) = &bound {
+            bound
+                .lock
+                .activate(&evidence, &write_sources, Some(&bound.project))
+                .map_err(|error| not_sent(*error))?;
+            write_sources = crate::wire::product::target_lock::verify_route_after(
+                &self.session,
+                ctx,
+                &bound.lock,
+                &mut evidence,
+                (child.operation, Method::DELETE, child.read.route),
+                &write_sources,
+            )
             .await
             .map_err(|error| not_sent(*error))?;
-        let mut write_sources = pool_sources.clone();
-        write_sources.extend(&ready_sources);
+        }
+        let pool_sources = write_sources.clone();
 
         let first = self
-            .send_child_delete(ctx, &child, &write_sources, &mut evidence)
+            .send_child_delete(
+                ctx,
+                &child,
+                (&write_sources, bound.as_ref().map(|bound| &bound.lock)),
+                &mut evidence,
+            )
             .await;
         match first {
             Err(failure)
@@ -276,7 +285,13 @@ impl Client {
                 let mut retry_gate = pool_sources;
                 retry_gate.extend(&busy_sources);
                 let retry_ready = self
-                    .wait_child_ready(ctx, &child, &retry_gate, &mut evidence)
+                    .wait_child_ready(
+                        ctx,
+                        &child,
+                        &retry_gate,
+                        &mut evidence,
+                        bound.as_ref().map(|bound| &bound.lock),
+                    )
                     .await
                     .map_err(|error| {
                         Failure::new(
@@ -285,13 +300,52 @@ impl Client {
                             failure.write_dispatch(),
                         )
                     })?;
+                let mut fresh = retry_ready.clone();
                 let mut retry_sources = retry_gate;
                 retry_sources.extend(&retry_ready);
-                self.send_child_delete(ctx, &child, &retry_sources, &mut evidence)
-                    .await
-                    .map_err(|failure| {
-                        Failure::new(failure.into_parts().0, None, WriteDispatch::MayHaveBeenSent)
-                    })
+                if child.kind == "pool" {
+                    let lock = bound.as_ref().map(|bound| &bound.lock);
+                    if let Some(lock) = lock {
+                        retry_sources = crate::wire::product::target_lock::verify_route_after(
+                            &self.session,
+                            ctx,
+                            lock,
+                            &mut evidence,
+                            (LISTENERS.id, Method::GET, LISTENERS.route),
+                            &retry_sources,
+                        )
+                        .await
+                        .map_err(|error| Failure::new(*error, None, failure.write_dispatch()))?;
+                    }
+                    let pool = self
+                        .check_pool_in_use(ctx, &child, (&retry_sources, lock), &mut evidence)
+                        .await
+                        .map_err(|error| Failure::new(*error, None, failure.write_dispatch()))?;
+                    fresh.extend(&pool);
+                    retry_sources.extend(&pool);
+                }
+                if let Some(bound) = &mut bound {
+                    bound.lock = bound
+                        .lock
+                        .rebind(&evidence, &fresh)
+                        .map_err(|error| Failure::new(*error, None, failure.write_dispatch()))?;
+                    retry_sources = bound
+                        .lock
+                        .sources()
+                        .map_err(|error| Failure::new(*error, None, failure.write_dispatch()))?;
+                    retry_sources.extend(&busy_sources);
+                    write_sources = retry_sources.clone();
+                }
+                self.send_child_delete(
+                    ctx,
+                    &child,
+                    (&retry_sources, bound.as_ref().map(|bound| &bound.lock)),
+                    &mut evidence,
+                )
+                .await
+                .map_err(|failure| {
+                    Failure::new(failure.into_parts().0, None, WriteDispatch::MayHaveBeenSent)
+                })
             }
             first => first,
         }
@@ -314,7 +368,15 @@ impl Client {
             };
             Failure::new(error, None, dispatch)
         })?;
-        if !no_wait && let Err(error) = self.confirm_child_deleted(ctx, &child, &mut evidence).await
+        if !no_wait
+            && let Err(error) = self
+                .confirm_child_deleted(
+                    ctx,
+                    &child,
+                    &mut evidence,
+                    (&write_sources, bound.as_ref().map(|bound| &bound.lock)),
+                )
+                .await
         {
             let partial = evidence.can_retain_partial().then(O::default);
             return Err(Failure::new(
@@ -332,6 +394,7 @@ impl Client {
         child: &Child<'_>,
         gate: &SourceSet,
         evidence: &mut Evidence,
+        target_lock: Option<&crate::wire::product::target_lock::TargetLock>,
     ) -> Result<SourceSet, Box<Error>> {
         let clock = self.session.clock();
         let wait = ctx.child_with_deadline(clock.monotonic_now() + BOUND);
@@ -341,13 +404,24 @@ impl Client {
             check_ready_time(ctx, &wait, clock, child, evidence)?;
             let mut lb_req = gate.clone();
             lb_req.extend(&continuation);
+            if let Some(lock) = target_lock {
+                lb_req = crate::wire::product::target_lock::verify_route_after(
+                    &self.session,
+                    &wait,
+                    lock,
+                    evidence,
+                    (LOAD_BALANCER.id, Method::GET, LOAD_BALANCER.route),
+                    &lb_req,
+                )
+                .await?;
+            }
             let lb = self
                 .read_progress(
                     &wait,
                     &LOAD_BALANCER,
                     &lb_ids,
                     child.load_balancer,
-                    &lb_req,
+                    (&lb_req, target_lock),
                     evidence,
                 )
                 .await;
@@ -380,13 +454,24 @@ impl Client {
             if !busy(lb.recheck(evidence)?, true) {
                 let mut child_req = gate.clone();
                 child_req.extend(&lb_sources);
+                if let Some(lock) = target_lock {
+                    child_req = crate::wire::product::target_lock::verify_route_after(
+                        &self.session,
+                        &wait,
+                        lock,
+                        evidence,
+                        (child.read.id, Method::GET, child.read.route),
+                        &child_req,
+                    )
+                    .await?;
+                }
                 let status = self
                     .read_progress(
                         &wait,
                         &child.read,
                         child.ids,
                         child.id,
-                        &child_req,
+                        (&child_req, target_lock),
                         evidence,
                     )
                     .await;
@@ -426,16 +511,20 @@ impl Client {
         ctx: &RequestContext,
         child: &Child<'_>,
         evidence: &mut Evidence,
+        (gate, target_lock): (
+            &SourceSet,
+            Option<&crate::wire::product::target_lock::TargetLock>,
+        ),
     ) -> Result<(), Box<Error>> {
         let clock = self.session.clock();
         let wait = ctx.child_with_deadline(clock.monotonic_now() + BOUND);
         let lb_ids = [("LoadBalancerID", child.load_balancer)];
-        let mut continuation = SourceSet::default();
+        let mut continuation = gate.clone();
         guarded_poll!(evidence, {
             check_confirm_time(ctx, &wait, clock, child, evidence)?;
             if matches!(child.kind, "listener" | "pool") {
                 let done = self
-                    .confirm_listed_step(&wait, child, evidence, &mut continuation)
+                    .confirm_listed_step(&wait, child, evidence, &mut continuation, target_lock)
                     .await;
                 check_confirm_time(ctx, &wait, clock, child, evidence)?;
                 if done? {
@@ -452,7 +541,7 @@ impl Client {
                     &child.read,
                     child.ids,
                     child.id,
-                    &continuation,
+                    (&continuation, target_lock),
                     evidence,
                 )
                 .await;
@@ -468,7 +557,7 @@ impl Client {
                             &LOAD_BALANCER,
                             &lb_ids,
                             child.load_balancer,
-                            &absence,
+                            (&absence, target_lock),
                             evidence,
                         )
                         .await;
@@ -513,180 +602,6 @@ impl Client {
                 .wait(clock)
                 .await;
         });
-    }
-    async fn send_child_delete(
-        &self,
-        ctx: &RequestContext,
-        child: &Child<'_>,
-        sources: &SourceSet,
-        evidence: &mut Evidence,
-    ) -> Result<crate::wire::product::sender::Response, Failure<()>> {
-        let session = &self.session;
-        let mut jitter = || session.retry_jitter();
-        let runtime = session
-            .runtime(ctx, &mut jitter)
-            .map_err(|error| not_sent(*error))?;
-        let project = session
-            .require_project_id_with_evidence(ctx, evidence)
-            .await
-            .map_err(|error| not_sent(evidence.screen_error(*error)))?;
-        let path: Vec<_> = std::iter::once(project.as_str())
-            .chain(child.ids.iter().map(|(_, id)| *id))
-            .collect();
-        screen_input(evidence, path.iter().copied()).map_err(|error| not_sent(*error))?;
-        let base = session
-            .endpoints()
-            .vlb
-            .as_ref()
-            .ok_or_else(|| not_sent(Error::new(ErrorClass::InvalidConfig)))?;
-        let operation = Operation {
-            id: child.operation,
-            template: child.read.route,
-            method: Method::DELETE,
-            class: Classification::Write,
-            retry: Retry::Repeatable,
-            success: &[StatusCode::OK, StatusCode::ACCEPTED],
-            cap: 8 << 20,
-            allow_recovery: true,
-            allow_empty: true,
-            no_output: true,
-            keep_status: false,
-            raw_body: false,
-            overflow_overrides_status: false,
-            sensitive: false,
-            reflection: crate::wire::product::operation::Reflection::Redact,
-            no_redirect: matches!(child.kind, "listener" | "pool"),
-            report_redirect: matches!(child.kind, "listener" | "pool"),
-            retry_config: retry::Config::default(),
-        };
-        let result = operation::execute_raw(
-            runtime,
-            base,
-            &operation,
-            &Options::with_sources(sources),
-            &path,
-            &[],
-            RouteAuth::Bearer(session.bearer_source()),
-            Bytes::new(),
-            evidence,
-        )
-        .await;
-        let screen = |error: Error| evidence.screen_error(error);
-        let reply = result.map_err(|failure| {
-            let (error, _, dispatch) = failure.into_parts();
-            Failure::new(screen(error), None, dispatch)
-        })?;
-        let status = reply.status;
-        if operation.success.contains(&status) {
-            if !operation::opaque_delete(operation.id) {
-                reply
-                    .check_discarded_acknowledgement(operation.id)
-                    .map_err(|error| Failure::new(*error, None, WriteDispatch::MayHaveBeenSent))?;
-            }
-            return Ok(reply);
-        }
-        let scoped = matches!(child.kind, "listener" | "pool");
-        let classified =
-            if scoped && matches!(status, StatusCode::BAD_REQUEST | StatusCode::CONFLICT) {
-                reply.clean_receipt().and_then(|receipt| {
-                    #[derive(serde::Deserialize)]
-                    #[serde(deny_unknown_fields)]
-                    struct Refusal {
-                        message: String,
-                    }
-                    if receipt.body().len() > 4096 || std::str::from_utf8(receipt.body()).is_err() {
-                        return None;
-                    }
-                    let refusal: Refusal =
-                        crate::wire::product::lossy::from_slice(receipt.body()).ok()?;
-                    let message = crate::go_text::go_lower(refusal.message.trim());
-                    let parent = crate::go_text::go_lower(child.load_balancer);
-                    let id = crate::go_text::go_lower(child.id);
-                    let parent_busy = ["not ready", "updating", "creating", "deleting"]
-                        .iter()
-                        .any(|state| message == format!("load balancer id {parent} is {state}"));
-                    let child_busy = if child.kind == "listener" {
-                        message == format!("listener id {id} is not ready")
-                    } else {
-                        message == format!("pool id {id} is updating")
-                    };
-                    Some((
-                        parent_busy || child_busy,
-                        message.contains("is used in listener"),
-                    ))
-                })
-            } else {
-                None
-            };
-        let busy = if status.is_client_error()
-            && (!scoped || classified.is_some_and(|value| value.0 && !value.1))
-        {
-            reply
-                .clean_receipt()
-                .map(|receipt| {
-                    BusyRefusal::from_receipt(receipt, evidence, |message| {
-                        message_has_phrase(
-                            message,
-                            &[
-                                b"is not ready",
-                                b"is updating",
-                                b"is creating",
-                                b"is deleting",
-                            ],
-                        )
-                    })
-                })
-                .transpose()
-                .map_err(|error| Failure::new(*error, None, WriteDispatch::MayHaveBeenSent))?
-                .flatten()
-        } else {
-            None
-        };
-        let in_use = if child.kind == "pool" && classified.is_some_and(|value| value.1) {
-            reply.clean_receipt().and_then(|receipt| {
-                let refusal = PoolInUseRefusal(crate::error::SafeText::new("", &[]));
-                let source = receipt
-                    .guard_source((), ReceiptClass::Ordinary, evidence)
-                    .ok()
-                    .and_then(|proof| proof.sources().ok().cloned())?;
-                Some((refusal, PoolInUseSource(source)))
-            })
-        } else {
-            None
-        };
-        reply
-            .classify(
-                operation.id,
-                operation.success,
-                (true, false, operation.retry),
-                evidence.credentials().is_empty(),
-            )
-            .map_err(|error| {
-                let mut error = screen(reply.with_absence(*error));
-                if scoped {
-                    let code = crate::ApiError::fallback_code(Some(status.as_u16()));
-                    let message = if classified.is_some_and(|value| value.0 || value.1) {
-                        "decision request refused"
-                    } else {
-                        "decision request failed"
-                    };
-                    error = screen(error.with_api_diagnostic(
-                        crate::error::SafeText::new(code, &[]),
-                        crate::error::SafeText::new(message, &[]),
-                    ));
-                }
-                if let Some((in_use, source)) = in_use {
-                    error = child.in_use_refusal(
-                        error.with_outer_detail(in_use).with_receipt_detail(source),
-                        evidence,
-                    );
-                }
-                if let Some(busy) = busy {
-                    error = error.with_receipt_detail(busy);
-                }
-                Failure::new(error, None, WriteDispatch::MayHaveBeenSent)
-            })?;
-        Ok(reply)
     }
 }
 

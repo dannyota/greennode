@@ -64,15 +64,15 @@ async fn child_deletes_match_go_goldens_after_confirming_absence() {
     ] {
         for format in ["json", "table", "text"] {
             let mut plan = Vec::new();
-            if command == DELETE_POOL {
-                plan.push(("GET", format!("{LB}/listeners"), "200 OK", r#"{"data":[]}"#));
-            }
             let route = format!("{LB}/{path}");
             plan.extend([
                 ("GET", LB.to_owned(), "200 OK", LB_READY),
                 ("GET", route.clone(), "200 OK", child),
-                ("DELETE", route.clone(), "202 Accepted", ""),
             ]);
+            if command == DELETE_POOL {
+                plan.push(("GET", format!("{LB}/listeners"), "200 OK", r#"{"data":[]}"#));
+            }
+            plan.push(("DELETE", route.clone(), "202 Accepted", ""));
             if command == DELETE_POLICY {
                 plan.push(("GET", route, "404 Not Found", "{}"));
             } else {
@@ -89,11 +89,15 @@ async fn child_deletes_match_go_goldens_after_confirming_absence() {
                 ));
             }
             plan.push(("GET", LB.to_owned(), "200 OK", LB_READY));
-            let server = Server::start(
-                plan.iter()
-                    .map(|(_, _, status, body)| response(status, body))
-                    .collect(),
-            );
+            let replies = plan
+                .iter()
+                .map(|(_, _, status, body)| response(status, body))
+                .collect();
+            let server = if command == DELETE_POLICY {
+                Server::start(replies)
+            } else {
+                locked_delete_server(replies)
+            };
             let args = [command, PROJECT, &["--yes", "--output", format]].concat();
             let (exit, stdout, stderr) = invoke(&server, &args, false).await;
             assert_eq!(exit, ExitCode::SUCCESS, "{}/{format}", command[0]);
@@ -103,9 +107,17 @@ async fn child_deletes_match_go_goldens_after_confirming_absence() {
                 command[0]
             ));
             assert_eq!(stdout, std::fs::read(golden).unwrap(), "{}", command[0]);
-            assert_eq!(server.requests(), plan.len());
-            for (head, (method, route, _, _)) in server.heads().iter().zip(plan) {
-                assert!(head.starts_with(format!("{method} {route} ").as_bytes()));
+            if command == DELETE_POLICY {
+                assert_eq!(server.requests(), plan.len());
+                for (head, (method, route, _, _)) in server.heads().iter().zip(&plan) {
+                    assert!(head.starts_with(format!("{method} {route} ").as_bytes()));
+                }
+            } else {
+                let paths: Vec<_> = plan
+                    .iter()
+                    .map(|(method, route, _, _)| (*method, route.clone()))
+                    .collect();
+                assert_locked_plan(&server, &paths);
             }
         }
     }
@@ -113,10 +125,14 @@ async fn child_deletes_match_go_goldens_after_confirming_absence() {
 
 #[tokio::test]
 async fn child_pool_delete_refuses_a_listeners_default_pool() {
-    let server = Server::start(vec![response(
-        "200 OK",
-        r#"{"data":[{"uuid":"listener_1","defaultPoolId":"pool-1"}]}"#,
-    )]);
+    let server = locked_delete_server(vec![
+        response("200 OK", LB_READY),
+        response("200 OK", POOL_READY),
+        response(
+            "200 OK",
+            r#"{"data":[{"uuid":"listener_1","defaultPoolId":"pool-1"}]}"#,
+        ),
+    ]);
     let args = [DELETE_POOL, PROJECT, &["--yes"]].concat();
     let (exit, stdout, stderr) = invoke(&server, &args, false).await;
     assert_eq!(exit, ExitCode::from(1));
@@ -131,12 +147,19 @@ async fn child_pool_delete_refuses_a_listeners_default_pool() {
     );
     assert!(envelope["error"].get("status").is_none());
     assert!(envelope["error"].get("operation").is_none());
-    assert_eq!(server.requests(), 1);
+    assert_locked_plan(
+        &server,
+        &[
+            ("GET", LB.to_owned()),
+            ("GET", format!("{LB}/pools/pool-1")),
+            ("GET", format!("{LB}/listeners")),
+        ],
+    );
 }
 
 #[tokio::test]
 async fn child_delete_preserves_partial_when_confirmation_is_denied() {
-    let server = Server::start(vec![
+    let server = locked_delete_server(vec![
         response("200 OK", LB_READY),
         response(
             "200 OK",
@@ -156,7 +179,15 @@ async fn child_delete_preserves_partial_when_confirmation_is_denied() {
         stderr,
         include_bytes!("../fixtures/loadbalancer/delete-listener.partial.stderr.golden")
     );
-    assert_eq!(server.requests(), 4);
+    assert_locked_plan(
+        &server,
+        &[
+            ("GET", LB.to_owned()),
+            ("GET", format!("{LB}/listeners/listener-1")),
+            ("DELETE", format!("{LB}/listeners/listener-1")),
+            ("GET", format!("{LB}/listeners")),
+        ],
+    );
 }
 
 #[tokio::test]
@@ -209,7 +240,12 @@ async fn readiness_guards_omit_load_balancer_and_child_ids() {
             .map(|body| response("200 OK", body))
             .chain([Response::StallBeforeHead(arrived)])
             .collect();
-        let server = Server::start(replies);
+        let locked = args == DELETE_LISTENER;
+        let server = if locked {
+            locked_delete_server(replies)
+        } else {
+            Server::start(replies)
+        };
         let clock = Arc::new(ResponseBodyClock::new());
         let options = with_product_loopback(
             Product::Vlb,
@@ -219,6 +255,13 @@ async fn readiness_guards_omit_load_balancer_and_child_ids() {
             ),
             &server,
         );
+        let options = if locked {
+            let options = with_write_loopback(Product::Vlb, options, &server);
+            let options = with_write_loopback(Product::Vserver, options, &server);
+            with_write_loopback(Product::Dashboard, options, &server)
+        } else {
+            options
+        };
         let args = [args, PROJECT, &["--yes"]].concat();
         let mut stdin = std::io::empty();
         let invocation = invoke_options(&args, false, options, &mut stdin);
@@ -243,7 +286,11 @@ async fn readiness_guards_omit_load_balancer_and_child_ids() {
                 "loadbalancer: resource busy: loadbalancer.{operation}: {resource} is not ready within 10m0s; nothing sent"
             )
         );
-        assert_eq!(server.requests(), 1 + usize::from(initial.is_some()));
+        if locked {
+            assert_locked_plan(&server, &[("GET", LB.to_owned())]);
+        } else {
+            assert_eq!(server.requests(), 1 + usize::from(initial.is_some()));
+        }
         assert!(server.heads().iter().all(|head| head.starts_with(b"GET ")));
     }
 }

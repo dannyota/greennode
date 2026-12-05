@@ -36,6 +36,8 @@ impl CredentialsProvider for Provider {
     }
 }
 
+mod locked_delete;
+
 #[tokio::test]
 async fn operation_source_uses_selected_static_token() {
     let config = Config::new(options().with_static_token(Secret::new("toy-token"))).unwrap();

@@ -2,7 +2,7 @@ use super::*;
 
 #[tokio::test]
 async fn delete_server_reports_observed_preflight_absence() {
-    let server = TestServer::start(vec![http(
+    let server = locked_server(vec![http(
         "404 Not Found",
         r#"{"message":"The server server-1 was not found in the requested project inventory"}"#,
     )]);
@@ -19,12 +19,12 @@ async fn delete_server_reports_observed_preflight_absence() {
         .unwrap_err();
     assert!(failure.error().has_identity(ErrorClass::NotFound));
     assert_eq!(failure.write_dispatch(), WriteDispatch::NotSent);
-    assert_eq!(server.requests(), 1);
+    assert_server_requests(&server, false, false, false, false);
 }
 
 #[tokio::test]
 async fn delete_server_rejects_unproven_preflight_404() {
-    let server = TestServer::start(vec![http("404 Not Found", "{}")]);
+    let server = locked_server(vec![http("404 Not Found", "{}")]);
     let failure = client(&server)
         .delete_server(
             &RequestContext::new().0,
@@ -41,12 +41,12 @@ async fn delete_server_rejects_unproven_preflight_404() {
         "InvalidResponse"
     );
     assert_eq!(failure.write_dispatch(), crate::WriteDispatch::NotSent);
-    assert_eq!(server.requests(), 1);
+    assert_server_requests(&server, false, false, false, false);
 }
 
 #[tokio::test]
 async fn delete_server_rejects_unproven_delete_404() {
-    let server = TestServer::start(vec![
+    let server = locked_server(vec![
         response(r#"{"data":{"uuid":"server-1"}}"#),
         response("[]"),
         http("404 Not Found", "{}"),
@@ -66,12 +66,12 @@ async fn delete_server_rejects_unproven_delete_404() {
         failure.error().api_error().unwrap().code(),
         "InvalidResponse"
     );
-    assert_eq!(server.requests(), 3);
+    assert_server_requests(&server, true, true, false, false);
 }
 
 #[tokio::test]
 async fn delete_server_refuses_redirect() {
-    let server = TestServer::start(vec![
+    let server = locked_server(vec![
         response(r#"{"data":{"uuid":"server-1"}}"#),
         response("[]"),
         Response::Http {
@@ -96,12 +96,12 @@ async fn delete_server_refuses_redirect() {
         .unwrap_err();
     assert!(failure.error().has_identity(ErrorClass::NotSettled));
     assert_eq!(failure.error().api_error().unwrap().status(), Some(302));
-    assert_eq!(server.requests(), 3);
+    assert_server_requests(&server, true, true, false, false);
 }
 
 #[tokio::test]
 async fn delete_server_rejects_unproven_confirmation_404() {
-    let server = TestServer::start(vec![
+    let server = locked_server(vec![
         response(r#"{"data":{"uuid":"server-1","bootVolumeId":"vol-boot"}}"#),
         response("[]"),
         http("202 Accepted", ""),
@@ -118,12 +118,12 @@ async fn delete_server_rejects_unproven_confirmation_404() {
         .await
         .unwrap_err();
     assert_eq!(failure.error().class(), ErrorClass::NotSettled);
-    assert_eq!(server.requests(), 4);
+    assert_server_requests(&server, true, true, true, false);
 }
 
 #[tokio::test]
 async fn delete_server_does_not_drop_volume_on_unproven_404() {
-    let server = TestServer::start(vec![
+    let server = locked_server(vec![
         response(r#"{"data":{"uuid":"server-1","bootVolumeId":"vol-boot"}}"#),
         response(r#"[{"uuid":"vol-data"}]"#),
         http("202 Accepted", ""),
@@ -144,12 +144,12 @@ async fn delete_server_does_not_drop_volume_on_unproven_404() {
         .await
         .unwrap();
     assert_eq!(output.kept_volume_ids, ["vol-data"]);
-    assert_eq!(server.requests(), 5);
+    assert_server_requests(&server, true, true, true, true);
 }
 
 #[tokio::test]
 async fn delete_rejects_reflected_credential_in_server_detail_before_volume_listing() {
-    let server = TestServer::start(vec![
+    let server = locked_server(vec![
         response(r#"{"data":{"uuid":"server-1","name":"toy%2Dsecret"}}"#),
         response("[]"),
         http("202 Accepted", ""),
@@ -167,13 +167,13 @@ async fn delete_rejects_reflected_credential_in_server_detail_before_volume_list
         .await
         .unwrap_err();
     assert_eq!(failure.write_dispatch(), crate::WriteDispatch::NotSent);
-    assert_eq!(server.heads().len(), 1);
+    assert_server_requests(&server, false, false, false, false);
 }
 
 #[tokio::test]
 async fn delete_server_rejects_reflected_acknowledgement() {
     for no_wait in [true, false] {
-        let server = TestServer::start(vec![
+        let server = locked_server(vec![
             response(r#"{"data":{"uuid":"server-1"}}"#),
             response("[]"),
             http("202 Accepted", CANARY),
@@ -193,7 +193,7 @@ async fn delete_server_rejects_reflected_acknowledgement() {
             failure.error().api_error().unwrap().code(),
             "InvalidResponse"
         );
-        assert_eq!(server.requests(), 3);
+        assert_server_requests(&server, true, true, false, false);
     }
 }
 
@@ -211,7 +211,7 @@ async fn delete_server_accepts_clean_plain_text_acknowledgement() {
                 r#"{"message":"The server server-1 was not found in the requested project inventory"}"#,
             ));
         }
-        let server = TestServer::start(replies);
+        let server = locked_server(replies);
         let result = client(&server)
             .delete_server(
                 &RequestContext::new().0,
@@ -223,6 +223,98 @@ async fn delete_server_accepts_clean_plain_text_acknowledgement() {
             )
             .await;
         assert!(result.is_ok());
-        assert_eq!(server.requests(), if no_wait { 3 } else { 4 });
+        assert_server_requests(&server, true, true, !no_wait, false);
+    }
+}
+
+pub(super) fn locked_server(responses: Vec<Response>) -> TestServer {
+    TestServer::start_with_probes(
+        responses,
+        "/accounts-api/v1/auth/userinfo",
+        r#"{"userId":"user-1","accountId":1,"userType":"iam-user"}"#,
+        Some((
+            "/v1/projects",
+            r#"{"projects":[{"projectId":"project-1","region":"hcm-3"}]}"#,
+        )),
+    )
+}
+
+pub(super) fn client(server: &TestServer) -> Client {
+    client_with_token(server, CANARY)
+}
+
+pub(super) fn client_with_token(server: &TestServer, token: &str) -> Client {
+    client_with_options(
+        server,
+        ConfigOptions::default().with_static_token(Secret::new(token)),
+    )
+}
+
+pub(super) fn client_with_options(server: &TestServer, options: ConfigOptions) -> Client {
+    use crate::testing::{Product, with_write_loopback};
+    let options = options
+        .with_region("hcm-3".into())
+        .with_project_id("project-1".into());
+    let options = with_write_loopback(Product::Vserver, options, server);
+    let options = with_write_loopback(Product::Dashboard, options, server);
+    Client::new(&Config::new(options).unwrap())
+}
+
+pub(super) fn assert_server_requests(
+    server: &TestServer,
+    inventory: bool,
+    write: bool,
+    confirmation: bool,
+    retained: bool,
+) {
+    let mut expected = vec![
+        "GET /accounts-api/v1/auth/userinfo ",
+        "GET /v1/projects ",
+        "GET /v2/project-1/servers/server-1 ",
+    ];
+    if inventory {
+        expected.push("GET /v2/project-1/volumes/servers/server-1 ");
+    }
+    if write {
+        expected.extend([
+            "GET /accounts-api/v1/auth/userinfo ",
+            "GET /v1/projects ",
+            "DELETE /v2/project-1/servers/server-1 ",
+        ]);
+    }
+    if confirmation {
+        expected.push("GET /v2/project-1/servers/server-1 ");
+    }
+    if retained {
+        expected.push("GET /v2/project-1/volumes/vol-data ");
+    }
+    let heads = server.heads();
+    assert_eq!(server.requests(), expected.len());
+    assert_eq!(heads.len(), expected.len());
+    for (head, expected) in heads.iter().zip(expected) {
+        assert!(head.starts_with(expected.as_bytes()));
+    }
+}
+
+pub(super) fn assert_kept_requests(server: &TestServer, second_volume: bool) {
+    let mut expected = vec![
+        "GET /accounts-api/v1/auth/userinfo ",
+        "GET /v1/projects ",
+        "GET /v2/project-1/servers/server-1 ",
+        "GET /v2/project-1/volumes/servers/server-1 ",
+        "GET /accounts-api/v1/auth/userinfo ",
+        "GET /v1/projects ",
+        "DELETE /v2/project-1/servers/server-1 ",
+        "GET /v2/project-1/servers/server-1 ",
+        "GET /v2/project-1/volumes/vol-a ",
+    ];
+    if second_volume {
+        expected.push("GET /v2/project-1/volumes/vol-b ");
+    }
+    let heads = server.heads();
+    assert_eq!(server.requests(), expected.len());
+    assert_eq!(heads.len(), expected.len());
+    for (head, expected) in heads.iter().zip(expected) {
+        assert!(head.starts_with(expected.as_bytes()));
     }
 }

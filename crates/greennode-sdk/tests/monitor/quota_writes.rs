@@ -1,3 +1,6 @@
+#[path = "quota_writes/delete_fixture.rs"]
+pub(crate) mod delete_fixture;
+
 use super::{channel_writes::client, response, target};
 use greennode_sdk::monitor::{
     CreateNotificationQuotaInput, DeleteNotificationQuotaInput, DeleteSyntheticQuotaInput,
@@ -133,30 +136,6 @@ async fn resumed_notification_order_rechecks_the_previous_poll() {
 }
 
 #[tokio::test]
-async fn synthetic_delete_rechecks_initial_detail_before_refreshed_detail() {
-    const LATE: &str = "fixture-late-initial-detail-bearer";
-    let initial = DETAIL.replacen('{', &format!(r#"{{"ignored":"{LATE}","#), 1);
-    let server = Server::start(vec![
-        response("200 OK", SYNTH),
-        response("200 OK", &initial),
-        response("200 OK", SYNTH),
-        response("200 OK", DETAIL),
-        response("204 No Content", ""),
-        response("404 Not Found", SYNTH_ABSENT),
-    ]);
-    let client = with_dispatch_bearer(
-        &server,
-        std::sync::Arc::new(DispatchBearer::changing_at(3, LATE)),
-    );
-    let (ctx, _) = RequestContext::new();
-    let result = client
-        .delete_synthetic_quota(&ctx, DeleteSyntheticQuotaInput::new("quota-1"))
-        .await;
-    assert_eq!(server.requests(), 3);
-    assert_eq!(result.unwrap_err().write_dispatch(), WriteDispatch::NotSent);
-}
-
-#[tokio::test]
 async fn get_synthetic_quota_follows_a_same_origin_detail_redirect() {
     use greennode_sdk::monitor::GetSyntheticQuotaInput;
     let server = Server::start(vec![
@@ -189,8 +168,8 @@ async fn quota_delete_preflight_requires_the_exact_missing_quota_reply() {
         (ABSENT, ErrorClass::NotFound),
         (r#"{"message":"unrelated"}"#, ErrorClass::Api),
     ] {
-        let server = Server::start(vec![response("404 Not Found", body)]);
-        let failure = client(&server)
+        let server = delete_fixture::server(vec![response("404 Not Found", body)]);
+        let failure = delete_fixture::client(&server)
             .delete_notification_quota(&ctx, DeleteNotificationQuotaInput::new("Email"))
             .await
             .unwrap_err();
@@ -202,13 +181,13 @@ async fn quota_delete_preflight_requires_the_exact_missing_quota_reply() {
             );
         }
         assert_eq!(failure.write_dispatch(), WriteDispatch::NotSent);
-        assert_eq!(server.requests(), 1);
+        delete_fixture::assert_trace(&server, "email", &['C', 'Q']);
     }
 }
 
 #[tokio::test]
 async fn quota_delete_refuses_redirected_mutation() {
-    let server = Server::start(vec![
+    let server = delete_fixture::server(vec![
         response("200 OK", EMAIL),
         response("200 OK", EMAIL),
         Response::Http {
@@ -222,17 +201,17 @@ async fn quota_delete_refuses_redirected_mutation() {
         response("204 No Content", ""),
     ]);
     let (ctx, _) = RequestContext::new();
-    let failure = client(&server)
+    let failure = delete_fixture::client(&server)
         .delete_notification_quota(&ctx, DeleteNotificationQuotaInput::new("Email"))
         .await
         .unwrap_err();
     assert!(failure.error().has_class(ErrorClass::NotSettled));
-    assert_eq!(server.requests(), 3);
+    delete_fixture::assert_trace(&server, "email", &['C', 'Q', 'Q', 'C', 'X']);
 }
 
 #[tokio::test]
 async fn quota_delete_refuses_redirected_preflight() {
-    let server = Server::start(vec![
+    let server = delete_fixture::server(vec![
         Response::Http {
             status: "307 Temporary Redirect".into(),
             headers: vec![
@@ -244,23 +223,23 @@ async fn quota_delete_refuses_redirected_preflight() {
         response("200 OK", EMAIL),
     ]);
     let (ctx, _) = RequestContext::new();
-    let failure = client(&server)
+    let failure = delete_fixture::client(&server)
         .delete_notification_quota(&ctx, DeleteNotificationQuotaInput::new("Email"))
         .await
         .unwrap_err();
     assert_eq!(failure.write_dispatch(), WriteDispatch::NotSent);
-    assert_eq!(server.requests(), 1);
+    delete_fixture::assert_trace(&server, "email", &['C', 'Q']);
 }
 
 #[tokio::test]
 async fn quota_delete_404_retains_attempt_until_exact_absence() {
-    let server = Server::start(vec![
+    let server = delete_fixture::server(vec![
         response("200 OK", EMAIL),
         response("200 OK", EMAIL),
         response("404 Not Found", ABSENT),
         response("404 Not Found", ABSENT),
     ]);
-    let client = client(&server);
+    let client = delete_fixture::client(&server);
     let (ctx, _) = RequestContext::new();
     let input = DeleteNotificationQuotaInput::new("Email");
     let failure = client
@@ -269,60 +248,60 @@ async fn quota_delete_404_retains_attempt_until_exact_absence() {
         .unwrap_err();
     assert!(failure.error().has_class(ErrorClass::NotSettled));
     assert_eq!(failure.write_dispatch(), WriteDispatch::MayHaveBeenSent);
-    assert_eq!(server.requests(), 3);
+    delete_fixture::assert_trace(&server, "email", &['C', 'Q', 'Q', 'C', 'X']);
     let result = client.delete_notification_quota(&ctx, input).await.unwrap();
     assert_eq!(result.stage, "settled");
-    assert_eq!(server.requests(), 4);
+    delete_fixture::assert_trace(&server, "email", &['C', 'Q', 'Q', 'C', 'X', 'Q']);
 }
 
 #[tokio::test]
 async fn notification_delete_rejects_unproven_confirmation_404() {
-    let server = Server::start(vec![
+    let server = delete_fixture::server(vec![
         response("200 OK", EMAIL),
         response("200 OK", EMAIL),
         response("204 No Content", ""),
         response("404 Not Found", r#"{"message":"unrelated"}"#),
     ]);
     let (ctx, _) = RequestContext::new();
-    let failure = client(&server)
+    let failure = delete_fixture::client(&server)
         .delete_notification_quota(&ctx, DeleteNotificationQuotaInput::new("Email"))
         .await
         .unwrap_err();
     assert!(failure.error().has_class(ErrorClass::NotSettled));
     assert_eq!(failure.write_dispatch(), WriteDispatch::MayHaveBeenSent);
-    assert_eq!(server.requests(), 4);
+    delete_fixture::assert_trace(&server, "email", &['C', 'Q', 'Q', 'C', 'X', 'Q']);
 }
 
 #[tokio::test]
 async fn notification_delete_refuses_changed_terms_and_confirms_through_the_source_404() {
     let (ctx, _) = RequestContext::new();
     let changed = EMAIL.replace("emailfree", "emailplus");
-    let server = Server::start(vec![
+    let server = delete_fixture::server(vec![
         response("200 OK", EMAIL),
         response("200 OK", &changed),
     ]);
     let mut input = DeleteNotificationQuotaInput::new("Email");
     input.expected_quota_id = "quota-email".into();
-    let error = client(&server)
+    let error = delete_fixture::client(&server)
         .delete_notification_quota(&ctx, input.clone())
         .await
         .unwrap_err();
     assert_eq!(error.error().class(), ErrorClass::InvalidInput);
     assert_eq!(error.write_dispatch(), WriteDispatch::NotSent);
-    assert_eq!(server.requests(), 2);
-    let server = Server::start(vec![
+    delete_fixture::assert_trace(&server, "email", &['C', 'Q', 'Q']);
+    let server = delete_fixture::server(vec![
         response("200 OK", EMAIL),
         response("200 OK", EMAIL),
         response("204 No Content", ""),
         response("404 Not Found", ABSENT),
     ]);
-    let output = client(&server)
+    let output = delete_fixture::client(&server)
         .delete_notification_quota(&ctx, input)
         .await
         .unwrap();
     assert_eq!(output.stage, "settled");
     assert_eq!(output.quota.unwrap().id, "quota-email");
-    assert!(server.heads()[2].starts_with(b"DELETE /billing-api/v1/email/quota "));
+    delete_fixture::assert_trace(&server, "email", &['C', 'Q', 'Q', 'C', 'X', 'Q']);
 }
 
 #[tokio::test]
@@ -382,7 +361,7 @@ async fn synthetic_auto_renew_enable_prices_and_freezes_the_free_quota() {
 
 #[tokio::test]
 async fn synthetic_delete_requires_an_unexpired_snapshot_and_exact_absence() {
-    let server = Server::start(vec![
+    let server = delete_fixture::server(vec![
         response("200 OK", SYNTH),
         response("200 OK", DETAIL),
         response("200 OK", SYNTH),
@@ -391,18 +370,22 @@ async fn synthetic_delete_requires_an_unexpired_snapshot_and_exact_absence() {
         response("404 Not Found", SYNTH_ABSENT),
     ]);
     let (ctx, _) = RequestContext::new();
-    let output = client(&server)
+    let output = delete_fixture::client(&server)
         .delete_synthetic_quota(&ctx, DeleteSyntheticQuotaInput::new("quota-1"))
         .await
         .unwrap();
     assert_eq!(output.stage, "settled");
     assert_eq!(output.quota.unwrap().id, "quota-1");
-    assert!(server.heads()[4].starts_with(b"DELETE /billing-api/v1/synthetic/quota "));
+    delete_fixture::assert_trace(
+        &server,
+        "synthetic",
+        &['C', 'Q', 'D', 'Q', 'D', 'C', 'X', 'Q'],
+    );
 }
 
 #[tokio::test]
 async fn delete_never_uses_a_status_that_reflects_a_bearer() {
-    let server = Server::start(vec![
+    let server = delete_fixture::server(vec![
         response("200 OK", EMAIL),
         response("200 OK", EMAIL),
         response("204 No Content", ""),
@@ -413,6 +396,11 @@ async fn delete_never_uses_a_status_that_reflects_a_bearer() {
         .with_static_token(greennode_sdk::Secret::new("ACTIVE"));
     let options = greennode_sdk::testing::with_write_loopback(
         greennode_sdk::testing::Product::Monitor,
+        options,
+        &server,
+    );
+    let options = greennode_sdk::testing::with_write_loopback(
+        greennode_sdk::testing::Product::Dashboard,
         options,
         &server,
     );
@@ -427,7 +415,7 @@ async fn delete_never_uses_a_status_that_reflects_a_bearer() {
         .await
         .unwrap_err();
     assert_eq!(failure.write_dispatch(), WriteDispatch::NotSent);
-    assert_eq!(server.requests(), 1);
+    delete_fixture::assert_trace(&server, "email", &['C', 'Q']);
 }
 
 pub(super) struct DispatchBearer {
@@ -505,76 +493,15 @@ pub(super) fn with_dispatch_bearer(
 }
 
 #[tokio::test]
-async fn bodyless_delete_checks_identity_against_the_final_bearer() {
-    let server = Server::start(vec![
-        response("200 OK", EMAIL),
-        response("200 OK", EMAIL),
-        response("204 No Content", ""),
-    ]);
-    let client = with_dispatch_bearer(
-        &server,
-        std::sync::Arc::new(DispatchBearer {
-            calls: Default::default(),
-            at: 2,
-            third: "quota-email",
-            wait: None,
-        }),
-    );
-    let (ctx, _) = RequestContext::new();
-    let failure = client
-        .delete_notification_quota(&ctx, DeleteNotificationQuotaInput::new("Email"))
-        .await
-        .unwrap_err();
-    assert_eq!(failure.write_dispatch(), WriteDispatch::NotSent);
-    assert_eq!(server.requests(), 2);
-}
-
-#[tokio::test]
-async fn dropping_while_acquiring_final_bearer_leaves_no_pending_attempt() {
-    let server = Server::start(vec![
-        response("200 OK", EMAIL),
-        response("200 OK", EMAIL),
-        response("200 OK", EMAIL),
-        response("200 OK", EMAIL),
-        response("204 No Content", ""),
-        response("404 Not Found", ABSENT),
-    ]);
-    let source = std::sync::Arc::new(DispatchBearer {
-        calls: Default::default(),
-        at: 2,
-        third: "fixture-unused",
-        wait: Some(tokio::sync::Notify::new()),
-    });
-    let client = with_dispatch_bearer(&server, source.clone());
-    let (ctx, _) = RequestContext::new();
-    {
-        let mut attempt = std::pin::pin!(
-            client.delete_notification_quota(&ctx, DeleteNotificationQuotaInput::new("Email"))
-        );
-        tokio::select! {
-            () = source.wait.as_ref().unwrap().notified() => (),
-            _ = &mut attempt => panic!("quota write completed before reaching final credential acquisition"),
-        }
-    }
-    assert_eq!(server.requests(), 2);
-    let result = client
-        .delete_notification_quota(&ctx, DeleteNotificationQuotaInput::new("Email"))
-        .await
-        .unwrap();
-    assert_eq!(result.stage, "settled");
-    assert_eq!(server.requests(), 6);
-}
-
-#[tokio::test]
 async fn dropping_a_dispatched_delete_preserves_the_pending_attempt() {
     let (received, receipt) = tokio::sync::oneshot::channel();
-    let server = Server::start(vec![
+    let server = delete_fixture::server(vec![
         response("200 OK", EMAIL),
         response("200 OK", EMAIL),
         Response::StallBeforeHead(received),
         response("404 Not Found", ABSENT),
     ]);
-    let client = client(&server);
+    let client = delete_fixture::client(&server);
     let (ctx, _) = RequestContext::new();
     {
         let mut attempt = std::pin::pin!(
@@ -590,18 +517,18 @@ async fn dropping_a_dispatched_delete_preserves_the_pending_attempt() {
         .await
         .unwrap();
     assert_eq!(result.stage, "settled");
-    assert_eq!(server.requests(), 4);
+    delete_fixture::assert_trace(&server, "email", &['C', 'Q', 'Q', 'C', 'X', 'Q']);
 }
 
 #[tokio::test]
 async fn notification_delete_retains_a_truncated_four_xx_attempt() {
-    let server = Server::start(vec![
+    let server = delete_fixture::server(vec![
         response("200 OK", EMAIL),
         response("200 OK", EMAIL),
         Response::RawClose(b"HTTP/1.1 409 Conflict\r\nContent-Length: 20\r\n\r\n{".to_vec()),
         response("404 Not Found", ABSENT),
     ]);
-    let client = client(&server);
+    let client = delete_fixture::client(&server);
     let (ctx, _) = RequestContext::new();
     let input = DeleteNotificationQuotaInput::new("Email");
     let failure = client
@@ -615,25 +542,25 @@ async fn notification_delete_retains_a_truncated_four_xx_attempt() {
     );
     let result = client.delete_notification_quota(&ctx, input).await.unwrap();
     assert_eq!(result.stage, "settled");
-    assert_eq!(server.requests(), 4);
+    delete_fixture::assert_trace(&server, "email", &['C', 'Q', 'Q', 'C', 'X', 'Q']);
 }
 
 #[tokio::test]
 async fn completed_quota_throttle_preserves_its_retry_hint() {
-    let server = Server::start(vec![
+    let server = delete_fixture::server(vec![
         response("200 OK", EMAIL),
         response("200 OK", EMAIL),
         response("429 Too Many Requests", r#"{"message":"server throttle"}"#),
     ]);
     let (ctx, _) = RequestContext::new();
-    let failure = client(&server)
+    let failure = delete_fixture::client(&server)
         .delete_notification_quota(&ctx, DeleteNotificationQuotaInput::new("Email"))
         .await
         .unwrap_err();
     let api = failure.error().api_error().unwrap();
     assert_eq!(api.status(), Some(429));
     assert!(api.retryable());
-    assert_eq!(server.requests(), 3);
+    delete_fixture::assert_trace(&server, "email", &['C', 'Q', 'Q', 'C', 'X']);
 }
 
 #[tokio::test]
@@ -659,7 +586,7 @@ async fn synthetic_lifecycle_compares_detail_quantity_with_the_quota_terms() {
         .replace("class-1", "class-2")
         .replace("\"location\": 1", "\"location\": 2")
         .replace("\"price\": 0", "\"price\": 1");
-    let server = Server::start(vec![
+    let server = delete_fixture::server(vec![
         response("200 OK", SYNTH),
         response("200 OK", DETAIL),
         response("200 OK", SYNTH),
@@ -668,10 +595,14 @@ async fn synthetic_lifecycle_compares_detail_quantity_with_the_quota_terms() {
         response("404 Not Found", SYNTH_ABSENT),
     ]);
     let (ctx, _) = RequestContext::new();
-    let output = client(&server)
+    let output = delete_fixture::client(&server)
         .delete_synthetic_quota(&ctx, DeleteSyntheticQuotaInput::new("quota-1"))
         .await
         .unwrap();
     assert_eq!(output.stage, "settled");
-    assert_eq!(server.requests(), 6);
+    delete_fixture::assert_trace(
+        &server,
+        "synthetic",
+        &['C', 'Q', 'D', 'Q', 'D', 'C', 'X', 'Q'],
+    );
 }

@@ -9,7 +9,9 @@ use std::ffi::{OsStr, OsString};
 use std::process::ExitCode;
 
 use greennode::cli::{Invocation, run_invocation};
-use greennode_sdk::testing::{Product, Response, Server, with_product_loopback};
+use greennode_sdk::testing::{
+    Product, Response, Server, with_product_loopback, with_write_loopback,
+};
 use greennode_sdk::{
     ConfigOptions, ConfigSource, EndpointOverrides, RequestContext, Secret, SystemClock,
 };
@@ -52,6 +54,22 @@ async fn invoke_with_options(
 ) -> (ExitCode, Vec<u8>, Vec<u8>) {
     let (context, _) = RequestContext::new();
     let (mut stdin, mut stdout, mut stderr) = (std::io::empty(), Vec::new(), Vec::new());
+    let options = with_product_loopback(
+        Product::Vserver,
+        options.with_endpoint_overrides(EndpointOverrides {
+            vserver: Some(format!("{}/", server.origin)),
+            portal: Some(format!("{}/portal/", server.origin)),
+            ..Default::default()
+        }),
+        server,
+    );
+    let options = if args[0] == "delete-server" {
+        let options = with_write_loopback(Product::Vserver, options, server);
+        let options = with_write_loopback(Product::Portal, options, server);
+        with_write_loopback(Product::Dashboard, options, server)
+    } else {
+        options
+    };
     let status = run_invocation(Invocation {
         args: ["greennode", "--region", "hcm-3", "compute"]
             .into_iter()
@@ -59,15 +77,7 @@ async fn invoke_with_options(
             .map(OsString::from)
             .collect(),
         source: &Source,
-        config_options: with_product_loopback(
-            Product::Vserver,
-            options.with_endpoint_overrides(EndpointOverrides {
-                vserver: Some(format!("{}/", server.origin)),
-                portal: Some(format!("{}/portal/", server.origin)),
-                ..Default::default()
-            }),
-            server,
-        ),
+        config_options: options,
         stdin: &mut stdin,
         stdout: &mut stdout,
         stderr: &mut stderr,
@@ -586,22 +596,33 @@ async fn quotes_and_server_orders_match_go_goldens() {
         ),
     ] {
         for format in ["json", "table", "text"] {
-            let server = Server::start(
-                routes
-                    .iter()
-                    .map(|(_, status, name)| {
-                        let body = if name.is_empty() {
-                            String::new()
-                        } else {
-                            std::fs::read_to_string(root.join(format!(
-                                "../greennode-sdk/tests/fixtures/compute/{name}.json"
-                            )))
-                            .unwrap()
-                        };
-                        response(status, &body)
-                    })
-                    .collect(),
-            );
+            let replies: Vec<_> = routes
+                .iter()
+                .map(|(_, status, name)| {
+                    let body = if name.is_empty() {
+                        String::new()
+                    } else {
+                        std::fs::read_to_string(root.join(format!(
+                            "../greennode-sdk/tests/fixtures/compute/{name}.json"
+                        )))
+                        .unwrap()
+                    };
+                    response(status, &body)
+                })
+                .collect();
+            let server = if command == "delete-server" {
+                Server::start_with_probes(
+                    replies,
+                    "/accounts-api/v1/auth/userinfo",
+                    r#"{"userId":"user-1","accountId":1,"userType":"iam-user"}"#,
+                    Some((
+                        "/v1/projects",
+                        r#"{"projects":[{"projectId":"proj-1","region":"hcm-3"}]}"#,
+                    )),
+                )
+            } else {
+                Server::start(replies)
+            };
             let mut args = vec![command, "--project-id", "proj-1", "--output", format];
             if command.starts_with("quote-") {
                 args.push("--read-only");
@@ -617,13 +638,21 @@ async fn quotes_and_server_orders_match_go_goldens() {
                 "{command}/{format}"
             );
             let heads = server.heads();
-            assert_eq!(heads.len(), routes.len());
-            assert!(
-                heads
-                    .iter()
-                    .zip(routes)
-                    .all(|(head, (route, _, _))| head.starts_with(route.as_bytes()))
-            );
+            let mut expected = Vec::new();
+            if command == "delete-server" {
+                expected.extend(["GET /accounts-api/v1/auth/userinfo ", "GET /v1/projects "]);
+            }
+            for (route, _, _) in routes {
+                if command == "delete-server" && route.starts_with("DELETE ") {
+                    expected.extend(["GET /accounts-api/v1/auth/userinfo ", "GET /v1/projects "]);
+                }
+                expected.push(*route);
+            }
+            assert_eq!(server.requests(), expected.len());
+            assert_eq!(heads.len(), expected.len());
+            for (head, route) in heads.iter().zip(expected) {
+                assert!(head.starts_with(route.as_bytes()));
+            }
         }
     }
 }

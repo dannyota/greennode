@@ -22,9 +22,10 @@ use super::*;
 
 #[tokio::test]
 async fn vpc_delete_refuses_lone_aliased_guard_fields() {
-    let server = Server::start(vec![reply("200 OK", r#"{"id":"vpc-1","ServerCount":1}"#)]);
+    let server =
+        delete_absence::locked_server(vec![reply("200 OK", r#"{"id":"vpc-1","ServerCount":1}"#)]);
     let (ctx, _) = RequestContext::new();
-    let error = client(&server)
+    let error = delete_absence::client(&server)
         .delete_vpc(
             &ctx,
             DeleteVpcInput {
@@ -36,7 +37,7 @@ async fn vpc_delete_refuses_lone_aliased_guard_fields() {
         .unwrap_err();
     assert_eq!(error.write_dispatch(), WriteDispatch::NotSent);
     assert_eq!(error.error().api_error().unwrap().code(), "InvalidResponse");
-    assert_eq!(server.requests(), 1);
+    delete_absence::assert_locked_requests(&server, "vpc", false, false);
 }
 
 #[tokio::test]

@@ -26,65 +26,84 @@ impl Client {
             )
             .map_err(preflight)?;
             let mut run = self.start_child(DELETE_LISTENER)?;
+            run.begin_delete_lock(Kind::Listener, glb, id)
+                .map_err(preflight)?;
             run.screen_input(ctx, &json!([glb, id]))
                 .map_err(preflight)?;
-            let parent = run
-                .parent(ctx, glb, &SourceSet::default())
-                .await
-                .map_err(preflight)?;
-            let region = run.region(ctx, &parent).await.map_err(preflight)?;
-            let mut sources = region.sources().map_err(preflight)?.clone();
-            let listener = run
-                .read_guard::<ListenerWire>(ctx, LISTENER, &[glb, id], false, &sources)
-                .await
-                .map_err(preflight)?;
-            let listeners = run.listeners(ctx, glb, &sources).await.map_err(preflight)?;
-            let row = listener.recheck(&run.0.evidence).map_err(preflight)?;
-            if row.id != id
-                || row.glb != glb
-                || row.protocol != TCP
-                || !active(&row.status)
-                || !matches!(listeners.recheck(&run.0.evidence).map_err(preflight)?.as_slice(), [row] if row.id == id)
-                || !PathIds::Strict.allows(&row.pool)
-            {
-                return Err(preflight(refuse(
-                    "the listener is not an eligible sole TCP listener",
-                )));
+            for _ in 0..2 {
+                let attempt = async {
+                    let parent = run
+                        .parent(ctx, glb, &SourceSet::default())
+                        .await
+                        .map_err(preflight)?;
+                    let region = run.region(ctx, &parent).await.map_err(preflight)?;
+                    let mut sources = region.sources().map_err(preflight)?.clone();
+                    let listener = run
+                        .read_guard::<ListenerWire>(ctx, LISTENER, &[glb, id], false, &sources)
+                        .await
+                        .map_err(preflight)?;
+                    let listeners = run.listeners(ctx, glb, &sources).await.map_err(preflight)?;
+                    let row = listener.recheck(&run.0.evidence).map_err(preflight)?;
+                    if row.id != id
+                        || row.glb != glb
+                        || row.protocol != TCP
+                        || !active(&row.status)
+                        || !matches!(listeners.recheck(&run.0.evidence).map_err(preflight)?.as_slice(), [row] if row.id == id)
+                        || !PathIds::Strict.allows(&row.pool)
+                    {
+                        return Err(preflight(refuse(
+                            "the listener is not an eligible sole TCP listener",
+                        )));
+                    }
+                    sources.extend(listener.sources().map_err(preflight)?);
+                    sources.extend(listeners.sources().map_err(preflight)?);
+                    let pool = run
+                        .in_pool(ctx, glb, &row.pool, &sources)
+                        .await
+                        .map_err(preflight)?;
+                    if !stable(pool.recheck(&run.0.evidence).map_err(preflight)?) {
+                        return Err(preflight(refuse("the pool is not in a stable state")));
+                    }
+                    sources.extend(pool.sources().map_err(preflight)?);
+                    let group = run
+                        .sole_group(ctx, glb, &row.pool, &sources)
+                        .await
+                        .map_err(preflight)?;
+                    let evidence = &run.0.evidence;
+                    listeners.recheck(evidence).map_err(preflight)?;
+                    let listener = listener.recheck(evidence).map_err(preflight)?;
+                    pool.recheck(evidence).map_err(preflight)?;
+                    let group_row = group.recheck(evidence).map_err(preflight)?;
+                    if group_row.region != *region.recheck(evidence).map_err(preflight)? {
+                        return Err(preflight(refuse(
+                            "the member group is not the expected private group in the configured region",
+                        )));
+                    }
+                    sources.extend(group.sources().map_err(preflight)?);
+                    let plan = DeletePlan {
+                        kind: Kind::Listener,
+                        glb,
+                        id,
+                        pool: &listener.pool,
+                        group: &group,
+                        sources: &sources,
+                    };
+                    run.delete(ctx, plan, DeleteListenerOutput::new).await
+                }.await;
+                match attempt {
+                    Err(_)
+                        if run
+                            .0
+                            .lock
+                            .as_ref()
+                            .is_some_and(|lock| lock.restart_after_unauthorized()) =>
+                    {
+                        continue;
+                    }
+                    result => return result,
+                }
             }
-            sources.extend(listener.sources().map_err(preflight)?);
-            sources.extend(listeners.sources().map_err(preflight)?);
-            let pool = run
-                .in_pool(ctx, glb, &row.pool, &sources)
-                .await
-                .map_err(preflight)?;
-            if !stable(pool.recheck(&run.0.evidence).map_err(preflight)?) {
-                return Err(preflight(refuse("the pool is not in a stable state")));
-            }
-            sources.extend(pool.sources().map_err(preflight)?);
-            let group = run
-                .sole_group(ctx, glb, &row.pool, &sources)
-                .await
-                .map_err(preflight)?;
-            let evidence = &run.0.evidence;
-            listeners.recheck(evidence).map_err(preflight)?;
-            let listener = listener.recheck(evidence).map_err(preflight)?;
-            pool.recheck(evidence).map_err(preflight)?;
-            let group_row = group.recheck(evidence).map_err(preflight)?;
-            if group_row.region != *region.recheck(evidence).map_err(preflight)? {
-                return Err(preflight(refuse(
-                    "the member group is not the expected private group in the configured region",
-                )));
-            }
-            sources.extend(group.sources().map_err(preflight)?);
-            let plan = DeletePlan {
-                kind: Kind::Listener,
-                glb,
-                id,
-                pool: &listener.pool,
-                group: &group,
-                sources: &sources,
-            };
-            run.delete(ctx, plan, DeleteListenerOutput::new).await
+            Err(not_sent(Error::new(ErrorClass::Auth)))
         })
     }
 
@@ -99,55 +118,76 @@ impl Client {
             let (glb, id) = (input.load_balancer_id.as_str(), input.pool_id.as_str());
             ids(DELETE_POOL, &[("LoadBalancerID", glb), ("PoolID", id)]).map_err(preflight)?;
             let mut run = self.start_child(DELETE_POOL)?;
+            run.begin_delete_lock(Kind::Pool, glb, id)
+                .map_err(preflight)?;
             run.screen_input(ctx, &json!([glb, id]))
                 .map_err(preflight)?;
-            let parent = run
-                .parent(ctx, glb, &SourceSet::default())
-                .await
-                .map_err(preflight)?;
-            let region = run.region(ctx, &parent).await.map_err(preflight)?;
-            let mut sources = region.sources().map_err(preflight)?.clone();
-            let pool = run
-                .in_pool(ctx, glb, id, &sources)
-                .await
-                .map_err(preflight)?;
-            if !stable(pool.recheck(&run.0.evidence).map_err(preflight)?) {
-                return Err(preflight(refuse("the pool is not in a stable state")));
+            for _ in 0..2 {
+                let attempt = async {
+                    let parent = run
+                        .parent(ctx, glb, &SourceSet::default())
+                        .await
+                        .map_err(preflight)?;
+                    let region = run.region(ctx, &parent).await.map_err(preflight)?;
+                    let mut sources = region.sources().map_err(preflight)?.clone();
+                    let pool = run
+                        .in_pool(ctx, glb, id, &sources)
+                        .await
+                        .map_err(preflight)?;
+                    if !stable(pool.recheck(&run.0.evidence).map_err(preflight)?) {
+                        return Err(preflight(refuse("the pool is not in a stable state")));
+                    }
+                    sources.extend(pool.sources().map_err(preflight)?);
+                    let listeners = run
+                        .no_listeners(ctx, glb, &sources)
+                        .await
+                        .map_err(preflight)?;
+                    sources.extend(listeners.sources().map_err(preflight)?);
+                    let group = run
+                        .sole_group(ctx, glb, id, &sources)
+                        .await
+                        .map_err(preflight)?;
+                    let evidence = &run.0.evidence;
+                    pool.recheck(evidence).map_err(preflight)?;
+                    let group_row = group.recheck(evidence).map_err(preflight)?;
+                    if group_row.region != *region.recheck(evidence).map_err(preflight)? {
+                        return Err(preflight(refuse(
+                            "the member group is not the expected private group with one backend",
+                        )));
+                    }
+                    if !healthy(&group_row.status)
+                        || !member(group_row).is_some_and(|m| healthy(&m.status))
+                    {
+                        return Err(preflight(refuse(
+                            "the backend row is not settled; wait for a health status",
+                        )));
+                    }
+                    sources.extend(group.sources().map_err(preflight)?);
+                    let plan = DeletePlan {
+                        kind: Kind::Pool,
+                        glb,
+                        id,
+                        pool: id,
+                        group: &group,
+                        sources: &sources,
+                    };
+                    run.delete(ctx, plan, DeletePoolOutput::new).await
+                }
+                .await;
+                match attempt {
+                    Err(_)
+                        if run
+                            .0
+                            .lock
+                            .as_ref()
+                            .is_some_and(|lock| lock.restart_after_unauthorized()) =>
+                    {
+                        continue;
+                    }
+                    result => return result,
+                }
             }
-            sources.extend(pool.sources().map_err(preflight)?);
-            let listeners = run
-                .no_listeners(ctx, glb, &sources)
-                .await
-                .map_err(preflight)?;
-            sources.extend(listeners.sources().map_err(preflight)?);
-            let group = run
-                .sole_group(ctx, glb, id, &sources)
-                .await
-                .map_err(preflight)?;
-            let evidence = &run.0.evidence;
-            pool.recheck(evidence).map_err(preflight)?;
-            let group_row = group.recheck(evidence).map_err(preflight)?;
-            if group_row.region != *region.recheck(evidence).map_err(preflight)? {
-                return Err(preflight(refuse(
-                    "the member group is not the expected private group with one backend",
-                )));
-            }
-            if !healthy(&group_row.status) || !member(group_row).is_some_and(|m| healthy(&m.status))
-            {
-                return Err(preflight(refuse(
-                    "the backend row is not settled; wait for a health status",
-                )));
-            }
-            sources.extend(group.sources().map_err(preflight)?);
-            let plan = DeletePlan {
-                kind: Kind::Pool,
-                glb,
-                id,
-                pool: id,
-                group: &group,
-                sources: &sources,
-            };
-            run.delete(ctx, plan, DeletePoolOutput::new).await
+            Err(not_sent(Error::new(ErrorClass::Auth)))
         })
     }
 }
@@ -168,6 +208,82 @@ struct DeletePlan<'a> {
 }
 
 impl Child<'_> {
+    fn begin_delete_lock(&mut self, kind: Kind, glb: &str, id: &str) -> Result<(), Box<Error>> {
+        use crate::wire::product::target_lock::{TargetLock, TargetRequest};
+        let session = &self.0.client.session;
+        if !session.locked_delete_endpoints_allowed() {
+            return Err(Box::new(Error::new(ErrorClass::InvalidConfig)));
+        }
+        let invalid = || {
+            Box::new(crate::wire::product::operation::unsafe_guard_response(
+                self.0.id,
+            ))
+        };
+        let base = session
+            .endpoints()
+            .global_load_balancer
+            .as_ref()
+            .ok_or_else(invalid)?;
+        let dashboard = session.endpoints().dashboard.as_ref().ok_or_else(invalid)?;
+        let route = |parts: &[&str]| -> Result<url::Url, Box<Error>> {
+            url::Url::parse(
+                &base
+                    .route("v1/global-load-balancers", parts)
+                    .map_err(|_| invalid())?,
+            )
+            .map_err(|_| invalid())
+        };
+        let (template, collection) = match kind {
+            Kind::Pool => (POOL, "global-pools"),
+            Kind::Listener => (LISTENER, "global-listeners"),
+        };
+        let target = route(&[glb, collection, id])?;
+        let caller = url::Url::parse(
+            &dashboard
+                .route("accounts-api/v1/auth/userinfo", &[])
+                .map_err(|_| invalid())?,
+        )
+        .map_err(|_| invalid())?;
+        let make = |op, method, template, url| {
+            TargetRequest::new(op, method, template, url, bytes::Bytes::new())
+        };
+        let mut lock = TargetLock::new(
+            make(self.0.id, Method::GET, template, target.clone()),
+            vec![make(
+                "iam.GetCallerIdentity",
+                Method::GET,
+                "accounts-api/v1/auth/userinfo",
+                caller,
+            )],
+            make(self.0.id, Method::DELETE, template, target.clone()),
+            vec![make(self.0.id, Method::GET, template, target)],
+            (session.region(), "glb", None, false),
+        )?;
+        lock.declare_guard(make(self.0.id, Method::GET, PARENT, route(&[glb])?))?;
+        lock.declare_guard(make(
+            self.0.id,
+            Method::GET,
+            POOLS,
+            route(&[glb, "global-pools"])?,
+        ))?;
+        lock.declare_guard(make(
+            self.0.id,
+            Method::GET,
+            LISTENERS,
+            route(&[glb, "global-listeners"])?,
+        ))?;
+        if matches!(kind, Kind::Pool) {
+            lock.declare_guard(make(
+                self.0.id,
+                Method::GET,
+                GROUPS,
+                route(&[glb, "global-pools", id, "pool-members"])?,
+            ))?;
+        }
+        self.0.lock = Some(std::sync::Arc::new(lock));
+        Ok(())
+    }
+
     async fn in_pool(
         &mut self,
         ctx: &RequestContext,
@@ -221,6 +337,34 @@ impl Child<'_> {
             Kind::Pool => POOL,
             Kind::Listener => LISTENER,
         };
+        let invalid = || {
+            not_sent(crate::wire::product::operation::unsafe_guard_response(
+                self.0.id,
+            ))
+        };
+        if matches!(plan.kind, Kind::Listener) {
+            let lock = self
+                .0
+                .lock
+                .as_mut()
+                .and_then(std::sync::Arc::get_mut)
+                .ok_or_else(invalid)?;
+            lock.declare_glb_pool_waits(plan.pool)
+                .map_err(|error| not_sent(*error))?;
+        }
+        let project = self
+            .0
+            .client
+            .session
+            .project_id_context(ctx)
+            .await
+            .map_err(|error| not_sent(*error))?;
+        self.0
+            .lock
+            .as_ref()
+            .ok_or_else(invalid)?
+            .activate(&self.0.evidence, plan.sources, project.as_deref())
+            .map_err(|error| not_sent(*error))?;
         self.send(
             ctx,
             template,

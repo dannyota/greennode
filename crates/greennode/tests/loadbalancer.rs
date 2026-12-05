@@ -1,3 +1,6 @@
+#[path = "loadbalancer/delete_fixture.rs"]
+mod delete_fixture;
+use delete_fixture::{assert_locked_plan, locked_delete_server};
 #[path = "loadbalancer/create_writes.rs"]
 mod create_writes;
 
@@ -5,7 +8,9 @@ use std::ffi::{OsStr, OsString};
 use std::process::ExitCode;
 
 use greennode::cli::{Invocation, run_invocation};
-use greennode_sdk::testing::{Product, Response, Server, with_product_loopback};
+use greennode_sdk::testing::{
+    Product, Response, Server, with_product_loopback, with_write_loopback,
+};
 use greennode_sdk::{
     ConfigOptions, ConfigSource, EndpointOverrides, RequestContext, Secret, SystemClock,
 };
@@ -178,6 +183,18 @@ async fn invoke(server: &Server, args: &[&str], terminal: bool) -> (ExitCode, Ve
             }),
         server,
     );
+    let locked = matches!(
+        args[0],
+        "delete-load-balancer" | "delete-listener" | "delete-pool"
+    );
+    let options = if locked {
+        let options = with_write_loopback(Product::Vlb, options, server);
+        let options = with_write_loopback(Product::Portal, options, server);
+        let options = with_write_loopback(Product::Vserver, options, server);
+        with_write_loopback(Product::Dashboard, options, server)
+    } else {
+        options
+    };
     invoke_options(args, terminal, options, &mut std::io::empty()).await
 }
 
@@ -487,7 +504,11 @@ async fn deletes_match_go_goldens_and_regional_routes() {
                 responses.push(response("404 Not Found", r#"{"message":"The load balancer lb-1 was not found in the requested project inventory"}"#));
                 methods.push("GET");
             }
-            let server = Server::start(responses);
+            let server = if id == "lb-1" {
+                locked_delete_server(responses)
+            } else {
+                Server::start(responses)
+            };
             let (exit, stdout, stderr) = invoke(
                 &server,
                 &[
@@ -509,9 +530,17 @@ async fn deletes_match_go_goldens_and_regional_routes() {
                 "tests/fixtures/loadbalancer/{command}.{format}.golden"
             ));
             assert_eq!(stdout, std::fs::read(golden).unwrap(), "{command}/{format}");
-            assert_eq!(server.requests(), methods.len());
-            for (head, method) in server.heads().iter().zip(methods) {
-                assert!(head.starts_with(format!("{method} {route} ").as_bytes()));
+            if id == "lb-1" {
+                let plan: Vec<_> = methods
+                    .iter()
+                    .map(|method| (*method, route.to_owned()))
+                    .collect();
+                assert_locked_plan(&server, &plan);
+            } else {
+                assert_eq!(server.requests(), methods.len());
+                for (head, method) in server.heads().iter().zip(methods) {
+                    assert!(head.starts_with(format!("{method} {route} ").as_bytes()));
+                }
             }
         }
     }

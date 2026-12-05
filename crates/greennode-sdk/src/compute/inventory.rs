@@ -185,14 +185,29 @@ impl Client {
         attempt_check: Option<AttemptCheck<'_>>,
         sources: &SourceSet,
     ) -> Result<Guarded<Server>, Failure<O>> {
+        self.server_guard_source_locked(ctx, id, evidence, (attempt_check, sources, None))
+            .await
+    }
+
+    pub(super) async fn server_guard_source_locked<O>(
+        &self,
+        ctx: &RequestContext,
+        id: &str,
+        evidence: &mut Evidence,
+        (attempt_check, sources, target_lock): (
+            Option<AttemptCheck<'_>>,
+            &SourceSet,
+            Option<&crate::wire::product::target_lock::TargetLock>,
+        ),
+    ) -> Result<Guarded<Server>, Failure<O>> {
         GET_SERVER.path("ServerID", id).map_err(failure)?;
         let ctx = self.server_deadline(ctx);
-        self.read_guard_source(
+        self.read_guard_source_locked(
             &ctx,
             &GET_SERVER,
             (&[id], &[]),
             evidence,
-            (sources, ReceiptClass::Ordinary, attempt_check),
+            (sources, ReceiptClass::Ordinary, attempt_check, target_lock),
             |envelope, evidence| {
                 let server: Server = envelope.field("data", &GET_SERVER, evidence)?;
                 if server.uuid != id {

@@ -147,6 +147,11 @@ impl Client {
     ) -> Result<DeleteVpcOutput, Failure<DeleteVpcOutput>> {
         crate::wire::product::exit::finish!("network.DeleteVPC", async {
             crate::wire::product::exit::record_origins_unset!(self.session, input; vpc_id, no_wait);
+            if !self.session.locked_delete_endpoints_allowed() {
+                return Err(not_sent(crate::Error::new(
+                    crate::ErrorClass::InvalidConfig,
+                )));
+            }
             let mut write = Write::new(
                 self,
                 ctx,
@@ -155,7 +160,11 @@ impl Client {
             let id = &input.vpc_id;
             let resource = format!("VPC {id}");
             write.check(DELETE.id, &[], &[("VPCID", id)])?;
-            let row = write.vpc(ctx, id).await.map_err(|error| {
+            write
+                .begin_locked_delete(DELETE, id, "networks", "network.GetVPC")
+                .await
+                .map_err(not_sent)?;
+            let row = write.locked_vpc(ctx, id).await.map_err(|error| {
                 if crate::wire::product::absence::is_not_found_diagnostic(&error) {
                     if error
                         .message_id_absence_sources(super::wire::VPC_ABSENCE, &[id])
@@ -193,6 +202,7 @@ impl Client {
                 );
                 return Err(not_sent(write.in_use(&message)));
             }
+            write.activate_locked_delete().await.map_err(not_sent)?;
             let _ = write.send(DELETE, &[id], None).await?;
             if input.no_wait {
                 return Ok(DeleteVpcOutput {});

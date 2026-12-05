@@ -287,9 +287,18 @@ pub(crate) struct Attempt<'a> {
     request: Request<Full<Bytes>>,
     admission: Option<(crate::wire::product::evidence::SharedIndex, u64)>,
     sources: Option<&'a crate::wire::product::guard::SourceSet>,
+    target_handoff: Option<crate::wire::product::target_lock::Handoff<'a>>,
 }
 
 impl<'a> Attempt<'a> {
+    pub(crate) fn with_target_handoff(
+        mut self,
+        target_handoff: Option<crate::wire::product::target_lock::Handoff<'a>>,
+    ) -> Self {
+        self.target_handoff = target_handoff;
+        self
+    }
+
     pub(crate) fn with_sources(
         mut self,
         sources: Option<&'a crate::wire::product::guard::SourceSet>,
@@ -306,6 +315,7 @@ impl From<Request<Full<Bytes>>> for Attempt<'_> {
             request,
             admission: None,
             sources: None,
+            target_handoff: None,
         }
     }
 }
@@ -326,6 +336,7 @@ pub(crate) fn admit<'a>(
         request,
         admission: Some((shared, approval)),
         sources: None,
+        target_handoff: None,
     })
 }
 
@@ -404,6 +415,7 @@ async fn once_inner(
         mut request,
         admission,
         sources,
+        target_handoff,
     }: Attempt<'_>,
     cap: usize,
     encoding: Encoding,
@@ -449,13 +461,25 @@ async fn once_inner(
     let mut request = Box::pin(match admission {
         Some((shared, approval)) => shared
             .handoff(approval, || {
+                let _target_guard = target_handoff
+                    .as_ref()
+                    .map(crate::wire::product::target_lock::Handoff::acquire)
+                    .transpose()
+                    .ok()?;
                 sources
                     .is_none_or(crate::wire::product::guard::SourceSet::acknowledgements_current)
                     .then(|| client.request(request))
             })
             .flatten()
             .ok_or(Error::CredentialAdmission)?,
-        None => client.request(request),
+        None => {
+            let _target_guard = target_handoff
+                .as_ref()
+                .map(crate::wire::product::target_lock::Handoff::acquire)
+                .transpose()
+                .map_err(|_| Error::CredentialAdmission)?;
+            client.request(request)
+        }
     });
     let send = poll_fn(|cx| {
         if !evidence.attempted {

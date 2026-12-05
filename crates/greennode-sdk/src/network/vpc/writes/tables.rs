@@ -108,6 +108,11 @@ impl Client {
     ) -> Result<DeleteRouteTableOutput, Failure<DeleteRouteTableOutput>> {
         crate::wire::product::exit::finish!("network.DeleteRouteTable", async {
             crate::wire::product::exit::record_origins_unset!(self.session, input; route_table_id, no_wait);
+            if !self.session.locked_delete_endpoints_allowed() {
+                return Err(not_sent(crate::Error::new(
+                    crate::ErrorClass::InvalidConfig,
+                )));
+            }
             let mut write = Write::new(
                 self,
                 ctx,
@@ -116,7 +121,11 @@ impl Client {
             let id = &input.route_table_id;
             let op = DELETE.id;
             write.check(op, &[], &[("RouteTableID", id)])?;
-            let table = write.table(ctx, id).await.map_err(|error| {
+            write
+                .begin_locked_delete(DELETE, id, "route-table", "network.GetRouteTable")
+                .await
+                .map_err(not_sent)?;
+            let table = write.locked_table(ctx, id).await.map_err(|error| {
                 if crate::wire::product::absence::is_not_found_diagnostic(&error) {
                     if error
                         .message_id_absence_sources(super::wire::ROUTE_TABLE_ABSENCE, &[id])
@@ -156,6 +165,7 @@ impl Client {
                 return Err(not_sent(write.guard_error(NetworkWriteError::DefaultResource,
                 &format!("{op}: route table is the VPC's main route table and a subnet names no route table, so it relies on this one"))));
             }
+            write.activate_locked_delete().await.map_err(not_sent)?;
             let _ = write.send(DELETE, &[id], None).await?;
             if input.no_wait {
                 return Ok(DeleteRouteTableOutput {});

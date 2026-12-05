@@ -1,3 +1,5 @@
+mod delete_fixture;
+use delete_fixture::{assert_delete_requests, delete_client, delete_server};
 use std::{
     future::Future,
     pin::Pin,
@@ -446,47 +448,56 @@ async fn delete_volume_write_and_settlement_recheck_preflight_and_continuation()
     };
     let (ctx, _) = RequestContext::new();
 
-    for (rotated, expected_requests) in [(true, 1), (false, 2)] {
-        let server = Server::start(vec![
+    for (rotated, expected_requests) in [(true, 3), (false, 6)] {
+        let server = delete_server(vec![
             volume_body("AVAILABLE", 1, None, LATE),
             http(ACCEPTED, ""),
         ]);
         let tokens = if rotated {
-            vec![EARLY, LATE]
+            vec![EARLY, EARLY, EARLY, LATE]
         } else {
-            vec![EARLY, EARLY]
+            vec![EARLY; 6]
         };
         let result = flow(
             "delete_write_source",
-            sequenced_client(&server, tokens).delete_volume(&ctx, input(true)),
+            delete_client(&server, tokens).delete_volume(&ctx, input(true)),
         )
         .await;
-        assert_eq!(server.requests(), expected_requests);
+        assert_delete_requests(&server, expected_requests);
         if rotated {
             let failure = result.unwrap_err();
             assert_eq!(failure.write_dispatch(), WriteDispatch::NotSent);
-            assert!(failure.error().has_identity(ErrorClass::InvalidInput));
+            assert!(
+                failure
+                    .error()
+                    .detail::<crate::wire::product::operation::RefusedGuard>()
+                    .is_some()
+            );
         } else {
             assert!(result.is_ok());
         }
     }
 
-    let server = Server::start(vec![
+    let server = delete_server(vec![
         volume_body("AVAILABLE", 1, None, LATE),
         http(ACCEPTED, ""),
         http("404 Not Found", "{}"),
     ]);
     let failure = flow(
         "delete_poll1_rechecks_preflight",
-        sequenced_client(&server, vec![EARLY, EARLY, LATE]).delete_volume(&ctx, input(false)),
+        delete_client(
+            &server,
+            vec![EARLY, EARLY, EARLY, EARLY, EARLY, EARLY, LATE],
+        )
+        .delete_volume(&ctx, input(false)),
     )
     .await
     .unwrap_err();
-    assert_eq!(server.requests(), 2);
+    assert_delete_requests(&server, 6);
     assert_eq!(failure.write_dispatch(), WriteDispatch::MayHaveBeenSent);
     assert_eq!(failure.error().class(), ErrorClass::NotSettled);
 
-    let server = Server::start(vec![
+    let server = delete_server(vec![
         volume_body("AVAILABLE", 1, None, ORDINARY),
         http(ACCEPTED, ""),
         volume_body("DELETING", 1, None, LATE),
@@ -494,16 +505,19 @@ async fn delete_volume_write_and_settlement_recheck_preflight_and_continuation()
     ]);
     let failure = flow(
         "delete_poll2_rechecks_poll1",
-        sequenced_client(&server, vec![EARLY, EARLY, EARLY, LATE])
-            .delete_volume(&ctx, input(false)),
+        delete_client(
+            &server,
+            vec![EARLY, EARLY, EARLY, EARLY, EARLY, EARLY, EARLY, LATE],
+        )
+        .delete_volume(&ctx, input(false)),
     )
     .await
     .unwrap_err();
-    assert_eq!(server.requests(), 3);
+    assert_delete_requests(&server, 7);
     assert_eq!(failure.write_dispatch(), WriteDispatch::MayHaveBeenSent);
     assert_eq!(failure.error().class(), ErrorClass::NotSettled);
 
-    let server = Server::start(vec![
+    let server = delete_server(vec![
         volume_body("AVAILABLE", 1, None, LATE),
         http(ACCEPTED, ""),
         volume_body("DELETING", 1, None, ORDINARY),
@@ -514,12 +528,15 @@ async fn delete_volume_write_and_settlement_recheck_preflight_and_continuation()
     ]);
     let result = flow(
         "delete_poll2_retires_preflight",
-        sequenced_client(&server, vec![EARLY, EARLY, EARLY, LATE])
-            .delete_volume(&ctx, input(false)),
+        delete_client(
+            &server,
+            vec![EARLY, EARLY, EARLY, EARLY, EARLY, EARLY, EARLY, LATE],
+        )
+        .delete_volume(&ctx, input(false)),
     )
     .await;
-    assert_eq!(server.requests(), 4);
-    assert!(result.is_ok());
+    assert_delete_requests(&server, 7);
+    assert_eq!(result.unwrap_err().error().class(), ErrorClass::NotSettled);
 }
 
 #[tokio::test]

@@ -80,13 +80,13 @@ async fn quote_server_actions_only_send_priced_fields_to_portal() {
 
 #[tokio::test]
 async fn delete_rejects_reflection_in_unknown_server_detail_field() {
-    let server = TestServer::start(vec![
+    let server = delete_absence::locked_server(vec![
         response(r#"{"data":{"uuid":"server-1","unknown":"toy%2Dsecret"}}"#),
         response("[]"),
         http("202 Accepted", ""),
     ]);
     let (ctx, _) = RequestContext::new();
-    let failure = client(&server)
+    let failure = delete_absence::client(&server)
         .delete_server(
             &ctx,
             DeleteServerInput {
@@ -98,12 +98,12 @@ async fn delete_rejects_reflection_in_unknown_server_detail_field() {
         .await
         .unwrap_err();
     assert_eq!(failure.write_dispatch(), crate::WriteDispatch::NotSent);
-    assert_eq!(server.heads().len(), 1);
+    delete_absence::assert_server_requests(&server, false, false, false, false);
 }
 
 #[tokio::test]
 async fn delete_rejects_credential_in_reserved_number_key() {
-    let server = TestServer::start(vec![
+    let server = delete_absence::locked_server(vec![
         response(
             r#"{"data":{"uuid":"server-1","unknown":{"$serde_json::private::Number":"123"}}}"#,
         ),
@@ -111,7 +111,7 @@ async fn delete_rejects_credential_in_reserved_number_key() {
         http("202 Accepted", ""),
     ]);
     let (ctx, _) = RequestContext::new();
-    let failure = client_with_token(&server, "$serde_json::private::Number")
+    let failure = delete_absence::client_with_token(&server, "$serde_json::private::Number")
         .delete_server(
             &ctx,
             DeleteServerInput {
@@ -123,12 +123,12 @@ async fn delete_rejects_credential_in_reserved_number_key() {
         .await
         .unwrap_err();
     assert_eq!(failure.write_dispatch(), crate::WriteDispatch::NotSent);
-    assert_eq!(server.heads().len(), 1);
+    delete_absence::assert_server_requests(&server, false, false, false, false);
 }
 
 #[tokio::test]
 async fn delete_does_not_confirm_truncated_not_found_response() {
-    let server = TestServer::start(vec![
+    let server = delete_absence::locked_server(vec![
         response(r#"{"data":{"uuid":"server-1"}}"#),
         response("[]"),
         http("202 Accepted", ""),
@@ -139,7 +139,7 @@ async fn delete_does_not_confirm_truncated_not_found_response() {
         },
     ]);
     let (ctx, _) = RequestContext::new();
-    let failure = client(&server)
+    let failure = delete_absence::client(&server)
         .delete_server(
             &ctx,
             DeleteServerInput {
@@ -150,17 +150,18 @@ async fn delete_does_not_confirm_truncated_not_found_response() {
         .await
         .unwrap_err();
     assert_eq!(failure.error().class(), ErrorClass::NotSettled);
+    delete_absence::assert_server_requests(&server, true, true, true, false);
 }
 
 #[tokio::test]
 async fn oversized_not_found_retains_status_without_confirming_server_deletion() {
-    let server = TestServer::start(vec![
+    let server = delete_absence::locked_server(vec![
         response(r#"{"data":{"uuid":"server-1"}}"#),
         response("[]"),
         http("202 Accepted", ""),
         http("404 Not Found", &"x".repeat((8 << 20) + 1)),
     ]);
-    let failure = client(&server)
+    let failure = delete_absence::client(&server)
         .delete_server(
             &RequestContext::new().0,
             DeleteServerInput {
@@ -178,16 +179,17 @@ async fn oversized_not_found_retains_status_without_confirming_server_deletion()
             .map(|status| status.as_u16()),
         Some(404)
     );
+    delete_absence::assert_server_requests(&server, true, true, true, false);
 }
 
 #[tokio::test]
 async fn deletes_server_and_reports_attached_nonboot_volumes() {
-    let server = TestServer::start(vec![
+    let server = delete_absence::locked_server(vec![
         response(r#"{"data":{"uuid":"server-1","bootVolumeId":"vol-boot"}}"#),
         response(r#"[{"uuid":"vol-boot"},{"uuid":"vol-data"}]"#),
         http("202 Accepted", ""),
     ]);
-    let client = client(&server);
+    let client = delete_absence::client(&server);
     let (ctx, _) = RequestContext::new();
     let result = client
         .delete_server(
@@ -202,9 +204,10 @@ async fn deletes_server_and_reports_attached_nonboot_volumes() {
         .unwrap();
     assert_eq!(result.kept_volume_ids, vec![String::from("vol-data")]);
     assert!(result.deleted_volume_ids.is_empty());
-    assert!(server.heads()[2].starts_with(b"DELETE /v2/project-1/servers/server-1 "));
+    delete_absence::assert_server_requests(&server, true, true, false, false);
+    assert!(server.heads()[6].starts_with(b"DELETE /v2/project-1/servers/server-1 "));
     let bodies = server.bodies();
-    let request: serde_json::Value = serde_json::from_slice(&bodies[2]).unwrap();
+    let request: serde_json::Value = serde_json::from_slice(&bodies[6]).unwrap();
     assert_eq!(request, serde_json::json!({"deleteAllVolume":false}));
 }
 
@@ -214,7 +217,7 @@ async fn delete_server_guards_each_kept_volume_confirmation() {
         let detail =
             serde_json::json!({"data":{"uuid":"vol-data","status":"AVAILABLE","note":note}})
                 .to_string();
-        let server = TestServer::start(vec![
+        let server = delete_absence::locked_server(vec![
             response(r#"{"data":{"uuid":"server-1","bootVolumeId":"vol-boot"}}"#),
             response(r#"[{"uuid":"vol-boot"},{"uuid":"vol-data"}]"#),
             http("202 Accepted", ""),
@@ -224,7 +227,7 @@ async fn delete_server_guards_each_kept_volume_confirmation() {
             ),
             response(&detail),
         ]);
-        let result = client(&server)
+        let result = delete_absence::client(&server)
             .delete_server(
                 &RequestContext::new().0,
                 DeleteServerInput {
@@ -248,7 +251,7 @@ async fn delete_server_guards_each_kept_volume_confirmation() {
                 );
             }
         }
-        assert_eq!(server.heads().len(), 5);
+        delete_absence::assert_server_requests(&server, true, true, true, true);
     }
 }
 
@@ -694,7 +697,7 @@ mod kept_volume_proofs {
             &'a self,
             _: &'a RequestContext,
         ) -> Pin<Box<dyn Future<Output = Result<crate::Token, crate::Error>> + Send + 'a>> {
-            let bearer = if self.0.fetch_add(1, Ordering::Relaxed) < 5 {
+            let bearer = if self.0.fetch_add(1, Ordering::Relaxed) < 9 {
                 CANARY
             } else {
                 "last-volume-bearer"
@@ -741,22 +744,12 @@ mod kept_volume_proofs {
                 ),
                 response(r#"{"data":{"uuid":"vol-b","status":"AVAILABLE"}}"#),
             ]);
-            let server = TestServer::start(replies);
-            let config = Config::new(
-                ConfigOptions::default()
-                    .with_region("hcm-3".into())
-                    .with_project_id("project-1".into())
-                    .with_credentials_provider(Arc::new(Provider(0.into())))
-                    .with_endpoint_overrides(EndpointOverrides {
-                        vserver: Some(server.origin.clone()),
-                        ..Default::default()
-                    }),
-            )
-            .unwrap();
-            config
-                .session()
-                .set_test_product_root(server.root_der.clone());
-            let result = Client::new(&config)
+            let server = delete_absence::locked_server(replies);
+            let client = delete_absence::client_with_options(
+                &server,
+                ConfigOptions::default().with_credentials_provider(Arc::new(Provider(0.into()))),
+            );
+            let result = client
                 .delete_server(&RequestContext::new().0, delete())
                 .await;
             assert_eq!(result.is_ok(), allowed);
@@ -766,7 +759,7 @@ mod kept_volume_proofs {
                     crate::WriteDispatch::MayHaveBeenSent
                 );
             }
-            assert_eq!(server.heads().len(), if allowed { 6 } else { 5 });
+            delete_absence::assert_kept_requests(&server, allowed);
         }
     }
 
@@ -781,11 +774,12 @@ mod kept_volume_proofs {
             },
             response(r#"{"data":{"uuid":"vol-b","status":"AVAILABLE"}}"#),
         ]);
-        let server = TestServer::start(replies);
-        let result = client(&server)
+        let server = delete_absence::locked_server(replies);
+        let result = delete_absence::client(&server)
             .delete_server(&RequestContext::new().0, delete())
             .await;
-        assert_eq!((server.requests(), result.is_ok()), (5, false));
+        assert!(!result.is_ok());
+        delete_absence::assert_kept_requests(&server, false);
         let failure = result.unwrap_err();
         assert_eq!(failure.error().class(), crate::ErrorClass::NotSettled);
         assert_eq!(
@@ -798,8 +792,8 @@ mod kept_volume_proofs {
     async fn delete_server_cannot_count_a_forbidden_volume_as_kept() {
         let mut replies = preflight();
         replies.extend([http("403 Forbidden", "{}"), http("404 Not Found", "{}")]);
-        let server = TestServer::start(replies);
-        let failure = client(&server)
+        let server = delete_absence::locked_server(replies);
+        let failure = delete_absence::client(&server)
             .delete_server(&RequestContext::new().0, delete())
             .await
             .unwrap_err();
@@ -813,7 +807,7 @@ mod kept_volume_proofs {
                 .partial()
                 .is_none_or(|partial| partial.kept_volume_ids.is_empty())
         );
-        assert_eq!(server.heads().len(), 5);
+        delete_absence::assert_kept_requests(&server, false);
     }
 }
 

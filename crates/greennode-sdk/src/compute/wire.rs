@@ -35,6 +35,7 @@ struct ReadPolicy<'a> {
     attempt_check: Option<AttemptCheck<'a>>,
     sources: &'a SourceSet,
     receipt_class: ReceiptClass,
+    target_lock: Option<&'a crate::wire::product::target_lock::TargetLock>,
 }
 
 impl<'a> ReadPolicy<'a> {
@@ -44,6 +45,7 @@ impl<'a> ReadPolicy<'a> {
             attempt_check: None,
             sources,
             receipt_class: ReceiptClass::Ordinary,
+            target_lock: None,
         }
     }
 }
@@ -311,11 +313,37 @@ impl Client {
         ),
         decode: impl FnOnce(Envelope, &Evidence) -> Result<T, Failure<O>>,
     ) -> Result<Guarded<T>, Failure<O>> {
+        self.read_guard_source_locked(
+            ctx,
+            read,
+            (ids, query),
+            evidence,
+            (sources, receipt_class, attempt_check, None),
+            decode,
+        )
+        .await
+    }
+
+    pub(super) async fn read_guard_source_locked<T: PublicOutput + Serialize, O>(
+        &self,
+        ctx: &RequestContext,
+        read: &Read,
+        (ids, query): (&[&str], &[(&str, &str)]),
+        evidence: &mut Evidence,
+        (sources, receipt_class, attempt_check, target_lock): (
+            &SourceSet,
+            ReceiptClass,
+            Option<AttemptCheck<'_>>,
+            Option<&crate::wire::product::target_lock::TargetLock>,
+        ),
+        decode: impl FnOnce(Envelope, &Evidence) -> Result<T, Failure<O>>,
+    ) -> Result<Guarded<T>, Failure<O>> {
         let policy = ReadPolicy {
             guard: true,
             attempt_check,
             sources,
             receipt_class,
+            target_lock,
         };
         let response = self
             .read_response(ctx, read, ids, query, evidence, policy)
@@ -406,6 +434,7 @@ impl Client {
             &Options {
                 attempt_check: policy.attempt_check,
                 receipt_class: policy.receipt_class,
+                target_lock: policy.target_lock,
                 ..Options::with_sources(policy.sources)
             },
             &path,

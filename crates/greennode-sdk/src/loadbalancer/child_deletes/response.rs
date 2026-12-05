@@ -77,7 +77,10 @@ impl Client {
         &self,
         ctx: &RequestContext,
         child: &Child<'_>,
-        sources: &SourceSet,
+        (sources, target_lock): (
+            &SourceSet,
+            Option<&crate::wire::product::target_lock::TargetLock>,
+        ),
         evidence: &mut Evidence,
     ) -> Result<Guarded<bool>, Box<Error>> {
         let read = if child.kind == "listener" {
@@ -91,12 +94,12 @@ impl Client {
                 route: "v2/{}/loadBalancers/{}/pools",
             }
         };
-        self.read_guard(
+        self.read_guard_locked(
             ctx,
             super::super::wire::GuardRead(&read),
             &[("LoadBalancerID", child.load_balancer)],
             &[],
-            sources,
+            (sources, target_lock),
             evidence,
             |text, evidence| {
                 if text.len() > 1 << 20 {
@@ -162,15 +165,19 @@ impl Client {
         &self,
         ctx: &RequestContext,
         child: &Child<'_>,
+        (sources, target_lock): (
+            &SourceSet,
+            Option<&crate::wire::product::target_lock::TargetLock>,
+        ),
         evidence: &mut Evidence,
     ) -> Result<SourceSet, Box<Error>> {
         let guarded = self
-            .read_guard(
+            .read_guard_locked(
                 ctx,
                 super::super::wire::GuardRead(&LISTENERS),
                 &[("LoadBalancerID", child.load_balancer)],
                 &[],
-                &SourceSet::default(),
+                (sources, target_lock),
                 evidence,
                 |text, evidence| {
                     let wrapper = Envelope::parse(text, &LISTENERS, evidence)?;
@@ -225,18 +232,21 @@ impl Client {
         read: &Read,
         ids: &[(&str, &str)],
         id: &str,
-        sources: &SourceSet,
+        (sources, target_lock): (
+            &SourceSet,
+            Option<&crate::wire::product::target_lock::TargetLock>,
+        ),
         evidence: &mut Evidence,
     ) -> Result<Guarded<String>, Box<Error>> {
         macro_rules! read_typed {
             ($wire:ty, $shape:expr, $unwrap:expr) => {{
                 let row = self
-                    .read_guard(
+                    .read_guard_locked(
                         ctx,
                         super::super::wire::GuardRead(read),
                         ids,
                         &[],
-                        sources,
+                        (sources, target_lock),
                         evidence,
                         |text, evidence| {
                             let wrapper = Envelope::parse(text, read, evidence)?;
@@ -280,16 +290,39 @@ impl Client {
         child: &Child<'_>,
         evidence: &mut Evidence,
         continuation: &mut SourceSet,
+        target_lock: Option<&crate::wire::product::target_lock::TargetLock>,
     ) -> Result<bool, Box<Error>> {
         let lb_ids = [("LoadBalancerID", child.load_balancer)];
-        let listed = self
-            .child_listed(wait, child, continuation, evidence)
+        let list = if child.kind == "listener" {
+            (
+                "loadbalancer.ListListeners",
+                "v2/{}/loadBalancers/{}/listeners",
+            )
+        } else {
+            ("loadbalancer.ListPools", "v2/{}/loadBalancers/{}/pools")
+        };
+        if let Some(lock) = target_lock {
+            *continuation = crate::wire::product::target_lock::verify_route_after(
+                &self.session,
+                wait,
+                lock,
+                evidence,
+                (list.0, Method::GET, list.1),
+                continuation,
+            )
             .await
             .map_err(|error| child.unconfirmed(evidence, *error))?;
-        let mut sources = listed
-            .sources()
-            .map_err(|error| child.unconfirmed(evidence, *error))?
-            .clone();
+        }
+        let listed = self
+            .child_listed(wait, child, (&*continuation, target_lock), evidence)
+            .await
+            .map_err(|error| child.unconfirmed(evidence, *error))?;
+        let mut sources = continuation.clone();
+        sources.extend(
+            listed
+                .sources()
+                .map_err(|error| child.unconfirmed(evidence, *error))?,
+        );
         let present = listed
             .into_checked(evidence)
             .map_err(|error| child.unconfirmed(evidence, *error))?;
@@ -298,8 +331,20 @@ impl Client {
         } else {
             (&LOAD_BALANCER, &lb_ids[..], child.load_balancer)
         };
+        if let Some(lock) = target_lock {
+            sources = crate::wire::product::target_lock::verify_route_after(
+                &self.session,
+                wait,
+                lock,
+                evidence,
+                (read.id, Method::GET, read.route),
+                &sources,
+            )
+            .await
+            .map_err(|error| child.unconfirmed(evidence, *error))?;
+        }
         let state = self
-            .read_progress(wait, read, ids, id, &sources, evidence)
+            .read_progress(wait, read, ids, id, (&sources, target_lock), evidence)
             .await
             .map_err(|error| child.unconfirmed(evidence, *error))?;
         sources.extend(

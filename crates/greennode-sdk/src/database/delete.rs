@@ -86,14 +86,128 @@ impl Client {
                 )));
             }
             self.write_provenance()?;
+            if !self.session.locked_delete_endpoints_allowed() {
+                return Err(not_sent(Error::new(ErrorClass::InvalidConfig)));
+            }
             let mut evidence = Evidence::for_write();
-            let preflight_sources = self.delete_preflight(ctx, &id, &mut evidence).await?;
-            decide_with_sources(&evidence, &preflight_sources, |_| ())
-                .map_err(|error| not_sent(*error))?;
             let body = json!({
                 "databaseInstances": [{"instancesId": id, "config": {"createFinalBackup": false, "deleteAllBackup": false}}],
                 "action": "delete", "resType": "dbaas",
             });
+            let encoded = bytes::Bytes::from(
+                crate::model::sorted_value::to_vec(&body)
+                    .map_err(|_| not_sent(Error::new(ErrorClass::InvalidInput)))?,
+            );
+            let base = self
+                .session
+                .endpoints()
+                .database
+                .as_ref()
+                .ok_or_else(|| not_sent(Error::new(ErrorClass::InvalidConfig)))?;
+            let dashboard = self
+                .session
+                .endpoints()
+                .dashboard
+                .as_ref()
+                .ok_or_else(|| not_sent(Error::new(ErrorClass::InvalidConfig)))?;
+            let invalid = || not_sent(operation::unsafe_guard_response(DELETE));
+            let target_url = url::Url::parse(
+                &base
+                    .route("vdb-relational/v1/database-instances/id", &[&id])
+                    .map_err(|_| invalid())?,
+            )
+            .map_err(|_| invalid())?;
+            let write_url = url::Url::parse(
+                &base
+                    .route("vdb-relational/v1/database-instances", &[&id, "delete"])
+                    .map_err(|_| invalid())?,
+            )
+            .map_err(|_| invalid())?;
+            let caller_url = url::Url::parse(
+                &dashboard
+                    .route("accounts-api/v1/auth/userinfo", &[])
+                    .map_err(|_| invalid())?,
+            )
+            .map_err(|_| invalid())?;
+            let request = |operation, method, route, url, body| {
+                crate::wire::product::target_lock::TargetRequest::new(
+                    operation, method, route, url, body,
+                )
+            };
+            let lock = crate::wire::product::target_lock::TargetLock::new(
+                request(
+                    "GetDatabaseInstance",
+                    http::Method::GET,
+                    "vdb-relational/v1/database-instances/id/{}",
+                    target_url.clone(),
+                    bytes::Bytes::new(),
+                ),
+                vec![request(
+                    "iam.GetCallerIdentity",
+                    http::Method::GET,
+                    "accounts-api/v1/auth/userinfo",
+                    caller_url,
+                    bytes::Bytes::new(),
+                )],
+                request(
+                    DELETE,
+                    http::Method::POST,
+                    "vdb-relational/v1/database-instances/{}/delete",
+                    write_url,
+                    encoded.clone(),
+                ),
+                vec![request(
+                    "GetDatabaseInstance",
+                    http::Method::GET,
+                    "vdb-relational/v1/database-instances/id/{}",
+                    target_url,
+                    bytes::Bytes::new(),
+                )],
+                (self.session.region(), "database", None, false),
+            )
+            .map_err(|error| not_sent(*error))?;
+            let (preflight_sources, project) = loop {
+                let pass = async {
+                    let sources = crate::wire::product::target_lock::verify_route(
+                        &self.session,
+                        ctx,
+                        &lock,
+                        &mut evidence,
+                        (
+                            "GetDatabaseInstance",
+                            http::Method::GET,
+                            "vdb-relational/v1/database-instances/id/{}",
+                        ),
+                    )
+                    .await
+                    .map_err(|error| not_sent(*error))?;
+                    self.delete_preflight(ctx, &id, &mut evidence, &lock, &sources)
+                        .await
+                }
+                .await;
+                match pass {
+                    Ok(result) => break result,
+                    Err(_) if lock.restart_after_unauthorized() => continue,
+                    Err(error) => return Err(error),
+                }
+            };
+            lock.activate(&evidence, &preflight_sources, Some(&project))
+                .map_err(|error| not_sent(*error))?;
+            let preflight_sources = crate::wire::product::target_lock::verify_route(
+                &self.session,
+                ctx,
+                &lock,
+                &mut evidence,
+                (
+                    DELETE,
+                    http::Method::POST,
+                    "vdb-relational/v1/database-instances/{}/delete",
+                ),
+            )
+            .await
+            .map_err(|error| not_sent(*error))?;
+            decide_with_sources(&evidence, &preflight_sources, |_| ())
+                .map_err(|error| not_sent(*error))?;
             let operation = write_operation(
                 DELETE,
                 "vdb-relational/v1/database-instances/{}/delete",
@@ -102,6 +216,7 @@ impl Client {
             );
             let options = Options {
                 path_ids: PathIds::WithUnderscore,
+                target_lock: Some(&lock),
                 ..Options::with_sources(&preflight_sources)
             };
             let reply = match self
@@ -110,19 +225,25 @@ impl Client {
                     &operation,
                     &options,
                     &[&id],
-                    crate::model::sorted_value::to_vec(&body)
-                        .map_err(|_| not_sent(Error::new(ErrorClass::InvalidInput)))?
-                        .into(),
+                    encoded,
                     &mut evidence,
                 )
                 .await
             {
                 Ok(reply) => reply,
-                Err(failure)
-                    if failure.write_dispatch() == WriteDispatch::NotSent
-                        && failure.error().has_class(ErrorClass::InvalidInput) =>
-                {
+                Err(failure) if failure.write_dispatch() == WriteDispatch::NotSent => {
                     return Err(not_sent(failure.into_parts().0));
+                }
+                Err(failure)
+                    if failure.error().has_class(ErrorClass::Auth)
+                        && failure
+                            .error()
+                            .api_error()
+                            .and_then(crate::ApiError::observed_status)
+                            == Some(401) =>
+                {
+                    let (error, _, dispatch) = failure.into_parts();
+                    return Err(Failure::new(error, None, dispatch));
                 }
                 Err(failure)
                     if failure.write_dispatch() != WriteDispatch::NotSent
@@ -175,12 +296,12 @@ impl Client {
                 poll_sources.extend(reply_sources);
             }
             let result = self
-                .poll_instance(
+                .poll_instance_locked(
                     ctx,
                     crate::wire::product::guard::ConfirmationTarget::Explicit(&id),
                     poll_sources,
                     &mut evidence,
-                    INTERRUPTED,
+                    (INTERRUPTED, Some(&lock)),
                     delete_progress,
                 )
                 .await;
@@ -209,10 +330,11 @@ impl Client {
         ctx: &RequestContext,
         id: &str,
         evidence: &mut Evidence,
-    ) -> Result<SourceSet, Failure<DeleteDatabaseInstanceOutput>> {
-        let empty = SourceSet::default();
+        target_lock: &crate::wire::product::target_lock::TargetLock,
+        caller_sources: &SourceSet,
+    ) -> Result<(SourceSet, String), Failure<DeleteDatabaseInstanceOutput>> {
         let instance = self
-            .get_instance_source::<()>(ctx, id, &empty, evidence)
+            .get_instance_source_locked::<()>(ctx, id, caller_sources, evidence, Some(target_lock))
             .await
             .map_err(|failure| {
                 let error = failure.error();
@@ -247,6 +369,7 @@ impl Client {
             .sources()
             .map_err(|error| not_sent(*error))?
             .clone();
+        carried.extend(caller_sources);
         let instance = instance
             .into_checked(evidence)
             .map_err(|error| not_sent(*error))?;
@@ -333,7 +456,7 @@ impl Client {
         if !backups.is_empty() {
             return Err(refuse("the instance has backups"));
         }
-        Ok(carried)
+        Ok((carried, project))
     }
 
     async fn prove_in_project(

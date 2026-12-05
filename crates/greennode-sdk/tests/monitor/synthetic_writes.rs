@@ -587,14 +587,14 @@ async fn early_settlement_failure_exposes_no_previous_order_or_payment() {
 
 #[tokio::test]
 async fn cancelled_delete_keeps_stale_guard_cause_without_snapshot() {
-    let server = Server::start(vec![
+    let server = crate::quota_writes::delete_fixture::server(vec![
         response("200 OK", ACTIVE),
         response("200 OK", DETAIL),
         response("200 OK", ACTIVE),
         response("200 OK", DETAIL),
         response("503 Service Unavailable", "{}"),
     ]);
-    let client = client(&server);
+    let client = crate::quota_writes::delete_fixture::client(&server);
     let (ctx, cancel) = RequestContext::new();
     let input = greennode_sdk::monitor::DeleteSyntheticQuotaInput::new("quota-1");
     assert!(client.delete_synthetic_quota(&ctx, input).await.is_err());
@@ -619,7 +619,11 @@ async fn cancelled_delete_keeps_stale_guard_cause_without_snapshot() {
     let result = failure.partial().unwrap();
     assert_eq!(result.stage, "sent");
     assert!(result.quota.is_none());
-    assert_eq!(server.requests(), 5);
+    crate::quota_writes::delete_fixture::assert_trace(
+        &server,
+        "synthetic",
+        &['C', 'Q', 'D', 'Q', 'D', 'C', 'X'],
+    );
 }
 
 #[tokio::test]

@@ -1,3 +1,4 @@
+mod locked_transport;
 mod sources;
 
 use super::*;
@@ -36,8 +37,39 @@ fn write_options(server: &Server, token: &str) -> ConfigOptions {
     )
 }
 
-fn write_client(server: &Server, token: &str) -> Client {
-    Client::new(&Config::new(write_options(server, token)).unwrap())
+struct WriteTestClient {
+    client: Client,
+    _dashboard: Server,
+}
+
+impl std::ops::Deref for WriteTestClient {
+    type Target = Client;
+
+    fn deref(&self) -> &Client {
+        &self.client
+    }
+}
+
+fn test_client(options: ConfigOptions) -> WriteTestClient {
+    let dashboard = Server::start(
+        (0..16)
+            .map(|_| {
+                response(
+                    "200 OK",
+                    r#"{"userId":"user-1","accountId":1,"userType":"iam-user"}"#,
+                )
+            })
+            .collect(),
+    );
+    let options = with_write_loopback(Product::Dashboard, options, &dashboard);
+    WriteTestClient {
+        client: Client::new(&Config::new(options).unwrap()),
+        _dashboard: dashboard,
+    }
+}
+
+fn write_client(server: &Server, token: &str) -> WriteTestClient {
+    test_client(write_options(server, token))
 }
 
 #[tokio::test]
@@ -504,3 +536,96 @@ async fn provider_message_screen_uses_go_simple_fold() {
         "provider response withheld"
     );
 }
+
+#[tokio::test]
+async fn delete_parent_invalid_caller_stops_before_target_read() {
+    let glb = Server::start(vec![response("200 OK", DETAIL)]);
+    let dashboard = Server::start(vec![response(
+        "200 OK",
+        r#"{"userId":"","accountId":0,"userType":"iam-user"}"#,
+    )]);
+    let options = ConfigOptions::default()
+        .with_region("hcm-3".into())
+        .with_static_token(Secret::new(TOKEN))
+        .with_endpoint_overrides(EndpointOverrides {
+            global_load_balancer: Some(format!("{}/glb-controller/", glb.origin)),
+            dashboard: Some(dashboard.origin.clone()),
+            ..Default::default()
+        });
+    let options = with_write_loopback(Product::GlobalLoadBalancer, options, &glb);
+    let options = with_write_loopback(Product::Dashboard, options, &dashboard);
+    let client = Client::new(&Config::new(options).unwrap());
+    let result = client
+        .delete_load_balancer(&RequestContext::new().0, DeleteLoadBalancerInput::new(GLB))
+        .await;
+    assert!(result.is_err());
+    assert_eq!(dashboard.requests(), 1);
+    assert_eq!(glb.requests(), 0);
+}
+
+#[tokio::test]
+async fn delete_parent_probes_each_decision_route_and_confirms() {
+    let glb = Server::start(vec![
+        response("200 OK", DETAIL),
+        response("202 Accepted", ""),
+        glb_absent(),
+    ]);
+    let caller = r#"{"userId":"user-1","accountId":1,"userType":"iam-user"}"#;
+    let dashboard = Server::start(vec![response("200 OK", caller), response("200 OK", caller)]);
+    let options = with_write_loopback(
+        Product::GlobalLoadBalancer,
+        ConfigOptions::default()
+            .with_region("hcm-3".into())
+            .with_static_token(Secret::new(TOKEN))
+            .with_endpoint_overrides(EndpointOverrides {
+                global_load_balancer: Some(format!("{}/glb-controller/", glb.origin)),
+                dashboard: Some(dashboard.origin.clone()),
+                ..Default::default()
+            }),
+        &glb,
+    );
+    let options = with_write_loopback(Product::Dashboard, options, &dashboard);
+    let client = Client::new(&Config::new(options).unwrap());
+    let result = client
+        .delete_load_balancer(&RequestContext::new().0, DeleteLoadBalancerInput::new(GLB))
+        .await;
+    assert!(result.is_ok());
+    assert_eq!(dashboard.requests(), 2);
+    assert_eq!(glb.requests(), 3);
+}
+
+#[tokio::test]
+async fn all_deletes_refuse_unregistered_endpoint_overrides_without_sending() {
+    let server = Server::start(vec![]);
+    let config = Config::new(
+        ConfigOptions::default()
+            .with_region("hcm-3".into())
+            .with_static_token(Secret::new(TOKEN))
+            .with_endpoint_overrides(EndpointOverrides {
+                global_load_balancer: Some(format!("{}/glb-controller/", server.origin)),
+                dashboard: Some(server.origin.clone()),
+                ..Default::default()
+            }),
+    )
+    .unwrap();
+    let client = Client::new(&config);
+    let ctx = RequestContext::new().0;
+    let parent = client
+        .delete_load_balancer(&ctx, DeleteLoadBalancerInput::new(GLB))
+        .await
+        .unwrap_err();
+    let listener = client
+        .delete_listener(&ctx, DeleteListenerInput::new(GLB, "listener-1"))
+        .await
+        .unwrap_err();
+    let pool = client
+        .delete_pool(&ctx, DeletePoolInput::new(GLB, "pool-1"))
+        .await
+        .unwrap_err();
+    assert!(parent.error().has_identity(ErrorClass::InvalidConfig));
+    assert!(listener.error().has_identity(ErrorClass::InvalidConfig));
+    assert!(pool.error().has_identity(ErrorClass::InvalidConfig));
+    assert_eq!(server.requests(), 0);
+}
+
+mod locked_cases;

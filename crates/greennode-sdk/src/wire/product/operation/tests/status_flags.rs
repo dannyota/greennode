@@ -106,7 +106,9 @@ const GO_FLAGS: &[(&str, &str, u8)] = &[
     ("loadbalancer.DeleteLoadBalancer", "DELETE", NO_FOLLOW),
     ("loadbalancer.DeletePool", "DELETE", NO_FOLLOW),
     ("monitor.DeleteNotificationQuota", "GET", NO_FOLLOW),
+    ("monitor.DeleteNotificationQuota", "DELETE", NO_FOLLOW),
     ("monitor.DeleteSyntheticQuota", "GET", NO_FOLLOW),
+    ("monitor.DeleteSyntheticQuota", "DELETE", KEEP | NO_FOLLOW),
     ("monitor.GetDashboard", "GET", NO_FOLLOW),
     ("monitor.ListDashboards", "GET", NO_FOLLOW),
     ("monitor.ListSyntheticPackages", "GET", NO_FOLLOW),
@@ -189,6 +191,7 @@ pub(crate) fn assert_matches_go(operation: &Operation, options: &Options<'_>) {
     let declared = declared_flags(operation);
     let expected = match (id, method) {
         _ if options.pacing.is_some() => NO_FOLLOW,
+        ("iam.GetCallerIdentity", "GET") if options.target_lock.is_some() => NO_FOLLOW,
         ("loadbalancer.CreateLoadBalancer" | "loadbalancer.ResizeLoadBalancer", "POST")
             if operation.template == "v1/price" =>
         {

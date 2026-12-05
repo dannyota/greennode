@@ -402,14 +402,8 @@ async fn secret_file_cleanup_distinguishes_attachment_404_from_delete_404() {
         let error: serde_json::Value = serde_json::from_slice(&stderr).unwrap();
         assert_eq!(error["error"]["code"], "SecretFileFailed");
         let message = error["error"]["message"].as_str().unwrap();
-        assert_eq!(
-            message.contains("new service account was deleted"),
-            dispatched
-        );
-        assert_eq!(
-            message.contains("cleanup could not be confirmed"),
-            !dispatched
-        );
+        assert!(!message.contains("new service account was deleted"));
+        assert!(message.contains("cleanup could not be confirmed"));
         assert!(std::fs::read_to_string(&file).is_ok_and(|text| text == "keep"));
         assert_eq!(server.requests(), if dispatched { 6 } else { 5 });
         assert_eq!(

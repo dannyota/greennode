@@ -28,6 +28,10 @@ impl Client {
         bound: Duration,
     ) -> Result<Option<Quota>, Error> {
         let result = async {
+            if let Some(lock) = &attempt.target_lock {
+                lock.resume_monitor(&attempt.evidence)
+                    .map_err(|error| *error)?;
+            }
             let mut goal = attempt
                 .goal_sources
                 .sources(&attempt.evidence)
@@ -111,6 +115,9 @@ impl Client {
             dispatched: &dispatched,
         };
         let mut sources = goal_sources.clone();
+        if let Some(lock) = &attempt.target_lock {
+            sources.extend(&lock.sources().map_err(|error| *error)?);
+        }
         sources.extend(poll_sources);
         let observed = self
             .observe_quota_matching(
@@ -119,7 +126,12 @@ impl Client {
                 attempt.op,
                 &mut attempt.evidence,
                 detail,
-                (strict_absence, Some(observe), &sources),
+                (
+                    strict_absence,
+                    Some(observe),
+                    &sources,
+                    attempt.target_lock.as_deref(),
+                ),
             )
             .await;
         if let Some(retained) = self.quota_ledger.get(kind)? {
@@ -158,6 +170,29 @@ impl Client {
         evidence: &mut Evidence,
         (detail, strict_absence, sources): (bool, bool, &mut SourceSet),
     ) -> Result<(Observation, SourceSet), Error> {
+        self.observe_quota_sources_locked(
+            ctx,
+            kind,
+            op,
+            evidence,
+            (detail, strict_absence, sources, None),
+        )
+        .await
+    }
+
+    pub(super) async fn observe_quota_sources_locked(
+        &self,
+        ctx: &RequestContext,
+        kind: Kind,
+        op: &'static str,
+        evidence: &mut Evidence,
+        (detail, strict_absence, sources, target_lock): (
+            bool,
+            bool,
+            &mut SourceSet,
+            Option<&crate::wire::product::target_lock::TargetLock>,
+        ),
+    ) -> Result<(Observation, SourceSet), Error> {
         let (observation, current) = self
             .observe_quota_matching(
                 ctx,
@@ -165,7 +200,7 @@ impl Client {
                 op,
                 evidence,
                 |_| detail,
-                (strict_absence, None, sources),
+                (strict_absence, None, sources, target_lock),
             )
             .await?;
         sources.extend(&current);
@@ -179,10 +214,16 @@ impl Client {
         op: &'static str,
         evidence: &mut Evidence,
         detail: impl FnOnce(&Snapshot) -> bool,
-        (strict_absence, observe, upstream): (bool, Option<CredentialObserver<'_>>, &SourceSet),
+        (strict_absence, observe, upstream, target_lock): (
+            bool,
+            Option<CredentialObserver<'_>>,
+            &SourceSet,
+            Option<&crate::wire::product::target_lock::TargetLock>,
+        ),
     ) -> Result<(Observation, SourceSet), Error> {
         let mut reader = Reader::new(self, ctx, op);
         reader.observe = observe;
+        reader.target_lock = target_lock;
         reader.upstream = upstream.clone();
         reader.read.family = Family::Quota {
             no_redirect: (strict_absence && kind == Kind::Synthetic)

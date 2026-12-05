@@ -106,6 +106,29 @@ impl Client {
         initial_sources: SourceSet,
         evidence: &mut Evidence,
         interrupted: Settlement,
+        check: impl FnMut(Option<Instance>) -> Poll<Result<T, Settlement>>,
+    ) -> Result<T, Settlement> {
+        self.poll_instance_locked(
+            context,
+            target,
+            initial_sources,
+            evidence,
+            (interrupted, None),
+            check,
+        )
+        .await
+    }
+
+    pub(super) async fn poll_instance_locked<T>(
+        &self,
+        context: &RequestContext,
+        target: ConfirmationTarget<'_>,
+        initial_sources: SourceSet,
+        evidence: &mut Evidence,
+        (interrupted, target_lock): (
+            Settlement,
+            Option<&crate::wire::product::target_lock::TargetLock>,
+        ),
         mut check: impl FnMut(Option<Instance>) -> Poll<Result<T, Settlement>>,
     ) -> Result<T, Settlement> {
         let clock = self.session.clock();
@@ -115,6 +138,7 @@ impl Client {
             ConfirmationTarget::Explicit(_) => SourceSet::default(),
             ConfirmationTarget::Acknowledged(id) => id.sources(),
         };
+        let stable = initial_sources.clone();
         let mut carried = initial_sources;
         guarded_poll!(evidence, {
             if ctx.check(clock).is_some() {
@@ -129,8 +153,11 @@ impl Client {
             let id = target.checked(evidence).map_err(refusal)?;
             let mut sources = target_sources.clone();
             sources.extend(&carried);
+            if target_lock.is_some() {
+                sources.extend(&stable);
+            }
             let result = self
-                .get_instance_source::<()>(&ctx, id, &sources, evidence)
+                .get_instance_source_locked::<()>(&ctx, id, &sources, evidence, target_lock)
                 .await;
             target.checked(evidence).map_err(refusal)?;
             let (instance, next_carried) = match result {

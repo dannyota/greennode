@@ -648,7 +648,7 @@ fn third() {}
             let factory = match path_name {
                 "iam/writes.rs" => Some("decided_refusal"),
                 "loadbalancer/deletes.rs" => Some("resource_in_use"),
-                "compute/server_writes.rs" => Some("delete_output"),
+                "compute/server_writes/delete.rs" => Some("delete_output"),
                 _ => None,
             };
             let mut rest = source.to_owned();
@@ -889,7 +889,7 @@ fn third() {}
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
         for (path, writer, reader) in [
             (
-                "compute/server_writes.rs",
+                "compute/server_writes/delete.rs",
                 "delete_server",
                 ".get_volume_source(ctx, &volume_id, &mut evidence, &volume_sources)",
             ),
@@ -1187,6 +1187,18 @@ fn third() {}
             let source = std::fs::read_to_string(root.join(path)).unwrap();
             let source = production_source(&source);
             assert_eq!(source.matches("guarded_poll!(").count(), count, "{path}");
+            let preflight = match path {
+                "loadbalancer/child_deletes.rs" => Some("let mut write_sources = loop {"),
+                "loadbalancer/deletes.rs" => Some("let current = loop {"),
+                _ => None,
+            };
+            let source = if let Some(preflight) = preflight {
+                assert_eq!(source.matches(preflight).count(), 1, "{path}");
+                assert!(source.contains("restart_after_unauthorized()"), "{path}");
+                source.replacen(preflight, "let preflight = {", 1)
+            } else {
+                source
+            };
             assert!(!ordinary_loop.is_match(&source), "{path}");
         }
         for path in ["listener_writes.rs", "pool_writes.rs", "policy_writes.rs"] {

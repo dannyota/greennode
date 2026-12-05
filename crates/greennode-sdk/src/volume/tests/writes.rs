@@ -1,4 +1,8 @@
+mod attempts;
 mod case_tests;
+mod changing;
+use changing::{changing_client, changing_client_mode};
+mod delete_fixture;
 
 use super::{client, response};
 use crate::volume::*;
@@ -145,11 +149,14 @@ async fn delete_requires_explicit_detachment_and_settles_on_not_found() {
         volume_id: "volume-1".into(),
         no_wait: false,
     };
-    let server = Server::start(vec![
-        response(IN_USE),
-        response(r#"{"data":{"uuid":"volume-1","status":"AVAILABLE"}}"#),
-    ]);
-    let volumes = client(&server, "hcm-3");
+    let server = delete_fixture::server(
+        vec![
+            response(IN_USE),
+            response(r#"{"data":{"uuid":"volume-1","status":"AVAILABLE"}}"#),
+        ],
+        "hcm-3",
+    );
+    let volumes = delete_fixture::client(&server, "hcm-3");
     let failure = volumes
         .delete_volume(&ctx, input.clone())
         .await
@@ -167,20 +174,44 @@ async fn delete_requires_explicit_detachment_and_settles_on_not_found() {
         failure.error().api_error().unwrap().code(),
         "InvalidResponse"
     );
-    assert_eq!(server.requests(), 2);
-    let server = Server::start(vec![
-        response(AVAILABLE),
-        reply(ACCEPTED, ""),
-        reply(
-            "404 Not Found",
-            r#"{"message":"The volume volume-1 was not found in the requested project inventory"}"#,
-        ),
-    ]);
-    client(&server, "hcm-3")
+    delete_fixture::assert_requests(
+        &server,
+        &[
+            ("GET", "/accounts-api/v1/auth/userinfo"),
+            ("GET", "/server/v1/projects"),
+            ("GET", "/server/v2/project-1/volumes/volume-1"),
+            ("GET", "/accounts-api/v1/auth/userinfo"),
+            ("GET", "/server/v1/projects"),
+            ("GET", "/server/v2/project-1/volumes/volume-1"),
+        ],
+    );
+    let server = delete_fixture::server(
+        vec![
+            response(AVAILABLE),
+            reply(ACCEPTED, ""),
+            reply(
+                "404 Not Found",
+                r#"{"message":"The volume volume-1 was not found in the requested project inventory"}"#,
+            ),
+        ],
+        "hcm-3",
+    );
+    delete_fixture::client(&server, "hcm-3")
         .delete_volume(&ctx, input)
         .await
         .unwrap();
-    assert!(server.heads()[1].starts_with(b"DELETE /server/v2/project-1/volumes/volume-1 "));
+    delete_fixture::assert_requests(
+        &server,
+        &[
+            ("GET", "/accounts-api/v1/auth/userinfo"),
+            ("GET", "/server/v1/projects"),
+            ("GET", "/server/v2/project-1/volumes/volume-1"),
+            ("GET", "/accounts-api/v1/auth/userinfo"),
+            ("GET", "/server/v1/projects"),
+            ("DELETE", "/server/v2/project-1/volumes/volume-1"),
+            ("GET", "/server/v2/project-1/volumes/volume-1"),
+        ],
+    );
 }
 
 #[tokio::test]
@@ -383,147 +414,6 @@ async fn failed_create_returns_the_confirmed_error_state() {
     assert_eq!(server.requests(), 4);
 }
 
-fn changing_client(server: &Server, tokens: &'static [&'static str]) -> Client {
-    use std::{
-        future::Future,
-        pin::Pin,
-        sync::{
-            Arc,
-            atomic::{AtomicUsize, Ordering},
-        },
-    };
-    struct Provider(&'static [&'static str], AtomicUsize);
-    impl crate::CredentialsProvider for Provider {
-        fn token<'a>(
-            &'a self,
-            _: &'a RequestContext,
-        ) -> Pin<Box<dyn Future<Output = Result<crate::Token, crate::Error>> + Send + 'a>> {
-            Box::pin(async move {
-                let index = self.1.fetch_add(1, Ordering::Relaxed);
-                let value = self.0.get(index).copied().unwrap_or("toy-last-bearer");
-                Ok(crate::Token::new(crate::Secret::new(value), None))
-            })
-        }
-        fn invalidate<'a>(
-            &'a self,
-            _: &'a RequestContext,
-            _: &'a crate::Secret,
-        ) -> Pin<Box<dyn Future<Output = Result<(), crate::Error>> + Send + 'a>> {
-            Box::pin(async { Ok(()) })
-        }
-    }
-    let config = crate::Config::new(
-        crate::ConfigOptions::default()
-            .with_region("hcm-3".into())
-            .with_project_id("project-1".into())
-            .with_credentials_provider(Arc::new(Provider(tokens, AtomicUsize::new(0))))
-            .with_endpoint_overrides(crate::EndpointOverrides {
-                vserver: Some(format!("{}/server/", server.origin)),
-                portal: Some(format!("{}/portal/", server.origin)),
-                ..Default::default()
-            }),
-    )
-    .unwrap();
-    config
-        .session()
-        .set_test_product_root(server.root_der.clone());
-    Client::new(&config)
-}
-
-#[tokio::test]
-async fn volume_write_attempt_rechecks_volume_and_detachment_proofs() {
-    let ctx = RequestContext::new().0;
-    let attached = r#"{"data":{"uuid":"volume-1","status":"IN-USE","serverId":"server-1","serverIdList":["server-1"]}}"#;
-    for (action, reflects) in [
-        ("delete", false),
-        ("delete", true),
-        ("attach", true),
-        ("detach", true),
-    ] {
-        let note = if reflects {
-            "toy-last-bearer"
-        } else {
-            "ordinary-note"
-        };
-        let mut volume: serde_json::Value = serde_json::from_str(if action == "detach" {
-            attached
-        } else {
-            AVAILABLE
-        })
-        .unwrap();
-        let mut server_detail =
-            serde_json::json!({"data":{"status":"STOPPED","bootVolumeId":"boot-1"}});
-        if action == "detach" {
-            server_detail["data"]["note"] = note.into();
-        } else {
-            volume["data"]["note"] = note.into();
-        }
-        let mut replies = vec![response(&volume.to_string())];
-        if action == "detach" {
-            replies.push(response(&server_detail.to_string()));
-        }
-        replies.push(reply(ACCEPTED, ""));
-        let server = Server::start(replies);
-        let tokens: &'static [&'static str] = if action == "detach" {
-            &["toy-read-bearer", "toy-server-bearer"]
-        } else {
-            &["toy-read-bearer"]
-        };
-        let client = changing_client(&server, tokens);
-        let result = match action {
-            "delete" => client
-                .delete_volume(
-                    &ctx,
-                    DeleteVolumeInput {
-                        volume_id: "volume-1".into(),
-                        no_wait: true,
-                    },
-                )
-                .await
-                .map(|_| ())
-                .map_err(|error| error.write_dispatch()),
-            "attach" => client
-                .attach_volume(
-                    &ctx,
-                    AttachVolumeInput {
-                        volume_id: "volume-1".into(),
-                        server_id: "server-1".into(),
-                        no_wait: true,
-                    },
-                )
-                .await
-                .map(|_| ())
-                .map_err(|error| error.write_dispatch()),
-            _ => client
-                .detach_volume(
-                    &ctx,
-                    DetachVolumeInput {
-                        volume_id: "volume-1".into(),
-                        server_id: "server-1".into(),
-                        no_wait: true,
-                        allow_running: false,
-                    },
-                )
-                .await
-                .map(|_| ())
-                .map_err(|error| error.write_dispatch()),
-        };
-        assert_eq!(
-            result,
-            if reflects {
-                Err(WriteDispatch::NotSent)
-            } else {
-                Ok(())
-            },
-            "{action}"
-        );
-        assert_eq!(
-            server.requests(),
-            1 + usize::from(action == "detach") + usize::from(!reflects)
-        );
-    }
-}
-
 #[tokio::test]
 async fn quote_credential_is_rechecked_before_ordering() {
     let server = Server::start(vec![response(EMPTY), response(QUOTE)]);
@@ -630,13 +520,16 @@ async fn create_requires_strict_type_id_and_accepts_underscore_encryption_keys()
 
 #[tokio::test]
 async fn unsettled_confirmation_retains_permission_denied_api_cause() {
-    let server = Server::start(vec![
-        response(AVAILABLE),
-        reply(ACCEPTED, ""),
-        reply("403 Forbidden", "{}"),
-    ]);
+    let server = delete_fixture::server(
+        vec![
+            response(AVAILABLE),
+            reply(ACCEPTED, ""),
+            reply("403 Forbidden", "{}"),
+        ],
+        "hcm-3",
+    );
     let (ctx, _) = RequestContext::new();
-    let failure = client(&server, "hcm-3")
+    let failure = delete_fixture::client(&server, "hcm-3")
         .delete_volume(
             &ctx,
             DeleteVolumeInput {
@@ -652,140 +545,22 @@ async fn unsettled_confirmation_retains_permission_denied_api_cause() {
     let cause = error.api_error().unwrap();
     assert_eq!(cause.status(), Some(403));
     assert_eq!(cause.operation(), "volume.GetVolume");
-    assert_eq!(server.requests(), 3);
+    delete_fixture::assert_requests(
+        &server,
+        &[
+            ("GET", "/accounts-api/v1/auth/userinfo"),
+            ("GET", "/server/v1/projects"),
+            ("GET", "/server/v2/project-1/volumes/volume-1"),
+            ("GET", "/accounts-api/v1/auth/userinfo"),
+            ("GET", "/server/v1/projects"),
+            ("DELETE", "/server/v2/project-1/volumes/volume-1"),
+            ("GET", "/server/v2/project-1/volumes/volume-1"),
+        ],
+    );
 }
 
 #[cfg(test)]
-mod guard_tests {
-    use super::*;
-
-    #[tokio::test]
-    async fn rounded_quote_is_rechecked_with_the_volume_order_bearer() {
-        for (tokens, allowed) in [
-            (&["toy-inventory", "toy-quote", "50.00"][..], false),
-            (&["toy-inventory", "toy-quote", "50.01"][..], true),
-        ] {
-            let server = Server::start(vec![
-                response(EMPTY),
-                response(r#"{"optimumPrice":49.999}"#),
-                reply(ACCEPTED, r#"{"data":{"uuid":"volume-1"}}"#),
-            ]);
-            let result = changing_client(&server, tokens)
-                .create_volume(
-                    &RequestContext::new().0,
-                    CreateVolumeInput {
-                        no_wait: true,
-                        ..create()
-                    },
-                )
-                .await;
-            assert_eq!(
-                result.map(|_| ()).map_err(|error| error.write_dispatch()),
-                if allowed {
-                    Ok(())
-                } else {
-                    Err(WriteDispatch::NotSent)
-                }
-            );
-            assert_eq!(server.requests(), if allowed { 3 } else { 2 });
-        }
-    }
-
-    #[tokio::test]
-    async fn a_reflecting_volume_404_does_not_confirm_deletion() {
-        for (body, allowed) in [
-            (
-                r#"{"message":"The volume volume-1 was not found in the requested project inventory"}"#,
-                true,
-            ),
-            (
-                r#"{"message":"The volume volume-1 was not found; synthetic-volume-bearer was reflected"}"#,
-                false,
-            ),
-        ] {
-            let server = Server::start(vec![
-                response(AVAILABLE),
-                reply(ACCEPTED, ""),
-                reply("404 Not Found", body),
-            ]);
-            let result = client(&server, "hcm-3")
-                .delete_volume(
-                    &RequestContext::new().0,
-                    DeleteVolumeInput {
-                        volume_id: "volume-1".into(),
-                        no_wait: false,
-                    },
-                )
-                .await;
-            assert_eq!(result.is_ok(), allowed);
-            assert_eq!(server.requests(), 3);
-        }
-    }
-
-    #[tokio::test]
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "Go encoding/json and RFC 9110 fixtures here use ASCII"
-    )]
-    async fn volume_mutation_guards_reject_lone_folded_operand_names() {
-        for field in ["serverId", "status"] {
-            let variant = AVAILABLE.replace(
-                &format!("\"{field}\""),
-                &format!("\"{}\"", field.to_uppercase()),
-            );
-            let server = Server::start(vec![response(&variant), reply(ACCEPTED, "")]);
-            let result = client(&server, "hcm-3")
-                .delete_volume(
-                    &RequestContext::new().0,
-                    DeleteVolumeInput {
-                        volume_id: "volume-1".into(),
-                        no_wait: true,
-                    },
-                )
-                .await;
-            let Err(error) = result else {
-                panic!("accepted a folded {field} operand");
-            };
-            assert_eq!(error.write_dispatch(), WriteDispatch::NotSent);
-            assert_eq!(
-                error.error().api_error().map(crate::ApiError::code),
-                Some("InvalidResponse")
-            );
-            assert_eq!(server.requests(), 1);
-        }
-    }
-    #[tokio::test]
-    async fn attachment_receipt_rechecks_server_id_list_with_identifier_rules() {
-        for (tokens, allowed) in [
-            (&["toy-volume-read", "jkl"][..], false),
-            (&["toy-volume-read", "mno"][..], true),
-        ] {
-            let detail = IN_USE
-                .replace("server-1", "pre6A6B6Cpost")
-                .replace("\"serverId\":\"pre6A6B6Cpost\"", "\"serverId\":null");
-            let server = Server::start(vec![response(&detail), reply(ACCEPTED, "")]);
-            let result = changing_client(&server, tokens)
-                .attach_volume(
-                    &RequestContext::new().0,
-                    AttachVolumeInput {
-                        volume_id: "volume-1".into(),
-                        server_id: "server-1".into(),
-                        no_wait: true,
-                    },
-                )
-                .await;
-            assert_eq!(
-                result.map(|_| ()).map_err(|error| error.write_dispatch()),
-                if allowed {
-                    Ok(())
-                } else {
-                    Err(WriteDispatch::NotSent)
-                }
-            );
-            assert_eq!(server.requests(), if allowed { 2 } else { 1 });
-        }
-    }
-}
+mod guard_tests;
 
 #[tokio::test]
 async fn oversized_create_keeps_the_body_limit_cause_and_recovery_action() {
