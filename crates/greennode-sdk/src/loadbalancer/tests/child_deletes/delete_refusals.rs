@@ -93,3 +93,35 @@ async fn listener_delete_refuses_redirect_without_following() {
     assert_eq!(failure.error().api_error().unwrap().status(), Some(302));
     assert_eq!(server.requests(), 3);
 }
+
+#[tokio::test]
+async fn pool_in_use_refusal_with_address_keeps_classification() {
+    let server = Server::start(vec![
+        response("200 OK", r#"{"data":[]}"#),
+        lb_status("CREATED"),
+        response(
+            "200 OK",
+            r#"{"data":{"uuid":"pool-1","progressStatus":"CREATED"}}"#,
+        ),
+        response(
+            "409 Conflict",
+            r#"{"message":"pool-1 is used in listener listener-2; see https://provider.invalid"}"#,
+        ),
+    ]);
+    let failure = client(&server, CANARY)
+        .delete_pool(
+            &RequestContext::new().0,
+            DeletePoolInput {
+                load_balancer_id: "lb-1".into(),
+                pool_id: "pool-1".into(),
+                no_wait: true,
+            },
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(
+        failure.error().detail::<WriteError>(),
+        Some(&WriteError::ResourceInUse)
+    );
+    assert!(!failure.error().to_string().contains("provider.invalid"));
+}

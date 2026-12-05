@@ -169,3 +169,30 @@ async fn delete_rejects_reflected_credential_in_server_detail_before_volume_list
     assert_eq!(failure.write_dispatch(), crate::WriteDispatch::NotSent);
     assert_eq!(server.heads().len(), 1);
 }
+
+#[tokio::test]
+async fn delete_server_rejects_reflected_acknowledgement() {
+    for no_wait in [true, false] {
+        let server = TestServer::start(vec![
+            response(r#"{"data":{"uuid":"server-1"}}"#),
+            response("[]"),
+            http("202 Accepted", CANARY),
+        ]);
+        let failure = client(&server)
+            .delete_server(
+                &RequestContext::new().0,
+                DeleteServerInput {
+                    server_id: "server-1".into(),
+                    no_wait,
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(
+            failure.error().api_error().unwrap().code(),
+            "InvalidResponse"
+        );
+        assert_eq!(server.requests(), 3);
+    }
+}

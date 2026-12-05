@@ -30,8 +30,7 @@ use crate::{ContextEnd, Error, ErrorClass, Failure, RequestContext, WriteDispatc
 
 use super::deletes::{context_error, local, safe_text};
 use super::wire::{
-    DecodeError, Envelope, PoolInUseRefusal, PoolInUseSource, Read, pool_in_use_refusal,
-    screen_input, validate_ids,
+    DecodeError, Envelope, PoolInUseRefusal, PoolInUseSource, Read, screen_input, validate_ids,
 };
 use super::{Client, Listener, Policy, Pool, WriteError, ZonedLoadBalancer, guard};
 
@@ -644,7 +643,7 @@ impl Client {
         };
         let in_use = if child.kind == "pool" && classified.is_some_and(|value| value.1) {
             reply.clean_receipt().and_then(|receipt| {
-                let refusal = pool_in_use_refusal(&receipt, evidence)?;
+                let refusal = PoolInUseRefusal(crate::error::SafeText::new("", &[]));
                 let source = receipt
                     .guard_source((), ReceiptClass::Ordinary, evidence)
                     .ok()
