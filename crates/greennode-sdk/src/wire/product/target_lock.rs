@@ -375,12 +375,12 @@ impl TargetLock {
                 || state.caller_digest.is_none()
                 || !state.verified_routes.iter().any(|(id, method, route)| {
                     *id == self.preflight.operation
-                        && method == &self.preflight.method
+                        && method == self.preflight.method
                         && *route == self.preflight.route
                 })
                 || self.guards.iter().any(|guard| {
                     !state.verified_routes.iter().any(|(id, method, route)| {
-                        *id == guard.operation && method == &guard.method && *route == guard.route
+                        *id == guard.operation && method == guard.method && *route == guard.route
                     })
                 })
             {
@@ -418,10 +418,7 @@ impl TargetLock {
         }
         let mut sources = preflight.clone();
         sources.extend(&identity_sources);
-        decide_with_sources(evidence, &sources, |_| ()).map_err(|error| {
-            self.revoke();
-            error
-        })?;
+        decide_with_sources(evidence, &sources, |_| ()).inspect_err(|_| self.revoke())?;
         let mut state = self.state.lock().map_err(|_| refusal())?;
         if state.revoked || state.active || state.restart_pending {
             state.revoked = true;

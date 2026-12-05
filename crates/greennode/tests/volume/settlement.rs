@@ -317,8 +317,20 @@ struct Call {
 impl Call {
     fn new(write: Write, outcome: Outcome, id: &str, bearer: &str) -> Self {
         let replies = write.replies(id, outcome);
-        let requests = replies.len();
-        let server = Server::start(replies);
+        let requests = replies.len() + if write == Write::Delete { 4 } else { 0 };
+        let server = if write == Write::Delete {
+            Server::start_with_probes(
+                replies,
+                "/accounts-api/v1/auth/userinfo",
+                r#"{"userId":"user-1","accountId":1,"userType":"iam-user"}"#,
+                Some((
+                    "/v1/projects",
+                    r#"{"projects":[{"projectId":"proj-1","region":"hcm-3"}]}"#,
+                )),
+            )
+        } else {
+            Server::start(replies)
+        };
         let (context, cancel) = RequestContext::new();
         let read_cancel = cancel.clone();
         let clock = Arc::new(
@@ -348,6 +360,13 @@ impl Call {
             with_billing_loopback(options, &server),
             &server,
         );
+        let options = if write == Write::Delete {
+            let options = with_write_loopback(Product::Portal, options, &server);
+            let options = with_write_loopback(Product::Billing, options, &server);
+            with_write_loopback(Product::Dashboard, options, &server)
+        } else {
+            options
+        };
         Self {
             server,
             wait: TestWait {
@@ -381,7 +400,7 @@ impl Call {
         })
         .await
         .unwrap();
-        assert_eq!(self.server.requests(), self.requests);
+        assert_requests(&self.server, write, id, self.requests);
         result
     }
 
@@ -405,7 +424,7 @@ impl Call {
         })
         .await
         .unwrap();
-        assert_eq!(self.server.requests(), self.requests);
+        assert_requests(&self.server, write, id, self.requests);
         (exit, serde_json::from_slice(&stdout).unwrap(), stderr)
     }
 }
@@ -614,4 +633,28 @@ cases! {
     prefers_internal_timeout_over_racing_error => TimeoutAfterFailed,
     retains_timeout_guidance_with_long_id => LongId,
     retains_timeout_guidance_with_collision => Collision,
+}
+
+fn assert_requests(server: &Server, write: Write, id: &str, count: usize) {
+    assert_eq!(server.requests(), count);
+    if write != Write::Delete {
+        return;
+    }
+    let target = format!("/v2/proj-1/volumes/{id}");
+    let mut expected = vec![
+        ("GET", "/accounts-api/v1/auth/userinfo"),
+        ("GET", "/v1/projects"),
+        ("GET", target.as_str()),
+        ("GET", "/accounts-api/v1/auth/userinfo"),
+        ("GET", "/v1/projects"),
+        ("DELETE", target.as_str()),
+    ];
+    if count == 7 {
+        expected.push(("GET", target.as_str()));
+    }
+    let heads = server.heads();
+    assert_eq!(heads.len(), expected.len());
+    for (head, (method, path)) in heads.iter().zip(expected) {
+        assert!(head.starts_with(format!("{method} {path} ").as_bytes()));
+    }
 }

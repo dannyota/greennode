@@ -23,9 +23,9 @@ RAW_SEND = re.compile(
 RECEIPT_SENDERS = {
     "loadbalancer/child_writes.rs": {"send": "Response", "send_once": "Response"},
     "loadbalancer/write.rs": {"send_once": "Response"},
-    "loadbalancer/child_deletes.rs": {"send_child_delete": "Response"},
-    "loadbalancer/deletes.rs": {"send_delete": "Response"},
-    "compute/mutation.rs": {"send_mutation": "Response"},
+    "loadbalancer/child_deletes/send.rs": {"send_child_delete": "Response"},
+    "loadbalancer/deletes.rs": {"send_delete_locked": "Response"},
+    "compute/mutation.rs": {"send_mutation_locked": "Response"},
     "containerregistry/mod.rs": {"fallback_inventory": "Guarded"},
 }
 RECEIPT_CONSUMERS = {
@@ -40,13 +40,13 @@ RECEIPT_CONSUMERS = {
     "wire/product/response.rs": {"inspect_error_message": ("receipt", "CleanReceipt")},
 }
 DISCARD_POLICIES = {
-    "compute/mutation.rs": ("send_mutation", r"!matches!\s*\(\s*mutation\.id"),
+    "compute/mutation.rs": ("send_mutation_locked", r"!matches!\s*\(\s*mutation\.id"),
     "containerregistry/user_writes.rs": ("delete_user", r"true"),
     "globalloadbalancer/write.rs": ("write_operation", r"method\s*!=\s*Method::POST"),
-    "loadbalancer/child_deletes.rs": ("send_child_delete", r"true"),
+    "loadbalancer/child_deletes/send.rs": ("send_child_delete", r"true"),
     "loadbalancer/child_writes.rs": ("send_once", r"\*method\s*!=\s*Method::POST"),
-    "loadbalancer/deletes.rs": ("send_delete", r"true"),
-    "volume/write.rs": ("send_write", r"mutation\.method\s*!=\s*Method::POST"),
+    "loadbalancer/deletes.rs": ("send_delete_locked", r"true"),
+    "volume/write.rs": ("send_write_locked", r"mutation\.method\s*!=\s*Method::POST"),
 }
 QUALIFIED_TYPE = r"(?:\w+\s*::\s*)*"
 SDK_PATH = "greennode-sdk/src/"

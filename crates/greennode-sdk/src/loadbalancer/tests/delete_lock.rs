@@ -220,7 +220,10 @@ async fn busy_pool_retry_refuses_changed_bearer() {
         response("200 OK", r#"{"data":[]}"#),
         response("200 OK", caller),
         response("200 OK", projects),
-        response("409 Conflict", r#"{"message":"pool is updating"}"#),
+        response(
+            "409 Conflict",
+            r#"{"message":"pool id pool-1 is updating"}"#,
+        ),
     ]);
     let options = ConfigOptions::default()
         .with_region("hcm-3".into())
@@ -267,7 +270,10 @@ async fn busy_pool_retry_reuses_probe_cache_and_rereads_guards() {
         response("200 OK", list),
         response("200 OK", caller),
         response("200 OK", projects),
-        response("409 Conflict", r#"{"message":"pool is updating"}"#),
+        response(
+            "409 Conflict",
+            r#"{"message":"pool id pool-1 is updating"}"#,
+        ),
         response("200 OK", parent),
         response("200 OK", pool),
         response("200 OK", list),

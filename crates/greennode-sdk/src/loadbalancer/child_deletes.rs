@@ -4,8 +4,8 @@ use crate::wire::product::guard::{
 };
 #[path = "child_deletes/response.rs"]
 mod reply;
-mod timing;
 mod send;
+mod timing;
 mod types;
 pub(super) use reply::valid_progress;
 use reply::{Child, busy, message_has_phrase};
@@ -603,7 +603,6 @@ impl Client {
                 .await;
         });
     }
-
 }
 
 fn not_sent<T>(error: Error) -> Failure<T> {

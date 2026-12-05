@@ -116,14 +116,27 @@ impl Client {
             let (server_guarded, identity_sources) = loop {
                 let pass = async {
                     let sources = crate::wire::product::target_lock::verify_route(
-                        &self.session, ctx, &lock, &mut evidence,
+                        &self.session,
+                        ctx,
+                        &lock,
+                        &mut evidence,
                         ("compute.GetServer", Method::GET, "v2/{}/servers/{}"),
-                    ).await?;
-                    let server = self.server_guard_source_locked::<()>(
-                        ctx, id, &mut evidence, (None, &sources, Some(&lock)),
-                    ).await.map_err(|failure| Box::new(preflight_error(failure, id, &evidence).into_parts().0))?;
+                    )
+                    .await?;
+                    let server = self
+                        .server_guard_source_locked::<()>(
+                            ctx,
+                            id,
+                            &mut evidence,
+                            (None, &sources, Some(&lock)),
+                        )
+                        .await
+                        .map_err(|failure| {
+                            Box::new(preflight_error(failure, id, &evidence).into_parts().0)
+                        })?;
                     Ok::<_, Box<Error>>((server, sources))
-                }.await;
+                }
+                .await;
                 match pass {
                     Ok(result) => break result,
                     Err(_) if lock.restart_after_unauthorized() => continue,
@@ -177,9 +190,14 @@ impl Client {
             lock.activate(&evidence, &volume_sources, Some(&project))
                 .map_err(|error| not_sent(*error))?;
             volume_sources = crate::wire::product::target_lock::verify_route(
-                &self.session, ctx, &lock, &mut evidence,
+                &self.session,
+                ctx,
+                &lock,
+                &mut evidence,
                 (DELETE.id, Method::DELETE, DELETE.template),
-            ).await.map_err(|error| not_sent(*error))?;
+            )
+            .await
+            .map_err(|error| not_sent(*error))?;
             settlement_sources.extend(&volume_sources);
             self.send_mutation_locked(
                 ctx,
@@ -256,8 +274,18 @@ impl Client {
                                     settlement_sources.extend(&absence);
                                     continue;
                                 }
-                                if let Some(source) = error.absence_sources(VOLUME_ABSENCE, &[&volume_id]) {
-                                    decide_with_sources(&evidence, &source, |_| ()).map_err(|error| Failure::new(*error, None, WriteDispatch::MayHaveBeenSent))?;
+                                if let Some(source) =
+                                    error.absence_sources(VOLUME_ABSENCE, &[&volume_id])
+                                {
+                                    decide_with_sources(&evidence, &source, |_| ()).map_err(
+                                        |error| {
+                                            Failure::new(
+                                                *error,
+                                                None,
+                                                WriteDispatch::MayHaveBeenSent,
+                                            )
+                                        },
+                                    )?;
                                     volume_sources.extend(&source);
                                     settlement_sources.extend(&source);
                                     kept.push(volume_id);

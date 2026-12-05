@@ -151,29 +151,51 @@ impl Client {
             (self.session.region(), "vks", None, false),
         )
         .map_err(|error| not_sent(*error))?;
-        let target = crate::wire::product::absence::AbsenceRoute::global("vks.GetCluster", "GET", "v1/clusters/{}");
+        let target = crate::wire::product::absence::AbsenceRoute::global(
+            "vks.GetCluster",
+            "GET",
+            "v1/clusters/{}",
+        );
         let preflight = loop {
             let pass = async {
                 let sources = crate::wire::product::target_lock::verify_route(
-                    &self.session, ctx, &lock, &mut evidence,
+                    &self.session,
+                    ctx,
+                    &lock,
+                    &mut evidence,
                     ("vks.GetCluster", Method::GET, "v1/clusters/{}"),
-                ).await?;
+                )
+                .await?;
                 self.cluster_state_locked(
-                    ctx, &input.cluster_id, &sources, &mut evidence, Some(&lock),
-                ).await
-            }.await;
+                    ctx,
+                    &input.cluster_id,
+                    &sources,
+                    &mut evidence,
+                    Some(&lock),
+                )
+                .await
+            }
+            .await;
             match pass {
                 Ok(result) => break result,
                 Err(_) if lock.restart_after_unauthorized() => continue,
                 Err(error) => {
                     if crate::wire::product::absence::is_not_found_diagnostic(&error) {
-                        if error.empty_absence_sources(target, &[&input.cluster_id]).is_some_and(|sources| decide_with_sources(&evidence, &sources, |_| ()).is_ok()) {
-                            return Err(not_sent(crate::wire::product::absence::proven_not_found("vks.DeleteCluster", &evidence)));
+                        if error
+                            .empty_absence_sources(target, &[&input.cluster_id])
+                            .is_some_and(|sources| {
+                                decide_with_sources(&evidence, &sources, |_| ()).is_ok()
+                            })
+                        {
+                            return Err(not_sent(crate::wire::product::absence::proven_not_found(
+                                "vks.DeleteCluster",
+                                &evidence,
+                            )));
                         }
                         return Err(not_sent(operation::unsafe_guard_response("vks.GetCluster")));
                     }
                     return Err(not_sent(*error));
-                },
+                }
             }
         };
         let preflight_sources = preflight
@@ -186,11 +208,16 @@ impl Client {
             .await
             .map_err(|error| not_sent(*error))?;
         lock.activate(&evidence, &preflight_sources, origin_project.as_deref())
-        .map_err(|error| not_sent(*error))?;
+            .map_err(|error| not_sent(*error))?;
         let preflight_sources = crate::wire::product::target_lock::verify_route(
-            &self.session, ctx, &lock, &mut evidence,
+            &self.session,
+            ctx,
+            &lock,
+            &mut evidence,
             ("vks.DeleteCluster", Method::DELETE, "v1/clusters/{}"),
-        ).await.map_err(|error| not_sent(*error))?;
+        )
+        .await
+        .map_err(|error| not_sent(*error))?;
         let _ = preflight
             .into_checked(&evidence)
             .map_err(|error| not_sent(*error))?;

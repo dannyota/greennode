@@ -45,6 +45,11 @@ fn invoke_using(
             .with_static_token(Secret::new("toy-cli-bearer")),
         server,
     );
+    let config_options = if write && args.contains(&"delete-database-instance") {
+        with_write_loopback(Product::Dashboard, config_options, server)
+    } else {
+        config_options
+    };
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
@@ -326,7 +331,7 @@ fn database_write_success_matches_all_go_renderers() {
         assert!(post["user"]["password"].as_str() == Some(PASSWORD));
 
         let body = br#"{"code":404,"message":"not_found","errors":[{"message":"Resource not found","fieldError":null,"typeError":null,"action":null,"request":null}]}"#;
-        let server = Server::start(delete_replies(Response::Http {
+        let server = locked_delete_server(delete_replies(Response::Http {
             status: "404 Not Found".into(),
             headers: vec![
                 ("Content-Type".into(), "application/json".into()),
@@ -358,7 +363,7 @@ fn database_write_success_matches_all_go_renderers() {
                 include_bytes!("fixtures/database/delete-database-instance.text.golden"),
             ][index]
         );
-        assert_eq!(server.requests(), 6);
+        assert_database_delete_trace(&server);
     }
 }
 
@@ -379,7 +384,7 @@ fn database_partial_outputs_match_go_without_querying_unconfirmed_data() {
     assert!(String::from_utf8_lossy(&stderr).contains("WriteFailed"));
     assert!(!String::from_utf8_lossy(&stderr).contains(PASSWORD));
 
-    let server = Server::start(delete_replies(http("403 Forbidden", b"{}")));
+    let server = locked_delete_server(delete_replies(http("403 Forbidden", b"{}")));
     let (status, stdout, stderr) = invoke_using(
         &[
             "database",
@@ -399,6 +404,7 @@ fn database_partial_outputs_match_go_without_querying_unconfirmed_data() {
     );
     assert!(String::from_utf8_lossy(&stderr).contains("NotSettled"));
     assert!(!String::from_utf8_lossy(&stderr).contains("403"));
+    assert_database_delete_trace(&server);
 }
 
 #[test]
@@ -587,4 +593,32 @@ fn database_unicode_engine_invalid_selection_exits_as_usage() {
     assert_eq!(error["error"]["code"], "InvalidUsage");
     assert!(!String::from_utf8_lossy(&stderr).contains(PASSWORD));
     assert_eq!(server.requests(), 2);
+}
+
+fn locked_delete_server(responses: Vec<Response>) -> Server {
+    Server::start_with_probes(
+        responses,
+        "/accounts-api/v1/auth/userinfo",
+        r#"{"userId":"user-1","accountId":1,"userType":"iam-user"}"#,
+        None,
+    )
+}
+
+fn assert_database_delete_trace(server: &Server) {
+    let expected = [
+        "GET /accounts-api/v1/auth/userinfo ",
+        "GET /vdb-relational/v1/database-instances/id/db-1 ",
+        "GET /vdb-relational/v1/database-instances?",
+        "GET /vdb-relational/v1/database-instances/zones ",
+        "GET /vdb-relational/v1/backups/insId/db-1 ",
+        "GET /accounts-api/v1/auth/userinfo ",
+        "POST /vdb-relational/v1/database-instances/db-1/delete ",
+        "GET /vdb-relational/v1/database-instances/id/db-1 ",
+    ];
+    let heads = server.heads();
+    assert_eq!(server.requests(), expected.len());
+    assert_eq!(heads.len(), expected.len());
+    for (head, path) in heads.iter().zip(expected) {
+        assert!(head.starts_with(path.as_bytes()));
+    }
 }

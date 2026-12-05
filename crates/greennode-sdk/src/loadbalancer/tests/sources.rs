@@ -1,3 +1,7 @@
+mod delete_parent;
+mod delete_pool;
+mod locked;
+use locked::{locked_rotating, locked_rotating_with_late};
 mod delete_absence;
 mod writes;
 
@@ -433,62 +437,6 @@ async fn paid_settlement_rechecks_continuation_and_absence_before_next_poll() {
 }
 
 #[tokio::test]
-async fn delete_load_balancer_settlement_rechecks_deleting_preflight_and_continuation() {
-    let server = Server::start(vec![
-        lb("DELETING", "package-1", true),
-        response("404 Not Found", "{}"),
-    ]);
-    let failure = rotating(&server, 1)
-        .delete_load_balancer(&RequestContext::new().0, delete_input(false))
-        .await
-        .unwrap_err();
-    assert_eq!(server.requests(), 1);
-    assert_eq!(failure.write_dispatch(), WriteDispatch::NotSent);
-    assert!(failure.error().has_identity(ErrorClass::NotSettled));
-
-    let server = Server::start(vec![
-        lb("DELETING", "package-1", true),
-        lb("DELETING", "package-1", false),
-        response("404 Not Found", "{}"),
-    ]);
-    let failure = rotating(&server, 2)
-        .delete_load_balancer(&RequestContext::new().0, delete_input(false))
-        .await
-        .unwrap_err();
-    assert_eq!(server.requests(), 2);
-    assert_eq!(failure.write_dispatch(), WriteDispatch::NotSent);
-    assert!(failure.error().has_identity(ErrorClass::NotSettled));
-
-    let server = Server::start(vec![
-        lb("CREATED", "package-1", false),
-        response("202 Accepted", ""),
-        lb("DELETING", "package-1", true),
-        response("404 Not Found", "{}"),
-    ]);
-    let failure = rotating(&server, 3)
-        .delete_load_balancer(&RequestContext::new().0, delete_input(false))
-        .await
-        .unwrap_err();
-    assert_eq!(server.requests(), 3);
-    assert_eq!(failure.write_dispatch(), WriteDispatch::MayHaveBeenSent);
-    assert!(failure.error().has_identity(ErrorClass::NotSettled));
-
-    let server = Server::start(vec![
-        lb("ERROR", "package-1", true),
-        response("202 Accepted", ""),
-        lb("ERROR", "package-1", false),
-        response("404 Not Found", "{}"),
-    ]);
-    let failure = rotating(&server, 3)
-        .delete_load_balancer(&RequestContext::new().0, delete_input(false))
-        .await
-        .unwrap_err();
-    assert_eq!(server.requests(), 3);
-    assert_eq!(failure.write_dispatch(), WriteDispatch::MayHaveBeenSent);
-    assert!(failure.error().has_identity(ErrorClass::NotSettled));
-}
-
-#[tokio::test]
 async fn delete_certificate_preflight_500_reconciliation_rechecks_trigger_before_inventory() {
     let server = Server::start(vec![
         response(
@@ -518,52 +466,6 @@ async fn delete_certificate_preflight_500_reconciliation_rechecks_trigger_before
             .and_then(crate::ApiError::status),
         Some(500)
     );
-}
-
-#[tokio::test]
-async fn delete_pool_gated_reads_recheck_listeners_parent_and_absence_independently() {
-    let input = |no_wait| DeletePoolInput {
-        load_balancer_id: "lb-1".into(),
-        pool_id: "pool-1".into(),
-        no_wait,
-    };
-    let server = Server::start(vec![listeners_doc(true), lb("CREATED", "package-1", false)]);
-    let failure = rotating(&server, 1)
-        .delete_pool(&RequestContext::new().0, input(true))
-        .await
-        .unwrap_err();
-    assert_eq!(server.requests(), 1);
-    assert_eq!(failure.write_dispatch(), WriteDispatch::NotSent);
-
-    for dirty in 0..2 {
-        let server = Server::start(vec![
-            listeners_doc(dirty == 0),
-            lb("CREATED", "package-1", dirty == 1),
-            pool_doc("CREATED", false),
-        ]);
-        let failure = rotating(&server, 2)
-            .delete_pool(&RequestContext::new().0, input(true))
-            .await
-            .unwrap_err();
-        assert_eq!(server.requests(), 2, "dirty={dirty}");
-        assert_eq!(failure.write_dispatch(), WriteDispatch::NotSent);
-    }
-
-    let server = Server::start(vec![
-        listeners_doc(false),
-        lb("CREATED", "package-1", false),
-        pool_doc("CREATED", false),
-        response("202 Accepted", ""),
-        response("404 Not Found", format!(r#"{{"trace":"{LATE}"}}"#)),
-        lb("CREATED", "package-1", false),
-    ]);
-    let failure = rotating(&server, 5)
-        .delete_pool(&RequestContext::new().0, input(false))
-        .await
-        .unwrap_err();
-    assert_eq!(server.requests(), 5);
-    assert_eq!(failure.write_dispatch(), WriteDispatch::MayHaveBeenSent);
-    assert!(failure.error().has_identity(ErrorClass::NotSettled));
 }
 
 #[tokio::test]
@@ -666,14 +568,14 @@ async fn child_write_ready_and_settlement_reads_recheck_parent_child_and_absence
     assert_eq!(failure.write_dispatch(), WriteDispatch::MayHaveBeenSent);
     assert!(failure.error().has_identity(ErrorClass::NotSettled));
 
-    let server = Server::start(vec![
+    let server = delete_fixture::server(vec![
         lb("CREATED", "package-1", false),
         listener_doc("CREATED", false),
         response("202 Accepted", ""),
         response("404 Not Found", format!(r#"{{"trace":"{LATE}"}}"#)),
         lb("CREATED", "package-1", false),
     ]);
-    let failure = rotating(&server, 4)
+    let failure = locked_rotating(&server, 14)
         .delete_listener(
             &RequestContext::new().0,
             DeleteListenerInput {
@@ -684,7 +586,7 @@ async fn child_write_ready_and_settlement_reads_recheck_parent_child_and_absence
         )
         .await
         .unwrap_err();
-    assert_eq!(server.requests(), 4);
+    delete_fixture::assert_listener_confirmation(&server);
     assert_eq!(failure.write_dispatch(), WriteDispatch::MayHaveBeenSent);
     assert!(failure.error().has_identity(ErrorClass::NotSettled));
 }

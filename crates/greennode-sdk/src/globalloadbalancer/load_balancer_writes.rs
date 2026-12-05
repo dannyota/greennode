@@ -1,5 +1,4 @@
 mod delete_preflight;
-use delete_preflight::preflight_error;
 use super::wire::{DecodeError, Field, WireField, go_json, response_error};
 use super::write::{
     Settlement, Write, guard_operation, not_sent, rejected_response, write_operation,
@@ -15,6 +14,7 @@ use crate::wire::product::{
 };
 use crate::wire::strict_json::{self, Shape, ShapeField};
 use crate::{Error, Failure, RequestContext, WriteDispatch};
+use delete_preflight::preflight_error;
 use http::{Method, StatusCode};
 use serde::{Deserialize, Serialize, Serializer, ser::SerializeStruct};
 use serde_json::{Value, json};

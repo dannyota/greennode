@@ -89,8 +89,8 @@ async fn check() { if error.has_class(ErrorClass::NotFound) {} }
         sender = "greennode-sdk/src/compute/mutation.rs"
         consumer = "greennode-sdk/src/compute/server_writes.rs"
         policy = "{ let op = Operation { no_output: !matches!(mutation.id, code) }; }"
-        self.assertEqual(GATE["violations"](sender, "fn send_mutation(input: Response) -> Result<Bytes, Error> " + policy), [1])
-        self.assertEqual(GATE["violations"](sender, "fn send_mutation(input: Bytes) -> Result<sender::Response, Error> " + policy), [])
+        self.assertEqual(GATE["violations"](sender, "fn send_mutation_locked(input: Response) -> Result<Bytes, Error> " + policy), [1])
+        self.assertEqual(GATE["violations"](sender, "fn send_mutation_locked(input: Bytes) -> Result<sender::Response, Error> " + policy), [])
         self.assertEqual(GATE["violations"](consumer, "fn create_id(reply: &[u8]) -> Response {}"), [1])
         self.assertEqual(GATE["violations"](consumer, "fn create_id(reply: &other::Response) -> Result<String, Error> {}"), [])
 

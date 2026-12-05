@@ -26,4 +26,3 @@ pub(super) fn withhold(error: Error, request: Request) -> Error {
     }
     error
 }
-

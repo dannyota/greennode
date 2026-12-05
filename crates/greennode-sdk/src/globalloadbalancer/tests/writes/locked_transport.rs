@@ -72,7 +72,7 @@ async fn parent_delete_never_sends_cookies_from_probes() {
     let glb = Server::start(vec![
         response("200 OK", DETAIL),
         response("202 Accepted", ""),
-        response("404 Not Found", "{}"),
+        glb_absent(),
     ]);
     let caller = r#"{"userId":"user-1","accountId":1,"userType":"iam-user"}"#;
     let dashboard = Server::start(

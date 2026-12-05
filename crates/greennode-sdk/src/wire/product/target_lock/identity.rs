@@ -77,18 +77,35 @@ pub(crate) async fn verify_route(
 }
 
 pub(crate) async fn verify_route_after(
-    session: &crate::config::Session, ctx: &crate::RequestContext, lock: &TargetLock,
-    evidence: &mut Evidence, route: (&'static str, Method, &'static str), prerequisites: &SourceSet,
+    session: &crate::config::Session,
+    ctx: &crate::RequestContext,
+    lock: &TargetLock,
+    evidence: &mut Evidence,
+    route: (&'static str, Method, &'static str),
+    prerequisites: &SourceSet,
 ) -> Result<SourceSet, Box<Error>> {
     verify_route_inner(session, ctx, lock, evidence, route, prerequisites, None).await
 }
 
 pub(crate) async fn verify_route_after_screened(
-    session: &crate::config::Session, ctx: &crate::RequestContext, lock: &TargetLock,
-    evidence: &mut Evidence, route: (&'static str, Method, &'static str), prerequisites: &SourceSet,
+    session: &crate::config::Session,
+    ctx: &crate::RequestContext,
+    lock: &TargetLock,
+    evidence: &mut Evidence,
+    route: (&'static str, Method, &'static str),
+    prerequisites: &SourceSet,
     source: &dyn super::super::sender::BearerSource,
 ) -> Result<SourceSet, Box<Error>> {
-    verify_route_inner(session, ctx, lock, evidence, route, prerequisites, Some(source)).await
+    verify_route_inner(
+        session,
+        ctx,
+        lock,
+        evidence,
+        route,
+        prerequisites,
+        Some(source),
+    )
+    .await
 }
 
 async fn verify_route_inner(
@@ -144,9 +161,17 @@ async fn verify_route_inner(
         })
     };
     let ordinary_glb = operation_id == lock.write.operation
-        && matches!(operation_id, "globalloadbalancer.DeleteListener" | "globalloadbalancer.DeletePool")
+        && matches!(
+            operation_id,
+            "globalloadbalancer.DeleteListener" | "globalloadbalancer.DeletePool"
+        )
         && method == Method::GET
-        && matches!(route, "v1/global-load-balancers/{}/global-pools" | "v1/global-load-balancers/{}/global-pools/{}" | "v1/global-load-balancers/{}/global-pools/{}/pool-members");
+        && matches!(
+            route,
+            "v1/global-load-balancers/{}/global-pools"
+                | "v1/global-load-balancers/{}/global-pools/{}"
+                | "v1/global-load-balancers/{}/global-pools/{}/pool-members"
+        );
     if !allowed && !ordinary_glb {
         lock.revoke();
         return Err(refusal());
@@ -181,7 +206,22 @@ async fn verify_route_inner(
     if cached {
         return Ok(sources);
     }
-    let caller = read_caller_with_source(session, ctx, lock, evidence, &sources, source.unwrap_or_else(|| session.bearer_source())).await?;
+    if source.is_some() {
+        let mut state = lock.state.lock().map_err(|_| refusal())?;
+        if state.revoked || state.restart_pending || state.active != active {
+            return Err(refusal());
+        }
+        state.sources.extend(prerequisites);
+    }
+    let caller = read_caller_with_source(
+        session,
+        ctx,
+        lock,
+        evidence,
+        &sources,
+        source.unwrap_or_else(|| session.bearer_source()),
+    )
+    .await?;
     sources.extend(caller.sources()?);
     if lock.require_project_probe {
         let project = session
@@ -214,12 +254,24 @@ pub(crate) async fn read_caller(
     evidence: &mut Evidence,
     sources: &SourceSet,
 ) -> Result<Guarded<CallerIdentity>, Box<Error>> {
-    read_caller_with_source(session, ctx, lock, evidence, sources, session.bearer_source()).await
+    read_caller_with_source(
+        session,
+        ctx,
+        lock,
+        evidence,
+        sources,
+        session.bearer_source(),
+    )
+    .await
 }
 
 async fn read_caller_with_source(
-    session: &crate::config::Session, ctx: &crate::RequestContext, lock: &TargetLock,
-    evidence: &mut Evidence, sources: &SourceSet, source: &dyn super::super::sender::BearerSource,
+    session: &crate::config::Session,
+    ctx: &crate::RequestContext,
+    lock: &TargetLock,
+    evidence: &mut Evidence,
+    sources: &SourceSet,
+    source: &dyn super::super::sender::BearerSource,
 ) -> Result<Guarded<CallerIdentity>, Box<Error>> {
     use super::super::{
         options::Options,

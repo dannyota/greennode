@@ -323,22 +323,37 @@ impl Client {
         evidence: &mut Evidence,
         decode: impl FnOnce(&str, &Evidence) -> Result<T, Box<Error>>,
     ) -> Result<Guarded<T>, Box<Error>> {
-        self.read_guard_locked(ctx, guard, ids, query, (sources, None), evidence, decode).await
+        self.read_guard_locked(ctx, guard, ids, query, (sources, None), evidence, decode)
+            .await
     }
 
-    #[expect(clippy::too_many_arguments, reason = "Locked guard read carries route, sources and decoder")]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "Locked guard read carries route, sources and decoder"
+    )]
     pub(super) async fn read_guard_locked<T: PublicOutput + serde::Serialize>(
         &self,
         ctx: &RequestContext,
         guard: GuardRead<'_>,
         ids: &[(&str, &str)],
         query: &[(&str, &str)],
-        (sources, target_lock): (&SourceSet, Option<&crate::wire::product::target_lock::TargetLock>),
+        (sources, target_lock): (
+            &SourceSet,
+            Option<&crate::wire::product::target_lock::TargetLock>,
+        ),
         evidence: &mut Evidence,
         decode: impl FnOnce(&str, &Evidence) -> Result<T, Box<Error>>,
     ) -> Result<Guarded<T>, Box<Error>> {
         let received = self
-            .send_read(ctx, guard.0, ids, query, sources, evidence, (true, target_lock))
+            .send_read(
+                ctx,
+                guard.0,
+                ids,
+                query,
+                sources,
+                evidence,
+                (true, target_lock),
+            )
             .await?;
         received.decode_source(evidence, |body| {
             let text = decode_json_text(guard.0, body, evidence)?;
@@ -358,7 +373,10 @@ impl Client {
         query: &[(&str, &str)],
         sources: &SourceSet,
         evidence: &mut Evidence,
-        (require_complete, target_lock): (bool, Option<&crate::wire::product::target_lock::TargetLock>),
+        (require_complete, target_lock): (
+            bool,
+            Option<&crate::wire::product::target_lock::TargetLock>,
+        ),
     ) -> Result<Response, Box<Error>> {
         let session = &self.session;
         let mut jitter = || session.retry_jitter();

@@ -130,13 +130,6 @@ impl Session {
     }
 
     #[cfg(any(test, feature = "test-support"))]
-    pub(crate) fn is_write_fixture(&self, product: crate::testing::Product) -> bool {
-        self.product_fixtures
-            .get()
-            .is_some_and(|fixtures| fixtures.contains(&(product, true)))
-    }
-
-    #[cfg(any(test, feature = "test-support"))]
     pub(crate) fn has_product_fixture(&self, product: crate::testing::Product) -> bool {
         cfg!(debug_assertions)
             && self.auth_kind() == AuthKind::Static

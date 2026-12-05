@@ -169,11 +169,22 @@ impl Client {
             let (preflight_sources, project) = loop {
                 let pass = async {
                     let sources = crate::wire::product::target_lock::verify_route(
-                        &self.session, ctx, &lock, &mut evidence,
-                        ("GetDatabaseInstance", http::Method::GET, "vdb-relational/v1/database-instances/id/{}"),
-                    ).await.map_err(|error| not_sent(*error))?;
-                    self.delete_preflight(ctx, &id, &mut evidence, &lock, &sources).await
-                }.await;
+                        &self.session,
+                        ctx,
+                        &lock,
+                        &mut evidence,
+                        (
+                            "GetDatabaseInstance",
+                            http::Method::GET,
+                            "vdb-relational/v1/database-instances/id/{}",
+                        ),
+                    )
+                    .await
+                    .map_err(|error| not_sent(*error))?;
+                    self.delete_preflight(ctx, &id, &mut evidence, &lock, &sources)
+                        .await
+                }
+                .await;
                 match pass {
                     Ok(result) => break result,
                     Err(_) if lock.restart_after_unauthorized() => continue,
@@ -183,9 +194,18 @@ impl Client {
             lock.activate(&evidence, &preflight_sources, Some(&project))
                 .map_err(|error| not_sent(*error))?;
             let preflight_sources = crate::wire::product::target_lock::verify_route(
-                &self.session, ctx, &lock, &mut evidence,
-                (DELETE, http::Method::POST, "vdb-relational/v1/database-instances/{}/delete"),
-            ).await.map_err(|error| not_sent(*error))?;
+                &self.session,
+                ctx,
+                &lock,
+                &mut evidence,
+                (
+                    DELETE,
+                    http::Method::POST,
+                    "vdb-relational/v1/database-instances/{}/delete",
+                ),
+            )
+            .await
+            .map_err(|error| not_sent(*error))?;
             decide_with_sources(&evidence, &preflight_sources, |_| ())
                 .map_err(|error| not_sent(*error))?;
             let operation = write_operation(
@@ -227,9 +247,19 @@ impl Client {
                 }
                 Err(failure)
                     if failure.write_dispatch() != WriteDispatch::NotSent
-                        && crate::wire::product::absence::is_not_found_diagnostic(failure.error()) =>
+                        && crate::wire::product::absence::is_not_found_diagnostic(
+                            failure.error(),
+                        ) =>
                 {
-                    return Err(unsettled(DELETE, Settlement::NotSettled("vngcloud: write outcome not confirmed: delete request unconfirmed"), Some(id), &evidence, unconfirmed));
+                    return Err(unsettled(
+                        DELETE,
+                        Settlement::NotSettled(
+                            "vngcloud: write outcome not confirmed: delete request unconfirmed",
+                        ),
+                        Some(id),
+                        &evidence,
+                        unconfirmed,
+                    ));
                 }
                 Err(failure) => {
                     let reason = if failure.error().detail::<UnsafeReply>().is_some() {

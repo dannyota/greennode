@@ -314,9 +314,8 @@ impl Discovery {
             source,
             region,
             evidence,
-            limits,
+            (limits, lock),
             (canonical, need_proof),
-            lock,
         )
         .await;
         drop(guard_scope);
@@ -383,9 +382,8 @@ pub(crate) async fn read_projects(
         source,
         region,
         &mut Evidence::new(),
-        None,
+        (None, None),
         (false, false),
-        None,
     )
     .await
     .map(|(projects, _)| projects)
@@ -397,9 +395,11 @@ async fn read_projects_with_evidence(
     source: &dyn BearerSource,
     region: &str,
     evidence: &mut Evidence,
-    limits: Option<&mut dyn InventoryLimits>,
+    (limits, lock): (
+        Option<&mut dyn InventoryLimits>,
+        Option<(&crate::wire::product::target_lock::TargetLock, &SourceSet)>,
+    ),
     (canonical, declared): (bool, bool),
-    lock: Option<(&crate::wire::product::target_lock::TargetLock, &SourceSet)>,
 ) -> Result<(Vec<Project>, Option<Guarded<()>>), Box<Error>> {
     let mut op = projects_operation();
     if lock.is_some() {

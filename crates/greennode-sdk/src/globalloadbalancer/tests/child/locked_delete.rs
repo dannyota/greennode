@@ -54,7 +54,15 @@ async fn child_deletes_probe_each_route_and_confirm() {
             replies.extend([
                 response("202 Accepted", ""),
                 empty(),
-                gone(),
+                Response::Http {
+                    status: "404 Not Found".into(),
+                    headers: vec![
+                        ("Content-Type".into(), "application/json".into()),
+                        ("Content-Length".into(), "61".into()),
+                    ],
+                    body: br#"{"code":"global_load_balancer_not_found","error":"not found"}"#
+                        .to_vec(),
+                },
                 ok(&fixture["parent"]),
                 ok(&json!([fixture["pool"]])),
                 ok(&fixture["pool"]),
@@ -69,9 +77,17 @@ async fn child_deletes_probe_each_route_and_confirm() {
                 ok(&fixture["group"]),
                 response("202 Accepted", ""),
                 empty(),
-                internal(),
+                Response::Http {
+                    status: "404 Not Found".into(),
+                    headers: vec![
+                        ("Content-Type".into(), "application/json".into()),
+                        ("Content-Length".into(), "61".into()),
+                    ],
+                    body: br#"{"code":"global_load_balancer_not_found","error":"not found"}"#
+                        .to_vec(),
+                },
                 ok(&fixture["parent"]),
-                internal(),
+                empty(),
             ]);
         }
         let glb = Server::start(replies);
@@ -88,6 +104,12 @@ async fn child_deletes_probe_each_route_and_confirm() {
         );
         let options = ConfigOptions::default()
             .with_region("han-1".into())
+            .with_clock(std::sync::Arc::new(
+                crate::testing::clock_advancing_on_sleep(
+                    crate::TestClock::new(time::OffsetDateTime::UNIX_EPOCH),
+                    std::time::Duration::from_secs(5),
+                ),
+            ))
             .with_project_id("project-1".into())
             .with_static_token(Secret::new(TOKEN))
             .with_endpoint_overrides(EndpointOverrides {
@@ -104,12 +126,32 @@ async fn child_deletes_probe_each_route_and_confirm() {
             let result = client
                 .delete_listener(&ctx, DeleteListenerInput::new("glb-1", "listener-1"))
                 .await;
-            assert!(result.is_ok());
+            assert!(
+                result.is_ok(),
+                "{:?}",
+                result.err().and_then(|failure| failure
+                    .error()
+                    .api_error()
+                    .map(|api| (api.operation().to_owned(), api.code().to_owned())))
+            );
         } else {
             let result = client
                 .delete_pool(&ctx, DeletePoolInput::new("glb-1", "pool-1"))
                 .await;
-            assert!(result.is_ok());
+            assert!(
+                result.is_ok(),
+                "class={:?} requests={} paths={:?}",
+                result.err().map(|failure| failure.error().class()),
+                glb.requests(),
+                glb.heads()
+                    .iter()
+                    .map(|head| String::from_utf8_lossy(head)
+                        .split_whitespace()
+                        .take(2)
+                        .collect::<Vec<_>>()
+                        .join(" "))
+                    .collect::<Vec<_>>()
+            );
         }
         assert_eq!(dashboard.requests(), if listener { 7 } else { 6 });
         assert_eq!(glb.requests(), if listener { 16 } else { 13 });

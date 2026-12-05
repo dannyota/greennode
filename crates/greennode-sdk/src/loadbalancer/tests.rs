@@ -1,7 +1,7 @@
-mod delete_lock;
 mod certificate_absence;
 mod child_deletes;
 mod create_writes;
+mod delete_lock;
 mod listener_writes;
 mod member_writes;
 mod policy_writes;
@@ -285,84 +285,6 @@ async fn quote_posts_only_priced_fields_to_portal() {
 }
 
 #[tokio::test]
-async fn load_balancer_delete_reports_preflight_absence_without_sending() {
-    let server = Server::start(vec![response(
-        "404 Not Found",
-        r#"{"message":"The load balancer lb-1 was not found in the requested project inventory"}"#,
-    )]);
-    let client = client(&server, CANARY);
-    let (ctx, _) = RequestContext::new();
-    let error = client
-        .delete_load_balancer(&ctx, delete_input(false))
-        .await
-        .unwrap_err();
-    assert!(error.error().has_class(ErrorClass::NotFound));
-    assert_eq!(error.write_dispatch(), WriteDispatch::NotSent);
-    assert_eq!(server.requests(), 1);
-}
-
-fn delete_input(no_wait: bool) -> DeleteLoadBalancerInput {
-    DeleteLoadBalancerInput {
-        load_balancer_id: "lb-1".into(),
-        no_wait,
-    }
-}
-
-fn lb_status(status: &str) -> Response {
-    response(
-        "200 OK",
-        format!(r#"{{"data":{{"uuid":"lb-1","progressStatus":"{status}"}}}}"#),
-    )
-}
-
-#[tokio::test]
-async fn load_balancer_delete_skips_an_in_progress_delete_and_obeys_no_wait() {
-    for (status, methods) in [("DELETING", &[][..]), ("ERROR", &["DELETE"][..])] {
-        let mut replies = vec![lb_status(status)];
-        replies.extend(methods.iter().map(|_| response("202 Accepted", "")));
-        let server = Server::start(replies);
-        let client = client(&server, CANARY);
-        let (ctx, _) = RequestContext::new();
-        client
-            .delete_load_balancer(&ctx, delete_input(true))
-            .await
-            .unwrap();
-        assert_eq!(server.requests(), 1 + methods.len());
-        for (head, method) in server
-            .heads()
-            .iter()
-            .zip(["GET"].into_iter().chain(methods.iter().copied()))
-        {
-            assert!(head.starts_with(
-                format!("{method} /regional/v2/proj-1/loadBalancers/lb-1 ").as_bytes()
-            ));
-        }
-    }
-}
-
-#[tokio::test]
-async fn load_balancer_delete_cannot_confirm_an_oversized_404() {
-    let server = Server::start(vec![
-        lb_status("CREATED"),
-        response("202 Accepted", ""),
-        Server::oversized("404 Not Found"),
-    ]);
-    let (ctx, _) = RequestContext::new();
-    let result = client(&server, CANARY)
-        .delete_load_balancer(&ctx, delete_input(false))
-        .await;
-    let failure = result.unwrap_err();
-    assert!(failure.error().has_identity(ErrorClass::NotSettled));
-    assert_eq!(failure.write_dispatch(), WriteDispatch::MayHaveBeenSent);
-    assert!(failure.partial().is_some());
-    assert_eq!(
-        failure.error().http_status(),
-        Some(http::StatusCode::NOT_FOUND)
-    );
-    assert_eq!(server.requests(), 3);
-}
-
-#[tokio::test]
 async fn certificate_absence_requires_a_complete_inventory_after_a_failure() {
     for (body, absent) in [
         (
@@ -430,8 +352,8 @@ async fn delete_preflight_refuses_ambiguous_target_or_missing_usage() {
                 r#"{"listData":[{"uuid":"cert-1"}],"page":1,"pageSize":10000,"totalPage":1,"totalItem":1}"#,
             ));
         }
-        let server = Server::start(responses);
-        let client = client(&server, CANARY);
+        let server = delete_fixture::server(responses);
+        let client = delete_fixture::client(&server, CANARY);
         let (ctx, _) = RequestContext::new();
         let dispatch = if certificate {
             client
@@ -452,39 +374,12 @@ async fn delete_preflight_refuses_ambiguous_target_or_missing_usage() {
                 .write_dispatch()
         };
         assert_eq!(dispatch, WriteDispatch::NotSent);
-        assert_eq!(server.requests(), 1);
+        if certificate {
+            assert_eq!(server.requests(), 1);
+        } else {
+            delete_fixture::assert_parent_requests(&server, false, false);
+        }
         assert!(server.heads().iter().all(|head| head.starts_with(b"GET ")));
-    }
-}
-
-#[tokio::test]
-async fn load_balancer_delete_retries_the_delete_before_polling() {
-    let server = Server::start(vec![
-        lb_status("CREATED"),
-        response("502 Bad Gateway", "{}"),
-        response("202 Accepted", ""),
-        response(
-            "404 Not Found",
-            r#"{"message":"The load balancer lb-1 was not found in the requested project inventory"}"#,
-        ),
-    ]);
-    let client = client(&server, CANARY);
-    let (ctx, _) = RequestContext::new();
-    client
-        .delete_load_balancer(&ctx, delete_input(false))
-        .await
-        .unwrap();
-    assert_eq!(server.requests(), 4);
-    for (head, method) in server
-        .heads()
-        .iter()
-        .zip(["GET", "DELETE", "DELETE", "GET"])
-    {
-        assert!(
-            head.starts_with(
-                format!("{method} /regional/v2/proj-1/loadBalancers/lb-1 ").as_bytes()
-            )
-        );
     }
 }
 
@@ -519,22 +414,8 @@ async fn certificate_absence_rejects_missing_or_null_pagination_totals() {
 }
 
 #[tokio::test]
-async fn waiting_for_an_existing_delete_preserves_this_calls_dispatch_state() {
-    let server = Server::start(vec![lb_status("DELETING"), response("403 Forbidden", "{}")]);
-    let client = client(&server, CANARY);
-    let (ctx, _) = RequestContext::new();
-    let error = client
-        .delete_load_balancer(&ctx, delete_input(false))
-        .await
-        .unwrap_err();
-    assert!(error.error().has_class(ErrorClass::NotSettled));
-    assert_eq!(error.write_dispatch(), WriteDispatch::NotSent);
-    assert_eq!(server.requests(), 2);
-}
-
-#[tokio::test]
 async fn certificate_rejection_uses_only_screened_message() {
-    let lb = Server::start(vec![
+    let lb = delete_fixture::server(vec![
         lb_status("CREATED"),
         response("202 Accepted", ""),
         response(
@@ -550,7 +431,7 @@ async fn certificate_rejection_uses_only_screened_message() {
         ),
     ]);
     let (ctx, _) = RequestContext::new();
-    let deleted = client_with_options(
+    let deleted = delete_fixture::client_with_options(
         &lb,
         "404",
         ConfigOptions::default().with_clock(crate::testing::retry_clock()),
@@ -575,7 +456,7 @@ async fn certificate_rejection_uses_only_screened_message() {
     assert_eq!(api.status(), Some(409));
     assert!(!api.message().contains("toy%2Dsecret"));
     assert!(deleted.is_ok());
-    assert_eq!(lb.requests(), 3);
+    delete_fixture::assert_parent_requests(&lb, true, true);
     assert_eq!(cert.requests(), 2);
 }
 
@@ -609,73 +490,10 @@ async fn malformed_certificate_detail_stops_before_fallback() {
     assert!(server.heads().iter().all(|head| head.starts_with(b"GET ")));
 }
 
-#[tokio::test]
-async fn delete_settlement_distinguishes_cancellation_poll_failure_and_bound() {
-    let (arrived, poll_started) = tokio::sync::oneshot::channel();
-    let server = Server::start(vec![
-        lb_status("CREATED"),
-        response("202 Accepted", ""),
-        Response::StallBeforeHead(arrived),
-    ]);
-    let (ctx, cancel) = RequestContext::new();
-    let service = client(&server, CANARY);
-    let (result, ()) = tokio::join!(
-        service.delete_load_balancer(&ctx, delete_input(false)),
-        async {
-            poll_started.await.unwrap();
-            cancel.cancel();
-        }
-    );
-    let cancelled = result.unwrap_err();
-
-    let server = Server::start(vec![
-        lb_status("CREATED"),
-        response("202 Accepted", ""),
-        response("403 Forbidden", r#"{"message":"poll denied"}"#),
-    ]);
-    let (ctx, _) = RequestContext::new();
-    let refused = client(&server, CANARY)
-        .delete_load_balancer(&ctx, delete_input(false))
-        .await
-        .unwrap_err();
-
-    let (arrived, poll_started) = tokio::sync::oneshot::channel();
-    let server = Server::start(vec![
-        lb_status("CREATED"),
-        response("202 Accepted", ""),
-        Response::StallBeforeHead(arrived),
-    ]);
-    let service = client(&server, CANARY);
-    let (result, ()) = tokio::join!(
-        service.delete_load_balancer(&ctx, delete_input(false)),
-        async {
-            poll_started.await.unwrap();
-            tokio::time::pause();
-            tokio::time::advance(std::time::Duration::from_secs(15 * 60)).await;
-        }
-    );
-    let expired = result.unwrap_err();
-
-    for (error, message) in [
-        (&cancelled, "cancelled"),
-        (&refused, "poll denied"),
-        (&expired, "did not reach 404 within 15m0s"),
-    ] {
-        assert!(error.error().has_class(ErrorClass::NotSettled));
-        assert!(
-            error
-                .error()
-                .detail::<crate::RecoveryAdvice>()
-                .unwrap()
-                .message()
-                .contains(message),
-            "missing settlement reason {message}"
-        );
-    }
-    assert!(cancelled.error().has_class(ErrorClass::Cancelled));
-    assert_eq!(refused.error().api_error().unwrap().status(), Some(403));
-    assert!(expired.error().has_class(ErrorClass::DeadlineExceeded));
-}
+mod delete_fixture;
+mod delete_parent;
+use delete_parent::{delete_input, lb_status};
+mod delete_settlement;
 
 #[cfg(test)]
 mod guard_regressions {

@@ -3,12 +3,52 @@ use super::Session;
 use super::{AuthKind, Base};
 
 impl Session {
+    #[cfg(any(test, feature = "test-support"))]
+    pub(crate) fn is_write_fixture(&self, product: crate::testing::Product) -> bool {
+        (self.auth_kind() == AuthKind::Static
+            || (cfg!(test)
+                && self.auth_kind() == AuthKind::Custom
+                && matches!(
+                    product,
+                    crate::testing::Product::Database
+                        | crate::testing::Product::GlobalLoadBalancer
+                        | crate::testing::Product::Vnetwork
+                        | crate::testing::Product::Vserver
+                        | crate::testing::Product::Vlb
+                        | crate::testing::Product::Vks
+                )))
+            && self
+                .product_fixtures
+                .get()
+                .is_some_and(|fixtures| fixtures.contains(&(product, true)))
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    fn is_locked_write_fixture(&self, product: crate::testing::Product) -> bool {
+        self.is_write_fixture(product)
+            || (cfg!(test)
+                && (self.auth_kind() == AuthKind::Custom
+                    || (self.auth_fixture_registered
+                        && matches!(
+                            self.auth_kind(),
+                            AuthKind::IamUser | AuthKind::ServiceAccount
+                        )))
+                && self
+                    .product_fixtures
+                    .get()
+                    .is_some_and(|fixtures| fixtures.contains(&(product, true))))
+    }
+
     pub(crate) fn locked_delete_endpoints_allowed(&self) -> bool {
-        if !self.endpoint_overrides_used {
-            return true;
+        #[cfg(not(any(test, feature = "test-support")))]
+        {
+            !self.endpoint_overrides_used
         }
         #[cfg(any(test, feature = "test-support"))]
         {
+            if !self.endpoint_overrides_used {
+                return true;
+            }
             if !cfg!(debug_assertions)
                 || self.explicit_auth_override
                 || (matches!(
@@ -48,12 +88,10 @@ impl Session {
                 (&endpoints.backup_center, Some(Product::BackupCenter)),
                 (&endpoints.database, Some(Product::Database)),
             ];
-            return overrides.iter().all(|(endpoint, product)| {
+            overrides.iter().all(|(endpoint, product)| {
                 !endpoint.as_ref().is_some_and(Base::is_explicit_override)
-                    || product.is_some_and(|product| self.is_write_fixture(product))
-            });
+                    || product.is_some_and(|product| self.is_locked_write_fixture(product))
+            })
         }
-        #[cfg(not(any(test, feature = "test-support")))]
-        false
     }
 }

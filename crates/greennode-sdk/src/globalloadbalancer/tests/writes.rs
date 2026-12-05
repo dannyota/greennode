@@ -568,7 +568,7 @@ async fn delete_parent_probes_each_decision_route_and_confirms() {
     let glb = Server::start(vec![
         response("200 OK", DETAIL),
         response("202 Accepted", ""),
-        response("404 Not Found", "{}"),
+        glb_absent(),
     ]);
     let caller = r#"{"userId":"user-1","accountId":1,"userType":"iam-user"}"#;
     let dashboard = Server::start(vec![response("200 OK", caller), response("200 OK", caller)]);

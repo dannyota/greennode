@@ -19,7 +19,7 @@ async fn listener_delete_unclassified_refusal_uses_status_code() {
         failure.error().api_error().unwrap().message(),
         "decision request failed"
     );
-    assert_eq!(server.requests(), 3);
+    server.assert_trace(&['P', 'C', 'D']);
 }
 
 #[tokio::test]
@@ -50,7 +50,7 @@ async fn listener_delete_keeps_provider_status_code_with_fixed_message() {
             .message()
             .contains("provider-marker")
     );
-    assert_eq!(server.requests(), 3);
+    server.assert_trace(&['P', 'C', 'D']);
 }
 
 #[tokio::test]
@@ -68,7 +68,7 @@ async fn listener_delete_rejects_unproven_delete_404() {
         failure.error().api_error().unwrap().code(),
         "InvalidResponse"
     );
-    assert_eq!(server.requests(), 3);
+    server.assert_trace(&['P', 'C', 'D']);
 }
 
 #[tokio::test]
@@ -91,18 +91,18 @@ async fn listener_delete_refuses_redirect_without_following() {
         .unwrap_err();
     assert!(failure.error().has_identity(ErrorClass::NotSettled));
     assert_eq!(failure.error().api_error().unwrap().status(), Some(302));
-    assert_eq!(server.requests(), 3);
+    server.assert_trace(&['P', 'C', 'D']);
 }
 
 #[tokio::test]
 async fn pool_in_use_refusal_with_address_keeps_classification() {
     let server = Server::start(vec![
-        response("200 OK", r#"{"data":[]}"#),
         lb_status("CREATED"),
         response(
             "200 OK",
             r#"{"data":{"uuid":"pool-1","progressStatus":"CREATED"}}"#,
         ),
+        response("200 OK", r#"{"data":[]}"#),
         response(
             "409 Conflict",
             r#"{"message":"pool-1 is used in listener listener-2; see https://provider.invalid"}"#,
@@ -124,13 +124,11 @@ async fn pool_in_use_refusal_with_address_keeps_classification() {
         Some(&WriteError::ResourceInUse)
     );
     assert!(!failure.error().to_string().contains("provider.invalid"));
+    server.assert_trace(&['P', 'U', 'L', 'X']);
 }
 
 async fn opaque_child_deletes_accept_plain_text_case(pool: bool) {
     let mut replies = Vec::new();
-    if pool {
-        replies.push(response("200 OK", r#"{"data":[]}"#));
-    }
     replies.push(lb_status("CREATED"));
     replies.push(response(
         "200 OK",
@@ -140,6 +138,9 @@ async fn opaque_child_deletes_accept_plain_text_case(pool: bool) {
             LISTENER_READY
         },
     ));
+    if pool {
+        replies.push(response("200 OK", r#"{"data":[]}"#));
+    }
     replies.push(response("202 Accepted", "accepted"));
     let server = Server::start(replies);
     let client = client(&server, CANARY);
@@ -162,6 +163,11 @@ async fn opaque_child_deletes_accept_plain_text_case(pool: bool) {
             .is_ok()
     };
     assert!(result, "pool={pool}");
+    if pool {
+        server.assert_trace(&['P', 'U', 'L', 'X']);
+    } else {
+        server.assert_trace(&['P', 'C', 'D']);
+    }
 }
 
 #[tokio::test]

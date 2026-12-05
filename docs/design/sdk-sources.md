@@ -168,29 +168,31 @@ Deletes of a compute server, volume, VPC, route table, VKS cluster, vDB
 instance, vLB load balancer, listener or pool, and GLB load balancer, listener
 or pool, with or without a wait, run under one crate-private `TargetLock` (in
 `wire/product/target_lock.rs`), matching Go's v1.8.7 `TargetLock`. With an
-endpoint override such a delete refuses before any sign-in or send; the
-loopback test fixture is the only exception, and only when every override is a
-registered fixture, recognized for every credential provider through one
-session query.
+endpoint override such a delete refuses before any sign-in or send; the loopback
+test fixture is the only exception, and only when every override is a registered
+fixture, recognized for every credential provider through one session query.
+Only crate unit tests may pair a custom or built-in provider with a registered
+fixture; the external `test-support` feature admits static providers alone, so
+no outside caller can point a paid write at a custom provider.
 
-The operation first runs the identity probes Go sends, in Go's order, then
-reads the target; both refuse redirects and cookies. A missing
-target is `NotFound` only on the route's observed missing reply; any other 404
-is `InvalidResponse` and nothing more is sent. The lock binds from that clean
-preflight and the identity receipts of the same operation: one region,
-product, project, verified caller, bearer and exact target, and it fails
-closed if any receipt is missing or they disagree. The caller comes from the
-identity probe Go sends. The project comes from a probe exactly on the routes where Go's v1.8.7
-decision routes send one (`projectProbes` in `internal/core/decision_routes*.go`);
-elsewhere it is the session-resolved project, configured or discovered under
-discovery's own admission. Like Go's identity cache, keyed by caller, project and decision route, the
-probes repeat before the first send on each route not yet seen, the DELETE and
-each confirmation route included; after activation they carry the lock's
-sources and are checked against it. No probe Go does not send is added. Binding freezes the mutation (a DELETE, or the POST Go uses for a vDB
-instance) and
-each declared wait read: method, exact URL, path IDs, absence and refusal
-rule, and source slots. A wait read may also carry the poll receipts the
-frozen wait descriptor declares, as Go's wait descriptors do. Reads Go keeps outside
+The operation first runs the identity probes Go sends, in Go's order, then reads
+the target; both refuse redirects and cookies. A missing target is `NotFound`
+only on the route's observed missing reply; any other 404 is `InvalidResponse`
+and nothing more is sent. The lock binds from that clean preflight and the
+identity receipts of the same operation: one region, product, project, verified
+caller, bearer and exact target, and it fails closed if any receipt is missing
+or they disagree. The caller comes from the identity probe Go sends. The project
+comes from a probe exactly on the routes where Go's v1.8.7 decision routes send
+one (`projectProbes` in `internal/core/decision_routes*.go`); elsewhere it is
+the session-resolved project, configured or discovered under discovery's own
+admission. Like Go's identity cache, keyed by caller, project and decision
+route, the probes repeat before the first send on each route not yet seen, the
+DELETE and each confirmation route included; after activation they carry the
+lock's sources and are checked against it. No probe Go does not send is added.
+Binding freezes the mutation (a DELETE, or the POST Go uses for a vDB instance)
+and each declared wait read: method, exact URL, path IDs, absence and refusal
+rule, and source slots. A wait read may also carry the poll receipts the frozen
+wait descriptor declares, as Go's wait descriptors do. Reads Go keeps outside
 its lock stay outside ours: a compute server delete lists the server's volumes
 before binding and checks each volume's absence after the locked wait as a
 separate decision, as `compute/delete_server.go` does.
@@ -201,25 +203,24 @@ pins the HMAC-SHA256 of the raw bearer bytes. Before activation, a 401 allows
 Go's single refresh, which discards the pin and every receipt of the aborted
 pass and restarts the probes and preflight under the new bearer, keeping only a
 keyed digest of the verified caller so a different caller after the refresh
-revokes the lock, as Go keeps its bound principal; a second 401
-is `Unauthorized` with no further refresh, and no other retry replaces the
-pin. The lock activates once
-the preflight and identity receipts bind. Every send after
-the pin is set compares the digest of the chosen
-credential in constant time before any header is built, and a revoked lock
-refuses before a credential is chosen. `TargetLock` has a redacted `Debug`.
+revokes the lock, as Go keeps its bound principal; a second 401 is
+`Unauthorized` with no further refresh, and no other retry replaces the pin. The
+lock activates once the preflight and identity receipts bind. Every send after
+the pin is set compares the digest of the chosen credential in constant time
+before any header is built, and a revoked lock refuses before a credential is
+chosen. `TargetLock` has a redacted `Debug`.
 
 A caller, bearer or target mismatch revokes the lock for the operation and
 nothing more is sent. Before the DELETE may have reached the provider the
 outcome is `InvalidResponse`, as Go's `decision identity revoked`; after it,
 `NotSettled` with nothing reported deleted. A DELETE whose only send got 401
 stays `Unauthorized`. The preflight, probes, DELETE and wait reads refuse
-redirects and send no cookies; a redirected DELETE ends at once with no
-retry or poll and nothing reported deleted. Deleted is reported only on the
-route's observed absence reply under the locked project and URL; any other
-404 or a redirect is `NotSettled`. The lock reuses the absence receipt's exact
-target binding and the per-attempt source recheck, adds no receipt slots and
-leaves the exhaustion classification unchanged.
+redirects and send no cookies; a redirected DELETE ends at once with no retry or
+poll and nothing reported deleted. Deleted is reported only on the route's
+observed absence reply under the locked project and URL; any other 404 or a
+redirect is `NotSettled`. The lock reuses the absence receipt's exact target
+binding and the per-attempt source recheck, adds no receipt slots and leaves the
+exhaustion classification unchanged.
 
 ## Bounds
 

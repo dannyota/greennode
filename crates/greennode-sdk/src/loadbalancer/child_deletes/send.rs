@@ -1,5 +1,9 @@
 use super::*;
 
+#[expect(
+    clippy::result_large_err,
+    reason = "The public API returns Failure by value"
+)]
 impl Client {
     pub(super) async fn send_child_delete(
         &self,

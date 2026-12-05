@@ -73,17 +73,32 @@ impl Server {
     }
 
     pub fn start(responses: Vec<Response>) -> Self {
-        Self::start_inner(|_| responses, None)
+        Self::start_inner(|_| responses, None, None)
     }
 
     #[cfg(test)]
     pub(crate) fn start_stopping_after(responses: Vec<Response>, count: usize) -> Self {
-        Self::start_inner(|_| responses, Some(count))
+        Self::start_inner(|_| responses, Some(count), None)
     }
 
     #[cfg(test)]
     pub(crate) fn start_with(responses: impl FnOnce(SocketAddr) -> Vec<Response>) -> Self {
-        Self::start_inner(responses, None)
+        Self::start_inner(responses, None, None)
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    #[doc(hidden)]
+    pub fn start_with_probes(
+        responses: Vec<Response>,
+        caller_path: &str,
+        caller: &str,
+        project: Option<(&str, &str)>,
+    ) -> Self {
+        let mut probes = vec![(caller_path.to_owned(), caller.as_bytes().to_vec())];
+        if let Some((path, body)) = project {
+            probes.push((path.to_owned(), body.as_bytes().to_vec()));
+        }
+        Self::start_inner(|_| responses, None, Some(probes))
     }
 
     #[expect(
@@ -93,6 +108,7 @@ impl Server {
     fn start_inner(
         responses: impl FnOnce(SocketAddr) -> Vec<Response>,
         stop_after: Option<usize>,
+        probes: Option<Vec<(String, Vec<u8>)>>,
     ) -> Self {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         listener.set_nonblocking(true).unwrap();
@@ -120,6 +136,7 @@ impl Server {
         let bodies = Arc::new(Mutex::new(Vec::new()));
         let request_bodies = Arc::clone(&bodies);
         let responses = Arc::new(Mutex::new(VecDeque::from(responses(address))));
+        let probes = Arc::new(probes.unwrap_or_default());
         let (shutdown, mut stop) = oneshot::channel();
         let thread = thread::spawn(move || {
             let runtime = tokio::runtime::Builder::new_current_thread()
@@ -143,6 +160,7 @@ impl Server {
                             connection_count.fetch_add(1, Ordering::SeqCst);
                             let acceptor = acceptor.clone();
                             let responses = Arc::clone(&responses);
+                            let probes = Arc::clone(&probes);
                             let requests = Arc::clone(&request_count);
                             let protocol = Arc::clone(&protocol_count);
                             let request_heads = Arc::clone(&request_heads);
@@ -168,7 +186,14 @@ impl Server {
                                             if key.eq_ignore_ascii_case("content-length") { value.trim().parse::<usize>().ok() } else { None }
                                         }).unwrap_or(0);
                                         if length > 8 * 1024 * 1024 { return false; }
-                                        let response = responses.lock().unwrap().pop_front();
+                                        let request_line = text.lines().next().unwrap_or("");
+                                        let path = request_line.strip_prefix("GET ").and_then(|line| line.split_once(' ')).map(|(path, _)| path);
+                                        let probe = path.and_then(|path| probes.iter().find(|(expected, _)| expected == path));
+                                        let response = probe.map(|(_, body)| Response::Http {
+                                            status: "200 OK".into(),
+                                            headers: vec![("Content-Length".into(), body.len().to_string())],
+                                            body: body.clone(),
+                                        }).or_else(|| responses.lock().unwrap().pop_front());
                                         let Some(response) = response else { return false; };
                                         let response = match response {
                                             Response::ResetMidBody(notify) => {

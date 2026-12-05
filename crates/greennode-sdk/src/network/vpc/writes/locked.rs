@@ -105,7 +105,8 @@ impl Write<'_> {
                     &locked.lock,
                     self.reads.evidence_mut(),
                     (locked.target_read, Method::GET, locked.target_route),
-                ).await
+                )
+                .await
             }
             .await;
             match pass {
@@ -176,12 +177,23 @@ impl Write<'_> {
 
     pub(super) async fn activate_locked_delete(&mut self) -> Result<(), Error> {
         let sources = self.request_sources();
-        let locked = self.locked.as_ref().ok_or_else(|| Error::new(ErrorClass::InvalidConfig))?;
-        locked.lock.activate(self.evidence(), &sources, Some(&locked.origin_project)).map_err(|error| *error)?;
+        let locked = self
+            .locked
+            .as_ref()
+            .ok_or_else(|| Error::new(ErrorClass::InvalidConfig))?;
+        locked
+            .lock
+            .activate(self.evidence(), &sources, Some(&locked.origin_project))
+            .map_err(|error| *error)?;
         let sources = target_lock::verify_route(
-            &self.client.session, self.ctx, &locked.lock, self.reads.evidence_mut(),
+            &self.client.session,
+            self.ctx,
+            &locked.lock,
+            self.reads.evidence_mut(),
             (locked.write, Method::DELETE, locked.target_route),
-        ).await.map_err(|error| *error)?;
+        )
+        .await
+        .map_err(|error| *error)?;
         self.keep_sources(&sources);
         Ok(())
     }

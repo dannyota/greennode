@@ -491,26 +491,48 @@ impl Client {
             let (guarded, identity_sources) = loop {
                 let pass = async {
                     let sources = crate::wire::product::target_lock::verify_route(
-                        &self.session, ctx, &lock, &mut evidence,
+                        &self.session,
+                        ctx,
+                        &lock,
+                        &mut evidence,
                         ("volume.GetVolume", Method::GET, "v2/{}/volumes/{}"),
-                    ).await?;
-                    let guarded = self.volume_detail_source_with_lock(
-                        ctx, id, &mut evidence, &sources, Some(&lock),
-                    ).await?;
+                    )
+                    .await?;
+                    let guarded = self
+                        .volume_detail_source_with_lock(
+                            ctx,
+                            id,
+                            &mut evidence,
+                            &sources,
+                            Some(&lock),
+                        )
+                        .await?;
                     Ok::<_, Box<Error>>((guarded, sources))
-                }.await;
+                }
+                .await;
                 match pass {
                     Ok(result) => break result,
                     Err(_) if lock.restart_after_unauthorized() => continue,
                     Err(error) => {
                         if crate::wire::product::absence::is_not_found_diagnostic(&error) {
-                            if error.message_id_absence_sources(super::inventory::VOLUME_ABSENCE, &[id]).is_some_and(|sources| decide_with_sources(&evidence, &sources, |_| ()).is_ok()) {
-                                return Err(not_sent(Box::new(crate::wire::product::absence::proven_not_found(DELETE.id, &evidence))));
+                            if error
+                                .message_id_absence_sources(super::inventory::VOLUME_ABSENCE, &[id])
+                                .is_some_and(|sources| {
+                                    decide_with_sources(&evidence, &sources, |_| ()).is_ok()
+                                })
+                            {
+                                return Err(not_sent(Box::new(
+                                    crate::wire::product::absence::proven_not_found(
+                                        DELETE.id, &evidence,
+                                    ),
+                                )));
                             }
-                            return Err(not_sent(Box::new(crate::wire::product::operation::unsafe_guard_response(DELETE.id))));
+                            return Err(not_sent(Box::new(
+                                crate::wire::product::operation::unsafe_guard_response(DELETE.id),
+                            )));
                         }
                         return Err(not_sent(error));
-                    },
+                    }
                 }
             };
             let mut write_sources = guarded.sources().map_err(not_sent)?.clone();
@@ -549,11 +571,17 @@ impl Client {
                     .map_err(not_sent)?,
                 ));
             }
-            lock.activate(&evidence, &write_sources, Some(&project)).map_err(not_sent)?;
+            lock.activate(&evidence, &write_sources, Some(&project))
+                .map_err(not_sent)?;
             let write_sources = crate::wire::product::target_lock::verify_route(
-                &self.session, ctx, &lock, &mut evidence,
+                &self.session,
+                ctx,
+                &lock,
+                &mut evidence,
                 (DELETE.id, Method::DELETE, DELETE.route),
-            ).await.map_err(not_sent)?;
+            )
+            .await
+            .map_err(not_sent)?;
             let mut volume = guarded.into_checked(&evidence).map_err(not_sent)?.volume;
             self.send_write_locked(
                 ctx,

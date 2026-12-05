@@ -145,18 +145,30 @@ impl Client {
                             .map_err(|error| not_sent(*error))?;
                     }
                     Err(error) => {
-                        let target = AbsenceRoute::in_project("loadbalancer.GetLoadBalancer", "GET", LB_ROUTE);
+                        let target = AbsenceRoute::in_project(
+                            "loadbalancer.GetLoadBalancer",
+                            "GET",
+                            LB_ROUTE,
+                        );
                         if crate::wire::product::absence::is_not_found_diagnostic(&error) {
-                            if error.message_id_absence_sources(target, &[id]).is_some_and(|sources| decide_with_sources(&evidence, &sources, |_| ()).is_ok()) {
-                                return Err(not_sent(crate::wire::product::absence::proven_not_found(DELETE_LB, &evidence)));
+                            if error.message_id_absence_sources(target, &[id]).is_some_and(
+                                |sources| decide_with_sources(&evidence, &sources, |_| ()).is_ok(),
+                            ) {
+                                return Err(not_sent(
+                                    crate::wire::product::absence::proven_not_found(
+                                        DELETE_LB, &evidence,
+                                    ),
+                                ));
                             }
                             return Err(not_sent(operation::unsafe_guard_response(DELETE_LB)));
                         }
                         if error.detail::<DecodeError>().is_some() {
-                            return Err(not_sent(operation::unsafe_guard_response(DELETE_LB).with_cause(*error)));
+                            return Err(not_sent(
+                                operation::unsafe_guard_response(DELETE_LB).with_cause(*error),
+                            ));
                         }
                         return Err(not_sent(*error));
-                    },
+                    }
                 }
             };
             let current_sources = current.sources().map_err(|error| not_sent(*error))?.clone();

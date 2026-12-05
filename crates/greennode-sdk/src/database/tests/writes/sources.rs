@@ -143,8 +143,8 @@ async fn delete_preflight_rechecks_each_earlier_response_before_next_read() {
             replies[dirty] = taint_json(body, LATER);
             replies.push(response("204 No Content", b""));
             replies.push(database_absent());
-            let server = Server::start(replies);
-            let client = polling_client(&server, requests, LATER);
+            let server = delete_absence::locked_server(replies);
+            let client = locked_polling_client(&server, requests + 1, LATER);
             let (ctx, _) = RequestContext::new();
             let result = crate::testing::flow_check_scope(
                 "database delete preflight read dependency",
@@ -157,8 +157,9 @@ async fn delete_preflight_rechecks_each_earlier_response_before_next_read() {
                 assert!(failure.partial().is_none());
                 failure.write_dispatch()
             });
+            delete_absence::assert_preflight_requests(&server, requests);
             actual.push((dirty, requests, server.requests(), dispatch));
-            expected.push((dirty, requests, requests, Some(WriteDispatch::NotSent)));
+            expected.push((dirty, requests, requests + 1, Some(WriteDispatch::NotSent)));
         }
     }
     assert_eq!(actual, expected);
@@ -299,8 +300,8 @@ async fn delete_polling_rechecks_preflight_reply_and_continuation() {
         };
         replies[dirty] = taint_json(body, LATER);
         replies.extend([response("204 No Content", b""), database_absent()]);
-        let server = Server::start(replies);
-        let client = polling_client(&server, 6, LATER);
+        let server = delete_absence::locked_server(replies);
+        let client = locked_polling_client(&server, 8, LATER);
         let (ctx, _) = RequestContext::new();
         let failure = crate::testing::flow_check_scope(
             "database delete poll1 preflight",
@@ -310,7 +311,7 @@ async fn delete_polling_rechecks_preflight_reply_and_continuation() {
         )
         .await
         .unwrap_err();
-        assert_eq!(server.requests(), 6);
+        delete_absence::assert_database_polls(&server, true, 0);
         assert_eq!(failure.error().class(), ErrorClass::NotSettled);
         assert_eq!(failure.write_dispatch(), WriteDispatch::MayHaveBeenSent);
     }
@@ -329,8 +330,8 @@ async fn delete_polling_rechecks_preflight_reply_and_continuation() {
                 response("200 OK", dirty_reply.as_bytes()),
                 database_absent(),
             ],
-            rotate_after: 6,
-            expected_requests: 6,
+            rotate_after: 8,
+            expected_requests: 8,
             expect_ok: false,
         },
         Case {
@@ -340,8 +341,8 @@ async fn delete_polling_rechecks_preflight_reply_and_continuation() {
                 response("200 OK", dirty_deleting.as_bytes()),
                 database_absent(),
             ],
-            rotate_after: 7,
-            expected_requests: 7,
+            rotate_after: 9,
+            expected_requests: 9,
             expect_ok: false,
         },
         Case {
@@ -351,9 +352,9 @@ async fn delete_polling_rechecks_preflight_reply_and_continuation() {
                 response("200 OK", deleting.as_bytes()),
                 database_absent(),
             ],
-            rotate_after: 7,
-            expected_requests: 8,
-            expect_ok: true,
+            rotate_after: 9,
+            expected_requests: 9,
+            expect_ok: false,
         },
         Case {
             dirty_preflight: None,
@@ -363,7 +364,7 @@ async fn delete_polling_rechecks_preflight_reply_and_continuation() {
                 database_absent(),
             ],
             rotate_after: 99,
-            expected_requests: 8,
+            expected_requests: 10,
             expect_ok: true,
         },
     ];
@@ -384,8 +385,8 @@ async fn delete_polling_rechecks_preflight_reply_and_continuation() {
             replies[dirty] = taint_json(body, LATER);
         }
         replies.extend(tail);
-        let server = Server::start(replies);
-        let client = polling_client(&server, rotate_after, LATER);
+        let server = delete_absence::locked_server(replies);
+        let client = locked_polling_client(&server, rotate_after, LATER);
         let (ctx, _) = RequestContext::new();
         let result = crate::testing::flow_check_scope(
             "database delete confirmation polling",
@@ -394,7 +395,7 @@ async fn delete_polling_rechecks_preflight_reply_and_continuation() {
             client.delete_database_instance(&ctx, DeleteDatabaseInstanceInput::new("db-1")),
         )
         .await;
-        assert_eq!(server.requests(), expected_requests);
+        delete_absence::assert_database_polls(&server, true, expected_requests - 8);
         if expect_ok {
             assert!(result.unwrap().deleted);
         } else {
@@ -425,6 +426,7 @@ async fn delete_carries_discovered_project_proof_and_keeps_configured_unchanged(
         }
         let options = with_write_loopback(Product::Database, options, server);
         let options = with_write_loopback(Product::Vserver, options, server);
+        let options = with_write_loopback(Product::Dashboard, options, server);
         Client::new(&Config::new(options).unwrap())
     };
     let unconfigured_replies = |extra: &str| {
@@ -435,14 +437,14 @@ async fn delete_carries_discovered_project_proof_and_keeps_configured_unchanged(
     };
 
     for rotate_after in 2..=6 {
-        let server = Server::start(unconfigured_replies(LATER));
-        let client = build_client(&server, false, rotate_after);
+        let server = delete_absence::locked_server(unconfigured_replies(LATER));
+        let client = build_client(&server, false, rotate_after + 1);
         let (ctx, _) = RequestContext::new();
         let failure = client
             .delete_database_instance(&ctx, DeleteDatabaseInstanceInput::new("db-1"))
             .await
             .unwrap_err();
-        assert_eq!(server.requests(), rotate_after);
+        assert_discovered_requests(&server, rotate_after + 1);
         assert_eq!(failure.write_dispatch(), WriteDispatch::NotSent);
         assert!(failure.partial().is_none());
         assert!(
@@ -453,7 +455,7 @@ async fn delete_carries_discovered_project_proof_and_keeps_configured_unchanged(
         );
     }
 
-    let server = Server::start(unconfigured_replies("clean-discovery"));
+    let server = delete_absence::locked_server(unconfigured_replies("clean-discovery"));
     let client = build_client(&server, false, 99);
     let (ctx, _) = RequestContext::new();
     let output = client
@@ -461,19 +463,19 @@ async fn delete_carries_discovered_project_proof_and_keeps_configured_unchanged(
         .await
         .unwrap();
     assert!(output.deleted);
-    assert_eq!(server.requests(), 8);
-    assert!(server.heads()[1].starts_with(b"GET /v1/projects "));
+    assert_discovered_requests(&server, 10);
+    assert!(server.heads()[2].starts_with(b"GET /v1/projects "));
 
     let mut configured_replies = delete_reads(br#"{"code":200,"data":[]}"#);
     configured_replies.extend([response("204 No Content", b""), database_absent()]);
-    let server = Server::start(configured_replies);
+    let server = delete_absence::locked_server(configured_replies);
     let client = build_client(&server, true, 99);
     let output = client
         .delete_database_instance(&ctx, DeleteDatabaseInstanceInput::new("db-1"))
         .await
         .unwrap();
     assert!(output.deleted);
-    assert_eq!(server.requests(), 7);
+    delete_absence::assert_database_requests(&server, true, true);
     assert!(
         server
             .heads()
@@ -484,8 +486,8 @@ async fn delete_carries_discovered_project_proof_and_keeps_configured_unchanged(
     let mut cached_replies = unconfigured_replies(LATER);
     cached_replies.extend(delete_reads(br#"{"code":200,"data":[]}"#));
     cached_replies.extend([response("204 No Content", b""), database_absent()]);
-    let server = Server::start(cached_replies);
-    let client = build_client(&server, false, 13);
+    let server = delete_absence::locked_server(cached_replies);
+    let client = build_client(&server, false, 16);
     assert!(
         client
             .delete_database_instance(&ctx, DeleteDatabaseInstanceInput::new("db-1"))
@@ -493,12 +495,53 @@ async fn delete_carries_discovered_project_proof_and_keeps_configured_unchanged(
             .unwrap()
             .deleted
     );
-    assert_eq!(server.requests(), 8);
+    assert_discovered_requests(&server, 10);
     let failure = client
         .delete_database_instance(&ctx, DeleteDatabaseInstanceInput::new("db-1"))
         .await
         .unwrap_err();
-    assert_eq!(server.requests(), 13);
+    assert_discovered_requests(&server, 16);
     assert_eq!(failure.write_dispatch(), WriteDispatch::NotSent);
     assert!(failure.partial().is_none());
+}
+
+fn locked_polling_client(server: &Server, rotate_after: usize, later: &'static str) -> Client {
+    let options = ConfigOptions::default()
+        .with_region("hcm-3".into())
+        .with_project_id("project-1".into())
+        .with_clock(PollClock::new())
+        .with_credentials_provider(Arc::new(Rotating(0.into(), rotate_after, later)));
+    let options = with_write_loopback(Product::Database, options, server);
+    let options = with_write_loopback(Product::Dashboard, options, server);
+    Client::new(&Config::new(options).unwrap())
+}
+
+fn assert_discovered_requests(server: &Server, count: usize) {
+    let expected = [
+        ("GET", "/accounts-api/v1/auth/userinfo"),
+        ("GET", "/vdb-relational/v1/database-instances/id/db-1"),
+        ("GET", "/v1/projects"),
+        ("GET", "/vdb-relational/v1/database-instances"),
+        ("GET", "/vdb-relational/v1/database-instances"),
+        ("GET", "/vdb-relational/v1/database-instances/zones"),
+        ("GET", "/vdb-relational/v1/backups/insId/db-1"),
+        ("GET", "/accounts-api/v1/auth/userinfo"),
+        ("POST", "/vdb-relational/v1/database-instances/db-1/delete"),
+        ("GET", "/vdb-relational/v1/database-instances/id/db-1"),
+        ("GET", "/accounts-api/v1/auth/userinfo"),
+        ("GET", "/vdb-relational/v1/database-instances/id/db-1"),
+        ("GET", "/vdb-relational/v1/database-instances"),
+        ("GET", "/vdb-relational/v1/database-instances"),
+        ("GET", "/vdb-relational/v1/database-instances/zones"),
+        ("GET", "/vdb-relational/v1/backups/insId/db-1"),
+    ];
+    let heads = server.heads();
+    assert_eq!(server.requests(), count);
+    assert_eq!(heads.len(), count);
+    for (head, (method, path)) in heads.iter().zip(&expected[..count]) {
+        let line = std::str::from_utf8(head).unwrap().lines().next().unwrap();
+        let mut parts = line.split_whitespace();
+        assert_eq!(parts.next(), Some(*method));
+        assert_eq!(parts.next().unwrap().split('?').next(), Some(*path));
+    }
 }

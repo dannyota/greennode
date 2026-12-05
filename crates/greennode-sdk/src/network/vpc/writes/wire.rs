@@ -1,6 +1,6 @@
 mod diagnostics;
-use diagnostics::{error_text, withhold};
 use crate::wire::product::absence::AbsenceRoute;
+use diagnostics::{error_text, withhold};
 use std::net::IpAddr;
 use std::time::Duration;
 
