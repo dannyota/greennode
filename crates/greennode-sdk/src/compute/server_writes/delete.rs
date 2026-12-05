@@ -291,6 +291,18 @@ impl Client {
                                     kept.push(volume_id);
                                     continue;
                                 }
+                                if !error.is_body_too_large()
+                                    && !error.is_credential_exhaustion()
+                                    && error.api_error().is_some_and(|api| {
+                                        api.code() != "InvalidResponse"
+                                            && api.observed_status() != Some(403)
+                                            && (crate::wire::product::operation::is_scoped_read_failure(&error)
+                                                || crate::wire::product::operation::retryable_confirmation_read(&error))
+                                    })
+                                {
+                                    kept.push(volume_id);
+                                    continue;
+                                }
                                 let partial = decide_with_sources(
                                     &evidence,
                                     &settlement_sources,
