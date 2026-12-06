@@ -58,7 +58,8 @@ impl<T: Data> Output for Envelope<T> {
         response.decode_projection(|body| {
             let text = crate::model::wire::go_json(body);
             let header: Header<'_> = serde_json::from_str(&text).map_err(|_| invalid())?;
-            if response.credentials.has_numeric_product_credential()
+            if !canonical_json(&text)
+                || response.credentials.has_numeric_product_credential()
                 || header.code != 200
                 || header.data.get() == "null"
                 || !T::canonical_fields(header.data)
@@ -112,6 +113,92 @@ impl<T: Data + PublicOutput> Output for SourcedEnvelope<T> {
             guarded: Some(guarded),
         })
     }
+}
+
+pub(super) fn canonical_json(text: &str) -> bool {
+    const FIELDS: &[&str] = &[
+        "code",
+        "data",
+        "id",
+        "name",
+        "status",
+        "type",
+        "version",
+        "versionName",
+        "licenseName",
+        "uuid",
+        "zoneType",
+        "flavorId",
+        "vcpus",
+        "ram",
+        "packageSku",
+        "locateZoneId",
+        "minVolumeSize",
+        "maxVolumeSize",
+        "zoneId",
+        "volumeTypeZoneId",
+        "volumeTypeSku",
+        "networkUuid",
+        "displayName",
+        "subnets",
+        "datastoreType",
+        "datastoreVersion",
+        "projectId",
+        "subnetId",
+        "volumeType",
+        "volumeSize",
+        "quotaPackageId",
+        "publicAccess",
+        "backupAuto",
+        "owner",
+        "role",
+        "replicaSourceId",
+        "replicas",
+        "deleted",
+        "priceKey",
+        "monthlyCost",
+        "backupSize",
+        "description",
+        "familyType",
+        "platformType",
+        "bandwidth",
+        "bandwidthUnit",
+        "zoneUUID",
+        "resourceId",
+        "orderId",
+        "orderUrl",
+        "message",
+        "errorMsg",
+        "success",
+        "action",
+        "databaseInstances",
+        "totalPages",
+        "totalElements",
+        "size",
+        "number",
+        "maxSize",
+        "pageObject",
+    ];
+    fn check(value: &serde_json::Value) -> bool {
+        match value {
+            serde_json::Value::Array(values) => values.iter().all(check),
+            serde_json::Value::Object(values) => {
+                let mut seen = std::collections::HashSet::new();
+                values.iter().all(|(key, value)| {
+                    let lower: String = key.chars().map(crate::go_text::go_lower_char).collect();
+                    seen.insert(lower)
+                        && FIELDS
+                            .iter()
+                            .find(|field| field_matches(field, key))
+                            .is_none_or(|field| *field == key)
+                        && check(value)
+                })
+            }
+            _ => true,
+        }
+    }
+    crate::wire::strict_json::validate(text.as_bytes(), &[], text.len()).is_ok()
+        && serde_json::from_str::<serde_json::Value>(text).is_ok_and(|value| check(&value))
 }
 
 pub(super) fn safe_error(operation: &Operation, error: Error) -> Error {

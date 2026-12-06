@@ -97,6 +97,24 @@ async fn sdk_serialization_redacts_nested_dynamic_keys() {
 }
 
 #[tokio::test]
+async fn zone_list_rejects_case_colliding_fields() {
+    for body in [
+        br#"{"data":[{"name":"a","Name":"b"}]}"#.as_slice(),
+        br#"[{"volumeCount":1,"VolumeCount":2}]"#,
+        br#"{"zones":[{"ipRanges":[],"IPRanges":[]}]}"#,
+    ] {
+        let server = Server::start(vec![response("200 OK", body)]);
+        let result = client(&server)
+            .list_zones(&RequestContext::new().0, ListZonesInput::default())
+            .await;
+        assert_eq!(
+            result.err().unwrap().error().api_error().unwrap().code(),
+            "InvalidResponse"
+        );
+    }
+}
+
+#[tokio::test]
 async fn list_metadata_rejects_invalid_values() {
     let (ctx, _) = RequestContext::new();
     for body in [

@@ -629,7 +629,15 @@ impl Session {
                             if let Some(end) = ctx.check(&crate::SystemClock) {
                                 return Poll::Ready(Err(end.into()));
                             }
-                            Poll::Ready(result.map(|_| ()).map_err(|_| Error::provider_failed()))
+                            Poll::Ready(result.map_err(|_| Error::provider_failed()).and_then(
+                                |token| {
+                                    if token.access_token.expose_secret().is_empty() {
+                                        Err(Error::provider_failed())
+                                    } else {
+                                        Ok(())
+                                    }
+                                },
+                            ))
                         }
                         Poll::Pending => Poll::Pending,
                     }

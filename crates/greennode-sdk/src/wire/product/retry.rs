@@ -66,10 +66,9 @@ pub(crate) fn decide(
 fn retry_after(value: &str, now: SystemTime) -> Option<Duration> {
     let digits = value.strip_prefix('+').unwrap_or(value);
     if !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit()) {
-        let seconds = digits.bytes().fold(0u64, |n, b| {
-            n.saturating_mul(10).saturating_add(u64::from(b - b'0'))
-        });
-        return (seconds > 0).then(|| Duration::from_secs(seconds));
+        let seconds = digits.parse::<i64>().ok()?;
+        let nanos = seconds.wrapping_mul(1_000_000_000);
+        return (nanos > 0).then(|| Duration::from_nanos(nanos as u64));
     }
     let date = parse_http_date(value)?;
     let timestamp = date.unix_timestamp_nanos();
@@ -375,13 +374,30 @@ mod tests {
     }
     #[test]
     fn huge_hint() {
+        for hint in ["9223372036854775808", "999999999999999999999999999999"] {
+            assert_eq!(
+                check(Retry::Repeatable, 0, Outcome::Status(429, Some(hint))),
+                Some(Duration::from_millis(500))
+            );
+        }
+        for hint in [
+            "9223372036854775807",
+            "9223372037",
+            "18014398509481984",
+            "36028797018963968",
+        ] {
+            assert_eq!(
+                check(Retry::Repeatable, 0, Outcome::Status(429, Some(hint))),
+                Some(Duration::from_millis(500))
+            );
+        }
         assert_eq!(
             check(
                 Retry::Repeatable,
                 0,
-                Outcome::Status(429, Some("999999999999999999999999999999"))
+                Outcome::Status(429, Some("18446744074"))
             ),
-            Some(Duration::from_secs(30))
+            Some(Duration::from_nanos(290_448_384))
         );
     }
     #[test]

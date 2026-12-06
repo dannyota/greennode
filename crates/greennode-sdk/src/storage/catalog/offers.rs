@@ -13,6 +13,7 @@ impl Client {
         ctx: &RequestContext,
         region: &str,
     ) -> Result<ListProjectTypesOutput, Box<Error>> {
+        self.validate_catalog_region(TYPES, region)?;
         let mut evidence = Evidence::new();
         let region = self
             .resolve_region(ctx, TYPES, region, &mut evidence)

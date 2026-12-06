@@ -354,6 +354,53 @@ async fn resize_refuses_zero_and_above_cap_before_sending_and_accepts_credit() {
     );
 }
 
+#[tokio::test]
+async fn reboot_minimum_interval_includes_mutation_acknowledgement() {
+    use crate::Clock;
+    use std::{sync::Arc, time::Duration};
+    let (ready_tx, ready_rx) = tokio::sync::oneshot::channel();
+    let (proceed_tx, proceed_rx) = tokio::sync::oneshot::channel();
+    let active = r#"{"data":{"uuid":"server-1","status":"ACTIVE"}}"#;
+    let server = TestServer::start(vec![
+        response(active),
+        Response::Gated {
+            ready: ready_tx,
+            proceed: proceed_rx,
+            response: b"HTTP/1.1 202 Accepted\r\nContent-Length: 0\r\n\r\n".to_vec(),
+        },
+        response(active),
+        response(active),
+        response(active),
+    ]);
+    let clock = crate::TestClock::new(time::OffsetDateTime::UNIX_EPOCH);
+    let start = clock.monotonic_now();
+    let advancing = crate::testing::clock_advancing_on_sleep(clock.clone(), Duration::from_secs(5));
+    let client = client_with_options(
+        &server,
+        CANARY,
+        ConfigOptions::default().with_clock(Arc::new(advancing)),
+    );
+    let task = tokio::spawn(async move {
+        client
+            .reboot_server(
+                &RequestContext::new().0,
+                RebootServerInput {
+                    server_id: "server-1".into(),
+                    no_wait: false,
+                },
+            )
+            .await
+    });
+    ready_rx.await.unwrap();
+    clock.advance(Duration::from_secs(10));
+    proceed_tx.send(()).unwrap();
+    assert!(task.await.unwrap().is_ok());
+    assert_eq!(
+        clock.monotonic_now().duration_since(start),
+        Duration::from_secs(10)
+    );
+}
+
 #[test]
 fn reboot_settlement_needs_active_after_the_minimum_interval() {
     use super::super::mutation::Settlement;

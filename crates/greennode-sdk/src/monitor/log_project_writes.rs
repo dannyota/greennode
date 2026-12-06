@@ -6,9 +6,7 @@ use super::settlement::{NAME_PAGE_CAP, Names, Wait, name_failure, uncertain};
 use super::wire::{check_path_id, input_error, requires_failure};
 use super::{Client, CreateLogProjectInput, LogProject, ResponseField};
 use crate::wire::product::guard::{AcknowledgedId, ReceiptClass, SourceSet, decide_with_sources};
-use crate::wire::product::{
-    absence::AbsenceRoute, evidence::Evidence, options::PathIds, redirect::Retry,
-};
+use crate::wire::product::{absence::AbsenceRoute, evidence::Evidence, redirect::Retry};
 use crate::wire::strict_json::{Shape, ShapeField};
 use crate::{Error, ErrorClass, Failure, RequestContext, WriteDispatch};
 use http::{Method, StatusCode};
@@ -416,9 +414,7 @@ fn decode_order_ack(
         .as_deref()
         .and_then(order_id)
         .unwrap_or_default();
-    if !order_id.is_empty()
-        && (!PathIds::WithUnderscore.allows(&order_id) || evidence.id_reflects(&order_id))
-    {
+    if !order_id.is_empty() && evidence.id_reflects(&order_id) {
         return Err(maybe_sent(ORDER.invalid(reply.status, evidence)));
     }
     let (receipt, stable) = if !order_id.is_empty() {

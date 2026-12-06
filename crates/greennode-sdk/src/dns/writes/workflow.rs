@@ -93,13 +93,26 @@ impl<'a> Workflow<'a> {
         let operation = Operation {
             method,
             class: Classification::Write,
-            retry: Retry::Once,
+            retry: match self.id {
+                super::CREATE_ZONE | super::CREATE_RECORD => Retry::NonIdempotent,
+                super::UPDATE_RECORD | super::DELETE_RECORD | super::DELETE_ZONE => {
+                    Retry::Repeatable
+                }
+                _ => Retry::Once,
+            },
             success: if acknowledgement {
                 &[StatusCode::NO_CONTENT]
             } else {
                 &[StatusCode::OK]
             },
-            allow_recovery: false,
+            allow_recovery: matches!(
+                self.id,
+                super::CREATE_ZONE
+                    | super::CREATE_RECORD
+                    | super::UPDATE_RECORD
+                    | super::DELETE_RECORD
+                    | super::DELETE_ZONE
+            ),
             keep_status: self.id == super::UPDATE_ZONE,
             raw_body: false,
             no_output: acknowledgement,

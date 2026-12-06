@@ -451,7 +451,12 @@ impl Client {
             {
                 return Err(Box::new(operation::unsafe_guard_response(child.operation)));
             }
-            if !busy(lb.recheck(evidence)?, true) {
+            let lb_ready = if matches!(child.kind, "listener" | "pool") {
+                matches!(lb.recheck(evidence)?.as_str(), "CREATED" | "ERROR")
+            } else {
+                !busy(lb.recheck(evidence)?, true)
+            };
+            if lb_ready {
                 let mut child_req = gate.clone();
                 child_req.extend(&lb_sources);
                 if let Some(lock) = target_lock {
@@ -524,7 +529,14 @@ impl Client {
             check_confirm_time(ctx, &wait, clock, child, evidence)?;
             if matches!(child.kind, "listener" | "pool") {
                 let done = self
-                    .confirm_listed_step(&wait, child, evidence, &mut continuation, target_lock)
+                    .confirm_listed_step(
+                        &wait,
+                        child,
+                        evidence,
+                        gate,
+                        &mut continuation,
+                        target_lock,
+                    )
                     .await;
                 check_confirm_time(ctx, &wait, clock, child, evidence)?;
                 if done? {

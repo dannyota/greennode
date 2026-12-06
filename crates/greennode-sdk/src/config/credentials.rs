@@ -157,6 +157,22 @@ fn choose(fields: Fields) -> Result<Option<Kind>, Box<Error>> {
     Ok(None)
 }
 
+#[expect(
+    clippy::result_large_err,
+    reason = "The public API returns Error by value"
+)]
+pub(super) fn select_new_options(options: &Options) -> Result<Kind, Error> {
+    select_options(options)
+        .map_err(|error| {
+            if error.class() == crate::ErrorClass::NoCredentials {
+                Error::new(crate::ErrorClass::InvalidConfig)
+            } else {
+                *error
+            }
+        })?
+        .ok_or_else(|| Error::new(crate::ErrorClass::InvalidConfig))
+}
+
 pub(super) fn select_options(options: &Options) -> Result<Option<Kind>, Box<Error>> {
     if let Some(provider) = &options.provider {
         Ok(Some(Kind::Provider(provider.clone())))

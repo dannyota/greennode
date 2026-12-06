@@ -6,7 +6,6 @@ use crate::monitor::mutation::{Mutation, Reply};
 use crate::wire::product::{
     evidence::Evidence,
     guard::{CachedSources, ReceiptClass},
-    options::PathIds,
 };
 use crate::wire::strict_json::{Shape, ShapeField};
 
@@ -65,7 +64,7 @@ pub(in crate::monitor::quota::writes) fn decode_order(
         let ack: Ack =
             serde_json::from_str(raw).map_err(|_| mutation.invalid(reply.status, evidence))?;
         let id = ack.id.unwrap_or_default();
-        if !id.is_empty() && (evidence.id_reflects(&id) || !PathIds::WithUnderscore.allows(&id)) {
+        if !id.is_empty() && evidence.id_reflects(&id) {
             return Err(mutation.invalid(reply.status, evidence));
         }
         let payment_pending = ack

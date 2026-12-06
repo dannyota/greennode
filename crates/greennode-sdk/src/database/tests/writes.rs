@@ -1,6 +1,7 @@
 mod case_tests;
 mod decision_identity;
 mod delete_absence;
+mod regressions;
 mod sources;
 
 use super::*;

@@ -506,3 +506,21 @@ async fn quota_status_kind_uses_go_lowercase() {
     assert!(output.is_ok());
     assert_eq!(server.requests(), 6);
 }
+
+#[tokio::test]
+async fn cancelled_quota_status_includes_all_unavailable_rows() {
+    let server = Server::start(vec![]);
+    let (ctx, cancel) = RequestContext::new();
+    cancel.cancel();
+    let failure = client(&server)
+        .get_quota_status(&ctx, GetQuotaStatusInput::default())
+        .await
+        .unwrap_err();
+    let output = serde_json::to_value(failure.partial().unwrap()).unwrap();
+    assert_eq!(output["Complete"], false);
+    for (index, kind) in ["Synthetic", "Email", "SMS"].iter().enumerate() {
+        assert_eq!(output["Items"][index]["Kind"], *kind);
+        assert_eq!(output["Items"][index]["Status"], "unavailable");
+    }
+    assert_eq!(server.requests(), 0);
+}

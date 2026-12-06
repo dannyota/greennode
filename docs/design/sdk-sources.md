@@ -71,35 +71,52 @@ decision scope.
 
 ### Classified responses
 
-Every clean, complete, direct 404 is captured before its body is dropped, as is
-a 5xx where a guarded operation declares an error-driven fallback. A private
-receipt binds status, operation, method and the exact requested target, and
-keeps the body in its screening mode. `CleanAbsence` carries that receipt for a
-404, and a separate classified-status proof carries an eligible 5xx for a
-fallback. Each reuses the error body's status-specific screening. A body
-failure, missing receipt, unclean screen or indirect reply supplies no source,
-and absence or a fallback is never inferred from a diagnostic status.
-Classification and wrappers keep the handle across remapping. The consumer
-checks the expected target (operation, method, route and the request's own path
-IDs; the project segment comes from the session) and binds the proof to the
-decision's result. A public error keeps only the body-free `confirms_absence`
-witness, which may choose error wording but never authorizes a send or a write
-outcome. A delete route for which Go v1.8.7 observes a missing-resource reply
-shape (`wire/product/absence/shapes.rs`: the vServer message and ID, the VKS
-empty body without `Content-Type`, the vDB and load-balancer replies) also
-requires that shape. Any other clean 404 is `InvalidResponse` with nothing sent
-at the preflight and `NotSettled` after the mutation; an unproven volume DELETE
-404 is `InvalidResponse`.
+A route declares the clean error statuses on which it may select a fallback,
+continue a poll or scan, authorize a resend, or decide a resource outcome.
+Ignoring the body does not exempt such a reply. Every clean, complete, direct
+404 is captured before its body is dropped; another status is captured only
+under that request's declaration, after the sender's retries and recovery.
+Declarations never admit redirects, successful responses or local failures.
 
-An absence receipt is carried: it is rechecked before every later attempt of the
-operation, reads included, until a later receipt supersedes it. So a 404 that
-lets a scan continue stays a source of the remaining reads and the write
-decision, and a 404 that allows another settlement poll stays a source of that
-poll until a later proof supersedes it. A clean 5xx that justifies an inventory
-fallback is a source of each inventory request it authorizes and of the final
-absence decision. If a fallback trigger has no proof or its recheck fails, the
-operation stops before the next send, keeps the original safely classified
-error, and leaves possible dispatch unconfirmed where a write may have landed.
+One private classified receipt binds status, operation, method and the exact
+requested target, and retains the body in its status-specific screening mode.
+The existing capture serves both `CleanAbsence` and other classified-status
+proofs. Capture shares one receipt identity and charge with any specialized
+consumer. A body failure, missing receipt, unclean or indeterminate screen,
+indirect reply, guard refusal or `InvalidResponse` authorizes no continuation.
+Wrappers preserve both the proof and terminal refusal markers across remapping.
+
+The consumer checks the declared status and expected request: operation, method,
+route, exact target and path IDs; the project segment comes from the session. It
+validates any required body predicate and binds the sources to its result. A
+public error keeps only safe diagnostics and the body-free `confirms_absence`
+witness, which may choose wording but never authorizes a send or write outcome.
+A certificate `InUse` refusal remains terminal before inventory recovery; GLB
+child HTTP 500 recovery keeps its operation-specific predicates. A generic
+continuation proof does not prove resource absence. Delete routes with an
+observed missing shape (`wire/product/absence/shapes.rs`) also require that
+shape to report absence. Another clean 404 offered as such proof is
+`InvalidResponse` at preflight and `NotSettled` after mutation; an unproven
+volume DELETE 404 is `InvalidResponse`.
+
+A failed reply that selects a fallback is a source of every dependent request
+and the final resource decision. A failed poll occupies the continuation slot
+until a later independent receipt supersedes it; stable target and last-good
+output proofs remain while used. A scan retains failed replies that decide kept
+or skipped items through the remaining scan and final outcome. Every attempt
+rechecks its sources after credential admission, and the final typed decision
+rechecks them under the admission lock. Poll retirement and existing receipt,
+byte and work bounds apply. Missing or failed proof stops the next send, keeps
+the safely classified error, and preserves any earlier possible dispatch.
+
+A genuine transport failure before response headers has no response receipt.
+Only a declared no-response transition may continue from private transport
+provenance, with prior sources intact and within the live parent context.
+Provider, sign-in, admission and body-read failures do not qualify. A status
+used only for terminal error wording or conservative dispatch classification
+needs no receipt. Fixed reconciliation reads authorized by possible dispatch and
+independent partial-result siblings keep their own sources; a failed reply
+cannot supply a resource fact, replay permission or positive outcome that way.
 
 ### Membership and release
 
