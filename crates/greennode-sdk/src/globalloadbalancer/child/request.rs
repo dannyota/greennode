@@ -1,9 +1,10 @@
 use super::*;
 use crate::wire::product::{
     absence::AbsenceRoute,
-    operation::{MalformedGuard, RefusedGuard, TerminalGuardRedirect},
-    options::Options,
+    operation::{MalformedGuard, RefusedGuard, RequestTarget, TerminalGuardRedirect},
+    options::{FailureRule, Options},
     output::PublicOutput,
+    response,
     sender::Response,
 };
 use crate::wire::strict_json::{Shape, ShapeField};
@@ -87,14 +88,14 @@ impl Child<'_> {
             return Err(self.invalid(DecodeError::InvalidShape));
         }
         if reply.status != StatusCode::OK {
-            let error = Box::new(reply.with_absence(rejected_response(
-                &op,
-                &reply,
-                None,
-                Some(PROVIDER_TEXT),
-            )));
+            let error = Box::new(if reply.status == StatusCode::INTERNAL_SERVER_ERROR {
+                rejected_internal_error(&op, &reply)
+            } else {
+                reply.with_absence(rejected_response(&op, &reply, None, Some(PROVIDER_TEXT)))
+            });
             let absence = AbsenceRoute::global(op.id, "GET", op.template);
             if template == super::PARENT
+                && reply.status != StatusCode::INTERNAL_SERVER_ERROR
                 && matches!(
                     self.0.id,
                     "globalloadbalancer.DeleteListener" | "globalloadbalancer.DeletePool"
@@ -141,22 +142,30 @@ impl Child<'_> {
             };
             let sources = match result {
                 Some(sources) => Some(sources),
-                None => match base {
-                    Some(base) => match internal_error_sources(
-                        &reply,
-                        &op,
-                        base,
-                        path,
-                        &self.0.evidence,
-                        report_500,
-                    ) {
-                        Ok(sources) => sources,
-                        Err(refusal) => {
-                            return Err(Box::new((*error).into_terminal().with_cause(*refusal)));
+                None if reply.status == StatusCode::INTERNAL_SERVER_ERROR => match base {
+                    Some(base) => {
+                        match RequestTarget::new(base, op.id, Method::GET, op.template, path, &[]) {
+                            Ok(target) => match error.declared_failure_sources(
+                                StatusCode::INTERNAL_SERVER_ERROR,
+                                &target,
+                                |body| report_500 || internal_error_body(&op, body),
+                            ) {
+                                Ok(sources) => sources,
+                                Err(crate::error::terminal::LookupFailure::Refused) => {
+                                    return Err(Box::new((*error).into_terminal()));
+                                }
+                                Err(crate::error::terminal::LookupFailure::Fresh(refusal)) => {
+                                    return Err(Box::new(
+                                        (*error).into_terminal().with_cause(*refusal),
+                                    ));
+                                }
+                            },
+                            Err(_) => None,
                         }
-                    },
+                    }
                     None => None,
                 },
+                None => None,
             };
             return match sources {
                 Some(sources) => Ok(GuardReply::Absent { error, sources }),
@@ -249,87 +258,71 @@ pub(super) enum GuardReply<T> {
 fn guard_options(sources: &SourceSet) -> Options<'_> {
     Options {
         terminal_redirect: true,
+        failure_rule: FailureRule::statuses(&[StatusCode::INTERNAL_SERVER_ERROR], false),
         ..Options::with_sources(sources)
     }
 }
 
-fn internal_error_sources(
-    reply: &Response,
-    operation: &Operation,
-    base: &Base,
-    path: &[&str],
-    evidence: &Evidence,
-    report_500: bool,
-) -> Result<Option<SourceSet>, Box<Error>> {
-    if reply.status != StatusCode::INTERNAL_SERVER_ERROR || !reply.reflection.is_clean() {
-        return Ok(None);
-    }
-    if !report_500 {
-        let shape = Shape::Object(&[ShapeField {
-            name: "code",
-            shape: Shape::Any,
-        }]);
-        #[derive(Default, serde::Deserialize)]
-        struct Code {
-            code: Option<String>,
-        }
-        let Ok(envelope) =
-            reply.decode_projection(|body| decode_canonical::<Code>(operation, body, &shape))
-        else {
-            return Ok(None);
-        };
-        if envelope.code.as_deref() != Some("internal_error") {
-            return Ok(None);
-        }
-    }
-    let mut parts = operation.template.split("{}");
-    let Some(mut rendered) = parts.next().map(str::to_owned) else {
-        return Ok(None);
-    };
-    for id in path {
-        let Some(suffix) = parts.next() else {
-            return Ok(None);
-        };
-        rendered.push_str(id);
-        rendered.push_str(suffix);
-    }
-    if parts.next().is_some() {
-        return Ok(None);
-    }
-    let Some(target) = base
-        .route(&rendered, &[])
-        .ok()
-        .and_then(|url| url::Url::parse(&url).ok())
-    else {
-        return Ok(None);
-    };
-    let Some(classified) = reply
-        .classify_with_source(
-            operation.id,
-            operation.success,
-            (true, true, operation.retry),
-            &[StatusCode::INTERNAL_SERVER_ERROR],
-            evidence,
-        )
-        .err()
-    else {
-        return Ok(None);
-    };
-    let source = match classified.classified_source() {
-        Ok(source) => source,
-        Err(_) => return Err(Box::new((*classified).into_terminal())),
-    };
-    let Some(source) = source else {
-        return Ok(None);
-    };
-    let Some(source) = source.for_target(
-        reply.status,
+fn rejected_internal_error(operation: &Operation, reply: &Response) -> Error {
+    let classified = reply
+        .classify(operation.id, &[], (true, true, operation.retry), false)
+        .err();
+    let status = (!response::reflects_credential_forms("500", &reply.credentials)).then_some(500);
+    let safe = Error::from_api(crate::ApiError::without_fallback(
         operation.id,
-        "GET",
-        operation.template,
-        &target,
-    ) else {
-        return Ok(None);
-    };
-    Ok(Some(source.sources()?.clone()))
+        status,
+        response::sanitize_error_text("ServerError", &reply.credentials),
+        response::sanitize_error_text(PROVIDER_TEXT, &reply.credentials),
+        false,
+    ));
+    match classified {
+        Some(error) => safe.retaining_response_mapping(*error),
+        None => safe,
+    }
+}
+
+fn internal_error_body(operation: &Operation, body: &[u8]) -> bool {
+    let shape = Shape::Object(&[ShapeField {
+        name: "code",
+        shape: Shape::Any,
+    }]);
+    #[derive(Default, serde::Deserialize)]
+    struct Code {
+        code: Option<String>,
+    }
+    decode_canonical::<Code>(operation, body, &shape)
+        .is_ok_and(|envelope| envelope.code.as_deref() == Some("internal_error"))
+}
+
+#[cfg(test)]
+mod declared_failure_tests {
+    use super::*;
+
+    #[test]
+    fn child_guard_declares_only_500_as_a_failure_source() {
+        let sources = SourceSet::default();
+        let rule = guard_options(&sources).failure_rule.unwrap();
+        assert!(rule.permits(StatusCode::INTERNAL_SERVER_ERROR));
+        assert!(!rule.permits(StatusCode::NOT_FOUND));
+        assert!(!rule.permits(StatusCode::BAD_GATEWAY));
+        assert!(!rule.permits_no_response());
+    }
+
+    #[test]
+    fn internal_error_body_requires_the_canonical_string_code() {
+        let operation = guard_operation("test.internal", super::super::PARENT);
+        for (body, expected) in [
+            (r#"{"code":"internal_error"}"#, true),
+            (r#"{"code":"other"}"#, false),
+            (r#"{"code":[]}"#, false),
+            (r#"{"Code":"internal_error"}"#, false),
+            (
+                r#"{"code":"internal_error","code":"internal_error"}"#,
+                false,
+            ),
+            ("{", false),
+        ] {
+            assert_eq!(internal_error_body(&operation, body.as_bytes()), expected);
+        }
+    }
 }
