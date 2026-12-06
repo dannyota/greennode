@@ -127,6 +127,9 @@ impl Client {
             self.session.record_origin_input(&input, None);
             validate(&input).map_err(|error| not_sent(*error))?;
             self.write_provenance()?;
+            if !self.session.decision_endpoints_allowed("database", false) {
+                return Err(not_sent(Error::new(ErrorClass::InvalidConfig)));
+            }
             let mut evidence = Evidence::for_write();
             evidence.add_operation_password(&input.password);
             let plan = self.plan_create(ctx, &input, &mut evidence).await?;

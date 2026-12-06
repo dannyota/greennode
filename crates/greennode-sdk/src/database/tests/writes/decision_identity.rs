@@ -1,6 +1,64 @@
 use super::*;
 
 #[tokio::test]
+async fn create_confirms_with_unrelated_endpoint_override() {
+    let mut replies = catalogs();
+    replies.push(response(
+        "200 OK",
+        br#"{"code":200,"data":[{"resourceId":"db-1"}]}"#,
+    ));
+    replies.push(response("200 OK", DETAIL));
+    let server = delete_absence::locked_server(replies);
+    let options = ConfigOptions::default()
+        .with_region("hcm-3".into())
+        .with_project_id("project-1".into())
+        .with_static_token(Secret::new(BEARER))
+        .with_endpoint_overrides(crate::EndpointOverrides {
+            dns: Some("https://override.invalid/".into()),
+            ..Default::default()
+        });
+    let options = with_write_loopback(Product::Database, options, &server);
+    let options = with_write_loopback(Product::Dashboard, options, &server);
+    let config = Config::new(options).unwrap();
+    assert!(config.session().is_write_fixture(Product::Database));
+    assert!(config.session().is_write_fixture(Product::Dashboard));
+    assert!(
+        config
+            .session()
+            .decision_endpoints_allowed("database", false)
+    );
+    let client = Client::new(&config);
+    let output = client
+        .create_database_instance(&RequestContext::new().0, create_input())
+        .await
+        .unwrap();
+    assert_eq!(output.instance.id, "db-1");
+    assert_eq!(server.requests(), 8);
+}
+
+#[tokio::test]
+async fn create_refuses_untrusted_caller_endpoint_before_any_send() {
+    let server = Server::start(vec![]);
+    let options = ConfigOptions::default()
+        .with_region("hcm-3".into())
+        .with_project_id("project-1".into())
+        .with_static_token(Secret::new(BEARER))
+        .with_endpoint_overrides(crate::EndpointOverrides {
+            dashboard: Some("https://override.invalid/".into()),
+            ..Default::default()
+        });
+    let options = with_write_loopback(Product::Database, options, &server);
+    let client = Client::new(&Config::new(options).unwrap());
+    let failure = client
+        .create_database_instance(&RequestContext::new().0, create_input())
+        .await
+        .unwrap_err();
+    assert_eq!(failure.write_dispatch(), WriteDispatch::NotSent);
+    assert_eq!(failure.error().class(), ErrorClass::InvalidConfig);
+    assert_eq!(server.requests(), 0);
+}
+
+#[tokio::test]
 async fn ordinary_database_detail_does_not_probe_caller() {
     let server = Server::start(vec![response("200 OK", DETAIL)]);
     let output = fixture(&server)

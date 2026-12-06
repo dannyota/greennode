@@ -182,7 +182,7 @@ impl<'a> Exchange<'a> {
             || route.product.is_empty()
             || (project.is_some() && !route.probe_project)
             || project.is_some_and(|id| !PathIds::Strict.allows(id))
-            || !session.locked_delete_endpoints_allowed()
+            || !session.decision_endpoints_allowed(route.product, route.probe_project)
             || exit::with_decision(|_| ()).is_none()
         {
             return Err(refusal());

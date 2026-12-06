@@ -1,6 +1,4 @@
-use super::Session;
-#[cfg(any(test, feature = "test-support"))]
-use super::{AuthKind, Base};
+use super::{AuthKind, Base, Session};
 
 impl Session {
     pub(crate) async fn require_decision_project_id(
@@ -135,6 +133,118 @@ impl Session {
                     .product_fixtures
                     .get()
                     .is_some_and(|fixtures| fixtures.contains(&(product, true))))
+    }
+
+    pub(crate) fn decision_endpoints_allowed(&self, product: &str, probe_project: bool) -> bool {
+        let current = &self.endpoints;
+        let defaults = &self.default_endpoints;
+        let (resource, default_resource) = match product {
+            "vserver" => (&current.vserver, &defaults.vserver),
+            "glb" | "global_load_balancer" => (
+                &current.global_load_balancer,
+                &defaults.global_load_balancer,
+            ),
+            "vlb" => (&current.vlb, &defaults.vlb),
+            "vnetwork" => (&current.vnetwork, &defaults.vnetwork),
+            "dns" => (&current.dns, &defaults.dns),
+            "container_registry" => (&current.container_registry, &defaults.container_registry),
+            "portal" => (&current.portal, &defaults.portal),
+            "dashboard" => (&current.dashboard, &defaults.dashboard),
+            "billing" => (&current.billing, &defaults.billing),
+            "monitor" => (&current.monitor, &defaults.monitor),
+            "iam" => (&current.iam, &defaults.iam),
+            "storage" => (&current.storage, &defaults.storage),
+            "cdn" => (&current.cdn, &defaults.cdn),
+            "vks" => (&current.vks, &defaults.vks),
+            "vserver_backup" => (&current.vserver_backup, &defaults.vserver_backup),
+            "backup_center" => (&current.backup_center, &defaults.backup_center),
+            "database" => (&current.database, &defaults.database),
+            _ => return false,
+        };
+        let same = |left: &Option<Base>, right: &Option<Base>| {
+            left.as_ref().map(Base::configured_url) == right.as_ref().map(Base::configured_url)
+        };
+        if resource.is_none()
+            || current.dashboard.is_none()
+            || (probe_project && current.vserver.is_none())
+            || !same(&current.signin, &defaults.signin)
+        {
+            return false;
+        }
+        let resource_default = same(resource, default_resource);
+        let caller_default = same(&current.dashboard, &defaults.dashboard);
+        let project_default = !probe_project || same(&current.vserver, &defaults.vserver);
+        let token_default = same(&current.token, &defaults.token);
+        let auth_default =
+            self.auth_kind() != AuthKind::IamUser || self.uses_default_auth_endpoints();
+        #[cfg(not(any(test, feature = "test-support")))]
+        {
+            resource_default && caller_default && project_default && token_default && auth_default
+        }
+        #[cfg(any(test, feature = "test-support"))]
+        {
+            if !cfg!(debug_assertions) {
+                return resource_default
+                    && caller_default
+                    && project_default
+                    && token_default
+                    && auth_default;
+            }
+            if self.explicit_auth_override
+                || current
+                    .signin
+                    .as_ref()
+                    .is_some_and(Base::is_explicit_override)
+                || current
+                    .token
+                    .as_ref()
+                    .is_some_and(Base::is_explicit_override)
+            {
+                return false;
+            }
+            if self.endpoint_overrides_used
+                && matches!(
+                    self.auth_kind(),
+                    AuthKind::IamUser | AuthKind::ServiceAccount
+                )
+                && !self.auth_fixture_registered
+            {
+                return false;
+            }
+            if resource_default
+                && caller_default
+                && project_default
+                && token_default
+                && auth_default
+            {
+                return true;
+            }
+            use crate::testing::Product;
+            let resource_product = match product {
+                "vserver" => Product::Vserver,
+                "glb" | "global_load_balancer" => Product::GlobalLoadBalancer,
+                "vlb" => Product::Vlb,
+                "vnetwork" => Product::Vnetwork,
+                "dns" => Product::Dns,
+                "container_registry" => Product::ContainerRegistry,
+                "portal" => Product::Portal,
+                "dashboard" => Product::Dashboard,
+                "billing" => Product::Billing,
+                "monitor" => Product::Monitor,
+                "iam" => Product::Iam,
+                "storage" => Product::Storage,
+                "cdn" => Product::Cdn,
+                "vks" => Product::Vks,
+                "vserver_backup" => Product::VserverBackup,
+                "backup_center" => Product::BackupCenter,
+                "database" => Product::Database,
+                _ => return false,
+            };
+            (resource_default || self.is_locked_write_fixture(resource_product))
+                && (caller_default || self.is_locked_write_fixture(Product::Dashboard))
+                && (token_default || self.is_locked_write_fixture(Product::Dashboard))
+                && (project_default || self.is_locked_write_fixture(Product::Vserver))
+        }
     }
 
     pub(crate) fn locked_delete_endpoints_allowed(&self) -> bool {
