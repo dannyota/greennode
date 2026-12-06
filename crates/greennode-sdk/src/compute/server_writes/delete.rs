@@ -246,17 +246,53 @@ impl Client {
                 if !input.delete_volumes {
                     let mut kept = Vec::with_capacity(ids.len());
                     for volume_id in ids {
-                        let result = self
+                        let (result, sources) = match self
                             .volume
-                            .get_volume_source(ctx, &volume_id, &mut evidence, &volume_sources)
-                            .await;
-                        match result {
-                            Ok(volume) => {
-                                settlement_sources.extend(volume.sources().map_err(|error| {
-                                    Failure::new(*error, None, WriteDispatch::MayHaveBeenSent)
-                                })?);
+                            .volume_absence_decision(
+                                ctx,
+                                &volume_id,
+                                &mut evidence,
+                                &volume_sources,
+                            )
+                            .await
+                        {
+                            Ok(result) => result,
+                            Err(error)
+                                if crate::wire::product::decision::probe_status(&error)
+                                    .is_some() =>
+                            {
                                 kept.push(volume_id);
+                                continue;
                             }
+                            Err(error) => {
+                                return Err(Failure::new(
+                                    settlement_error(
+                                        DELETE.id,
+                                        *error,
+                                        "read the volume to confirm it was kept",
+                                        &evidence,
+                                    ),
+                                    None,
+                                    WriteDispatch::MayHaveBeenSent,
+                                ));
+                            }
+                        };
+                        decide_with_sources(&evidence, &sources, |_| ()).map_err(|error| {
+                            Failure::new(
+                                settlement_error(
+                                    DELETE.id,
+                                    *error,
+                                    "read the volume to confirm it was kept",
+                                    &evidence,
+                                ),
+                                None,
+                                WriteDispatch::MayHaveBeenSent,
+                            )
+                        })?;
+                        volume_sources.extend(&sources);
+                        settlement_sources.extend(&sources);
+                        match result {
+                            Ok(_) => kept.push(volume_id),
                             Err(error) => {
                                 let missing = match error
                                     .message_id_absence_sources(VOLUME_ABSENCE, &[&volume_id])

@@ -443,6 +443,7 @@ async fn send_route<T>(
             },
             sources: Some(options.sources),
             target_lock: options.target_lock,
+            decision: options.decision,
             catalogue_guard: options.keep_catalogue_receipt,
             terminal_redirect: options.terminal_redirect,
             failure_rule: options.failure_rule,

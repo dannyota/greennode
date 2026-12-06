@@ -179,6 +179,11 @@ region proof and quote bodies use the selected catalogue proofs. Monitor's
 scrub, wire-response accounting and subordinate dispatch classification still
 apply, and a refused admission check leaves dispatch observers untouched.
 
+### Decision identity
+
+[Decision identity](sdk-decision-identity.md) defines the caller and project
+probes, shared identity cache and recovery rules for locked and unlocked reads.
+
 ### Target lock
 
 Deletes of a compute server, volume, VPC, route table, VKS cluster, vDB
@@ -211,28 +216,30 @@ pending does not touch its lock. The caller comes from the identity probe Go
 sends. The project comes from a probe exactly on the routes where Go's v1.8.7
 decision routes send one (`projectProbes` in
 `internal/core/decision_routes*.go`); elsewhere it is the session-resolved
-project, configured or discovered under discovery's own admission. Like Go's
-identity cache, keyed by caller, project and decision route, the probes repeat
+project, configured or discovered under discovery's own admission. Through the
+operation's [decision identity](#decision-identity) cache, the probes repeat
 before the first send on each decision route not yet seen, the mutation's and
 each confirmation's decision route included; a read Go pre-authorizes under an
 already probed route, such as the synthetic quota delete's detail read, adds no
 probe. After activation the probes carry the lock's sources and are checked
 against it. No probe Go does not send is added. Guard reads whose IDs come from
 earlier replies, such as a vLB child's readiness and a GLB listener's pools,
-stay ordinary guarded reads before binding, as Go binds after them, and the GLB
+stay unlocked decision reads before binding, with their route's
+[identity](#decision-identity) verified, as Go binds after them, and the GLB
 pool wait routes they discover are declared before activation. Binding freezes
 the mutation and each declared wait read: method, exact URL, path IDs, absence
 and refusal rule, and source slots. A wait read may also carry the poll receipts
 the frozen wait descriptor declares, as Go's wait descriptors do. Reads Go keeps
 outside its lock stay outside ours: a compute server delete lists the server's
 volumes before binding and checks each volume's absence after the locked wait as
-a separate decision, as `compute/delete_server.go` does, and the synthetic quota
-detail read Go sends before its decision route stays an ordinary guarded read
-that activation takes as a preflight source. A read the operation sends after
-activation goes out under the lock even where Go leaves it unpinned, such as the
-synthetic quota delete's second detail read: it adds no request, compares the
-bearer pin like every locked send, and its receipt is consumed only inside that
-delete; this is a [difference](#differences-from-vngcloud) from Go.
+a separate [decision](#decision-identity), as `compute/delete_server.go` does,
+and the synthetic quota detail read Go sends before its decision route stays an
+ordinary guarded read that activation takes as a preflight source. Any other
+read the operation sends after activation goes out under the lock even where Go
+leaves it unpinned, such as the synthetic quota delete's second detail read: it
+adds no request, compares the bearer pin like every locked send, and its receipt
+is consumed only inside that delete; this is a
+[difference](#differences-from-vngcloud) from Go.
 
 A vLB listener or pool delete refused as busy retries under a rebound lock, as
 Go's `BindTarget` makes a fresh lock: the rebind takes only the retry's fresh
@@ -373,7 +380,7 @@ The [architecture](architecture.md#differences-from-the-baseline) lists them:
 guard redirects end the operation where Go follows eligible same-origin
 redirects; a lone case variant, or a source reply that reflects a credential
 admitted later, refuses where Go continues; and source walks keep their receipts
-under the aggregate bounds above, which Go does not have. A read a delete sends
-after its [target lock](#target-lock) activates compares the bearer pin even
+under the aggregate bounds above, which Go does not have. A read kept inside a
+delete's activated [target lock](#target-lock) compares the bearer pin even
 where Go leaves that read unpinned, so a credential change before it refuses the
 read instead of sending it.

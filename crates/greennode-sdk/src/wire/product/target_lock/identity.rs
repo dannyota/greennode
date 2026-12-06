@@ -1,68 +1,102 @@
+use super::super::{decision, options::Options};
 use super::*;
-use crate::wire::strict_json::{Shape, ShapeField};
-use serde::{Deserialize, Serialize};
 
-#[derive(Default, Deserialize, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub(crate) struct CallerIdentity {
-    pub(super) user_id: String,
-    pub(super) account_id: i64,
-    pub(super) user_type: String,
-}
+impl TargetLock {
+    fn share_key(&self, (operation, method, template): RouteKey<'_>) -> decision::CacheKey {
+        let route = decision::Route {
+            operation,
+            method: method.clone(),
+            template,
+            product: self._product,
+            probe_project: self.require_project_probe,
+            recovery: false,
+        };
+        let project = self
+            .project
+            .as_ref()
+            .filter(|_| self.require_project_probe)
+            .map(|(id, _)| id.as_str());
+        decision::CacheKey::new(&route, &self._region, project)
+    }
 
-crate::error::debug_record!(CallerIdentity unit);
+    fn pin_selected(&self, bearer: &Secret) -> Result<Zeroizing<[u8; 32]>, Box<Error>> {
+        let refusal = || Box::new(operation::unsafe_guard_response(self.write.operation));
+        let mut mac = Hmac::<Sha256>::new_from_slice(self.key.as_ref()).map_err(|_| refusal())?;
+        mac.update(bearer.expose_secret().as_bytes());
+        let shared = decision::bearer_digest(self.write.operation, bearer)?;
+        let mut state = self.state.lock().map_err(|_| refusal())?;
+        if state.revoked || state.restart_pending {
+            return Err(refusal());
+        }
+        if let Some(expected) = state.digest.as_ref() {
+            if mac.verify_slice(expected.as_ref()).is_err() {
+                state.revoked = true;
+                return Err(refusal());
+            }
+        } else {
+            let mut digest = Zeroizing::new([0; 32]);
+            digest.copy_from_slice(&mac.finalize().into_bytes());
+            state.digest = Some(digest);
+        }
+        state.shared = Some(shared.clone());
+        Ok(shared)
+    }
 
-impl super::super::output::PublicOutput for CallerIdentity {
-    fn public_reflects(
+    async fn shared_digest(
         &self,
-        scan: &super::super::output::FieldScan<'_>,
-        identifier: bool,
-    ) -> bool {
-        scan.field(&self.user_id, identifier, "userId", "user_id")
-            || scan.field(&self.account_id, identifier, "accountId", "account_id")
-            || scan.field(&self.user_type, identifier, "userType", "user_type")
+        (session, ctx): (&crate::config::Session, &crate::RequestContext),
+        key: &decision::CacheKey,
+        source: &dyn super::super::sender::BearerSource,
+    ) -> Result<Option<Zeroizing<[u8; 32]>>, Box<Error>> {
+        let refusal = || Box::new(operation::unsafe_guard_response(self.write.operation));
+        if super::super::exit::with_decision(|_| ()).is_none() {
+            return Ok(None);
+        }
+        if let Some(shared) = self.state.lock().map_err(|_| refusal())?.shared.clone() {
+            return Ok(Some(shared));
+        }
+        if !decision::cache::known(self.write.operation, key) {
+            return Ok(None);
+        }
+        let selected =
+            decision::Selected::select(ctx, session.clock(), source, self.write.operation).await?;
+        self.pin_selected(selected.secret()).map(Some)
     }
 }
 
-impl operation::Output for CallerIdentity {
-    const SCHEMA: Shape<'static> = Shape::Object(&[
-        ShapeField {
-            name: "userId",
-            shape: Shape::Any,
-        },
-        ShapeField {
-            name: "accountId",
-            shape: Shape::Any,
-        },
-        ShapeField {
-            name: "userType",
-            shape: Shape::Any,
-        },
-    ]);
-}
+type RouteKey<'a> = (&'static str, &'a Method, &'static str);
 
-#[derive(Default, Deserialize)]
-#[cfg_attr(any(test, feature = "test-support"), derive(Serialize))]
-struct CallerReply {
-    #[serde(skip)]
-    guarded: Option<Guarded<CallerIdentity>>,
-}
+impl decision::Gate for TargetLock {
+    fn project_discovery(&self) -> Option<&crate::discovery::Discovery> {
+        TargetLock::project_discovery(self)
+    }
 
-impl operation::Output for CallerReply {
-    const SCHEMA: Shape<'static> = <CallerIdentity as operation::Output>::SCHEMA;
+    fn operation(&self) -> &'static str {
+        self.write.operation
+    }
 
-    fn decode_response(
-        op: &operation::Operation,
-        response: &super::super::sender::Response,
-    ) -> Result<Self, Box<Error>> {
-        response.classify(op.id, op.success, (true, op.sensitive, op.retry), false)?;
-        let evidence = Evidence::from_credentials(&response.credentials);
-        let guarded = response.decode_source(&evidence, |_| {
-            operation::decode_response::<CallerIdentity>(op, response)
-        })?;
-        Ok(Self {
-            guarded: Some(guarded),
-        })
+    fn options<'a>(&'a self, options: Options<'a>) -> Options<'a> {
+        Options {
+            target_lock: Some(self),
+            ..options
+        }
+    }
+
+    fn accept_caller(&self, caller: &CallerIdentity) -> Result<(), Box<Error>> {
+        let shared = decision::record_caller(self.write.operation, caller).unwrap_or(Ok(()));
+        let revoked = self.state.lock().is_ok_and(|state| state.revoked);
+        let local = self.record_caller(caller);
+        if shared.is_err() {
+            self.revoke();
+        }
+        if local.is_err() && !revoked {
+            decision::revoke();
+        }
+        shared.and(local)
+    }
+
+    fn refuse(&self) {
+        self.revoke();
     }
 }
 
@@ -206,6 +240,28 @@ async fn verify_route_inner(
     if cached {
         return Ok(sources);
     }
+    let key = lock.share_key((operation_id, &method, route));
+    let shared = lock
+        .shared_digest(
+            (session, ctx),
+            &key,
+            source.unwrap_or_else(|| session.bearer_source()),
+        )
+        .await?;
+    if let Some(digest) = &shared
+        && let Some(hit) = decision::cache::lookup(operation_id, &key, digest)?
+    {
+        decision::Gate::accept_caller(lock, &hit.caller)?;
+        sources.extend(&hit.sources);
+        decide_with_sources(evidence, &sources, |_| ())?;
+        let mut state = lock.state.lock().map_err(|_| refusal())?;
+        if state.active != active || state.revoked || state.restart_pending {
+            return Err(refusal());
+        }
+        state.sources = sources;
+        state.verified_routes.push((operation_id, method, route));
+        return Ok(state.sources.clone());
+    }
     if source.is_some() {
         let mut state = lock.state.lock().map_err(|_| refusal())?;
         if state.revoked || state.restart_pending || state.active != active {
@@ -213,7 +269,7 @@ async fn verify_route_inner(
         }
         state.sources.extend(prerequisites);
     }
-    let caller = read_caller_with_source(
+    let (caller, identity_caller) = decision::read_caller(
         session,
         ctx,
         lock,
@@ -223,6 +279,7 @@ async fn verify_route_inner(
     )
     .await?;
     sources.extend(caller.sources()?);
+    let mut identity = caller.sources()?.clone();
     if lock.require_project_probe {
         let project = session
             .require_project_with_lock(ctx, evidence, lock, &sources)
@@ -236,11 +293,25 @@ async fn verify_route_inner(
             return Err(refusal());
         }
         sources.extend(project.sources()?);
+        identity.extend(project.sources()?);
     }
     decide_with_sources(evidence, &sources, |_| ())?;
     let mut state = lock.state.lock().map_err(|_| refusal())?;
     if state.active != active || state.revoked || state.restart_pending {
         return Err(refusal());
+    }
+    if let Some(digest) = state.shared.clone() {
+        let project = lock
+            .project
+            .as_ref()
+            .filter(|_| lock.require_project_probe)
+            .map(|(id, _)| id.clone());
+        let hit = decision::Hit {
+            caller: identity_caller,
+            sources: identity,
+            project,
+        };
+        decision::cache::store(operation_id, key, digest, hit).ok();
     }
     state.sources = sources;
     state.verified_routes.push((operation_id, method, route));
@@ -254,7 +325,7 @@ pub(crate) async fn read_caller(
     evidence: &mut Evidence,
     sources: &SourceSet,
 ) -> Result<Guarded<CallerIdentity>, Box<Error>> {
-    read_caller_with_source(
+    decision::read_caller(
         session,
         ctx,
         lock,
@@ -263,80 +334,5 @@ pub(crate) async fn read_caller(
         session.bearer_source(),
     )
     .await
-}
-
-async fn read_caller_with_source(
-    session: &crate::config::Session,
-    ctx: &crate::RequestContext,
-    lock: &TargetLock,
-    evidence: &mut Evidence,
-    sources: &SourceSet,
-    source: &dyn super::super::sender::BearerSource,
-) -> Result<Guarded<CallerIdentity>, Box<Error>> {
-    use super::super::{
-        options::Options,
-        redirect::{Classification, Retry},
-        retry,
-    };
-    let base = session
-        .endpoints()
-        .dashboard
-        .as_ref()
-        .ok_or_else(|| Box::new(operation::unsafe_guard_response("iam.GetCallerIdentity")))?;
-    let op = operation::Operation {
-        id: "iam.GetCallerIdentity",
-        template: "accounts-api/v1/auth/userinfo",
-        method: Method::GET,
-        class: Classification::Read,
-        retry: Retry::Once,
-        success: &[http::StatusCode::OK],
-        cap: 256 << 10,
-        allow_recovery: false,
-        allow_empty: false,
-        no_output: false,
-        keep_status: false,
-        raw_body: false,
-        overflow_overrides_status: false,
-        sensitive: true,
-        reflection: operation::Reflection::Guard,
-        no_redirect: true,
-        report_redirect: true,
-        retry_config: retry::Config::default(),
-    };
-    let options = Options {
-        target_lock: Some(lock),
-        ..Options::with_sources(sources)
-    };
-    let mut jitter = || session.retry_jitter();
-    let runtime = session.runtime(ctx, &mut jitter)?;
-    let (_, reply) = operation::execute_with_evidence::<CallerReply>(
-        runtime,
-        base,
-        &op,
-        &options,
-        &[],
-        &[],
-        source,
-        bytes::Bytes::new(),
-        evidence,
-    )
-    .await
-    .map_err(|failure| Box::new(failure.into_parts().0))?;
-    let caller = reply
-        .guarded
-        .ok_or_else(|| Box::new(operation::unsafe_guard_response(op.id)))?;
-    caller.try_map(evidence, |caller| {
-        if caller.user_id.trim().is_empty()
-            || caller.account_id <= 0
-            || !matches!(
-                caller.user_type.as_str(),
-                "iam-user" | "root-user" | "user-sa"
-            )
-        {
-            lock.revoke();
-            return Err(Box::new(operation::unsafe_guard_response(op.id)));
-        }
-        lock.record_caller(&caller)?;
-        Ok(caller)
-    })
+    .map(|(guarded, _)| guarded)
 }

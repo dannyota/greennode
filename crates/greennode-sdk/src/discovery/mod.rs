@@ -26,6 +26,8 @@ use std::{
 };
 use tokio::sync::{Mutex, MutexGuard};
 
+type Gated<'a> = Option<(&'a dyn crate::wire::product::decision::Gate, &'a SourceSet)>;
+
 pub(crate) enum ProjectRead {
     Id,
     Metadata,
@@ -289,7 +291,7 @@ impl Discovery {
         read: ProjectRead,
         evidence: &mut Evidence,
         mut limits: Option<&mut dyn InventoryLimits>,
-        lock: Option<(&crate::wire::product::target_lock::TargetLock, &SourceSet)>,
+        lock: Gated<'_>,
     ) -> Result<(Project, Option<Guarded<()>>), Box<Error>> {
         let ctx = runtime.ctx.child_with_deadline(runtime.deadline);
         let clock = runtime.clock;
@@ -391,10 +393,7 @@ async fn read_projects_with_evidence(
     source: &dyn BearerSource,
     region: &str,
     evidence: &mut Evidence,
-    (limits, lock): (
-        Option<&mut dyn InventoryLimits>,
-        Option<(&crate::wire::product::target_lock::TargetLock, &SourceSet)>,
-    ),
+    (limits, lock): (Option<&mut dyn InventoryLimits>, Gated<'_>),
     (canonical, declared): (bool, bool),
 ) -> Result<(Vec<Project>, Option<Guarded<()>>), Box<Error>> {
     let mut op = projects_operation();
@@ -407,15 +406,14 @@ async fn read_projects_with_evidence(
     let clock = runtime.clock;
     let pacing = limits.as_deref().map(InventoryLimits::pacing);
     let empty = SourceSet::default();
-    let (target_lock, sources) =
-        lock.map_or((None, &empty), |(lock, sources)| (Some(lock), sources));
+    let (gate, sources) = lock.map_or((None, &empty), |(gate, sources)| (Some(gate), sources));
     let options = Options {
         pacing,
-        target_lock,
         project_discovery: true,
         response_guard: pacing.map(|_| guard_estimate_project_response as _),
         ..Options::with_sources(sources)
     };
+    let options = gate.map_or(options, |gate| gate.options(options));
     let reply = operation::execute_raw(
         runtime,
         base,
@@ -438,6 +436,7 @@ async fn read_projects_with_evidence(
     })?;
     let status = reply.status;
     let document = DiscoveryDocument::decode_response(&op, &reply)
+        .map_err(|error| crate::wire::product::decision::mark_probe(gate.map(|_| &reply), error))
         .map_err(|error| Box::new(evidence.screen_error(*error)))?;
     let result = (|| {
         if let Some(limits) = limits.as_deref() {
@@ -484,7 +483,7 @@ async fn read_projects_with_evidence(
             )
         }) || projects.iter().any(|project| {
             project.id.is_empty()
-                || (target_lock.is_some() && project.id.trim().is_empty())
+                || (gate.is_some() && project.id.trim().is_empty())
                 || !ids.insert(&project.id)
         }) {
             return Err(invalid_response(StatusCode::OK));
@@ -644,7 +643,7 @@ fn contains_id(
     Some(false)
 }
 
-const LIST_PROJECTS: &str = "project.ListProjects";
+pub(crate) const LIST_PROJECTS: &str = "project.ListProjects";
 
 fn invalid_response(status: StatusCode) -> Box<Error> {
     crate::wire::product::response::project_discovery_error(LIST_PROJECTS, status)

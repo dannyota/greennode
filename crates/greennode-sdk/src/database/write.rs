@@ -108,12 +108,12 @@ impl Client {
         interrupted: Settlement,
         check: impl FnMut(Option<Instance>) -> Poll<Result<T, Settlement>>,
     ) -> Result<T, Settlement> {
-        self.poll_instance_locked(
+        self.poll_instance_inner(
             context,
             target,
             initial_sources,
             evidence,
-            (interrupted, None),
+            (interrupted, None, true),
             check,
         )
         .await
@@ -129,6 +129,30 @@ impl Client {
             Settlement,
             Option<&crate::wire::product::target_lock::TargetLock>,
         ),
+        check: impl FnMut(Option<Instance>) -> Poll<Result<T, Settlement>>,
+    ) -> Result<T, Settlement> {
+        self.poll_instance_inner(
+            context,
+            target,
+            initial_sources,
+            evidence,
+            (interrupted, target_lock, false),
+            check,
+        )
+        .await
+    }
+
+    async fn poll_instance_inner<T>(
+        &self,
+        context: &RequestContext,
+        target: ConfirmationTarget<'_>,
+        initial_sources: SourceSet,
+        evidence: &mut Evidence,
+        (interrupted, target_lock, decision): (
+            Settlement,
+            Option<&crate::wire::product::target_lock::TargetLock>,
+            bool,
+        ),
         mut check: impl FnMut(Option<Instance>) -> Poll<Result<T, Settlement>>,
     ) -> Result<T, Settlement> {
         let clock = self.session.clock();
@@ -140,6 +164,7 @@ impl Client {
         };
         let stable = initial_sources.clone();
         let mut carried = initial_sources;
+        let mut identities = SourceSet::default();
         guarded_poll!(evidence, {
             if ctx.check(clock).is_some() {
                 break;
@@ -153,12 +178,22 @@ impl Client {
             let id = target.checked(evidence).map_err(refusal)?;
             let mut sources = target_sources.clone();
             sources.extend(&carried);
+            sources.extend(&identities);
             if target_lock.is_some() {
                 sources.extend(&stable);
             }
-            let result = self
-                .get_instance_source_locked::<()>(&ctx, id, &sources, evidence, target_lock)
-                .await;
+            let result = if decision {
+                let (result, identity) = self
+                    .decision_poll(&ctx, id, &sources, evidence)
+                    .await
+                    .map_err(refusal)?;
+                identities.extend(&identity);
+                sources.extend(&identity);
+                result
+            } else {
+                self.get_instance_source_locked::<()>(&ctx, id, &sources, evidence, target_lock)
+                    .await
+            };
             target.checked(evidence).map_err(refusal)?;
             let (instance, next_carried) = match result {
                 Ok(guarded) => {

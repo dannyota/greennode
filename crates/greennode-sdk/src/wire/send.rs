@@ -461,6 +461,9 @@ async fn once_inner(
     let mut request = Box::pin(match admission {
         Some((shared, approval)) => shared
             .handoff(approval, || {
+                if crate::wire::product::decision::revoked() {
+                    return None;
+                }
                 let _target_guard = target_handoff
                     .as_ref()
                     .map(crate::wire::product::target_lock::Handoff::acquire)
@@ -473,6 +476,9 @@ async fn once_inner(
             .flatten()
             .ok_or(Error::CredentialAdmission)?,
         None => {
+            if crate::wire::product::decision::revoked() {
+                return Err(Error::CredentialAdmission);
+            }
             let _target_guard = target_handoff
                 .as_ref()
                 .map(crate::wire::product::target_lock::Handoff::acquire)

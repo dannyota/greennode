@@ -4,6 +4,44 @@ use crate::{RequestContext, config::Session};
 pub(crate) const UNRESOLVED_PROJECT: &str = "__greennode_project__";
 
 impl TargetLock {
+    pub(crate) fn with_verified_project(mut self, project: &str) -> Result<Self, Box<Error>> {
+        if !self.require_project_probe
+            || self.verified_project.is_some()
+            || self
+                .project
+                .as_ref()
+                .is_none_or(|(id, region)| id != project || region != &self._region)
+            || !crate::wire::product::options::PathIds::Strict.allows(project)
+        {
+            return Err(Box::new(operation::unsafe_guard_response(
+                self.write.operation,
+            )));
+        }
+        let operation = self.write.operation;
+        let state = self
+            .state
+            .get_mut()
+            .map_err(|_| Box::new(operation::unsafe_guard_response(operation)))?;
+        if state.digest.is_some()
+            || state.caller_digest.is_some()
+            || state.recovery_used
+            || state.active
+            || state.revoked
+            || state.restart_pending
+        {
+            return Err(Box::new(operation::unsafe_guard_response(operation)));
+        }
+        self.verified_project = Some(std::sync::Arc::new(crate::discovery::Discovery::new(
+            Some(project.to_owned()),
+            &self._region,
+        )));
+        Ok(self)
+    }
+
+    pub(crate) fn project_discovery(&self) -> Option<&crate::discovery::Discovery> {
+        self.verified_project.as_deref()
+    }
+
     pub(crate) fn new_unresolved_project(
         preflight: TargetRequest,
         probes: Vec<TargetRequest>,

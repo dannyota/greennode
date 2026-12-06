@@ -6,11 +6,18 @@ use super::wire::{Request, Write};
 use crate::network::{RouteTable, Vpc};
 
 pub(super) struct LockedDelete {
-    pub(super) lock: TargetLock,
+    pub(super) lock: std::sync::Arc<TargetLock>,
     pub(super) target_read: &'static str,
     pub(super) write: &'static str,
     target_route: &'static str,
     origin_project: String,
+    project_sources: crate::wire::product::guard::SourceSet,
+}
+
+impl LockedDelete {
+    pub(super) fn project(&self) -> &str {
+        &self.origin_project
+    }
 }
 
 #[expect(clippy::result_large_err, reason = "SDK errors are returned by value")]
@@ -22,9 +29,10 @@ impl Write<'_> {
         collection: &'static str,
         read: &'static str,
     ) -> Result<(), Error> {
+        let sources = self.request_sources();
         let session = &self.client.session;
-        let project = session
-            .require_project_id_with_evidence(self.ctx, self.reads.evidence_mut())
+        let (project, project_sources) = session
+            .require_decision_project_id(self.ctx, self.reads.evidence_mut(), &sources)
             .await
             .map_err(|error| *error)?;
         let base = session
@@ -81,13 +89,17 @@ impl Write<'_> {
                 true,
             ),
         )
+        .and_then(|lock| lock.with_verified_project(&project))
         .map_err(|error| *error)?;
+        let lock = std::sync::Arc::new(lock);
+        self.reads.bind_project(&project, lock.clone());
         self.locked = Some(LockedDelete {
             lock,
             target_read: read,
             write: request.id,
             target_route: route,
             origin_project: project,
+            project_sources,
         });
         self.locked_probes().await
     }
@@ -99,12 +111,13 @@ impl Write<'_> {
                     .locked
                     .as_ref()
                     .ok_or_else(|| Box::new(Error::new(ErrorClass::InvalidConfig)))?;
-                target_lock::verify_route(
+                target_lock::verify_route_after(
                     &self.client.session,
                     self.ctx,
                     &locked.lock,
                     self.reads.evidence_mut(),
                     (locked.target_read, Method::GET, locked.target_route),
+                    &locked.project_sources,
                 )
                 .await
             }

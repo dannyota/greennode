@@ -1,4 +1,5 @@
 pub(crate) mod absence;
+pub(crate) mod decision;
 pub(crate) mod evidence;
 pub(crate) mod exit;
 pub(crate) mod guard;
