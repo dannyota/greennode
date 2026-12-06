@@ -1,4 +1,5 @@
 mod scope;
+mod shared;
 
 use super::*;
 

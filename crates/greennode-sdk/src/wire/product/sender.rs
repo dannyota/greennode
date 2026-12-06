@@ -21,7 +21,7 @@ pub(super) use screening::RouteInputs;
 mod uri;
 pub(in crate::wire::product) use auth::acquire_bearer;
 use auth::{
-    active_request_context, before_credential, locked_refusal, unauthorized_action,
+    active_request_context, before_attempt, before_credential, locked_refusal, unauthorized_action,
     unauthorized_decision,
 };
 use credentials::attempt_headers;
@@ -297,7 +297,7 @@ async fn run_inner(
     };
     let ctx = ctx.child_with_deadline(deadline);
     let deadline = ctx.deadline().ok_or(Error::InvalidRequest)?;
-    before_credential(&route_inputs, discovery)?;
+    before_credential(&route_inputs, discovery, (op, Some(&request.url)))?;
     let mut bearer = match auth {
         Auth::Bearer(source) => Some(acquire_bearer(&ctx, clock, source, reflection).await?),
         _ => None,
@@ -323,9 +323,7 @@ async fn run_inner(
             reflection.extend(&admitted);
             sent.extend(&admitted);
         }
-        if let Some(pass) = route_inputs.decision {
-            pass.before_send().map_err(Error::Provider)?;
-        }
+        before_attempt(&route_inputs, (op, Some(&request.url)))?;
         if let Some(lock) = route_inputs.target_lock {
             let token = bearer.as_ref().ok_or(Error::InvalidRequest)?;
             let (operation, route) = route_inputs.descriptor.ok_or(Error::InvalidRequest)?;
@@ -404,9 +402,7 @@ async fn run_inner(
                 &outgoing_credentials,
                 (discovery, &url, &headers, hops != 0),
             )?;
-            if let Some(pass) = route_inputs.decision {
-                pass.before_send().map_err(Error::Provider)?;
-            }
+            before_attempt(&route_inputs, (op, (hops == 0).then_some(&url)))?;
             if let Some(lock) = route_inputs.target_lock {
                 let token = bearer.as_ref().ok_or(Error::InvalidRequest)?;
                 let (operation, route) = route_inputs.descriptor.ok_or(Error::InvalidRequest)?;
@@ -584,7 +580,7 @@ async fn run_inner(
                     && refused.is_none()
                     && callback_refusal.is_none()
                     && matches!(auth, Auth::Bearer(source) if source.refreshable());
-                let action = unauthorized_action(&route_inputs, can_restart);
+                let action = unauthorized_action(&route_inputs, can_restart, decision.resend);
                 let restarting = matches!(
                     action,
                     Some(super::target_lock::UnauthorizedAction::Restart)
@@ -629,7 +625,7 @@ async fn run_inner(
                     ));
                 }
                 if resending && let Auth::Bearer(source) = auth {
-                    before_credential(&route_inputs, discovery)?;
+                    before_credential(&route_inputs, discovery, (op, Some(&request.url)))?;
                     bearer = Some(acquire_bearer(&ctx, clock, source, reflection).await?);
                     recovered = true;
                     attempt = 0;

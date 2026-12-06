@@ -57,19 +57,31 @@ pub(super) fn locked_refusal(
 pub(super) fn before_credential(
     inputs: &super::RouteInputs<'_>,
     discovery: Option<&crate::discovery::Discovery>,
+    request: (&Operation<'_>, Option<&url::Url>),
 ) -> Result<(), Error> {
     if let Some(lock) = inputs.target_lock {
         lock.before_credential(discovery).map_err(Error::Provider)?;
     }
-    if let Some(pass) = inputs.decision {
-        pass.before_send().map_err(Error::Provider)?;
-    }
-    Ok(())
+    before_attempt(inputs, request)
+}
+
+pub(super) fn before_attempt(
+    inputs: &super::RouteInputs<'_>,
+    (op, url): (&Operation<'_>, Option<&url::Url>),
+) -> Result<(), Error> {
+    let recovery = op.allow_recovery && !matches!(op.retry, super::redirect::Retry::Once);
+    crate::wire::product::decision::admit(
+        inputs.decision,
+        inputs.descriptor,
+        (&op.method, url, recovery),
+    )
+    .map_err(Error::Provider)
 }
 
 pub(super) fn unauthorized_action(
     inputs: &super::RouteInputs<'_>,
     can_restart: bool,
+    resend: bool,
 ) -> Option<crate::wire::product::decision::UnauthorizedAction> {
     inputs
         .target_lock
@@ -77,7 +89,7 @@ pub(super) fn unauthorized_action(
         .or_else(|| {
             inputs
                 .decision
-                .map(|pass| pass.unauthorized_action(can_restart))
+                .map(|pass| pass.unauthorized_action(inputs.descriptor, (can_restart, resend)))
         })
 }
 

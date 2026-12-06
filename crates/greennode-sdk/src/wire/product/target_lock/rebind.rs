@@ -72,6 +72,7 @@ impl TargetLock {
             state: Mutex::new(State {
                 digest: state.digest.clone(),
                 caller_digest: state.caller_digest.clone(),
+                shared: state.shared.clone(),
                 revoked: false,
                 active: true,
                 recovery_used: true,

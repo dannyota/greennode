@@ -105,6 +105,7 @@ impl TargetRequest {
 struct State {
     digest: Option<Zeroizing<[u8; 32]>>,
     caller_digest: Option<Zeroizing<[u8; 32]>>,
+    shared: Option<Zeroizing<[u8; 32]>>,
     revoked: bool,
     active: bool,
     recovery_used: bool,
@@ -252,6 +253,7 @@ impl TargetLock {
             state: Mutex::new(State {
                 digest: None,
                 caller_digest: None,
+                shared: None,
                 revoked: false,
                 active: false,
                 recovery_used: false,
@@ -486,6 +488,9 @@ impl TargetLock {
         }
         state.restart_pending = false;
         state.digest = None;
+        if let Some(shared) = state.shared.take() {
+            super::decision::cache::evict(self.write.operation, &shared);
+        }
         state.sources = SourceSet::default();
         state.verified_routes.clear();
         true
@@ -637,6 +642,7 @@ impl TargetLock {
             let mut digest = Zeroizing::new([0; 32]);
             digest.copy_from_slice(&mac.finalize().into_bytes());
             state.digest = Some(digest);
+            state.shared = super::decision::bearer_digest(self.write.operation, bearer).ok();
         }
         Ok(state)
     }

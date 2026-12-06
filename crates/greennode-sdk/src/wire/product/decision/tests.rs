@@ -8,24 +8,31 @@ use crate::wire::product::{
     redirect::{Classification, Retry},
     retry,
 };
+use crate::wire::product::{evidence::Evidence, exit, guard::SourceSet};
 use crate::{ConfigOptions, CredentialsProvider, ErrorClass, Failure, Token, WriteDispatch};
+use crate::{RequestContext, Secret, config::Session};
 use std::sync::{
     Arc,
     atomic::{AtomicUsize, Ordering},
 };
+use std::{future::Future, pin::Pin};
 
 const VOLUME: Route = Route {
     operation: "volume.GetVolume",
+    method: http::Method::GET,
     template: "v2/{}/volumes/{}",
     product: "vserver",
     probe_project: true,
+    recovery: true,
 };
 
 const SERVER: Route = Route {
     operation: "compute.GetServer",
+    method: http::Method::GET,
     template: "v2/{}/servers/{}",
     product: "vserver",
     probe_project: true,
+    recovery: true,
 };
 
 const VOLUME_ABSENCE: AbsenceRoute =
@@ -149,16 +156,20 @@ fn authorizations(server: &Server) -> Vec<String> {
         .collect()
 }
 
-fn resource_operation() -> Operation {
+fn resource_operation(route: &Route) -> Operation {
     Operation {
-        id: "volume.GetVolume",
-        template: "v2/{}/volumes/{}",
-        method: http::Method::GET,
+        id: route.operation,
+        template: route.template,
+        method: route.method.clone(),
         class: Classification::Read,
-        retry: Retry::Repeatable,
+        retry: if route.recovery {
+            Retry::Repeatable
+        } else {
+            Retry::Once
+        },
         success: &[http::StatusCode::OK],
         cap: 1 << 20,
-        allow_recovery: true,
+        allow_recovery: route.recovery,
         allow_empty: false,
         no_output: false,
         keep_status: false,
@@ -166,8 +177,8 @@ fn resource_operation() -> Operation {
         overflow_overrides_status: false,
         sensitive: true,
         reflection: Reflection::Refuse,
-        no_redirect: false,
-        report_redirect: false,
+        no_redirect: route.operation == "compute.GetServer",
+        report_redirect: route.operation == "compute.GetServer",
         retry_config: retry::Config::default(),
     }
 }
@@ -185,7 +196,7 @@ async fn resource(
     operation::execute_raw(
         runtime,
         base,
-        &resource_operation(),
+        &resource_operation(verified.route()),
         &verified.options(),
         &["project-1", id],
         &[],
@@ -196,7 +207,7 @@ async fn resource(
     .await
     .map_err(|failure| Box::new(failure.into_parts().0))
     .and_then(|response| {
-        match DiscoveryDocument::decode_response(&resource_operation(), &response) {
+        match DiscoveryDocument::decode_response(&resource_operation(verified.route()), &response) {
             Ok(_) => {
                 response.record_projection(&());
                 Ok(response.status)
@@ -236,6 +247,7 @@ async fn pass(
     }
 }
 
+mod findings;
 mod revocation;
 
 #[tokio::test]

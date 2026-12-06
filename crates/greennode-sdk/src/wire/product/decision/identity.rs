@@ -95,6 +95,19 @@ impl operation::Output for CallerReply {
     }
 }
 
+fn invalid_probe(operation: &'static str, error: Box<Error>) -> Box<Error> {
+    match error.api_error() {
+        Some(api)
+            if !error.has_class(crate::ErrorClass::Auth)
+                && !error.has_class(crate::ErrorClass::PermissionDenied)
+                && api.code() != "InvalidResponse" =>
+        {
+            Box::new(operation::unsafe_guard_response(operation))
+        }
+        _ => error,
+    }
+}
+
 pub(crate) async fn read_caller(
     session: &Session,
     ctx: &RequestContext,
@@ -143,7 +156,7 @@ pub(crate) async fn read_caller(
         evidence,
     )
     .await
-    .map_err(|failure| Box::new(failure.into_parts().0))?;
+    .map_err(|failure| invalid_probe(op.id, Box::new(failure.into_parts().0)))?;
     let caller = reply
         .guarded
         .ok_or_else(|| Box::new(operation::unsafe_guard_response(op.id)))?;
@@ -193,5 +206,6 @@ pub(crate) async fn read_project(
             Some((gate, sources)),
         )
         .await
+        .map_err(|error| invalid_probe(crate::discovery::LIST_PROJECTS, error))
         .and_then(ProjectMetadata::from_selection)
 }

@@ -642,7 +642,7 @@ fn contains_id(
     Some(false)
 }
 
-const LIST_PROJECTS: &str = "project.ListProjects";
+pub(crate) const LIST_PROJECTS: &str = "project.ListProjects";
 
 fn invalid_response(status: StatusCode) -> Box<Error> {
     crate::wire::product::response::project_discovery_error(LIST_PROJECTS, status)

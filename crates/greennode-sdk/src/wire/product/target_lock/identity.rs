@@ -1,6 +1,71 @@
 use super::super::{decision, options::Options};
 use super::*;
 
+impl TargetLock {
+    fn share_key(&self, (operation, method, template): RouteKey<'_>) -> decision::CacheKey {
+        let route = decision::Route {
+            operation,
+            method: method.clone(),
+            template,
+            product: self._product,
+            probe_project: self.require_project_probe,
+            recovery: false,
+        };
+        let project = self
+            .project
+            .as_ref()
+            .filter(|_| self.require_project_probe)
+            .map(|(id, _)| id.as_str());
+        decision::CacheKey::new(&route, &self._region, project)
+    }
+
+    fn pin_selected(&self, bearer: &Secret) -> Result<Zeroizing<[u8; 32]>, Box<Error>> {
+        let refusal = || Box::new(operation::unsafe_guard_response(self.write.operation));
+        let mut mac = Hmac::<Sha256>::new_from_slice(self.key.as_ref()).map_err(|_| refusal())?;
+        mac.update(bearer.expose_secret().as_bytes());
+        let shared = decision::bearer_digest(self.write.operation, bearer)?;
+        let mut state = self.state.lock().map_err(|_| refusal())?;
+        if state.revoked || state.restart_pending {
+            return Err(refusal());
+        }
+        if let Some(expected) = state.digest.as_ref() {
+            if mac.verify_slice(expected.as_ref()).is_err() {
+                state.revoked = true;
+                return Err(refusal());
+            }
+        } else {
+            let mut digest = Zeroizing::new([0; 32]);
+            digest.copy_from_slice(&mac.finalize().into_bytes());
+            state.digest = Some(digest);
+        }
+        state.shared = Some(shared.clone());
+        Ok(shared)
+    }
+
+    async fn shared_digest(
+        &self,
+        (session, ctx): (&crate::config::Session, &crate::RequestContext),
+        key: &decision::CacheKey,
+        source: &dyn super::super::sender::BearerSource,
+    ) -> Result<Option<Zeroizing<[u8; 32]>>, Box<Error>> {
+        let refusal = || Box::new(operation::unsafe_guard_response(self.write.operation));
+        if super::super::exit::with_decision(|_| ()).is_none() {
+            return Ok(None);
+        }
+        if let Some(shared) = self.state.lock().map_err(|_| refusal())?.shared.clone() {
+            return Ok(Some(shared));
+        }
+        if !decision::cache::known(self.write.operation, key) {
+            return Ok(None);
+        }
+        let selected =
+            decision::Selected::select(ctx, session.clock(), source, self.write.operation).await?;
+        self.pin_selected(selected.secret()).map(Some)
+    }
+}
+
+type RouteKey<'a> = (&'static str, &'a Method, &'static str);
+
 impl decision::Gate for TargetLock {
     fn operation(&self) -> &'static str {
         self.write.operation
@@ -14,10 +79,16 @@ impl decision::Gate for TargetLock {
     }
 
     fn accept_caller(&self, caller: &CallerIdentity) -> Result<(), Box<Error>> {
-        self.record_caller(caller)?;
-        decision::record_caller(self.write.operation, caller)
-            .unwrap_or(Ok(()))
-            .inspect_err(|_| self.revoke())
+        let shared = decision::record_caller(self.write.operation, caller).unwrap_or(Ok(()));
+        let revoked = self.state.lock().is_ok_and(|state| state.revoked);
+        let local = self.record_caller(caller);
+        if shared.is_err() {
+            self.revoke();
+        }
+        if local.is_err() && !revoked {
+            decision::revoke();
+        }
+        shared.and(local)
     }
 
     fn refuse(&self) {
@@ -165,6 +236,27 @@ async fn verify_route_inner(
     if cached {
         return Ok(sources);
     }
+    let key = lock.share_key((operation_id, &method, route));
+    let shared = lock
+        .shared_digest(
+            (session, ctx),
+            &key,
+            source.unwrap_or_else(|| session.bearer_source()),
+        )
+        .await?;
+    if let Some(digest) = &shared
+        && let Some(hit) = decision::cache::lookup(operation_id, &key, digest)?
+    {
+        sources.extend(&hit.sources);
+        decide_with_sources(evidence, &sources, |_| ())?;
+        let mut state = lock.state.lock().map_err(|_| refusal())?;
+        if state.active != active || state.revoked || state.restart_pending {
+            return Err(refusal());
+        }
+        state.sources = sources;
+        state.verified_routes.push((operation_id, method, route));
+        return Ok(state.sources.clone());
+    }
     if source.is_some() {
         let mut state = lock.state.lock().map_err(|_| refusal())?;
         if state.revoked || state.restart_pending || state.active != active {
@@ -182,6 +274,7 @@ async fn verify_route_inner(
     )
     .await?;
     sources.extend(caller.sources()?);
+    let mut identity = caller.sources()?.clone();
     if lock.require_project_probe {
         let project = session
             .require_project_with_lock(ctx, evidence, lock, &sources)
@@ -195,11 +288,24 @@ async fn verify_route_inner(
             return Err(refusal());
         }
         sources.extend(project.sources()?);
+        identity.extend(project.sources()?);
     }
     decide_with_sources(evidence, &sources, |_| ())?;
     let mut state = lock.state.lock().map_err(|_| refusal())?;
     if state.active != active || state.revoked || state.restart_pending {
         return Err(refusal());
+    }
+    if let Some(digest) = state.shared.clone() {
+        let project = lock
+            .project
+            .as_ref()
+            .filter(|_| lock.require_project_probe)
+            .map(|(id, _)| id.clone());
+        let hit = decision::Hit {
+            sources: identity,
+            project,
+        };
+        decision::cache::store(operation_id, key, digest, hit).ok();
     }
     state.sources = sources;
     state.verified_routes.push((operation_id, method, route));

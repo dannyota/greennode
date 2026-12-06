@@ -1,25 +1,27 @@
+pub(in crate::wire::product) mod cache;
+mod exchange;
 mod identity;
+mod request;
 #[cfg(test)]
 mod tests;
 
-pub(crate) use identity::{CallerIdentity, Gate, read_caller, read_project};
+pub(crate) use cache::{CacheKey, Hit};
+pub(in crate::wire::product) use exchange::Selected;
+#[allow(
+    unused_imports,
+    reason = "Services adopt the exchange one decision at a time"
+)]
+pub(crate) use exchange::{Exchange, Verified};
+pub(crate) use identity::{CallerIdentity, Gate, read_caller};
+pub(in crate::wire::product) use request::admit;
 
-use super::{
-    evidence::Evidence,
-    exit,
-    guard::{SourceSet, decide_with_sources},
-    operation,
-    options::{Options, PathIds},
-    sender::{self, BearerSource, BearerToken},
-    unauthorized::ObtainedAt,
-};
-use crate::{Error, RequestContext, Secret, config::Session, discovery::ProjectRead};
+use super::{exit, operation, options::Options};
+use crate::{Error, Secret};
 use hmac::{Hmac, KeyInit, Mac};
+use http::Method;
 use sha2::Sha256;
-use std::{future::Future, pin::Pin, sync::Mutex, task::Poll};
+use std::sync::Mutex;
 use zeroize::Zeroizing;
-
-const CACHE_LIMIT: usize = 64;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(in crate::wire::product) enum UnauthorizedAction {
@@ -28,25 +30,14 @@ pub(in crate::wire::product) enum UnauthorizedAction {
     Exhausted,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Route {
     pub(crate) operation: &'static str,
+    pub(crate) method: Method,
     pub(crate) template: &'static str,
     pub(crate) product: &'static str,
     pub(crate) probe_project: bool,
-}
-
-#[derive(Clone, PartialEq, Eq)]
-struct CacheKey {
-    route: Route,
-    region: String,
-    project: Option<String>,
-}
-
-struct Entry {
-    bearer: Zeroizing<[u8; 32]>,
-    key: CacheKey,
-    sources: SourceSet,
+    pub(crate) recovery: bool,
 }
 
 #[derive(Default)]
@@ -54,7 +45,7 @@ struct State {
     key: Option<Zeroizing<[u8; 32]>>,
     caller: Option<Zeroizing<[u8; 32]>>,
     revoked: bool,
-    cache: Vec<Entry>,
+    cache: Vec<cache::Entry>,
 }
 
 impl State {
@@ -74,9 +65,16 @@ pub(in crate::wire::product) struct Scope {
     state: Mutex<State>,
 }
 
-pub(in crate::wire::product) fn revoked() -> bool {
+pub(crate) fn revoked() -> bool {
     exit::with_decision(|scope| scope.state.lock().map_or(true, |state| state.revoked))
         .unwrap_or(false)
+}
+
+pub(in crate::wire::product) fn revoke() {
+    exit::with_decision(|scope| match scope.state.lock() {
+        Ok(mut state) => state.revoked = true,
+        Err(poisoned) => poisoned.into_inner().revoked = true,
+    });
 }
 
 pub(in crate::wire::product) fn record_caller(
@@ -112,7 +110,7 @@ pub(in crate::wire::product) fn record_caller(
     })
 }
 
-fn bearer_digest(
+pub(in crate::wire::product) fn bearer_digest(
     operation: &'static str,
     bearer: &Secret,
 ) -> Result<Zeroizing<[u8; 32]>, Box<Error>> {
@@ -133,13 +131,18 @@ fn bearer_digest(
 
 pub(crate) struct Pass {
     operation: &'static str,
+    route: Route,
+    base: String,
+    expected: Option<String>,
     state: Mutex<PassState>,
 }
 
 #[derive(Default)]
 struct PassState {
+    bearer: Option<Zeroizing<[u8; 32]>>,
     recovery_used: bool,
     restart_pending: bool,
+    project: Option<String>,
 }
 
 impl std::fmt::Debug for Pass {
@@ -149,9 +152,12 @@ impl std::fmt::Debug for Pass {
 }
 
 impl Pass {
-    fn new(operation: &'static str) -> Self {
+    fn new(route: Route, base: String, expected: Option<String>) -> Self {
         Self {
-            operation,
+            operation: route.operation,
+            route,
+            base,
+            expected,
             state: Mutex::new(PassState::default()),
         }
     }
@@ -160,7 +166,7 @@ impl Pass {
         Box::new(operation::unsafe_guard_response(self.operation))
     }
 
-    pub(in crate::wire::product) fn before_send(&self) -> Result<(), Box<Error>> {
+    fn check_open(&self) -> Result<(), Box<Error>> {
         let state = self.state.lock().map_err(|_| self.refusal())?;
         if state.restart_pending || revoked() {
             return Err(self.refusal());
@@ -168,14 +174,32 @@ impl Pass {
         Ok(())
     }
 
+    fn set_verified(
+        &self,
+        bearer: Zeroizing<[u8; 32]>,
+        project: Option<String>,
+    ) -> Result<(), Box<Error>> {
+        let mut state = self.state.lock().map_err(|_| self.refusal())?;
+        state.bearer = Some(bearer);
+        state.project = project;
+        Ok(())
+    }
+
     pub(in crate::wire::product) fn unauthorized_action(
         &self,
-        can_retry: bool,
+        descriptor: Option<(&'static str, &'static str)>,
+        (can_retry, resource_resend): (bool, bool),
     ) -> UnauthorizedAction {
         let Ok(mut state) = self.state.lock() else {
             return UnauthorizedAction::Exhausted;
         };
-        if !revoked() && !state.recovery_used && can_retry {
+        let resource = descriptor == Some((self.route.operation, self.route.template));
+        let eligible = if resource {
+            resource_resend
+        } else {
+            self.route.recovery
+        };
+        if !revoked() && !state.recovery_used && can_retry && eligible {
             state.recovery_used = true;
             state.restart_pending = true;
             UnauthorizedAction::Restart
@@ -192,6 +216,10 @@ impl Pass {
             return false;
         }
         state.restart_pending = false;
+        state.project = None;
+        if let Some(bearer) = state.bearer.take() {
+            cache::evict(self.operation, &bearer);
+        }
         true
     }
 }
@@ -213,283 +241,4 @@ impl Gate for Pass {
     }
 
     fn refuse(&self) {}
-}
-
-#[allow(
-    dead_code,
-    reason = "Services adopt the exchange one decision at a time"
-)]
-pub(crate) struct Selected<'a> {
-    inner: &'a dyn BearerSource,
-    bearer: BearerToken,
-}
-
-fn duplicate(bearer: &BearerToken) -> BearerToken {
-    BearerToken {
-        token: bearer.token.clone(),
-        obtained_at: bearer.obtained_at.as_ref().map(|at| match at {
-            ObtainedAt::InProcess(time) => ObtainedAt::InProcess(*time),
-            ObtainedAt::Disk(time) => ObtainedAt::Disk(*time),
-        }),
-        signin_credentials: bearer.signin_credentials.clone(),
-    }
-}
-
-#[allow(
-    dead_code,
-    reason = "Services adopt the exchange one decision at a time"
-)]
-impl<'a> Selected<'a> {
-    async fn select(
-        ctx: &RequestContext,
-        clock: &dyn crate::Clock,
-        inner: &'a dyn BearerSource,
-        operation: &'static str,
-    ) -> Result<Self, Box<Error>> {
-        let mut credentials = sender::SentCredentials::default();
-        let result = sender::acquire_bearer(ctx, clock, inner, &mut credentials).await;
-        exit::observe_sent(&credentials);
-        match result {
-            Ok(bearer) => Ok(Self { inner, bearer }),
-            Err(sender::Error::Provider(error)) => Err(error),
-            Err(sender::Error::Context(end)) => Err(Box::new(end.into())),
-            Err(_) => Err(Box::new(operation::unsafe_guard_response(operation))),
-        }
-    }
-
-    fn secret(&self) -> &Secret {
-        &self.bearer.token.access_token
-    }
-}
-
-impl BearerSource for Selected<'_> {
-    fn refreshable(&self) -> bool {
-        self.inner.refreshable()
-    }
-
-    fn token<'a>(
-        &'a self,
-        _: &'a RequestContext,
-    ) -> Pin<Box<dyn Future<Output = Result<BearerToken, Error>> + Send + 'a>> {
-        Box::pin(async move { Ok(duplicate(&self.bearer)) })
-    }
-
-    fn rejected<'a>(
-        &'a self,
-        ctx: &'a RequestContext,
-        sent: &'a Secret,
-        evict: bool,
-    ) -> Pin<Box<dyn Future<Output = Result<(), Error>> + Send + 'a>> {
-        self.inner.rejected(ctx, sent, evict)
-    }
-}
-
-#[allow(
-    dead_code,
-    reason = "Services adopt the exchange one decision at a time"
-)]
-pub(crate) struct Verified<'a> {
-    selected: Selected<'a>,
-    sources: SourceSet,
-    pass: &'a Pass,
-}
-
-#[allow(
-    dead_code,
-    reason = "Services adopt the exchange one decision at a time"
-)]
-impl Verified<'_> {
-    pub(crate) fn source(&self) -> &dyn BearerSource {
-        &self.selected
-    }
-
-    pub(crate) fn sources(&self) -> &SourceSet {
-        &self.sources
-    }
-
-    pub(crate) fn joined(&self, resource: &SourceSet) -> SourceSet {
-        let mut sources = self.sources.clone();
-        sources.extend(resource);
-        sources
-    }
-
-    pub(crate) fn options(&self) -> Options<'_> {
-        Options {
-            decision: Some(self.pass),
-            ..Options::with_sources(&self.sources)
-        }
-    }
-}
-
-#[allow(
-    dead_code,
-    reason = "Services adopt the exchange one decision at a time"
-)]
-pub(crate) struct Exchange<'a> {
-    session: &'a Session,
-    ctx: &'a RequestContext,
-    route: Route,
-    project: Option<&'a str>,
-    prerequisites: &'a SourceSet,
-    resolve_project: bool,
-    pass: Pass,
-}
-
-#[allow(
-    dead_code,
-    reason = "Services adopt the exchange one decision at a time"
-)]
-impl<'a> Exchange<'a> {
-    pub(crate) fn new(
-        session: &'a Session,
-        ctx: &'a RequestContext,
-        route: Route,
-        project: Option<&'a str>,
-        prerequisites: &'a SourceSet,
-    ) -> Result<Self, Box<Error>> {
-        let refusal = || Box::new(operation::unsafe_guard_response(route.operation));
-        if route.operation.is_empty()
-            || route.template.is_empty()
-            || route.product.is_empty()
-            || (project.is_some() && !route.probe_project)
-            || project.is_some_and(|id| !PathIds::Strict.allows(id))
-            || !session.locked_delete_endpoints_allowed()
-            || exit::with_decision(|_| ()).is_none()
-        {
-            return Err(refusal());
-        }
-        Ok(Self {
-            session,
-            ctx,
-            route,
-            project,
-            prerequisites,
-            resolve_project: false,
-            pass: Pass::new(route.operation),
-        })
-    }
-
-    pub(crate) fn resolving_project(mut self) -> Self {
-        self.resolve_project = self.route.probe_project;
-        self
-    }
-
-    pub(crate) fn restart(&self) -> bool {
-        self.pass.restart()
-    }
-
-    pub(crate) async fn verify(&self, evidence: &mut Evidence) -> Result<Verified<'_>, Box<Error>> {
-        let refusal = || Box::new(operation::unsafe_guard_response(self.route.operation));
-        self.pass.before_send()?;
-        let clock = self.session.clock();
-        if let Some(end) = self.ctx.check(clock) {
-            return Err(Box::new(end.into()));
-        }
-        let selected = Selected::select(
-            self.ctx,
-            clock,
-            self.session.bearer_source(),
-            self.route.operation,
-        )
-        .await?;
-        let digest = bearer_digest(self.route.operation, selected.secret())?;
-        let key = CacheKey {
-            route: self.route,
-            region: self.session.region().to_owned(),
-            project: self.project.map(str::to_owned),
-        };
-        let _guard = self.acquire_gate().await?;
-        let mut sources = self.prerequisites.clone();
-        let cached = exit::with_decision(|scope| {
-            scope.state.lock().ok().and_then(|state| {
-                state
-                    .cache
-                    .iter()
-                    .find(|entry| *entry.bearer == *digest && entry.key == key)
-                    .map(|entry| entry.sources.clone())
-            })
-        })
-        .ok_or_else(refusal)?;
-        if let Some(cached) = cached {
-            if revoked() {
-                return Err(refusal());
-            }
-            sources.extend(&cached);
-            decide_with_sources(evidence, &sources, |_| ())?;
-            return Ok(Verified {
-                selected,
-                sources,
-                pass: &self.pass,
-            });
-        }
-        let caller = read_caller(
-            self.session,
-            self.ctx,
-            &self.pass,
-            evidence,
-            &sources,
-            &selected,
-        )
-        .await?;
-        let mut identity = caller.sources()?.clone();
-        sources.extend(&identity);
-        if self.route.probe_project {
-            let read = if self.resolve_project {
-                ProjectRead::DecisionBootstrap
-            } else {
-                ProjectRead::GuardedMetadata
-            };
-            let project = read_project(
-                self.session,
-                self.ctx,
-                &self.pass,
-                evidence,
-                &sources,
-                (&selected, read),
-            )
-            .await?;
-            if self.project.is_some_and(|expected| project.id != expected) {
-                return Err(refusal());
-            }
-            identity.extend(project.sources()?);
-            sources.extend(project.sources()?);
-        }
-        decide_with_sources(evidence, &sources, |_| ())?;
-        exit::with_decision(|scope| {
-            let mut state = scope.state.lock().map_err(|_| refusal())?;
-            if state.revoked {
-                return Err(refusal());
-            }
-            if state.cache.len() >= CACHE_LIMIT {
-                state.cache.remove(0);
-            }
-            state.cache.push(Entry {
-                bearer: digest,
-                key,
-                sources: identity,
-            });
-            Ok(())
-        })
-        .unwrap_or_else(|| Err(refusal()))?;
-        Ok(Verified {
-            selected,
-            sources,
-            pass: &self.pass,
-        })
-    }
-
-    async fn acquire_gate(&self) -> Result<tokio::sync::OwnedMutexGuard<()>, Box<Error>> {
-        let clock = self.session.clock();
-        let gate = exit::with_decision(|scope| scope.gate.clone())
-            .ok_or_else(|| Box::new(operation::unsafe_guard_response(self.route.operation)))?;
-        let mut acquire = Box::pin(gate.lock_owned());
-        let mut ended = Box::pin(self.ctx.wait(clock));
-        std::future::poll_fn(|cx| {
-            if let Poll::Ready(end) = ended.as_mut().poll(cx) {
-                return Poll::Ready(Err(Box::new(Error::from(end))));
-            }
-            acquire.as_mut().poll(cx).map(Ok)
-        })
-        .await
-    }
 }
