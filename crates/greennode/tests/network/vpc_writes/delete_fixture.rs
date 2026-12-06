@@ -24,6 +24,8 @@ pub(super) fn assert_locked_trace(server: &Server, requests: &[Request]) -> Vec<
     let mut expected = vec![
         "GET /accounts-api/v1/auth/userinfo ".to_owned(),
         "GET /v1/projects ".to_owned(),
+        "GET /accounts-api/v1/auth/userinfo ".to_owned(),
+        "GET /v1/projects ".to_owned(),
     ];
     let mut indices = Vec::new();
     for request in requests {
