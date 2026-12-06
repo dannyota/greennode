@@ -40,8 +40,7 @@ below. A recheck covers the credential and role memberships newly eligible since
 the receipt's last clean check, using the full selector's traversal rules, and
 covers all eligible memberships when those rules change. Fan-out shares one
 receipt per producing page. Paging carries the proofs of continuation and
-cumulative state. Polling retires superseded receipts when no later decision
-uses them.
+cumulative state. Polling retires superseded receipts no later decision uses.
 
 Session project discovery stays an implicit session source with its by-value
 admission check ([screening](sdk-screening.md#decisions)). Service-local project
@@ -66,8 +65,7 @@ decode or selection unless the classified response is itself a declared source.
 Operands and screening policy are final before clean membership is recorded. If
 the body and operand checks span generations, both are checked again at the
 current one before use. A cache publishes its values with their proofs and no
-matcher or scope state, and a cached proof is charged once when it enters a
-decision scope.
+matcher or scope state, and a cached proof is charged once per decision scope.
 
 ### Classified responses
 
@@ -125,18 +123,17 @@ its checked set and traversal record are replaced only after that screen
 succeeds; a longer credential can enable a decoded view in which a shorter one's
 hex spelling matches. That costs at most one full recheck per affected receipt
 and policy in a decision. Equivalent selector setup is shared within a decision,
-so a walk does not rebuild the same selector for each receipt. Selector setup,
-membership construction, comparison, minima selection and each scan are metered
-under the decision's `ScanBudget`, and a budget refusal stops the dependent
-send. Checked membership is published only after a complete clean check at the
-current generation.
+so a walk does not rebuild it for each receipt. Selector setup, membership
+construction, comparison, minima selection and each scan are metered under the
+decision's `ScanBudget`, and a budget refusal stops the dependent send. Checked
+membership is published only after a complete clean current-generation check.
 
 The admission generation authorizes use separately from the checked membership.
 An attempt validates against the generation it hands off under and refuses on an
 intervening change. A local typed decision checks its sources after the last
 read, prepares the outcome, and publishes only while its check generation is
-current under the same admission lock. Index borrows are released before I/O or
-caller code.
+current under the same admission lock. Index borrows end before I/O or caller
+code.
 
 ### Paging and caches
 
@@ -167,16 +164,20 @@ apply, and a refused admission check leaves dispatch observers untouched.
 A decision read verifies identity with or without a target lock, as Go's
 [decision identity contract][go-decision] does. One crate-private helper runs
 the probes for both; `TargetLock` adds its bearer pin and frozen request
-allowlist, and no ordinary read gains a probe.
+allowlist, and no ordinary read gains a probe. An unlocked decision needs
+default endpoints only for its resource product, probes and sign-in, checked
+before a paid write it confirms.
 
-The helper selects and admits one bearer, then sends Go's caller probe, the
-project probe where the route declares one, and the resource read with those
-exact bytes and no provider lookup between them. Probes refuse redirects and
-cookies and never recurse or refresh themselves. The probes and the resource
-share one eligible 401 recovery: the aborted pass is discarded, the bearer
-refreshed and the probes rerun, under the route's retry rules. Where Go resolves
-a project from the project probe, as the VPC and route-table deletes do, the
-project comes from that reply by strict membership, even if configured.
+The helper admits one bearer, then sends Go's caller probe, the project probe
+where the route declares one, and the resource read with those exact bytes and
+no provider lookup between them. The resource request must match the declared
+route with an empty query; any redirect is `InvalidResponse`, and probes refuse
+cookies and never recurse or refresh themselves. Probes and resource share one
+eligible 401 recovery under the route's retry rules: the pass and its cached
+identity are discarded, the bearer refreshed and the probes rerun. Where Go
+resolves a project from the project probe, as the VPC and route-table deletes
+do, it comes from that reply by strict membership, even if configured, and every
+later request of the delete uses it instead of session discovery.
 
 An operation keeps its first verified caller and one cache of successful
 identities for locked and unlocked decisions, keyed by bearer digest, decision
@@ -193,7 +194,7 @@ union with the resource receipt; an identity reply alone proves no absence.
 Database create confirmation polls through the helper, and a probe failure
 interrupts it with `NotSettled`. A server delete checks each retained volume
 through an unlocked decision after its locked wait: only a proven absence
-removes the ID, and an ordinary failure keeps it.
+removes the ID; an ordinary failure or a complete, clean probe refusal keeps it.
 
 [go-decision]:
   https://github.com/dannyota/vngcloud/blob/v1.8.7/docs/design/decision-reads-api.md
@@ -333,8 +334,8 @@ task-local, so a command that starts another task propagates it explicitly.
 Cached values sit behind a private accessor that registers the cached producer
 and its cached decoded value, never the raw receipt body, in the current scope
 before returning the value with its proof, even when a request declares no
-sources. Production builds compile all of this out. The check covers the full
-SDK and CLI test suites.
+sources. Production builds compile all of this out. The check covers both test
+suites.
 
 Values the caller supplies are origin inputs. They are the non-secret leaf
 scalars the caller actually set, registered by the phase that already parses or
@@ -383,10 +384,9 @@ A fixture may exempt one independently supplied value at one identified request
 occurrence and operand slot, naming the fixture, operation, occurrence, slot and
 value; it varies the peer value to prove the outgoing operand stays equal to the
 independent input. Dependency tests use distinct values so a declaration for the
-wrong producer fails, and test each authorizing parent independently. A
-dependency that crosses public calls uses a composite SDK operation, an opaque
-proof-bearing input or an existing session source; public signatures stay as
-they are.
+wrong producer fails, and test each authorizing parent alone. A dependency that
+crosses public calls uses a composite SDK operation, an opaque proof-bearing
+input or an existing session source; public signatures stay unchanged.
 
 ## Differences from vngcloud
 
@@ -397,4 +397,4 @@ admitted later, refuses where Go continues; and source walks keep their receipts
 under the aggregate bounds above, which Go does not have. A read kept inside a
 delete's activated [target lock](#target-lock) compares the bearer pin even
 where Go leaves that read unpinned, so a credential change before it refuses the
-read instead of sending it.
+read.
