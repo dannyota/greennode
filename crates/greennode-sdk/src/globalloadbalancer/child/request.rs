@@ -100,7 +100,12 @@ impl Child<'_> {
                     "globalloadbalancer.DeleteListener" | "globalloadbalancer.DeletePool"
                 )
             {
-                if let Some(sources) = error.glb_absence_sources(absence, path) {
+                let result = error.glb_absence_sources(absence, path);
+                let sources = match result {
+                    Ok(sources) => sources,
+                    Err(refusal) => return Err(refusal.into_error(*error)),
+                };
+                if let Some(sources) = sources {
                     if decide_with_sources(&self.0.evidence, &sources, |_| ()).is_err() {
                         return Err(Box::new(
                             crate::wire::product::operation::unsafe_guard_response(self.0.id),
@@ -124,9 +129,25 @@ impl Child<'_> {
                 self.0.id,
                 "globalloadbalancer.DeleteListener" | "globalloadbalancer.DeletePool"
             ) && matches!(template, super::LISTENER | super::POOL);
-            let sources = error.absence_sources(absence, path).or_else(|| {
-                internal_error_sources(&reply, &op, base?, path, &self.0.evidence, report_500)
-            });
+            let result = error.absence_sources(absence, path);
+            let result = match result {
+                Ok(sources) => sources,
+                Err(refusal) => return Err(refusal.into_error(*error)),
+            };
+            let sources = match result {
+                Some(sources) => Some(sources),
+                None => match base {
+                    Some(base) => internal_error_sources(
+                        &reply,
+                        &op,
+                        base,
+                        path,
+                        &self.0.evidence,
+                        report_500,
+                    )?,
+                    None => None,
+                },
+            };
             return match sources {
                 Some(sources) => Ok(GuardReply::Absent { error, sources }),
                 None => Err(error),
@@ -229,9 +250,9 @@ fn internal_error_sources(
     path: &[&str],
     evidence: &Evidence,
     report_500: bool,
-) -> Option<SourceSet> {
+) -> Result<Option<SourceSet>, Box<Error>> {
     if reply.status != StatusCode::INTERNAL_SERVER_ERROR || !reply.reflection.is_clean() {
-        return None;
+        return Ok(None);
     }
     if !report_500 {
         let shape = Shape::Object(&[ShapeField {
@@ -242,24 +263,34 @@ fn internal_error_sources(
         struct Code {
             code: Option<String>,
         }
-        let envelope = reply
-            .decode_projection(|body| decode_canonical::<Code>(operation, body, &shape))
-            .ok()?;
+        let envelope =
+            reply.decode_projection(|body| decode_canonical::<Code>(operation, body, &shape))?;
         if envelope.code.as_deref() != Some("internal_error") {
-            return None;
+            return Ok(None);
         }
     }
     let mut parts = operation.template.split("{}");
-    let mut rendered = parts.next()?.to_owned();
+    let Some(mut rendered) = parts.next().map(str::to_owned) else {
+        return Ok(None);
+    };
     for id in path {
+        let Some(suffix) = parts.next() else {
+            return Ok(None);
+        };
         rendered.push_str(id);
-        rendered.push_str(parts.next()?);
+        rendered.push_str(suffix);
     }
     if parts.next().is_some() {
-        return None;
+        return Ok(None);
     }
-    let target = url::Url::parse(&base.route(&rendered, &[]).ok()?).ok()?;
-    let classified = reply
+    let Some(target) = base
+        .route(&rendered, &[])
+        .ok()
+        .and_then(|url| url::Url::parse(&url).ok())
+    else {
+        return Ok(None);
+    };
+    let Some(classified) = reply
         .classify_with_source(
             operation.id,
             operation.success,
@@ -267,17 +298,25 @@ fn internal_error_sources(
             &[StatusCode::INTERNAL_SERVER_ERROR],
             evidence,
         )
-        .err()?;
-    classified
-        .classified_source()?
-        .for_target(
-            reply.status,
-            operation.id,
-            "GET",
-            operation.template,
-            &target,
-        )?
-        .sources()
-        .ok()
-        .cloned()
+        .err()
+    else {
+        return Ok(None);
+    };
+    let source = match classified.classified_source() {
+        Ok(source) => source,
+        Err(_) => return Err(Box::new((*classified).into_terminal())),
+    };
+    let Some(source) = source else {
+        return Ok(None);
+    };
+    let Some(source) = source.for_target(
+        reply.status,
+        operation.id,
+        "GET",
+        operation.template,
+        &target,
+    ) else {
+        return Ok(None);
+    };
+    Ok(Some(source.sources()?.clone()))
 }

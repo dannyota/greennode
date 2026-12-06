@@ -47,6 +47,25 @@ async fn registry_fallback_rechecks_server_error_before_inventory() {
 }
 
 #[tokio::test]
+async fn registry_receipt_refusal_never_becomes_status_only_failure() {
+    let server = Server::start(vec![response("500 Internal Server Error", "{}")]);
+    let client = client(&server);
+    crate::wire::product::exit::scope(async {
+        let evidence = Evidence::new();
+        let _held: Vec<_> = (0..512)
+            .map(|_| evidence.retain_test_receipt("test.occupy", b"{}").unwrap())
+            .collect();
+        let failure = client
+            .get_repository(&RequestContext::new().0, GetRepositoryInput::new("repo-1"))
+            .await
+            .unwrap_err();
+        assert!(failure.error().receipt_refused());
+        assert_eq!(server.requests(), 1);
+    })
+    .await;
+}
+
+#[tokio::test]
 async fn create_user_rechecks_earlier_name_page_before_continuing() {
     let server = Server::start(vec![
         response("200 OK", r#"[{"uuid":"policy-1","action":"pull"}]"#),

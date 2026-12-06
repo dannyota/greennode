@@ -112,6 +112,7 @@ async fn a_busy_refusal_rereads_then_resends_the_delete_only_once() {
         failure
             .error()
             .receipt_detail::<super::super::write::BusyRefusal>()
+            .unwrap()
             .is_none()
     );
     assert_eq!(failure.error().api_error().unwrap().status(), Some(409));

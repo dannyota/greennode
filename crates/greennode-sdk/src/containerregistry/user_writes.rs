@@ -352,8 +352,13 @@ impl Client {
             let Err(original) = result else {
                 return result;
             };
-            let Some(trigger) = self.fallback_sources(original.error(), &delete, id) else {
-                return Err(original);
+            let trigger = match self.fallback_sources(original.error(), &delete, id) {
+                Ok(Some(trigger)) => trigger,
+                Ok(None) => return Err(original),
+                Err(refusal) => {
+                    let (error, _, dispatch) = original.into_parts();
+                    return Err(Failure::new(*refusal.into_error(error), None, dispatch));
+                }
             };
             let inventory = self
                 .fallback_inventory::<Users, ()>(

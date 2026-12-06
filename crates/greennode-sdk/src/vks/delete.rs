@@ -191,16 +191,19 @@ impl Client {
                 Err(_) if lock.restart_after_unauthorized() => continue,
                 Err(error) => {
                     if crate::wire::product::absence::is_not_found_diagnostic(&error) {
-                        if error
-                            .empty_absence_sources(target, &[&input.cluster_id])
-                            .is_some_and(|sources| {
-                                decide_with_sources(&evidence, &sources, |_| ()).is_ok()
-                            })
-                        {
-                            return Err(not_sent(crate::wire::product::absence::proven_not_found(
-                                "vks.DeleteCluster",
-                                &evidence,
-                            )));
+                        match error.empty_absence_sources(target, &[&input.cluster_id]) {
+                            Ok(Some(sources))
+                                if decide_with_sources(&evidence, &sources, |_| ()).is_ok() =>
+                            {
+                                return Err(not_sent(
+                                    crate::wire::product::absence::proven_not_found(
+                                        "vks.DeleteCluster",
+                                        &evidence,
+                                    ),
+                                ));
+                            }
+                            Err(refusal) => return Err(not_sent(*refusal.into_error(*error))),
+                            _ => {}
                         }
                         return Err(not_sent(operation::unsafe_guard_response("vks.GetCluster")));
                     }
@@ -263,13 +266,13 @@ impl Client {
                 && error.api_error().and_then(crate::ApiError::observed_status) == Some(401)
             {
                 return Err(Failure::new(
-                    super::safe_error("vks.DeleteCluster", &error),
+                    super::safe_error("vks.DeleteCluster", error),
                     None,
                     dispatch,
                 ));
             }
             return Err(unsettled(
-                super::safe_error("vks.DeleteCluster", &error),
+                super::safe_error("vks.DeleteCluster", error),
                 output,
                 dispatch,
             ));
@@ -289,11 +292,12 @@ impl Client {
                     .await
                 {
                     Err(error) => {
-                        let Some(absence) =
-                            error.empty_absence_sources(target, &[&input.cluster_id])
-                        else {
-                            return Err(error);
-                        };
+                        let absence =
+                            match error.empty_absence_sources(target, &[&input.cluster_id]) {
+                                Ok(Some(absence)) => absence,
+                                Ok(None) => return Err(error),
+                                Err(refusal) => return Err(refusal.into_error(*error)),
+                            };
                         sources.extend(&absence);
                         decide_with_sources(evidence, &sources, |_| true)
                     }

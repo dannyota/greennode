@@ -302,9 +302,23 @@ impl Client {
             let sent = send_replacement(ctx, &pre, &mut write, &route, encoded, &prepare_sources)
                 .await
                 .map_err(|error| Failure::new(*error, None, previous))?;
+            let busy = match &sent {
+                Err(failure) => match failure.error().receipt_detail::<BusyRefusal>() {
+                    Ok(busy) => busy.cloned(),
+                    Err(crate::error::terminal::Refused) => None,
+                },
+                Ok(_) => None,
+            };
+            let sent = sent.map_err(|failure| {
+                if !failure.error().receipt_refused() {
+                    return failure;
+                }
+                let (error, partial, dispatch) = failure.into_parts();
+                Failure::new(error.into_terminal(), partial, dispatch)
+            });
             if let Err(failure) = &sent
                 && previous == WriteDispatch::NotSent
-                && let Some(busy) = failure.error().receipt_detail::<BusyRefusal>()
+                && let Some(busy) = busy
             {
                 retry_gate = busy
                     .sources()

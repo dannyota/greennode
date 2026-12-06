@@ -482,8 +482,10 @@ impl<'a> Workflow<'a> {
                         Ok(sources) => Ok(PollStep::Pending(sources)),
                         Err(error) => {
                             let target = AbsenceRoute::global(flow.id, "GET", route);
-                            let Some(sources) = error.absence_sources(target, ids) else {
-                                return Err(error);
+                            let sources = match error.absence_sources(target, ids) {
+                                Ok(Some(sources)) => sources,
+                                Ok(None) => return Err(error),
+                                Err(refusal) => return Err(refusal.into_error(*error)),
                             };
                             decide_with_sources(&flow.evidence, &sources, |_| PollStep::Done(()))
                         }

@@ -1,6 +1,26 @@
 use super::*;
 use crate::wire::product::{exit, guard::decide_with_sources, options::FailureRule};
 
+fn target(
+    server: &Server,
+    operation: &'static str,
+    method: Method,
+    route: &'static str,
+    id: &str,
+    query: &[(&str, &str)],
+) -> crate::wire::product::operation::RequestTarget {
+    let base = crate::endpoint::Base::parse(&server.origin).unwrap();
+    crate::wire::product::operation::RequestTarget::new(
+        &base,
+        operation,
+        method,
+        route,
+        &[id],
+        query,
+    )
+    .unwrap()
+}
+
 #[tokio::test]
 async fn declaration_does_not_turn_bad_replies_or_diagnostics_into_sources() {
     let cases = [
@@ -38,7 +58,11 @@ async fn declaration_does_not_turn_bad_replies_or_diagnostics_into_sources() {
         )
         .await
         .unwrap_err();
-        assert!(failure.error().classified_source().is_none());
+        if index < 3 {
+            assert!(failure.error().classified_source().is_err());
+        } else {
+            assert!(!matches!(failure.error().classified_source(), Ok(Some(_))));
+        }
         if index < 3 {
             assert!(failure.error().detail::<RefusedGuard>().is_some());
         }
@@ -46,17 +70,17 @@ async fn declaration_does_not_turn_bad_replies_or_diagnostics_into_sources() {
             assert!(failure.error().detail::<BodyReadFailure>().is_some());
             let remapped =
                 crate::Error::new(ErrorClass::Api).retaining_response_proof(failure.error());
-            assert!(remapped.detail::<BodyReadFailure>().is_some());
-            assert!(remapped.detail::<RefusedGuard>().is_some());
+            assert!(remapped.is_err());
         }
-        let target = url::Url::parse(&format!("{}/items/one", server.origin)).unwrap();
+        let target = target(&server, "test.get", Method::GET, "items/{}", "one", &[]);
         let (context, _) = crate::RequestContext::new();
         let clock = TestClock::new(time::OffsetDateTime::UNIX_EPOCH);
-        assert!(
-            !failure
+        assert!(!matches!(
+            failure
                 .error()
-                .no_response_allows("test.get", "GET", "items/{}", &target, &context, &clock)
-        );
+                .no_response_allows(&target, &context, &clock),
+            Ok(true)
+        ));
         assert_eq!(server.requests(), 1);
     }
     let server = Server::start(vec![response("403 Forbidden", b"{}")]);
@@ -71,20 +95,14 @@ async fn declaration_does_not_turn_bad_replies_or_diagnostics_into_sources() {
     )
     .await
     .unwrap_err();
-    assert!(failure.error().classified_source().is_none());
-    let target = url::Url::parse(&format!("{}/items/one", server.origin)).unwrap();
+    assert!(failure.error().classified_source().unwrap().is_none());
+    let target = target(&server, "test.get", Method::GET, "items/{}", "one", &[]);
     let forged = crate::Error::new(ErrorClass::Api).with_http_status(StatusCode::FORBIDDEN);
     assert!(
         forged
-            .declared_failure_sources(
-                StatusCode::FORBIDDEN,
-                "test.get",
-                "GET",
-                "items/{}",
-                &target,
-                |_| true
-            )
-            .is_err()
+            .declared_failure_sources(StatusCode::FORBIDDEN, &target, |_| true)
+            .unwrap()
+            .is_none()
     );
 }
 
@@ -104,18 +122,21 @@ async fn no_response_provenance_excludes_provider_and_local_failures() {
     let failure = call_evidence(&server, &op, &options, "one", "toy-first", &mut evidence)
         .await
         .unwrap_err();
-    let target = url::Url::parse(&format!("{}/items/one", server.origin)).unwrap();
+    let other_target = target(&server, op.id, Method::POST, op.template, "one", &[]);
+    let target = target(&server, op.id, Method::GET, op.template, "one", &[]);
     let (ctx, cancel) = crate::RequestContext::new();
     let clock = TestClock::new(time::OffsetDateTime::UNIX_EPOCH);
     assert!(
         failure
             .error()
-            .no_response_allows(op.id, "GET", op.template, &target, &ctx, &clock)
+            .no_response_allows(&target, &ctx, &clock)
+            .unwrap()
     );
     assert!(
         !failure
             .error()
-            .no_response_allows(op.id, "POST", op.template, &target, &ctx, &clock)
+            .no_response_allows(&other_target, &ctx, &clock)
+            .unwrap()
     );
     assert!(
         call_evidence(
@@ -132,9 +153,10 @@ async fn no_response_provenance_excludes_provider_and_local_failures() {
     assert_eq!(server.requests(), 2);
     cancel.cancel();
     assert!(
-        !failure
+        failure
             .error()
-            .no_response_allows(op.id, "GET", op.template, &target, &ctx, &clock)
+            .no_response_allows(&target, &ctx, &clock)
+            .is_err()
     );
     let (ctx, _) = crate::RequestContext::new();
     let provider = call_evidence_with(
@@ -151,7 +173,8 @@ async fn no_response_provenance_excludes_provider_and_local_failures() {
     assert!(
         !provider
             .error()
-            .no_response_allows(op.id, "GET", op.template, &target, &ctx, &clock)
+            .no_response_allows(&target, &ctx, &clock)
+            .unwrap()
     );
     let local = call_evidence(&server, &op, &options, "bad_id", "toy-first", &mut evidence)
         .await
@@ -159,7 +182,8 @@ async fn no_response_provenance_excludes_provider_and_local_failures() {
     assert!(
         !local
             .error()
-            .no_response_allows(op.id, "GET", op.template, &target, &ctx, &clock)
+            .no_response_allows(&target, &ctx, &clock)
+            .unwrap()
     );
 }
 
@@ -182,17 +206,11 @@ async fn declared_404_and_absence_share_one_receipt() {
     )
     .await
     .unwrap_err();
-    let target = url::Url::parse(&format!("{}/items/one", server.origin)).unwrap();
+    let target = target(&server, "test.get", Method::GET, "items/{}", "one", &[]);
     let generic = failure
         .error()
-        .declared_failure_sources(
-            StatusCode::NOT_FOUND,
-            op.id,
-            "GET",
-            op.template,
-            &target,
-            |_| true,
-        )
+        .declared_failure_sources(StatusCode::NOT_FOUND, &target, |_| true)
+        .unwrap()
         .unwrap();
     let absence = failure
         .error()
@@ -200,6 +218,7 @@ async fn declared_404_and_absence_share_one_receipt() {
             crate::wire::product::absence::AbsenceRoute::global(op.id, "GET", op.template),
             &["one"],
         )
+        .unwrap()
         .unwrap();
     assert!(
         generic
@@ -250,22 +269,15 @@ async fn declared_forbidden_response_is_captured_on_raw_path() {
     .await
     .unwrap();
     let local = reply.with_declared_failure(crate::Error::new(ErrorClass::InvalidInput));
-    assert!(local.classified_source().is_none());
+    assert!(local.classified_source().unwrap().is_none());
     let error = reply
         .classify(op.id, op.success, (true, false, op.retry), false)
         .unwrap_err();
-    let target = url::Url::parse(&format!("{}/items/one", server.origin)).unwrap();
+    let target = target(&server, "test.get", Method::GET, "items/{}", "one", &[]);
     assert!(
         error
-            .declared_failure_sources(
-                StatusCode::FORBIDDEN,
-                op.id,
-                "GET",
-                op.template,
-                &target,
-                |_| true
-            )
-            .is_ok()
+            .declared_failure_sources(StatusCode::FORBIDDEN, &target, |_| true)
+            .is_ok_and(|source| source.is_some())
     );
 }
 
@@ -320,7 +332,7 @@ async fn changed_generation_refuses_classified_capture() {
             .classify(op.id, op.success, (true, false, op.retry), false)
             .unwrap_err();
         assert!(error.detail::<RefusedGuard>().is_some());
-        assert!(error.classified_source().is_none());
+        assert!(error.classified_source().is_err());
     })
     .await;
 }
@@ -335,7 +347,7 @@ async fn poll_replaces_failure_receipt_and_releases_its_slot() {
     let (ctx, _) = crate::RequestContext::new();
     let clock = TestClock::new(time::OffsetDateTime::UNIX_EPOCH);
     let base = crate::endpoint::Base::parse(&server.origin).unwrap();
-    let target = url::Url::parse(&format!("{}/items/one", server.origin)).unwrap();
+    let target = target(&server, "test.get", Method::GET, "items/{}", "one", &[]);
     let op = declaration();
     exit::scope(async {
         let mut evidence = Evidence::new();
@@ -369,14 +381,8 @@ async fn poll_replaces_failure_receipt_and_releases_its_slot() {
             .unwrap_err();
             sources = failure
                 .error()
-                .declared_failure_sources(
-                    StatusCode::FORBIDDEN,
-                    op.id,
-                    "GET",
-                    op.template,
-                    &target,
-                    |_| true,
-                )
+                .declared_failure_sources(StatusCode::FORBIDDEN, &target, |_| true)
+                .unwrap()
                 .unwrap();
         }
         assert!(decide_with_sources(&evidence, &sources, |_| ()).is_ok());
@@ -406,7 +412,7 @@ async fn declared_forbidden_response_is_captured_on_typed_path() {
     )
     .await
     .unwrap_err();
-    assert!(failure.error().classified_source().is_some());
+    assert!(failure.error().classified_source().unwrap().is_some());
 }
 
 #[tokio::test]
@@ -438,88 +444,100 @@ async fn declared_failure_sources_bind_request_and_recheck_later_credentials() {
             )
             .await
             .unwrap_err();
-            let target =
-                |suffix: &str| url::Url::parse(&format!("{}{suffix}", server.origin)).unwrap();
             let error = failure.error();
-            for (status, operation, method, route, url) in [
+            let wrong = [
                 (
                     StatusCode::NOT_FOUND,
-                    op.id,
-                    "GET",
-                    op.template,
-                    "/items/one?page=2",
+                    target(
+                        &server,
+                        op.id,
+                        Method::GET,
+                        op.template,
+                        "one",
+                        &[("page", "2")],
+                    ),
                 ),
                 (
                     StatusCode::FORBIDDEN,
-                    "other",
-                    "GET",
-                    op.template,
-                    "/items/one?page=2",
+                    target(
+                        &server,
+                        "other",
+                        Method::GET,
+                        op.template,
+                        "one",
+                        &[("page", "2")],
+                    ),
                 ),
                 (
                     StatusCode::FORBIDDEN,
-                    op.id,
-                    "POST",
-                    op.template,
-                    "/items/one?page=2",
+                    target(
+                        &server,
+                        op.id,
+                        Method::POST,
+                        op.template,
+                        "one",
+                        &[("page", "2")],
+                    ),
                 ),
                 (
                     StatusCode::FORBIDDEN,
-                    op.id,
-                    "GET",
-                    "other/{}",
-                    "/items/one?page=2",
+                    target(
+                        &server,
+                        op.id,
+                        Method::GET,
+                        "other/{}",
+                        "one",
+                        &[("page", "2")],
+                    ),
                 ),
                 (
                     StatusCode::FORBIDDEN,
-                    op.id,
-                    "GET",
-                    op.template,
-                    "/items/two?page=2",
+                    target(
+                        &server,
+                        op.id,
+                        Method::GET,
+                        op.template,
+                        "two",
+                        &[("page", "2")],
+                    ),
                 ),
                 (
                     StatusCode::FORBIDDEN,
-                    op.id,
-                    "GET",
-                    op.template,
-                    "/items/one?page=3",
+                    target(
+                        &server,
+                        op.id,
+                        Method::GET,
+                        op.template,
+                        "one",
+                        &[("page", "3")],
+                    ),
                 ),
-            ] {
+            ];
+            for (status, target) in wrong {
                 assert!(
                     error
-                        .declared_failure_sources(
-                            status,
-                            operation,
-                            method,
-                            route,
-                            &target(url),
-                            |_| true
-                        )
-                        .is_err()
+                        .declared_failure_sources(status, &target, |_| true)
+                        .unwrap()
+                        .is_none()
                 );
             }
-            let url = target("/items/one?page=2");
+            let target = target(
+                &server,
+                op.id,
+                Method::GET,
+                op.template,
+                "one",
+                &[("page", "2")],
+            );
             assert!(
                 error
-                    .declared_failure_sources(
-                        StatusCode::FORBIDDEN,
-                        op.id,
-                        "GET",
-                        op.template,
-                        &url,
-                        |_| false
-                    )
-                    .is_err()
+                    .declared_failure_sources(StatusCode::FORBIDDEN, &target, |_| false)
+                    .unwrap()
+                    .is_none()
             );
             let sources = error
-                .declared_failure_sources(
-                    StatusCode::FORBIDDEN,
-                    op.id,
-                    "GET",
-                    op.template,
-                    &url,
-                    |_| true,
-                )
+                .declared_failure_sources(StatusCode::FORBIDDEN, &target, |_| true)
+                .unwrap()
                 .unwrap();
             let result = call_evidence(
                 &server,
@@ -538,9 +556,11 @@ async fn declared_failure_sources_bind_request_and_recheck_later_credentials() {
                 clean
             );
             let public = evidence.screen_public_error(
-                crate::Error::new(ErrorClass::Api).retaining_response_proof(error),
+                crate::Error::new(ErrorClass::Api)
+                    .retaining_response_proof(error)
+                    .unwrap(),
             );
-            assert!(public.classified_source().is_none());
+            assert!(public.classified_source().unwrap().is_none());
             assert!(!format!("{public:?}").contains("toy-later-secret"));
         })
         .await;

@@ -1,9 +1,14 @@
 mod failure;
-pub(crate) use failure::{
-    BodyReadFailure, DecodeFailure, is_active_transport_failure, is_scoped_read_failure,
-    raw_overflow_status, retryable_confirmation_read,
+mod target;
+pub(crate) use crate::error::terminal::{
+    BodyReadFailure, DecodeFailure, RefusedGuard, TerminalGuardRedirect,
 };
 use failure::{FailureText, classify_failure, invalid_response, request_failure};
+pub(crate) use failure::{
+    is_active_transport_failure, is_scoped_read_failure, raw_overflow_status,
+    retryable_confirmation_read,
+};
+pub(crate) use target::RequestTarget;
 
 use super::evidence::Evidence;
 use super::options::{Options, PasswordSlot};
@@ -44,34 +49,6 @@ pub(crate) struct Operation {
 }
 
 pub(crate) use super::guard::GuardOperation;
-
-#[derive(Debug)]
-pub(crate) struct RefusedGuard;
-
-impl crate::error::DetailValue for RefusedGuard {}
-
-#[derive(Debug)]
-pub(crate) struct TerminalGuardRedirect;
-
-impl crate::error::DetailValue for TerminalGuardRedirect {}
-
-impl TerminalGuardRedirect {
-    pub(crate) fn is_in(error: &crate::Error) -> bool {
-        error.detail::<Self>().is_some()
-    }
-
-    pub(crate) fn mark(error: crate::Error, terminal: bool) -> crate::Error {
-        if terminal && !Self::is_in(&error) {
-            error.with_outer_detail(Self)
-        } else {
-            error
-        }
-    }
-
-    pub(crate) fn preserve(error: crate::Error, original: &crate::Error) -> crate::Error {
-        Self::mark(error, Self::is_in(original))
-    }
-}
 
 #[derive(Debug)]
 pub(crate) struct MalformedGuard;
@@ -338,36 +315,16 @@ async fn send_route<T>(
             return Err(invalid());
         }
     }
-    let mut parts = operation.template.split("{}");
-    let mut rendered = parts.next().ok_or_else(invalid)?.to_owned();
-    for id in path {
-        let suffix = parts.next().ok_or_else(invalid)?;
-        rendered.push_str(id);
-        rendered.push_str(suffix);
-    }
-    if parts.next().is_some() {
-        return Err(invalid());
-    }
-    let route = if rendered.is_empty() {
-        base.to_string()
-    } else {
-        base.route(&rendered, &[]).map_err(|_| invalid())?
-    };
-    let mut url = url::Url::parse(&route).map_err(|_| invalid())?;
-    let mut pairs: Vec<_> = query.to_vec();
-    pairs.sort_by(|left, right| left.0.cmp(right.0));
-    if !pairs.is_empty() {
-        let mut encoded = String::new();
-        for (name, value) in pairs {
-            if !encoded.is_empty() {
-                encoded.push('&');
-            }
-            super::request_roles::encode_query(name, &mut encoded);
-            encoded.push('=');
-            super::request_roles::encode_query(value, &mut encoded);
-        }
-        url.set_query(Some(&encoded));
-    }
+    let target = RequestTarget::new(
+        base,
+        operation.id,
+        operation.method.clone(),
+        operation.template,
+        path,
+        query,
+    )
+    .map_err(|_| invalid())?;
+    let url = target.url;
     let mut key_evidence = Evidence::new();
     if let RouteAuth::CdnKey(Some(key)) = auth {
         key_evidence.add_secret(key);

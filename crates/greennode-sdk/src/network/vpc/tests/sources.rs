@@ -404,18 +404,26 @@ async fn declared_absence_requires_the_exact_complete_target() {
         assert!(
             error
                 .absence_sources(TARGET, &["vpc-1", "subnet-1"])
+                .unwrap()
                 .is_some()
         );
         assert!(
             error
                 .absence_sources(TARGET, &["vpc-1", "subnet-2"])
+                .unwrap()
                 .is_none()
         );
-        assert!(error.absence_sources(TARGET, &["subnet-1"]).is_none());
+        assert!(
+            error
+                .absence_sources(TARGET, &["subnet-1"])
+                .unwrap()
+                .is_none()
+        );
         let wrong_method = AbsenceRoute::in_project("network.GetSubnet", "DELETE", ROUTE);
         assert!(
             error
                 .absence_sources(wrong_method, &["vpc-1", "subnet-1"])
+                .unwrap()
                 .is_none()
         );
     })

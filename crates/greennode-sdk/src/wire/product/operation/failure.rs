@@ -1,5 +1,7 @@
 use super::super::{response, retry};
-use super::{Operation, StatusCode, TerminalGuardRedirect, redirect, send, sender};
+use super::{
+    BodyReadFailure, Operation, StatusCode, TerminalGuardRedirect, redirect, send, sender,
+};
 
 pub(super) fn invalid_response(operation: &Operation, status: StatusCode) -> crate::Error {
     use crate::error::SafeText;
@@ -12,11 +14,6 @@ pub(super) fn invalid_response(operation: &Operation, status: StatusCode) -> cra
     ))
     .with_http_status(status)
 }
-
-#[derive(Debug)]
-pub(crate) struct BodyReadFailure;
-
-impl crate::error::DetailValue for BodyReadFailure {}
 
 #[derive(Debug)]
 struct ActiveRequestInterruption;
@@ -40,7 +37,10 @@ pub(crate) fn is_scoped_read_failure(error: &crate::Error) -> bool {
 
 fn refused_guard_read(error: &crate::Error) -> bool {
     TerminalGuardRedirect::is_in(error)
-        || error.detail::<super::RefusedGuard>().is_some()
+        || error.internal_detail::<super::RefusedGuard>().is_some()
+        || error.internal_detail::<super::BodyReadFailure>().is_some()
+        || error.internal_detail::<super::DecodeFailure>().is_some()
+        || error.is_credential_exhaustion()
         || error.is_body_too_large()
 }
 
@@ -60,11 +60,6 @@ pub(crate) fn is_active_transport_failure(error: &crate::Error) -> bool {
     error.detail::<ActiveRequestInterruption>().is_some()
         || error.detail::<BodyReadFailure>().is_some()
 }
-
-#[derive(Debug)]
-pub(crate) struct DecodeFailure;
-
-impl crate::error::DetailValue for DecodeFailure {}
 
 #[derive(Debug)]
 struct RawOverflowStatus(StatusCode);

@@ -1,3 +1,6 @@
+#[path = "sources_writes/classified.rs"]
+mod classified;
+
 use greennode_sdk::monitor::{
     CreateCheckInput, CreateLogAlarmInput, DeleteChannelInput, DeleteCheckInput,
     DeleteLogAlarmInput, DeleteLogProjectInput, PauseCheckInput, ResumeCheckInput,

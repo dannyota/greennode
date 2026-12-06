@@ -321,11 +321,23 @@ impl Write<'_> {
         self.settle(BOUND, INTERVAL,
             &format!("{op}: {resource} did not settle within 1m0s; the write may have reached the server and is safe to run again"),
             async |write, ctx| {
-                let row = match write.table(ctx, id).await {
-                    Ok(row) => row,
-                    Err(error) if write.use_absence(&error, super::wire::ROUTE_TABLE_ABSENCE, &[id])? => return Ok(None),
-                    Err(error) => return Err(write.settled_error(&format!("{op}: {resource}"), error)),
-                };
+                let row = { let receipt_decision = {
+                    let result = write.table(ctx, id).await;
+                    match result {
+                        Err(error) => {
+                            let absent = match write.use_absence(&error, super::wire::ROUTE_TABLE_ABSENCE, &[id]) {
+                                Ok(absent) => absent,
+                                Err(refusal) => return Err(*refusal.into_error(error)),
+                            };
+                            (Err(error), absent)
+                        }
+                        Ok(value) => (Ok(value), false),
+                    }
+                }; match receipt_decision {
+                    (Ok(row), _) => row,
+                    (Err(_), true) => return Ok(None),
+                    (Err(error), _) => return Err(write.settled_error(&format!("{op}: {resource}"), error)),
+                } };
                 let status = row.status.clone();
                 let matches = same_routes(&row.routes, entries);
                 *observed = Some(row);

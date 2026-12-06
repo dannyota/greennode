@@ -83,6 +83,7 @@ pub(super) fn observe<T>(
     evidence: &Evidence,
 ) -> Result<T, Box<Error>> {
     match result {
+        Err(error) if error.receipt_refused() => Err(error),
         Err(error) if id == BUCKET_READ && still_deleting(&error) => {
             match source(answer, evidence)? {
                 Some(sources) => {
@@ -95,9 +96,15 @@ pub(super) fn observe<T>(
                 None => Err(error),
             }
         }
-        Err(error) if error.receipt_detail::<BucketAbsent>().is_some() => {
-            #[cfg(any(test, feature = "test-support"))]
-            answer.record_projection(&());
+        Err(error) => {
+            let receipt = match error.receipt_detail::<BucketAbsent>() {
+                Ok(receipt) => receipt,
+                Err(_) => return Err(Box::new((*error).into_terminal())),
+            };
+            if receipt.is_some() {
+                #[cfg(any(test, feature = "test-support"))]
+                answer.record_projection(&());
+            }
             Err(error)
         }
         other => other,

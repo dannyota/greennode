@@ -196,8 +196,10 @@ impl Client {
                         Some((project, proof))
                     }
                     Err(error) if input.purge => {
-                        let Some(absence) = error.absence_sources(PROJECT_ABSENCE, &[id]) else {
-                            return Err(not_sent(error));
+                        let absence = match error.absence_sources(PROJECT_ABSENCE, &[id]) {
+                            Ok(Some(absence)) => absence,
+                            Ok(None) => return Err(not_sent(error)),
+                            Err(refusal) => return Err(not_sent(*refusal.into_error(error))),
                         };
                         decide_with_sources(&evidence, &absence, |_| ())
                             .map_err(|error| not_sent(*error))?;
@@ -227,8 +229,13 @@ impl Client {
                 if !input.purge {
                     return Err(failure);
                 }
-                let Some(absence) = failure.error().absence_sources(DELETE_ABSENCE, &[id]) else {
-                    return Err(failure);
+                let absence = match failure.error().absence_sources(DELETE_ABSENCE, &[id]) {
+                    Ok(Some(absence)) => absence,
+                    Ok(None) => return Err(failure),
+                    Err(refusal) => {
+                        let (error, _, dispatch) = failure.into_parts();
+                        return Err(Failure::new(*refusal.into_error(error), None, dispatch));
+                    }
                 };
                 decide_with_sources(&evidence, &absence, |_| ())
                     .map_err(|error| Failure::new(*error, None, failure.write_dispatch()))?;
@@ -256,8 +263,10 @@ impl Client {
                 if missing {
                     return Err(maybe_sent(failure.into_parts().0));
                 }
-                let Some(absence) = failure.error().absence_sources(PURGE_ABSENCE, &[id]) else {
-                    return Err(maybe_sent(failure.into_parts().0));
+                let absence = match failure.error().absence_sources(PURGE_ABSENCE, &[id]) {
+                    Ok(Some(absence)) => absence,
+                    Ok(None) => return Err(maybe_sent(failure.into_parts().0)),
+                    Err(refusal) => return Err(maybe_sent(*refusal.into_error(failure.into_parts().0))),
                 };
                 decide_with_sources(&evidence, &absence, |_| ())
                     .map_err(|error| maybe_sent(*error))?;
@@ -382,8 +391,10 @@ impl Client {
                     sources.extend(&proof);
                 }
                 Err(error) => {
-                    let Some(absence) = error.absence_sources(PROJECT_ABSENCE, &[id]) else {
-                        return Err(error);
+                    let absence = match error.absence_sources(PROJECT_ABSENCE, &[id]) {
+                        Ok(Some(absence)) => absence,
+                        Ok(None) => return Err(error),
+                        Err(refusal) => return Err(*refusal.into_error(error)),
                     };
                     let mut decision = stable.clone();
                     decision.extend(&absence);

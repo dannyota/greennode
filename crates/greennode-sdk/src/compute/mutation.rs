@@ -385,8 +385,10 @@ impl Client {
                             .error()
                             .absence_sources(super::inventory::GET_SERVER_ABSENCE, &[id])
                     };
-                    let Some(absence) = absence else {
-                        return Err(Box::new(error.into_parts().0));
+                    let absence = match absence {
+                        Ok(Some(absence)) => absence,
+                        Ok(None) => return Err(Box::new(error.into_parts().0)),
+                        Err(refusal) => return Err(refusal.into_error(error.into_parts().0)),
                     };
                     decide_with_sources(evidence, &absence, |_| ())?;
                     match mode {

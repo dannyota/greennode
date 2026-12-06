@@ -342,10 +342,12 @@ struct FallbackSource(SourceSet);
 
 impl crate::error::ReceiptDetail for FallbackSource {}
 
-pub(super) fn fallback_sources(error: &Error) -> Option<&SourceSet> {
-    error
-        .receipt_detail::<FallbackSource>()
-        .map(|source| &source.0)
+pub(super) fn fallback_sources(
+    error: &Error,
+) -> Result<Option<&SourceSet>, crate::error::terminal::Refused> {
+    Ok(error
+        .receipt_detail::<FallbackSource>()?
+        .map(|source| &source.0))
 }
 
 pub(super) struct GuardedBody<'a, T> {
@@ -430,6 +432,16 @@ mod receipt_tests {
         test_server::{Response, Server},
     };
     use crate::{Config, ConfigOptions, EndpointOverrides, Secret};
+
+    #[test]
+    fn fallback_source_refuses_terminal_capture_failure() {
+        let clean =
+            Error::new(ErrorClass::Api).with_receipt_detail(FallbackSource(SourceSet::default()));
+        assert!(fallback_sources(&clean).unwrap().is_some());
+        let refused =
+            clean.with_cause(Error::new(ErrorClass::InvalidInput).with_outer_detail(RefusedGuard));
+        assert!(fallback_sources(&refused).is_err());
+    }
 
     #[tokio::test]
     async fn monitor_write_decode_ignores_dropped_fields() {

@@ -7,13 +7,14 @@ pub(super) fn preflight_error(
 ) -> Failure<DeleteLoadBalancerOutput> {
     let target = AbsenceRoute::global("globalloadbalancer.WriteDetail", "GET", RESOURCE);
     if crate::wire::product::absence::is_not_found_diagnostic(&error) {
-        if error
-            .glb_absence_sources(target, &[id])
-            .is_some_and(|sources| decide_with_sources(evidence, &sources, |_| ()).is_ok())
-        {
-            return not_sent(crate::wire::product::absence::proven_not_found(
-                DELETE, evidence,
-            ));
+        match error.glb_absence_sources(target, &[id]) {
+            Ok(Some(sources)) if decide_with_sources(evidence, &sources, |_| ()).is_ok() => {
+                return not_sent(crate::wire::product::absence::proven_not_found(
+                    DELETE, evidence,
+                ));
+            }
+            Err(refusal) => return not_sent(*refusal.into_error(*error)),
+            _ => {}
         }
         return not_sent(crate::wire::product::absence::keep_not_found_diagnostic(
             crate::wire::product::operation::unsafe_guard_response(DELETE),

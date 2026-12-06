@@ -308,7 +308,7 @@ impl Client {
         evidence: &mut Evidence,
     ) -> Result<(WebDetail, SourceSet, bool), Failure<()>> {
         let detail = self
-            .read_guard_detail(ctx, call.id, cdn_id, &SourceSet::default(), evidence)
+            .read_guard_detail(ctx, call.id, cdn_id, &SourceSet::default(), evidence, false)
             .await
             .map_err(|failure| before_send(failure.into_parts().0))?;
         let (detail, proof) = detail
@@ -360,19 +360,43 @@ impl Client {
             .error()
             .api_error()
             .and_then(ApiError::observed_status)
-            == Some(401)
-            && let Some(trigger) = super::wire::write_unauthorized_sources(failure.error()).cloned()
-            && let Err(read) = self
-                .read_guard_detail(ctx, call.id, cdn_id, &trigger, evidence)
-                .await
-            && let Some(absence) =
-                super::wire::missing_detail_sources(read.error(), call.id, cdn_id)
+            != Some(401)
         {
-            let mut decision = trigger;
-            decision.extend(&absence);
-            if decide_with_sources(evidence, &decision, |_| ()).is_ok() {
-                return Failure::new(read.into_parts().0, None, failure.write_dispatch());
+            return failure;
+        }
+        let trigger = match super::wire::write_unauthorized_sources(failure.error()) {
+            Ok(Some(trigger)) => trigger.clone(),
+            Ok(None) => return failure,
+            Err(crate::error::terminal::Refused) => {
+                let (error, _, dispatch) = failure.into_parts();
+                return Failure::new(error.into_terminal(), None, dispatch);
             }
+        };
+        let Err(read) = self
+            .read_guard_detail(ctx, call.id, cdn_id, &trigger, evidence, false)
+            .await
+        else {
+            return failure;
+        };
+        let absence = match super::wire::missing_detail_sources(read.error(), call.id, cdn_id) {
+            Ok(Some(absence)) => absence,
+            Ok(None) => return failure,
+            Err(crate::error::terminal::LookupFailure::Refused) => {
+                let (error, _, dispatch) = failure.into_parts();
+                return Failure::new(
+                    error.into_terminal().with_cause(read.into_parts().0),
+                    None,
+                    dispatch,
+                );
+            }
+            Err(crate::error::terminal::LookupFailure::Fresh(refusal)) => {
+                return Failure::new(*refusal, None, failure.write_dispatch());
+            }
+        };
+        let mut decision = trigger;
+        decision.extend(&absence);
+        if decide_with_sources(evidence, &decision, |_| ()).is_ok() {
+            return Failure::new(read.into_parts().0, None, failure.write_dispatch());
         }
         failure
     }

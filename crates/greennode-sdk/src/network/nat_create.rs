@@ -445,11 +445,12 @@ impl Client {
             Err(failure) => {
                 let error = failure.into_parts().0;
                 match billing_resources::renewal_rejection(&error) {
-                    Some(RenewalRejection::WithSource(acknowledgement)) => {
+                    Ok(Some(RenewalRejection::WithSource(acknowledgement))) => {
                         settlement_sources.extend(acknowledgement)
                     }
-                    Some(RenewalRejection::WithoutSource) => return Err(error),
-                    None => {}
+                    Ok(Some(RenewalRejection::WithoutSource)) => return Err(error),
+                    Ok(None) => {}
+                    Err(crate::error::terminal::Refused) => return Err(error.into_terminal()),
                 }
                 Some(error)
             }

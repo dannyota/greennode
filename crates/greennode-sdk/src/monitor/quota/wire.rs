@@ -188,16 +188,32 @@ impl<'a> Reader<'a> {
         {
             return error;
         }
-        let target =
-            crate::wire::product::absence::AbsenceRoute::global(read.id, "GET", read.route);
-        if may_prove_absence && error.absence_sources(target, segments).is_some() {
-            return error;
-        }
         let message = if read.route == "billing-api/v2/synthetic/{}/quota-detail" {
             "quota detail response withheld"
         } else {
             "quota response withheld"
         };
+        if error.class() == crate::ErrorClass::InvalidInput
+            || error
+                .api_error()
+                .is_some_and(crate::ApiError::is_invalid_response)
+        {
+            return error;
+        }
+        if error.receipt_refused() {
+            return read
+                .error(None, "InvalidResponse", message, false, &self.evidence)
+                .with_cause(error);
+        }
+        let target =
+            crate::wire::product::absence::AbsenceRoute::global(read.id, "GET", read.route);
+        if may_prove_absence {
+            match error.absence_sources(target, segments) {
+                Ok(Some(_)) => return error,
+                Ok(None) => {}
+                Err(refusal) => return *refusal.into_error(error),
+            }
+        }
         read.error(None, "InvalidResponse", message, false, &self.evidence)
     }
 
@@ -387,4 +403,40 @@ pub(in crate::monitor) fn integer(value: &RawValue) -> Option<i64> {
         i128::from(magnitude)
     };
     i64::try_from(signed).ok()
+}
+
+#[cfg(test)]
+mod refusal_tests {
+    use super::*;
+    use crate::wire::product::operation::RefusedGuard;
+    use crate::{Config, ConfigOptions, Secret};
+
+    #[test]
+    fn quota_delete_mapping_preserves_terminal_refusal() {
+        let config = Config::new(
+            ConfigOptions::default()
+                .with_region("hcm-3".into())
+                .with_static_token(Secret::new("toy-token")),
+        )
+        .unwrap();
+        let client = Client::new(&config);
+        let ctx = RequestContext::new().0;
+        let reader = Reader::new(&client, &ctx, "monitor.DeleteSyntheticQuota");
+        let read = Read {
+            route: "billing-api/v2/synthetic/{}/quota-detail",
+            ..reader.read
+        };
+        let error = Error::new(crate::ErrorClass::InvalidInput)
+            .with_cause(read.error(
+                Some(404),
+                "NotFound",
+                "quota response withheld",
+                false,
+                &reader.evidence,
+            ))
+            .with_outer_detail(RefusedGuard);
+        let mapped = reader.delete_read_error(&read, &["quota-1"], true, error);
+        assert!(mapped.detail::<RefusedGuard>().is_some());
+        assert_eq!(mapped.api_error().unwrap().code(), "NotFound");
+    }
 }

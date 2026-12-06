@@ -11,6 +11,9 @@ impl Response {
     ) -> Result<(), Box<crate::Error>> {
         self.classify(operation, success, rules, false)
             .map_err(|mut error| {
+                if error.receipt_refused() {
+                    return Box::new((*error).without_authorizing_receipts());
+                }
                 match self.classified_source(operation, allowed_server_errors, evidence) {
                     Some(Ok(source)) => {
                         error.remove_absence();
@@ -18,7 +21,7 @@ impl Response {
                     }
                     Some(Err(refusal)) => {
                         error.remove_absence();
-                        Box::new(refusal.with_cause(*error))
+                        Box::new(refusal.with_cause((*error).without_authorizing_receipts()))
                     }
                     None => {
                         error.remove_absence();
@@ -124,15 +127,19 @@ impl Response {
         {
             return error;
         }
-        if error.detail::<operation::RefusedGuard>().is_some()
-            || error.api_error().is_none_or(|api| {
-                api.is_invalid_response()
-                    || api.provenance() != crate::error::ApiProvenance::Response
-                    || api.observed_response_status() != Some(self.status.as_u16())
-            })
-            || error
-                .classified_source()
-                .is_some_and(|source| source.declared_for(self.status))
+        if error.receipt_refused() {
+            return error.without_authorizing_receipts();
+        }
+        let already = match error.classified_source() {
+            Ok(Some(source)) => source.declared_for(self.status),
+            Ok(None) => false,
+            Err(_) => return error.into_terminal(),
+        };
+        if error.api_error().is_none_or(|api| {
+            api.is_invalid_response()
+                || api.provenance() != crate::error::ApiProvenance::Response
+                || api.observed_response_status() != Some(self.status.as_u16())
+        }) || already
         {
             return error;
         }
@@ -152,8 +159,9 @@ impl Response {
                 }
                 error.with_classified_source(source)
             }
-            Some(Err(refusal)) => refusal.with_cause(error),
-            None => operation::unsafe_guard_response(operation).with_cause(error),
+            Some(Err(refusal)) => refusal.with_cause(error.without_authorizing_receipts()),
+            None => operation::unsafe_guard_response(operation)
+                .with_cause(error.without_authorizing_receipts()),
         }
     }
 }

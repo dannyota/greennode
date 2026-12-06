@@ -1,5 +1,8 @@
 #![cfg(feature = "test-support")]
 
+#[path = "cdn/regressions.rs"]
+mod regressions;
+
 #[path = "cdn/writes.rs"]
 mod writes;
 
@@ -728,4 +731,30 @@ async fn lossy_update_compares_normalized_values_and_sends_normalized_raw_fields
             .unwrap()
             .contains(r#""childrenRule":{"note":"�"}"#)
     );
+}
+
+#[tokio::test]
+async fn null_count_values_are_zero_for_both_analytics_routes() {
+    let body = r#"{"success":true,"data":"{\"hit\":null,\"miss\":3}"}"#;
+    let server = Server::start(vec![
+        response(body, "application/json"),
+        response(body, "application/json"),
+    ]);
+    let cdn = client(&server, Some(CDN_KEY));
+    let ctx = RequestContext::new().0;
+    let cache = cdn
+        .get_cache_status(&ctx, analytics_range("cdn.example.test"))
+        .await
+        .unwrap();
+    let codes = cdn
+        .get_http_codes(&ctx, analytics_range("cdn.example.test"))
+        .await
+        .unwrap();
+    for value in [
+        serde_json::to_value(cache).unwrap(),
+        serde_json::to_value(codes).unwrap(),
+    ] {
+        assert_eq!(value["Counts"]["hit"], 0.0);
+        assert_eq!(value["Counts"]["miss"], 3.0);
+    }
 }

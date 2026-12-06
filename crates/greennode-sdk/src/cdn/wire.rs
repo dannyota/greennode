@@ -223,7 +223,7 @@ impl<'a> GuardEnvelope<'a> {
     }
 }
 
-pub(super) struct GuardCall(pub(super) Call);
+pub(super) struct GuardCall(pub(super) Call, pub(super) bool);
 
 const ENVELOPE: Shape<'static> = Shape::Object(&[
     ShapeField {
@@ -283,7 +283,14 @@ impl Client {
         F: FnOnce(&Call, Option<Box<RawValue>>) -> Result<T, Box<Error>>,
     {
         let reply = self
-            .send_call(ctx, &guard.0, (path, Bytes::new()), sources, evidence, true)
+            .send_call(
+                ctx,
+                &guard.0,
+                (path, Bytes::new()),
+                sources,
+                evidence,
+                (true, guard.1),
+            )
             .await?;
         let status = reply.status.as_u16();
         let names = crate::wire::strict_json::FieldNames::Canonical;
@@ -302,7 +309,7 @@ impl Client {
         (path, body): (&[&str], Bytes),
         sources: &SourceSet,
         evidence: &mut Evidence,
-        guard: bool,
+        (guard, poll): (bool, bool),
     ) -> Result<crate::wire::product::sender::Response, Failure<()>> {
         let mut operation = operation(
             call.id,
@@ -324,38 +331,47 @@ impl Client {
         } else {
             &operation
         };
-        let reply = raw(self, ctx, operation, (path, body), sources, evidence, false)
-            .await
-            .map_err(|failure| {
-                let dispatch = match failure.write_dispatch() {
-                    WriteDispatch::NotAWrite => call.dispatch(false),
-                    dispatch => dispatch,
-                };
-                let (error, _, _) = failure.into_parts();
-                if error
-                    .detail::<crate::wire::product::operation::RefusedGuard>()
-                    .is_some()
-                {
-                    return Failure::new(error, None, dispatch);
+        let reply = raw(
+            self,
+            ctx,
+            operation,
+            (path, body),
+            sources,
+            evidence,
+            (false, poll),
+        )
+        .await
+        .map_err(|failure| {
+            let dispatch = match failure.write_dispatch() {
+                WriteDispatch::NotAWrite => call.dispatch(false),
+                dispatch => dispatch,
+            };
+            let (error, _, _) = failure.into_parts();
+            if error
+                .detail::<crate::wire::product::operation::RefusedGuard>()
+                .is_some()
+            {
+                return Failure::new(error, None, dispatch);
+            }
+            let status = error.api_error().and_then(ApiError::observed_status);
+            let error = match status {
+                Some(status) if let Some(message) = key_message(status) => call
+                    .key_error(status, &error, message)
+                    .retain_status_visibility(error.api_error())
+                    .with_cause(error),
+                Some(status) if (200..300).contains(&status) => call
+                    .unexpected(status)
+                    .retain_status_visibility(error.api_error()),
+                Some(400) if error.class() == ErrorClass::Api => {
+                    Error::new(ErrorClass::InvalidInput).with_cause(error)
                 }
-                let status = error.api_error().and_then(ApiError::observed_status);
-                let error = match status {
-                    Some(status) if let Some(message) = key_message(status) => call
-                        .key_error(status, &error, message)
-                        .retain_status_visibility(error.api_error()),
-                    Some(status) if (200..300).contains(&status) => call
-                        .unexpected(status)
-                        .retain_status_visibility(error.api_error()),
-                    Some(400) if error.class() == ErrorClass::Api => {
-                        Error::new(ErrorClass::InvalidInput).with_cause(error)
-                    }
-                    _ if error.has_class(ErrorClass::NoCredentials) => {
-                        error.with_outer_detail(ErrorDetail::MissingApiKey)
-                    }
-                    _ => error,
-                };
-                Failure::new(error, None, dispatch)
-            })?;
+                _ if error.has_class(ErrorClass::NoCredentials) => {
+                    error.with_outer_detail(ErrorDetail::MissingApiKey)
+                }
+                _ => error,
+            };
+            Failure::new(error, None, dispatch)
+        })?;
         let status = reply.status.as_u16();
         if !OK.contains(&reply.status) {
             if reply.status.is_success() {
@@ -376,7 +392,7 @@ impl Client {
                 .err()
                 .map_or_else(|| call.unexpected(status), |error| *error);
             let error = if let Some(message) = fixed_key_message {
-                call.key_error(status, &error, message)
+                call.key_error(status, &error, message).with_cause(error)
             } else if status == 400 {
                 Error::new(ErrorClass::InvalidInput).with_cause(error)
             } else {
@@ -406,7 +422,7 @@ impl Client {
         ) -> Result<T, Box<Error>>,
     ) -> Result<T, Failure<()>> {
         let reply = self
-            .send_call(ctx, call, (path, body), sources, evidence, false)
+            .send_call(ctx, call, (path, body), sources, evidence, (false, false))
             .await?;
         let status = reply.status.as_u16();
         let clean = reply.clean_receipt().is_some();
@@ -517,7 +533,7 @@ pub(super) async fn raw(
     (path, body): (&[&str], Bytes),
     sources: &SourceSet,
     evidence: &mut Evidence,
-    public: bool,
+    (public, poll): (bool, bool),
 ) -> Result<crate::wire::product::sender::Response, Failure<()>> {
     #[cfg(test)]
     let rotated = (!public).then(super::tests::test_cdn_key).flatten();
@@ -543,6 +559,17 @@ pub(super) async fn raw(
         base,
         operation,
         &Options {
+            failure_rule: if poll {
+                StatusCode::from_u16(599).ok().and_then(|last| {
+                    crate::wire::product::options::FailureRule::range(
+                        StatusCode::BAD_REQUEST,
+                        last,
+                        true,
+                    )
+                })
+            } else {
+                None
+            },
             receipt_policy: if matches!(operation.class, Classification::Write) {
                 crate::wire::product::guard::ReceiptPolicy::Transport
             } else {

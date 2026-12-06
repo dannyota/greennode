@@ -113,49 +113,64 @@ async fn certificate_preflight_redirect_stops_before_inventory() {
 }
 
 #[tokio::test]
-async fn certificate_unclean_not_found_requires_inventory_reconciliation() {
-    for dispatched in [false, true] {
-        for (refusal, reconciled) in [
-            (response("404 Not Found", "{}"), false),
-            (
-                response("404 Not Found", r#"{"unknown":"toy-secret"}"#),
-                true,
+async fn certificate_preread_unclean_404_refuses_inventory_fallback() {
+    certificate_unclean_404(false).await;
+}
+
+#[tokio::test]
+async fn certificate_dispatched_delete_reconciles_unclean_404() {
+    certificate_unclean_404(true).await;
+}
+
+async fn certificate_unclean_404(dispatched: bool) {
+    for (refusal, reconciled, unclean) in [
+        (response("404 Not Found", "{}"), false, false),
+        (
+            response("404 Not Found", r#"{"unknown":"toy-secret"}"#),
+            true,
+            true,
+        ),
+        (Server::oversized("404 Not Found"), true, true),
+    ] {
+        let mut replies = Vec::new();
+        if dispatched {
+            replies.push(response("200 OK", r#"{"uuid":"cert-1","inUse":false}"#));
+        }
+        replies.extend([
+            refusal,
+            response(
+                "200 OK",
+                r#"{"listData":[],"page":1,"pageSize":10000,"totalPage":0,"totalItem":0}"#,
             ),
-            (Server::oversized("404 Not Found"), true),
-        ] {
-            let mut replies = Vec::new();
+        ]);
+        let server = Server::start(replies);
+        let failure = client(&server, CANARY)
+            .delete_certificate(
+                &RequestContext::new().0,
+                DeleteCertificateInput {
+                    certificate_id: "cert-1".into(),
+                },
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(
+            failure.write_dispatch(),
             if dispatched {
-                replies.push(response("200 OK", r#"{"uuid":"cert-1","inUse":false}"#));
+                WriteDispatch::MayHaveBeenSent
+            } else {
+                WriteDispatch::NotSent
             }
-            replies.extend([
-                refusal,
-                response(
-                    "200 OK",
-                    r#"{"listData":[],"page":1,"pageSize":10000,"totalPage":0,"totalItem":0}"#,
-                ),
-            ]);
-            let server = Server::start(replies);
-            let failure = client(&server, CANARY)
-                .delete_certificate(
-                    &RequestContext::new().0,
-                    DeleteCertificateInput {
-                        certificate_id: "cert-1".into(),
-                    },
-                )
-                .await
-                .unwrap_err();
+        );
+        assert_eq!(
+            server.requests(),
+            1 + usize::from(dispatched) + usize::from(reconciled && dispatched)
+        );
+        if unclean && !dispatched {
             assert_eq!(
-                failure.write_dispatch(),
-                if dispatched {
-                    WriteDispatch::MayHaveBeenSent
-                } else {
-                    WriteDispatch::NotSent
-                }
+                failure.error().api_error().unwrap().code(),
+                "InvalidResponse"
             );
-            assert_eq!(
-                server.requests(),
-                1 + usize::from(dispatched) + usize::from(reconciled)
-            );
+        } else {
             assert!(failure.error().has_class(ErrorClass::NotFound));
         }
     }

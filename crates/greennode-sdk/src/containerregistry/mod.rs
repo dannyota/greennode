@@ -498,7 +498,7 @@ impl<T: Output> Output for RegistryResponse<T> {
     }
 
     fn decode_response(op: &Operation, response: &Response) -> Result<Self, Box<Error>> {
-        if let Some(classified) = sources::classify_fallback(op, response) {
+        if let Some(classified) = sources::classify_fallback(op, response)? {
             return Err(classified);
         }
         if matches!(op.class, Classification::Read) && !op.sensitive {

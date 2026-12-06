@@ -79,10 +79,23 @@ impl Client {
         evidence: &mut Evidence,
     ) -> Error {
         use crate::wire::product::operation::{RefusedGuard, TerminalGuardRedirect};
+        let mut error = error;
         let unresolved_404 = crate::wire::product::absence::is_not_found_diagnostic(&error);
-        let reconciliation = error
-            .receipt_detail::<CertificateReconciliation>()
-            .map(|proof| proof.0.clone());
+        let reconciliation = match error.receipt_detail::<CertificateReconciliation>() {
+            Ok(proof) => proof.map(|proof| proof.0.clone()),
+            Err(crate::error::terminal::Refused)
+                if unresolved_404 && dispatch == WriteDispatch::MayHaveBeenSent =>
+            {
+                error = error.into_terminal();
+                None
+            }
+            Err(crate::error::terminal::Refused) => {
+                return evidence.screen_error(
+                    crate::wire::product::operation::unsafe_guard_response(GET_CERT)
+                        .with_cause(error.into_terminal()),
+                );
+            }
+        };
         if crate::confirms_absence(&error, DELETE_CERT, "DELETE", CERT_ROUTE)
             || crate::confirms_absence(&error, GET_CERT, "GET", CERT_ROUTE)
             || TerminalGuardRedirect::is_in(&error)
@@ -204,5 +217,50 @@ impl Client {
             .await?;
         let list_sources = guarded.sources()?.clone();
         Ok(guarded.into_checked(evidence)?.map(|_| list_sources))
+    }
+}
+
+#[cfg(test)]
+mod receipt_refusal_tests {
+    use super::*;
+    use crate::wire::test_server::{Response, Server};
+    use crate::{Config, ConfigOptions, EndpointOverrides, Secret};
+
+    #[tokio::test]
+    async fn terminal_404_refusal_never_starts_certificate_inventory() {
+        let body = br#"{"listData":[],"page":1,"pageSize":10000,"totalPage":0,"totalItem":0}"#;
+        let server = Server::start(vec![Response::Http {
+            status: "200 OK".into(),
+            headers: vec![("Content-Length".into(), body.len().to_string())],
+            body: body.to_vec(),
+        }]);
+        let config = Config::new(
+            ConfigOptions::default()
+                .with_region("hcm-3".into())
+                .with_project_id("proj-1".into())
+                .with_static_token(Secret::new("toy-token"))
+                .with_endpoint_overrides(EndpointOverrides {
+                    vlb: Some(format!("{}/regional/", server.origin)),
+                    ..EndpointOverrides::default()
+                }),
+        )
+        .unwrap();
+        config
+            .session()
+            .set_test_product_root(server.root_der.clone());
+        let client = Client::new(&config);
+        let error = crate::wire::product::operation::unsafe_guard_response(GET_CERT)
+            .with_observed_http_status(StatusCode::NOT_FOUND);
+        let result = client
+            .certificate_not_found(
+                &RequestContext::new().0,
+                "cert-1",
+                error,
+                WriteDispatch::NotSent,
+                &mut Evidence::for_write(),
+            )
+            .await;
+        assert!(result.receipt_refused());
+        assert_eq!(server.requests(), 0);
     }
 }

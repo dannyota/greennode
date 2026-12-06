@@ -425,10 +425,15 @@ impl Client {
         let Err(original) = result else {
             return result;
         };
-        let Some((trigger, original_api)) = self
-            .fallback_sources(original.error(), &get, id)
-            .zip(original.error().api_error())
-        else {
+        let trigger = match self.fallback_sources(original.error(), &get, id) {
+            Ok(Some(trigger)) => trigger,
+            Ok(None) => return Err(original),
+            Err(refusal) => {
+                let (error, _, dispatch) = original.into_parts();
+                return Err(Failure::new(*refusal.into_error(error), None, dispatch));
+            }
+        };
+        let Some(original_api) = original.error().api_error() else {
             return Err(original);
         };
         let mut request_sources = parents.clone();

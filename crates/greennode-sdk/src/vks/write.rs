@@ -116,7 +116,7 @@ impl Client {
             evidence,
         )
         .await
-        .map_err(|failure| Box::new(super::safe_error(op.id, failure.error())))?;
+        .map_err(|failure| Box::new(super::safe_error(op.id, failure.into_parts().0)))?;
         let state = state
             .guarded
             .ok_or_else(|| Box::new(operation::unsafe_guard_response(op.id)))?;

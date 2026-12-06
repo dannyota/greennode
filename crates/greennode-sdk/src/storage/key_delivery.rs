@@ -133,14 +133,20 @@ impl CreateS3KeyOutput {
                 Ok(()) => true,
                 Err(failure) => {
                     let error = failure.error();
-                    let absence = error
-                        .receipt_detail::<KeyAlreadyGone>()
-                        .filter(|gone| gone.key == self.key.user_key_id)
-                        .filter(|_| {
-                            error.api_error().and_then(crate::ApiError::observed_status)
-                                == Some(200)
-                        })
-                        .map(|gone| gone.sources.clone());
+                    let absence = match error.receipt_detail::<KeyAlreadyGone>() {
+                        Ok(Some(gone))
+                            if gone.key == self.key.user_key_id
+                                && error.api_error().and_then(crate::ApiError::observed_status)
+                                    == Some(200) =>
+                        {
+                            Some(gone.sources.clone())
+                        }
+                        Ok(_) => None,
+                        Err(_) => {
+                            self.evidence = evidence.held(HeldRoles::All);
+                            return false;
+                        }
+                    };
                     failure.write_dispatch() == WriteDispatch::MayHaveBeenSent
                         && absence.is_some_and(|absence| {
                             sources.extend(&absence);

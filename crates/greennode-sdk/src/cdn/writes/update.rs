@@ -15,7 +15,7 @@ use super::{
 use crate::cdn::wire::convert;
 use crate::quote::go_marshal::GoMarshal;
 use crate::wire::product::{guard::decide_with_sources, lossy, options::PathIds};
-use crate::{Failure, RequestContext};
+use crate::{Failure, RequestContext, WriteDispatch};
 
 const UPDATE: Call = Call::write("cdn.UpdateWebAccelerator", "v1/cdn/update", &Method::PUT);
 type Object = BTreeMap<String, Box<RawValue>>;
@@ -258,7 +258,14 @@ impl Client {
                 decide_with_sources(&evidence, &preflight_sources, |_| original == projected)
                     .map_err(|error| convert(before_send(*error)))?;
             if unchanged {
-                return finish(initial, None, &evidence, output);
+                return finish(
+                    initial,
+                    None,
+                    &preflight_sources,
+                    &evidence,
+                    WriteDispatch::NotSent,
+                    output,
+                );
             }
             let transport = evidence.transport_only();
             if transport.output_reflects(&projected)
@@ -278,13 +285,20 @@ impl Client {
                 return Err(convert(possibly_applied(failure, "update")));
             }
             let mut poll = Poll::new(self, ctx, &UPDATE, &input.cdn_id, &mut evidence);
-            let (last, error) = if input.no_wait {
+            let (last, error, sources) = if input.no_wait {
                 poll.read_once(initial, &preflight_sources).await
             } else {
                 poll.settle(Target::ACTIVE, initial, None, preflight_sources)
                     .await
             };
-            finish(last, error, &evidence, output)
+            finish(
+                last,
+                error,
+                &sources,
+                &evidence,
+                WriteDispatch::MayHaveBeenSent,
+                output,
+            )
         })
     }
 }

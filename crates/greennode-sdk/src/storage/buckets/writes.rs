@@ -334,7 +334,19 @@ impl Client {
             let mut sources = target.sources.clone();
             match result {
                 Err(error) => {
-                    if let Some(absence) = bucket_absence(&error, target) {
+                    let absence = match bucket_absence(&error, target) {
+                        Ok(absence) => absence,
+                        Err(refusal) => {
+                            let not_found = is_not_found_diagnostic(&error);
+                            let cause = *refusal.into_error(*error);
+                            return if not_found {
+                                Err(unsettled(DELETE.op, cause, None, DELETE_RECOVERY, evidence))
+                            } else {
+                                Err(failure(cause, evidence))
+                            };
+                        }
+                    };
+                    if let Some(absence) = absence {
                         sources.extend(&absence);
                         return decide_with_sources(evidence, &sources, |_| ())
                             .map_err(|cause| failure(*cause, evidence));
@@ -351,8 +363,12 @@ impl Client {
                     if !still_deleting(&error) {
                         return Err(failure(*error, evidence));
                     }
-                    let Some(observed) = error.receipt_detail::<BucketObservation>() else {
-                        return Err(failure(*error, evidence));
+                    let observed = match error.receipt_detail::<BucketObservation>() {
+                        Ok(Some(observed)) => observed,
+                        Ok(None) => return Err(failure(*error, evidence)),
+                        Err(crate::error::terminal::Refused) => {
+                            return Err(failure((*error).into_terminal(), evidence));
+                        }
                     };
                     sources.extend(&observed.0);
                 }

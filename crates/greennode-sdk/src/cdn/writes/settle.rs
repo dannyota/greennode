@@ -1,7 +1,5 @@
 use crate::wire::product::guard::{Guarded, SourceSet, decide_with_sources, guarded_poll};
-use crate::wire::product::operation::{
-    RefusedGuard, TerminalGuardRedirect, retryable_confirmation_read,
-};
+use crate::wire::product::operation::{RefusedGuard, TerminalGuardRedirect};
 use std::time::Duration;
 
 use bytes::Bytes;
@@ -75,21 +73,64 @@ impl<'a> Poll<'a> {
             .map_or(Ok(()), |end| Err(end.into()))
     }
 
-    async fn detail(&mut self, sources: &SourceSet) -> Result<Guarded<WebDetail>, Error> {
+    async fn detail(
+        &mut self,
+        sources: &SourceSet,
+        poll: bool,
+    ) -> Result<Guarded<WebDetail>, Error> {
         let result = self
             .client
-            .read_guard_detail(&self.context, self.id, self.cdn_id, sources, self.evidence)
+            .read_guard_detail(
+                &self.context,
+                self.id,
+                self.cdn_id,
+                sources,
+                self.evidence,
+                poll,
+            )
             .await;
         if self.client.session.clock().monotonic_now() >= self.deadline
-            && !result
-                .as_ref()
-                .is_err_and(|failure| TerminalGuardRedirect::is_in(failure.error()))
+            && !result.as_ref().is_err_and(|failure| {
+                TerminalGuardRedirect::is_in(failure.error()) || failure.error().receipt_refused()
+            })
         {
             return Err(Error::new(ErrorClass::DeadlineExceeded));
         }
         let detail = result.map_err(|failure| failure.into_parts().0)?;
         detail.recheck(self.evidence).map_err(|error| *error)?;
         Ok(detail)
+    }
+
+    fn continuation(
+        &self,
+        error: &Error,
+    ) -> Result<Option<Option<SourceSet>>, crate::error::terminal::LookupFailure> {
+        error.check_receipt_refusal()?;
+        let route = super::super::reads::GET_WEB.route;
+        let Some(base) = self.client.session.endpoints().cdn.as_ref() else {
+            return Ok(None);
+        };
+        let target = crate::wire::product::operation::RequestTarget::new(
+            base,
+            self.id,
+            http::Method::GET,
+            route,
+            &[self.cdn_id],
+            &[],
+        )?;
+        if error.no_response_allows(&target, &self.context, self.client.session.clock())? {
+            return Ok(Some(None));
+        }
+        let Some(status) = error
+            .api_error()
+            .and_then(|api| api.observed_response_status())
+            .and_then(|status| http::StatusCode::from_u16(status).ok())
+        else {
+            return Ok(None);
+        };
+        error
+            .declared_failure_sources(status, &target, |_| true)
+            .map(|source| source.map(Some))
     }
 
     async fn confirm(&mut self, target: Target) -> Result<(WebDetail, SourceSet), Option<Error>> {
@@ -100,7 +141,7 @@ impl<'a> Poll<'a> {
             if self.client.session.clock().monotonic_now() < at {
                 self.wait(at).await.map_err(Some)?;
             }
-            match self.detail(&continuation).await {
+            match self.detail(&continuation, true).await {
                 Ok(detail) => {
                     let (detail, proof) = detail
                         .into_checked_parts(self.evidence)
@@ -119,29 +160,56 @@ impl<'a> Poll<'a> {
                     last = None;
                     continuation = sources;
                 }
-                Err(error) if retryable_confirmation_read(&error) => last = Some(error),
-                Err(error) => return Err(Some(error)),
+                Err(error) => {
+                    let missing = match crate::cdn::wire::missing_detail_sources(&error, self.id, self.cdn_id) {
+                        Ok(missing) => missing,
+                        Err(refusal) => return Err(Some(*refusal.into_error(error))),
+                    };
+                    let next = if let Some(sources) = missing {
+                        Some(Some(sources))
+                    } else {
+                        match self.continuation(&error) {
+                            Ok(next) => next,
+                            Err(refusal) => return Err(Some(*refusal.into_error(error))),
+                        }
+                    };
+                    match next {
+                        Some(Some(sources)) => continuation = sources,
+                        Some(None) => {}
+                        None => return Err(Some(error)),
+                    }
+                    last = Some(error);
+                }
             }
         });
-        Err(last)
+        match decide_with_sources(self.evidence, &continuation, |_| ()) {
+            Ok(()) => Err(last),
+            Err(error) => Err(Some(*error)),
+        }
     }
 
     pub(super) async fn read_once(
         &mut self,
         last: WebDetail,
         sources: &SourceSet,
-    ) -> (WebDetail, Option<Error>) {
-        match self.detail(sources).await {
-            Ok(detail) => match detail.into_checked(self.evidence) {
-                Ok(detail) => (detail, None),
+    ) -> (WebDetail, Option<Error>, SourceSet) {
+        match self.detail(sources, false).await {
+            Ok(detail) => match detail.into_checked_parts(self.evidence) {
+                Ok((detail, proof)) => match proof.sources() {
+                    Ok(sources) => (detail, None, sources.clone()),
+                    Err(cause) => {
+                        let error = self.not_settled(&last, Some(*cause));
+                        (last, Some(error), sources.clone())
+                    }
+                },
                 Err(cause) => {
                     let error = self.not_settled(&last, Some(*cause));
-                    (last, Some(error))
+                    (last, Some(error), sources.clone())
                 }
             },
             Err(cause) => {
                 let error = self.not_settled(&last, Some(cause));
-                (last, Some(error))
+                (last, Some(error), sources.clone())
             }
         }
     }
@@ -152,48 +220,73 @@ impl<'a> Poll<'a> {
         mut last: WebDetail,
         initial_proof: Option<SourceSet>,
         initial_sources: SourceSet,
-    ) -> (WebDetail, Option<Error>) {
+    ) -> (WebDetail, Option<Error>, SourceSet) {
         let mut observed = initial_proof.is_some();
         let mut continuation = initial_proof.unwrap_or(initial_sources);
+        let mut last_sources = continuation.clone();
         guarded_poll!(self.evidence, {
             let mut cause = None;
             if !observed {
-                match self.detail(&continuation).await {
+                let mut required = last_sources.clone();
+                required.extend(&continuation);
+                match self.detail(&required, true).await {
                     Ok(detail) => match detail
                         .into_checked_parts(self.evidence)
                         .and_then(|(detail, proof)| Ok((detail, proof.sources()?.clone())))
                     {
                         Ok((detail, sources)) => {
                             last = detail;
+                            last_sources = sources.clone();
                             continuation = sources;
                             observed = true;
                         }
                         Err(error) => {
                             let error = self.not_settled(&last, Some(*error));
-                            return (last, Some(error));
+                            return (last, Some(error), last_sources);
                         }
                     },
-                    Err(error)
-                        if let Some(absence) = crate::cdn::wire::missing_detail_sources(
+                    Err(error) => {
+                        let missing = match crate::cdn::wire::missing_detail_sources(
                             &error,
                             self.id,
                             self.cdn_id,
-                        ) =>
-                    {
-                        let mut decision = continuation.clone();
-                        decision.extend(&absence);
-                        return match decide_with_sources(self.evidence, &decision, |_| ()) {
-                            Ok(()) => (last, Some(error)),
+                        ) {
+                            Ok(missing) => missing,
                             Err(refusal) => {
-                                let error = self.not_settled(&last, Some(*refusal));
-                                (last, Some(error))
+                                let error =
+                                    self.not_settled(&last, Some(*refusal.into_error(error)));
+                                return (last, Some(error), last_sources);
                             }
                         };
-                    }
-                    Err(error) if retryable_confirmation_read(&error) => cause = Some(error),
-                    Err(error) => {
-                        let error = self.not_settled(&last, Some(error));
-                        return (last, Some(error));
+                        if let Some(absence) = missing {
+                            return self.missing(
+                                last,
+                                error,
+                                last_sources,
+                                &continuation,
+                                &absence,
+                            );
+                        }
+                        match self.continuation(&error) {
+                            Ok(Some(Some(sources))) => continuation = sources,
+                            Ok(Some(None)) => {}
+                            Ok(None) => {
+                                let mut decision = last_sources.clone();
+                                decision.extend(&continuation);
+                                let cause = decide_with_sources(self.evidence, &decision, |_| ())
+                                    .err()
+                                    .map(|refusal| *refusal)
+                                    .unwrap_or(error);
+                                let error = self.not_settled(&last, Some(cause));
+                                return (last, Some(error), last_sources);
+                            }
+                            Err(refusal) => {
+                                let error =
+                                    self.not_settled(&last, Some(*refusal.into_error(error)));
+                                return (last, Some(error), last_sources);
+                            }
+                        }
+                        cause = Some(error);
                     }
                 }
             }
@@ -203,11 +296,11 @@ impl<'a> Poll<'a> {
                         Ok(status) => status,
                         Err(refusal) => {
                             let error = self.not_settled(&last, Some(*refusal));
-                            return (last, Some(error));
+                            return (last, Some(error), last_sources);
                         }
                     };
                 if status == target.settled {
-                    return (last, None);
+                    return (last, None, last_sources);
                 }
                 if status != target.pending {
                     let error = outcome(
@@ -219,7 +312,7 @@ impl<'a> Poll<'a> {
                             safe_status(target.settled, self.evidence)
                         ),
                     );
-                    return (last, Some(error));
+                    return (last, Some(error), last_sources);
                 }
             }
             let clock = self.client.session.clock();
@@ -229,15 +322,46 @@ impl<'a> Poll<'a> {
                 cause = Some(end.into());
             }
             if now >= self.deadline || parent_end.is_some() {
+                let mut decision = last_sources.clone();
+                decision.extend(&continuation);
+                let cause = decide_with_sources(self.evidence, &decision, |_| ())
+                    .err()
+                    .map(|error| *error)
+                    .or(cause);
                 let error = self.not_settled(&last, cause);
-                return (last, Some(error));
+                return (last, Some(error), last_sources);
             }
             if let Err(end) = self.wait((now + INTERVAL).min(self.deadline)).await {
-                let error = self.not_settled(&last, cause.or(Some(end)));
-                return (last, Some(error));
+                let mut decision = last_sources.clone();
+                decision.extend(&continuation);
+                let cause = decide_with_sources(self.evidence, &decision, |_| ())
+                    .err()
+                    .map(|error| *error)
+                    .or(cause)
+                    .or(Some(end));
+                let error = self.not_settled(&last, cause);
+                return (last, Some(error), last_sources);
             }
             observed = false;
         });
+    }
+
+    fn missing(
+        &self,
+        last: WebDetail,
+        error: Error,
+        last_sources: SourceSet,
+        continuation: &SourceSet,
+        absence: &SourceSet,
+    ) -> (WebDetail, Option<Error>, SourceSet) {
+        let mut decision = last_sources.clone();
+        decision.extend(continuation);
+        decision.extend(absence);
+        let error = match decide_with_sources(self.evidence, &decision, |_| ()) {
+            Ok(()) => error,
+            Err(refusal) => self.not_settled(&last, Some(*refusal)),
+        };
+        (last, Some(error), last_sources)
     }
 
     fn not_settled(&self, last: &WebDetail, cause: Option<Error>) -> Error {
@@ -325,7 +449,7 @@ impl Client {
             }
             return Ok(output(redact(confirmed, &evidence), true));
         }
-        let (last, error) = poll
+        let (last, error, sources) = poll
             .settle(
                 target,
                 confirmed,
@@ -333,19 +457,84 @@ impl Client {
                 SourceSet::default(),
             )
             .await;
-        finish(last, error, &evidence, |model| output(model, true))
+        finish(last, error, &sources, &evidence, SENT, |model| {
+            output(model, true)
+        })
     }
 }
 
 pub(super) fn finish<T>(
     detail: WebDetail,
     error: Option<Error>,
+    sources: &SourceSet,
     evidence: &Evidence,
+    dispatch: WriteDispatch,
     output: impl FnOnce(WebAccelerator) -> T,
 ) -> Result<T, Failure<T>> {
-    let output = output(redact(detail, evidence));
+    let result = decide_with_sources(evidence, sources, |_| output(redact(detail, evidence)));
+    let value = result.map_err(|refusal| {
+        let class = if dispatch == SENT {
+            ErrorClass::NotSettled
+        } else {
+            ErrorClass::InvalidInput
+        };
+        Failure::new(Error::new(class).with_cause(*refusal), None, dispatch)
+    })?;
     match error {
-        Some(error) => Err(Failure::new(error, Some(output), SENT)),
-        None => Ok(output),
+        Some(error) => Err(Failure::new(error, Some(value), dispatch)),
+        None => Ok(value),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::wire::product::{evidence::SentCredentials, exit};
+    use crate::{Config, ConfigOptions, Secret};
+
+    #[tokio::test]
+    async fn refused_absence_keeps_independently_proven_partial() {
+        exit::scope(async {
+            let config = Config::new(
+                ConfigOptions::default()
+                    .with_region("hcm-3".into())
+                    .with_static_token(Secret::new("toy-management"))
+                    .with_cdn_api_key(Secret::new("toy-key")),
+            )
+            .unwrap();
+            let client = Client::new(&config);
+            let ctx = RequestContext::new().0;
+            let call = Call::get("cdn.UpdateWebAccelerator", "v1/cdn/detail/{}");
+            let mut evidence = Evidence::for_write();
+            let last = evidence.retain_test_receipt("cdn.last", b"{}").unwrap();
+            let absence = evidence
+                .retain_test_receipt("cdn.absence", b"late-absence-canary")
+                .unwrap();
+            let last_sources = last.sources().unwrap().clone();
+            let absence_sources = absence.sources().unwrap().clone();
+            let later = SentCredentials::for_test(vec![Secret::new("late-absence-canary")]);
+            assert!(exit::admit_registered(&later, false));
+            evidence.absorb(&later);
+            let detail = WebDetail {
+                raw: serde_json::value::RawValue::from_string("{}".into()).unwrap(),
+                status: 1,
+                model: WebAccelerator::default(),
+            };
+            let (last, error, sources) = {
+                let poll = Poll::new(&client, &ctx, &call, "cdn-1", &mut evidence);
+                poll.missing(
+                    detail,
+                    Error::new(ErrorClass::NotFound),
+                    last_sources,
+                    &SourceSet::default(),
+                    &absence_sources,
+                )
+            };
+            let failure =
+                finish(last, error, &sources, &evidence, SENT, |value| value).unwrap_err();
+            assert!(failure.error().has_class(ErrorClass::NotSettled));
+            assert!(failure.partial().is_some());
+        })
+        .await;
     }
 }

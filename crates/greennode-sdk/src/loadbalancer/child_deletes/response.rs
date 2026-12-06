@@ -391,9 +391,10 @@ impl Child<'_> {
         let Some(PoolInUseRefusal(_private_message)) = error.detail::<PoolInUseRefusal>() else {
             return error;
         };
-        let Some(PoolInUseSource(sources)) = error.receipt_detail::<PoolInUseSource>().cloned()
-        else {
-            return error;
+        let sources = match error.receipt_detail::<PoolInUseSource>() {
+            Ok(Some(PoolInUseSource(sources))) => sources.clone(),
+            Ok(None) => return error,
+            Err(crate::error::terminal::Refused) => return error.into_terminal(),
         };
         let id = safe_text(self.id, evidence);
         let reason = error

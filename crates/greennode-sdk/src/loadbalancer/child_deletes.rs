@@ -274,10 +274,22 @@ impl Client {
                 &mut evidence,
             )
             .await;
-        match first {
-            Err(failure)
-                if let Some(busy) = failure.error().receipt_detail::<BusyRefusal>().cloned() =>
-            {
+        let busy = match &first {
+            Err(failure) => match failure.error().receipt_detail::<BusyRefusal>() {
+                Ok(busy) => busy.cloned(),
+                Err(crate::error::terminal::Refused) => None,
+            },
+            Ok(_) => None,
+        };
+        let first = first.map_err(|failure| {
+            if !failure.error().receipt_refused() {
+                return failure;
+            }
+            let (error, partial, dispatch) = failure.into_parts();
+            Failure::new(error.into_terminal(), partial, dispatch)
+        });
+        match (first, busy) {
+            (Err(failure), Some(busy)) => {
                 let busy_sources = busy
                     .sources()
                     .map_err(|error| Failure::new(*error, None, failure.write_dispatch()))?
@@ -347,7 +359,7 @@ impl Client {
                     Failure::new(failure.into_parts().0, None, WriteDispatch::MayHaveBeenSent)
                 })
             }
-            first => first,
+            (first, _) => first,
         }
         .map(drop)
         .map_err(|failure| {
@@ -430,16 +442,19 @@ impl Client {
                 if matches!(child.kind, "listener" | "pool")
                     && crate::wire::product::absence::is_not_found_diagnostic(&error)
                 {
-                    if error
+                    match error
                         .message_id_absence_sources(LOAD_BALANCER.absence(), &[child.load_balancer])
-                        .is_some_and(|sources| {
-                            decide_with_sources(evidence, &sources, |_| ()).is_ok()
-                        })
                     {
-                        return Box::new(crate::wire::product::absence::proven_not_found(
-                            child.operation,
-                            evidence,
-                        ));
+                        Ok(Some(sources))
+                            if decide_with_sources(evidence, &sources, |_| ()).is_ok() =>
+                        {
+                            return Box::new(crate::wire::product::absence::proven_not_found(
+                                child.operation,
+                                evidence,
+                            ));
+                        }
+                        Err(refusal) => return Box::new(*refusal.into_error(*error)),
+                        _ => {}
                     }
                     return Box::new(operation::unsafe_guard_response(child.operation));
                 }
@@ -559,10 +574,16 @@ impl Client {
                 .await;
             check_confirm_time(ctx, &wait, clock, child, evidence)?;
             match status {
-                Err(error)
-                    if let Some(absence) =
-                        error.absence_sources(child.read.absence(), &path_values(child.ids)) =>
-                {
+                Err(error) => {
+                    let absence = match error
+                        .absence_sources(child.read.absence(), &path_values(child.ids))
+                    {
+                        Ok(Some(absence)) => absence,
+                        Ok(None) => return Err(child.unconfirmed(evidence, *error)),
+                        Err(refusal) => {
+                            return Err(child.unconfirmed(evidence, *refusal.into_error(*error)));
+                        }
+                    };
                     let lb = self
                         .read_progress(
                             &wait,
@@ -594,7 +615,6 @@ impl Client {
                     }
                     continuation = decision;
                 }
-                Err(error) => return Err(child.unconfirmed(evidence, *error)),
                 Ok(status) => {
                     let status_sources = status
                         .sources()

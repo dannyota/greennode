@@ -597,7 +597,8 @@ pub(super) fn account_error(id: &'static str, error: Error) -> Error {
             .with_formatted_message(),
         )
         .retain_status_visibility(Some(api))
-        .with_clean_absence(error.clean_absence_proof());
+        .retaining_response_proof(&error)
+        .unwrap_or_else(|_| error.into_terminal());
     }
     if error.detail::<ObservedResponse>().is_some() && api.status().is_none() {
         let safe = Error::from_api(ApiError::without_fallback(

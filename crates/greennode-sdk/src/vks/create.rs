@@ -474,11 +474,14 @@ fn partial_failure(
 }
 
 fn unsettled_send(error: Error) -> Error {
+    if error.receipt_refused() {
+        return error.into_terminal();
+    }
     let status = error.api_error().and_then(ApiError::observed_status);
     let cause = if status.is_some_and(|status| (300..400).contains(&status)) {
         None
     } else {
-        Some(super::safe_error(CREATE, &error))
+        Some(super::safe_error(CREATE, error))
     };
     unsettled(cause)
 }

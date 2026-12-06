@@ -251,12 +251,16 @@ pub(crate) enum RenewalRejection<'a> {
     WithoutSource,
 }
 
-pub(crate) fn renewal_rejection(error: &Error) -> Option<RenewalRejection<'_>> {
-    let rejected = error.receipt_detail::<RejectedRenewal>()?;
-    Some(rejected.0.as_ref().map_or(
+pub(crate) fn renewal_rejection(
+    error: &Error,
+) -> Result<Option<RenewalRejection<'_>>, crate::error::terminal::Refused> {
+    let Some(rejected) = error.receipt_detail::<RejectedRenewal>()? else {
+        return Ok(None);
+    };
+    Ok(Some(rejected.0.as_ref().map_or(
         RenewalRejection::WithoutSource,
         RenewalRejection::WithSource,
-    ))
+    )))
 }
 
 #[expect(

@@ -1,0 +1,336 @@
+use super::*;
+use crate::wire::product::{absence::AbsenceRoute, exit, options::FailureRule};
+
+struct ToyReceipt;
+impl crate::error::ReceiptDetail for ToyReceipt {}
+
+#[test]
+fn terminal_error_chain_never_exposes_a_private_receipt() {
+    let source = crate::Error::new(ErrorClass::Api).with_receipt_detail(ToyReceipt);
+    assert!(source.receipt_detail::<ToyReceipt>().unwrap().is_some());
+    let refused = unsafe_guard_response("test.get").with_cause(source);
+    assert!(refused.receipt_detail::<ToyReceipt>().is_err());
+    let screened = crate::Error::new(ErrorClass::Api)
+        .with_outer_detail(RefusedGuard)
+        .with_cause(crate::Error::new(ErrorClass::Api).with_receipt_detail(ToyReceipt))
+        .screen_public(&|text| text.contains("RefusedGuard"));
+    assert!(screened.detail::<RefusedGuard>().is_none());
+    assert!(screened.receipt_detail::<ToyReceipt>().is_err());
+    let oversized = crate::Error::new(ErrorClass::Api)
+        .with_body_too_large()
+        .with_cause(crate::Error::new(ErrorClass::Api).with_receipt_detail(ToyReceipt))
+        .screen_public(&|text| text.contains("BodyTooLarge"));
+    assert!(oversized.is_body_too_large());
+    assert!(oversized.receipt_detail::<ToyReceipt>().is_err());
+    let redirected = crate::Error::new(ErrorClass::Api)
+        .with_outer_detail(TerminalGuardRedirect)
+        .with_cause(crate::Error::new(ErrorClass::Api).with_receipt_detail(ToyReceipt))
+        .screen_public(&|text| text.contains("TerminalGuardRedirect"));
+    assert!(TerminalGuardRedirect::is_in(&redirected));
+    assert!(redirected.receipt_detail::<ToyReceipt>().is_err());
+    let remapped = crate::Error::new(ErrorClass::Api).retaining_response_proof(&redirected);
+    assert!(remapped.is_err());
+    let outer_receipt = crate::Error::new(ErrorClass::Api)
+        .with_cause(unsafe_guard_response("test.get"))
+        .with_receipt_detail(ToyReceipt);
+    assert!(outer_receipt.own_receipt_detail::<ToyReceipt>().is_err());
+    let invalid = crate::Error::from_api(crate::ApiError::without_fallback(
+        "test.get",
+        Some(403),
+        crate::error::SafeText::new("InvalidResponse", &[]),
+        crate::error::SafeText::new("", &[]),
+        false,
+    ));
+    let outer = crate::Error::from_api(crate::ApiError::without_fallback(
+        "test.get",
+        Some(403),
+        crate::error::SafeText::new("Denied", &[]),
+        crate::error::SafeText::new("", &[]),
+        false,
+    ))
+    .with_cause(invalid)
+    .with_receipt_detail(ToyReceipt);
+    assert!(outer.receipt_detail::<ToyReceipt>().is_err());
+    let exhausted = crate::Error::new(ErrorClass::Api)
+        .with_private_detail(crate::error::CredentialExhaustion)
+        .with_cause(crate::Error::new(ErrorClass::Api).with_receipt_detail(ToyReceipt));
+    assert!(exhausted.receipt_detail::<ToyReceipt>().is_err());
+    let cleaned = exhausted.without_authorizing_receipts();
+    assert!(cleaned.is_credential_exhaustion());
+    assert!(cleaned.receipt_detail::<ToyReceipt>().is_err());
+    let remapped = crate::Error::new(ErrorClass::Api).retaining_response_proof(&cleaned);
+    assert!(remapped.is_err());
+    let decode_failure = crate::Error::new(ErrorClass::Api)
+        .with_outer_detail(DecodeFailure)
+        .with_cause(crate::Error::new(ErrorClass::Api).with_receipt_detail(ToyReceipt));
+    assert!(decode_failure.receipt_detail::<ToyReceipt>().is_err());
+    let remapped = crate::Error::new(ErrorClass::Api).retaining_response_proof(&decode_failure);
+    assert!(remapped.is_err());
+}
+
+#[test]
+fn terminal_receipt_refusal_cannot_retry_confirmation() {
+    let clean = crate::Error::from_api(crate::ApiError::without_fallback(
+        "test.get",
+        Some(503),
+        crate::error::SafeText::new("Unavailable", &[]),
+        crate::error::SafeText::new("", &[]),
+        true,
+    ));
+    assert!(retryable_confirmation_read(&clean));
+    let refused = clean.with_outer_detail(DecodeFailure);
+    assert!(!retryable_confirmation_read(&refused));
+    assert!(!is_scoped_read_failure(&refused));
+}
+
+async fn refused_after_automatic_absence(exhaust_work: bool) {
+    let server = Server::start(vec![response("404 Not Found", br#"{"message":"missing"}"#)]);
+    let clients = sender::Clients {
+        pooled: PooledClient::new(HeadLimit::Api, Trust::test(server.root_der.clone())).unwrap(),
+        one_send: OneSendClient::new(HeadLimit::Api, Trust::test(server.root_der.clone())).unwrap(),
+    };
+    let (ctx, _) = crate::RequestContext::new();
+    let clock = TestClock::new(time::OffsetDateTime::UNIX_EPOCH);
+    let base = crate::endpoint::Base::parse(&server.origin).unwrap();
+    let empty = SourceSet::default();
+    let options = Options {
+        failure_rule: FailureRule::statuses(&[StatusCode::NOT_FOUND], false),
+        ..Options::with_sources(&empty)
+    };
+    let op = declaration();
+    let route = AbsenceRoute::global(op.id, "GET", op.template);
+    exit::scope(async {
+        let mut evidence = Evidence::new();
+        let reply = execute_raw(
+            sender::Runtime {
+                configured_credentials: None,
+                client: &clients,
+                ctx: &ctx,
+                clock: &clock,
+                deadline: clock.monotonic_now() + Duration::from_secs(5),
+                sleeper: &Immediate,
+                discovery: None,
+                jitter: &mut || 0,
+            },
+            &base,
+            &op,
+            &options,
+            &["one"],
+            &[],
+            RouteAuth::Bearer(&EvidenceSource::Token("toy-first")),
+            bytes::Bytes::new(),
+            &mut evidence,
+        )
+        .await
+        .unwrap();
+        let classified = crate::wire::product::response::classify(
+            op.id,
+            StatusCode::NOT_FOUND,
+            bytes::Bytes::from_static(br#"{"message":"missing"}"#),
+            op.success,
+            (true, false, op.retry),
+            &reply.credentials,
+        )
+        .unwrap_err();
+        let original = reply.with_absence(*classified);
+        assert!(original.absence_sources(route, &["one"]).unwrap().is_some());
+        let wrapped = unsafe_guard_response(op.id)
+            .with_cause(reply.with_absence(crate::Error::new(ErrorClass::Api)));
+        assert!(wrapped.absence_sources(route, &["one"]).is_err());
+        assert!(wrapped.message_id_absence_sources(route, &["one"]).is_err());
+        assert!(wrapped.empty_absence_sources(route, &["one"]).is_err());
+        assert!(wrapped.database_absence_sources(route, &["one"]).is_err());
+        assert!(wrapped.glb_absence_sources(route, &["one"]).is_err());
+        assert!(wrapped.classified_source().is_err());
+        assert!(wrapped.clean_absence_proof().is_err());
+        if exhaust_work {
+            assert!(reply.work.charge(reply.work.remaining()));
+        } else {
+            let later = sender::SentCredentials::for_test(vec![Secret::new("toy-concurrent")]);
+            assert!(
+                exit::current_index()
+                    .unwrap()
+                    .admit(&later, false)
+                    .is_some()
+            );
+        }
+        let refused = reply.with_declared_failure(original);
+        assert!(refused.detail::<RefusedGuard>().is_some());
+        assert!(refused.absence_sources(route, &["one"]).is_err());
+        assert!(!refused.chain().any(|part| {
+            part.own_receipt_detail::<crate::wire::product::absence::CleanAbsence>()
+                .is_ok_and(|receipt| receipt.is_some())
+        }));
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn exhausted_screening_cannot_release_automatic_absence() {
+    refused_after_automatic_absence(true).await;
+}
+
+#[tokio::test]
+async fn changed_generation_cannot_release_automatic_absence() {
+    refused_after_automatic_absence(false).await;
+}
+
+#[tokio::test]
+async fn classified_invalid_response_does_not_recapture_its_absence() {
+    let server = Server::start(vec![response(
+        "404 Not Found",
+        br#"{"code":"InvalidResponse"}"#,
+    )]);
+    let clients = sender::Clients {
+        pooled: PooledClient::new(HeadLimit::Api, Trust::test(server.root_der.clone())).unwrap(),
+        one_send: OneSendClient::new(HeadLimit::Api, Trust::test(server.root_der.clone())).unwrap(),
+    };
+    let (ctx, _) = crate::RequestContext::new();
+    let clock = TestClock::new(time::OffsetDateTime::UNIX_EPOCH);
+    let base = crate::endpoint::Base::parse(&server.origin).unwrap();
+    let empty = SourceSet::default();
+    let options = Options {
+        failure_rule: FailureRule::statuses(&[StatusCode::NOT_FOUND], false),
+        ..Options::with_sources(&empty)
+    };
+    let op = declaration();
+    exit::scope(async {
+        let mut evidence = Evidence::new();
+        let reply = execute_raw(
+            sender::Runtime {
+                configured_credentials: None,
+                client: &clients,
+                ctx: &ctx,
+                clock: &clock,
+                deadline: clock.monotonic_now() + Duration::from_secs(5),
+                sleeper: &Immediate,
+                discovery: None,
+                jitter: &mut || 0,
+            },
+            &base,
+            &op,
+            &options,
+            &["one"],
+            &[],
+            RouteAuth::Bearer(&EvidenceSource::Token("toy-first")),
+            bytes::Bytes::new(),
+            &mut evidence,
+        )
+        .await
+        .unwrap();
+        let target_owner = reply.request.as_ref().unwrap().target_owner();
+        let error = reply
+            .classify_with_source(op.id, op.success, (true, false, op.retry), &[], &evidence)
+            .unwrap_err();
+        assert!(error.receipt_refused());
+        drop(reply);
+        assert!(target_owner.upgrade().is_none());
+        assert!(error.classified_source().is_err());
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn terminal_chain_refuses_each_observed_absence_shape() {
+    let cases: [(&[u8], bool); 4] = [
+        (br#"{"message":"The volume one was not found in the requested project inventory"}"#, true),
+        (b"", false),
+        (br#"{"code":404,"message":"not_found","errors":[{"message":"Resource not found","fieldError":null,"typeError":null,"action":null,"request":null}]}"#, true),
+        (br#"{"code":"global_load_balancer_not_found","error":"not found"}"#, true),
+    ];
+    type Select = fn(
+        &crate::Error,
+        AbsenceRoute,
+    ) -> Result<Option<SourceSet>, crate::error::terminal::LookupFailure>;
+    let select: [Select; 4] = [
+        |error, route| error.message_id_absence_sources(route, &["one"]),
+        |error, route| error.empty_absence_sources(route, &["one"]),
+        |error, route| error.database_absence_sources(route, &["one"]),
+        |error, route| error.glb_absence_sources(route, &["one"]),
+    ];
+    for ((body, json_type), select) in cases.into_iter().zip(select) {
+        let mut headers = vec![("Content-Length".into(), body.len().to_string())];
+        if json_type {
+            headers.push(("Content-Type".into(), "application/json".into()));
+        }
+        let server = Server::start(vec![Response::Http {
+            status: "404 Not Found".into(),
+            headers,
+            body: body.to_vec(),
+        }]);
+        let empty = SourceSet::default();
+        let mut op = declaration();
+        op.cap = 512;
+        let route = AbsenceRoute::global(op.id, "GET", op.template);
+        let failure = call_evidence(
+            &server,
+            &op,
+            &Options::with_sources(&empty),
+            "one",
+            "toy-first",
+            &mut Evidence::new(),
+        )
+        .await
+        .unwrap_err();
+        let (error, _, _) = failure.into_parts();
+        assert!(select(&error, route).unwrap().is_some());
+        let refused = unsafe_guard_response(op.id).with_cause(error);
+        assert!(select(&refused, route).is_err());
+    }
+}
+
+#[tokio::test]
+async fn nonempty_declaration_excludes_an_actual_status() {
+    let server = Server::start(vec![response("403 Forbidden", b"{}")]);
+    let empty = SourceSet::default();
+    let options = Options {
+        failure_rule: FailureRule::statuses(&[StatusCode::NOT_FOUND], false),
+        ..Options::with_sources(&empty)
+    };
+    let failure = call_evidence(
+        &server,
+        &declaration(),
+        &options,
+        "one",
+        "toy-first",
+        &mut Evidence::new(),
+    )
+    .await
+    .unwrap_err();
+    assert!(failure.error().classified_source().unwrap().is_none());
+    assert_eq!(server.requests(), 1);
+}
+
+#[test]
+fn terminal_receipt_lookup_keeps_original_identity() {
+    let invalid = crate::Error::from_api(crate::ApiError::without_fallback(
+        "test.get",
+        Some(403),
+        crate::error::SafeText::new("InvalidResponse", &[]),
+        crate::error::SafeText::new("", &[]),
+        false,
+    ));
+    let cases = [
+        crate::Error::new(ErrorClass::Cancelled),
+        invalid,
+        crate::Error::new(ErrorClass::Api).with_outer_detail(DecodeFailure),
+        crate::Error::new(ErrorClass::Api).with_private_detail(crate::error::CredentialExhaustion),
+    ];
+    for original in cases {
+        let original = original.with_receipt_detail(ToyReceipt);
+        let class = original.class();
+        let code = original.api_error().map(|api| api.code().to_owned());
+        let decode = original.internal_detail::<DecodeFailure>().is_some();
+        let exhausted = original.is_credential_exhaustion();
+        assert!(original.receipt_detail::<ToyReceipt>().is_err());
+        let terminal = original.into_terminal();
+        assert_eq!(terminal.class(), class);
+        assert_eq!(terminal.api_error().map(|api| api.code().to_owned()), code);
+        assert_eq!(
+            terminal.internal_detail::<DecodeFailure>().is_some(),
+            decode
+        );
+        assert_eq!(terminal.is_credential_exhaustion(), exhausted);
+        assert!(terminal.receipt_detail::<ToyReceipt>().is_err());
+    }
+}

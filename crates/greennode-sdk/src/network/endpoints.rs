@@ -434,38 +434,35 @@ impl Client {
         let reply = match reply {
             Ok(reply) => reply,
             Err(error) => {
-                let target = base
-                    .route(REGIONS.template, &[])
-                    .ok()
-                    .and_then(|value| url::Url::parse(&value).ok());
-                let Some(target) = target else {
-                    return Err(error);
-                };
-                if error.no_response_allows(
+                let target = match crate::wire::product::operation::RequestTarget::new(
+                    base,
                     REGIONS.id,
-                    "GET",
+                    http::Method::GET,
                     REGIONS.template,
-                    &target,
-                    &ctx,
-                    self.session.clock(),
+                    &[],
+                    &[],
                 ) {
-                    return Ok((self.region.clone(), SourceSet::default(), false));
+                    Ok(target) => target,
+                    Err(refusal) => return Err((*refusal).with_cause(error)),
+                };
+                match error.no_response_allows(&target, &ctx, self.session.clock()) {
+                    Ok(true) => return Ok((self.region.clone(), SourceSet::default(), false)),
+                    Ok(false) => {}
+                    Err(refusal) => return Err(*refusal.into_error(error)),
                 }
                 if let Some(status) = error
                     .api_error()
                     .and_then(crate::ApiError::observed_response_status)
                     .and_then(|status| http::StatusCode::from_u16(status).ok())
-                    && let Ok(sources) = error.declared_failure_sources(
-                        status,
-                        REGIONS.id,
-                        "GET",
-                        REGIONS.template,
-                        &target,
-                        |_| true,
-                    )
                 {
-                    super::wire_fields::check_sources(evidence, &sources)?;
-                    return Ok((self.region.clone(), sources, false));
+                    match error.declared_failure_sources(status, &target, |_| true) {
+                        Ok(Some(sources)) => {
+                            super::wire_fields::check_sources(evidence, &sources)?;
+                            return Ok((self.region.clone(), sources, false));
+                        }
+                        Ok(None) => return Err(error),
+                        Err(refusal) => return Err(*refusal.into_error(error)),
+                    }
                 }
                 return Err(error);
             }

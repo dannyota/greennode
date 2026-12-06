@@ -25,6 +25,8 @@ use super::super::super::{Client, inventory::acknowledgement_refusal, wire::Fiel
 use super::super::wire::{Reads, attach_fallback_source};
 use super::poll::WriteSources;
 
+#[cfg(test)]
+mod receipt_refusal_tests;
 mod refusal;
 mod request;
 pub(super) use request::Request;
@@ -594,7 +596,7 @@ struct InterruptedResponse;
 impl crate::error::DetailValue for InterruptedResponse {}
 
 pub(super) fn can_confirm(error: &Error) -> bool {
-    error.detail::<InterruptedResponse>().is_none() && !error.is_body_too_large()
+    error.detail::<InterruptedResponse>().is_none() && error.check_receipt_refusal().is_ok()
 }
 
 pub(super) fn is_4xx(error: &Error) -> bool {

@@ -78,33 +78,52 @@ impl Client {
         error: &Error,
         operation: &Operation,
         id: &str,
-    ) -> Option<SourceSet> {
-        let classified = error.classified_source()?;
-        let status = StatusCode::from_u16(status(error)?).ok()?;
+    ) -> Result<Option<SourceSet>, crate::error::terminal::LookupFailure> {
+        let Some(classified) = error.classified_source()? else {
+            return Ok(None);
+        };
+        let Some(status) = status(error).and_then(|status| StatusCode::from_u16(status).ok())
+        else {
+            return Ok(None);
+        };
         if !status.is_server_error() {
-            return None;
+            return Ok(None);
         }
-        let base = self.session.endpoints().container_registry.as_ref()?;
-        let (prefix, suffix) = operation.template.split_once("{}")?;
-        let route = base.route(&format!("{prefix}{id}{suffix}"), &[]).ok()?;
-        let target = url::Url::parse(&route).ok()?;
-        let receipt = classified.for_target(
+        let Some(base) = self.session.endpoints().container_registry.as_ref() else {
+            return Ok(None);
+        };
+        let Some((prefix, suffix)) = operation.template.split_once("{}") else {
+            return Ok(None);
+        };
+        let Some(target) = base
+            .route(&format!("{prefix}{id}{suffix}"), &[])
+            .ok()
+            .and_then(|route| url::Url::parse(&route).ok())
+        else {
+            return Ok(None);
+        };
+        let Some(receipt) = classified.for_target(
             status,
             operation.id,
             operation.method.as_str(),
             operation.template,
             &target,
-        )?;
-        receipt.sources().ok().cloned()
+        ) else {
+            return Ok(None);
+        };
+        Ok(Some(receipt.sources()?.clone()))
     }
 }
 
-pub(super) fn classify_fallback(op: &Operation, response: &Response) -> Option<Box<Error>> {
+pub(super) fn classify_fallback(
+    op: &Operation,
+    response: &Response,
+) -> Result<Option<Box<Error>>, Box<Error>> {
     if !matches!(op.id, GET_REPOSITORY | DELETE_USER) || !response.status.is_server_error() {
-        return None;
+        return Ok(None);
     }
     let evidence = Evidence::from_credentials(&response.credentials);
-    let error = response
+    let Some(error) = response
         .classify_with_source(
             op.id,
             op.success,
@@ -112,8 +131,15 @@ pub(super) fn classify_fallback(op: &Operation, response: &Response) -> Option<B
             &[response.status],
             &evidence,
         )
-        .err()?;
-    error.classified_source().is_some().then_some(error)
+        .err()
+    else {
+        return Ok(None);
+    };
+    match error.classified_source() {
+        Ok(Some(_)) => Ok(Some(error)),
+        Ok(None) => Ok(None),
+        Err(crate::error::terminal::Refused) => Err(Box::new((*error).into_terminal())),
+    }
 }
 
 pub(super) fn source_options(sources: &SourceSet) -> Options<'_> {

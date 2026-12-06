@@ -19,9 +19,13 @@ mod display;
 #[path = "error/provenance.rs"]
 mod provenance;
 pub(crate) use provenance::ApiProvenance;
+#[path = "error/receipts.rs"]
+mod receipts;
 #[path = "error/recovery.rs"]
 mod recovery;
 pub use recovery::{RecoveryAction, RecoveryAdvice};
+#[path = "wire/product/operation/terminal.rs"]
+pub(crate) mod terminal;
 
 pub(crate) trait ReceiptDetail: Any + Send + Sync {}
 
@@ -449,23 +453,6 @@ impl Error {
         error
     }
 
-    pub(crate) fn with_receipt_detail<T: ReceiptDetail>(self, detail: T) -> Self {
-        self.with_private_detail(PrivateReceipt(detail))
-    }
-
-    pub(crate) fn receipt_detail<T: ReceiptDetail>(&self) -> Option<&T> {
-        self.chain().find_map(Self::own_receipt_detail)
-    }
-
-    pub(crate) fn own_receipt_detail<T: ReceiptDetail>(&self) -> Option<&T> {
-        self.own_detail::<PrivateReceipt<T>>()
-            .map(|receipt| &receipt.0)
-    }
-
-    pub(crate) fn remove_receipt_details<T: ReceiptDetail>(&mut self) {
-        self.remove_details::<PrivateReceipt<T>>(|_| true);
-    }
-
     pub(crate) fn remove_private_details(&mut self) {
         let mut error = Some(self);
         while let Some(node) = error {
@@ -484,7 +471,7 @@ impl Error {
     }
 
     pub(crate) fn is_body_too_large(&self) -> bool {
-        self.detail::<BodyTooLarge>().is_some()
+        self.internal_detail::<BodyTooLarge>().is_some()
     }
     pub(crate) fn with_body_too_large(self) -> Self {
         self.with_outer_detail(BodyTooLarge)

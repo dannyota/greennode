@@ -151,14 +151,18 @@ impl Client {
                             LB_ROUTE,
                         );
                         if crate::wire::product::absence::is_not_found_diagnostic(&error) {
-                            if error.message_id_absence_sources(target, &[id]).is_some_and(
-                                |sources| decide_with_sources(&evidence, &sources, |_| ()).is_ok(),
-                            ) {
-                                return Err(not_sent(
-                                    crate::wire::product::absence::proven_not_found(
-                                        DELETE_LB, &evidence,
-                                    ),
-                                ));
+                            match error.message_id_absence_sources(target, &[id]) {
+                                Ok(Some(sources))
+                                    if decide_with_sources(&evidence, &sources, |_| ()).is_ok() =>
+                                {
+                                    return Err(not_sent(
+                                        crate::wire::product::absence::proven_not_found(
+                                            DELETE_LB, &evidence,
+                                        ),
+                                    ));
+                                }
+                                Err(refusal) => return Err(not_sent(*refusal.into_error(*error))),
+                                _ => {}
                             }
                             return Err(not_sent(operation::unsafe_guard_response(DELETE_LB)));
                         }
@@ -263,7 +267,7 @@ impl Client {
                     Ok((status.into_checked(&evidence)?, sources))
                 }) {
                     Err(error) => {
-                        if let Some(absence) = error.message_id_absence_sources(
+                        let absence = match error.message_id_absence_sources(
                             AbsenceRoute::in_project(
                                 "loadbalancer.GetLoadBalancer",
                                 "GET",
@@ -271,6 +275,16 @@ impl Client {
                             ),
                             &[id],
                         ) {
+                            Ok(absence) => absence,
+                            Err(refusal) => {
+                                break (
+                                    ErrorClass::NotSettled,
+                                    "confirmation read failed".into(),
+                                    Some(*refusal.into_error(*error)),
+                                );
+                            }
+                        };
+                        if let Some(absence) = absence {
                             let mut decision = preflight_gate.clone();
                             decision.extend(&absence);
                             match decide_with_sources(&evidence, &decision, |_| ()) {

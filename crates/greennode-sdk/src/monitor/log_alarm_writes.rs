@@ -345,7 +345,14 @@ impl Client {
                 )
                 .await;
             if let Err(failure) = delete {
-                if let Some(fallback) = fallback_sources(failure.error()).cloned() {
+                let fallback = match fallback_sources(failure.error()) {
+                    Ok(source) => source.cloned(),
+                    Err(crate::error::terminal::Refused) => {
+                        let (error, _, dispatch) = failure.into_parts();
+                        return Err(Failure::new(error.into_terminal(), None, dispatch));
+                    }
+                };
+                if let Some(fallback) = fallback {
                     let mut trigger = preflight;
                     trigger.extend(&fallback);
                     if self

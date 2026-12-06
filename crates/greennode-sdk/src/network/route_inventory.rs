@@ -340,7 +340,8 @@ impl Client {
                     }
                     return read
                         .vpn_refused(status, api.retryable(), evidence)
-                        .retaining_response_proof(&error);
+                        .retaining_response_proof(&error)
+                        .unwrap_or_else(|_| error.into_terminal());
                 }
                 if status.is_some() {
                     return read
@@ -351,7 +352,8 @@ impl Client {
                             api.retryable(),
                             evidence,
                         )
-                        .retaining_response_proof(&error);
+                        .retaining_response_proof(&error)
+                        .unwrap_or_else(|_| error.into_terminal());
                 }
             }
             evidence.screen_error(error)
@@ -373,7 +375,8 @@ impl Client {
                     let retryable = matches!(status.as_u16(), 429 | 502..=504);
                     return read
                         .vpn_refused(Some(status), retryable, evidence)
-                        .retaining_response_proof(&error);
+                        .retaining_response_proof(&error)
+                        .unwrap_or_else(|_| (*error).into_terminal());
                 }
                 if read.kind == ResponseKind::RouteTable
                     && let Some(api) = error.api_error()
@@ -386,7 +389,8 @@ impl Client {
                             api.retryable(),
                             evidence,
                         )
-                        .retaining_response_proof(&error);
+                        .retaining_response_proof(&error)
+                        .unwrap_or_else(|_| (*error).into_terminal());
                 }
                 evidence.screen_error(*error)
             })

@@ -218,8 +218,10 @@ impl Client {
                     proof
                 }
                 Err(error) => {
-                    let Some(proof) = error.absence_sources(absence, &[id]) else {
-                        return Err(error);
+                    let proof = match error.absence_sources(absence, &[id]) {
+                        Ok(Some(proof)) => proof,
+                        Ok(None) => return Err(error),
+                        Err(refusal) => return Err(*refusal.into_error(error)),
                     };
                     decide_with_sources(evidence, &proof, |_| ()).map_err(|error| *error)?;
                     proof

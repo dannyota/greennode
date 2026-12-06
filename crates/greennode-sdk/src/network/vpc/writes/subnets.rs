@@ -88,11 +88,23 @@ impl Client {
             let result = write.settle(CREATE_BOUND, INTERVAL,
             &format!("{op}: {resource} did not reach ACTIVE within 3m0s; the subnet exists and this create must not be repeated"),
             async |write, ctx| {
-                subnet = match write.subnet(ctx, vpc_id, &id).await {
-                    Ok(row) => row,
-                    Err(error) if write.use_absence(&error, super::wire::SUBNET_ABSENCE, &[vpc_id, &id])? => return Ok(None),
-                    Err(error) => return Err(write.settled_error(&format!("{op}: {resource}"), error)),
-                };
+                subnet = { let receipt_decision = {
+                    let result = write.subnet(ctx, vpc_id, &id).await;
+                    match result {
+                        Err(error) => {
+                            let absent = match write.use_absence(&error, super::wire::SUBNET_ABSENCE, &[vpc_id, &id]) {
+                                Ok(absent) => absent,
+                                Err(refusal) => return Err(*refusal.into_error(error)),
+                            };
+                            (Err(error), absent)
+                        }
+                        Ok(value) => (Ok(value), false),
+                    }
+                }; match receipt_decision {
+                    (Ok(row), _) => row,
+                    (Err(_), true) => return Ok(None),
+                    (Err(error), _) => return Err(write.settled_error(&format!("{op}: {resource}"), error)),
+                } };
                 match subnet.status.as_str() {
                     "ACTIVE" => Ok(Some(())),
                     "ERROR" => Err(write.status_error(op, &resource)),
@@ -179,18 +191,24 @@ impl Client {
                 .send::<DeleteSubnetOutput>(DELETE, &[vpc, id], None)
                 .await
             {
+                let trigger = match fallback_sources(failure.error()) {
+                    Ok(trigger) => trigger.cloned(),
+                    Err(crate::error::terminal::Refused) => {
+                        let (error, _, dispatch) = failure.into_parts();
+                        return Err(Failure::new(error.into_terminal(), None, dispatch));
+                    }
+                };
                 let error = failure.error();
                 let network = error.class() == ErrorClass::Api
                     && error.http_status().is_none()
                     && error
                         .api_error()
                         .is_some_and(|api| api.observed_status().is_none());
-                let trigger = fallback_sources(error);
                 if failure.write_dispatch() == WriteDispatch::MayHaveBeenSent
                     && super::wire::can_confirm(error)
                     && (network || trigger.is_some())
                 {
-                    if let Some(trigger) = trigger {
+                    if let Some(trigger) = &trigger {
                         write.keep_sources(trigger);
                     }
                     if let Ok(rows) = write.subnets(ctx, vpc).await
@@ -259,44 +277,68 @@ impl Write<'_> {
             .into_iter()
             .filter(|acl| acl.network_id.is_empty() || acl.network_id == vpc)
         {
-            let detail = match self.acl(self.ctx, &acl.uuid).await {
-                Ok(detail) => detail,
-                Err(error)
-                    if self.use_absence(&error, super::wire::ACL_ABSENCE, &[&acl.uuid])? =>
-                {
-                    match self.all_acls(&ctx).await {
-                        Ok(rows)
-                            if rows.iter().all(|row| row.uuid != acl.uuid && row.id != acl.uuid) =>
-                        {
-                            continue;
+            let detail = {
+                let receipt_decision = {
+                    let result = self.acl(self.ctx, &acl.uuid).await;
+                    match result {
+                        Err(error) => {
+                            let absent = match self.use_absence(
+                                &error,
+                                super::wire::ACL_ABSENCE,
+                                &[&acl.uuid],
+                            ) {
+                                Ok(absent) => absent,
+                                Err(refusal) => {
+                                    return Err(self
+                                        .invalid(op)
+                                        .with_cause(*refusal.into_error(error)));
+                                }
+                            };
+                            (Err(error), absent)
                         }
-                        Err(error)
-                            if error.has_identity(ErrorClass::InvalidInput)
-                                || crate::wire::product::operation::TerminalGuardRedirect::is_in(&error) =>
-                        {
-                            return Err(error);
-                        }
-                        _ => return Err(self.invalid(op)),
+                        Ok(value) => (Ok(value), false),
                     }
-                }
-                Err(error)
+                };
+                match receipt_decision {
+                (Ok(detail), _) => detail,
+                (Err(_), true) => match self.all_acls(&ctx).await {
+                    Ok(rows)
+                        if rows
+                            .iter()
+                            .all(|row| row.uuid != acl.uuid && row.id != acl.uuid) =>
+                    {
+                        continue;
+                    }
+                    Err(error)
+                        if error.has_identity(ErrorClass::InvalidInput)
+                            || crate::wire::product::operation::TerminalGuardRedirect::is_in(
+                                &error,
+                            ) =>
+                    {
+                        return Err(error);
+                    }
+                    _ => return Err(self.invalid(op)),
+                },
+                (Err(error), _)
                     if error
                         .internal_detail::<super::reads::AclAbsentAfterServerError>()
                         .is_some() =>
                 {
                     continue;
                 }
-                Err(error)
+                (Err(error), _)
                     if error
                         .internal_detail::<super::reads::AclAbsenceUnprovenAfterServerError>()
                         .is_some() =>
                 {
                     return Err(self.invalid(op));
                 }
-                Err(error) if crate::wire::product::absence::is_not_found_diagnostic(&error) => {
+                (Err(error), _)
+                    if crate::wire::product::absence::is_not_found_diagnostic(&error) =>
+                {
                     return Err(self.invalid(op));
                 }
-                Err(error) => {
+                (Err(error), _) => {
                     return Err(self
                         .local(
                             ErrorClass::Api,
@@ -306,6 +348,7 @@ impl Write<'_> {
                         )
                         .with_cause(error));
                 }
+            }
             };
             if detail.vpc_id == vpc && detail.subnet_ids.iter().any(|held| held == id) {
                 return Err(self.in_use(&format!(

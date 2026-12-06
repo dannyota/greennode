@@ -344,17 +344,16 @@ impl Client {
                     "vdb-relational/v1/database-instances/id/{}",
                 );
                 if crate::wire::product::absence::is_not_found_diagnostic(error) {
-                    if error
-                        .database_absence_sources(target, &[id])
-                        .is_some_and(|sources| {
-                            crate::wire::product::guard::decide_with_sources(
-                                evidence,
-                                &sources,
-                                |_| (),
-                            )
+                    let absence = match error.database_absence_sources(target, &[id]) {
+                        Ok(absence) => absence,
+                        Err(refusal) => {
+                            return not_sent(*refusal.into_error(failure.into_parts().0));
+                        }
+                    };
+                    if absence.is_some_and(|sources| {
+                        crate::wire::product::guard::decide_with_sources(evidence, &sources, |_| ())
                             .is_ok()
-                        })
-                    {
+                    }) {
                         return not_sent(crate::wire::product::absence::proven_not_found(
                             DELETE, evidence,
                         ));

@@ -27,11 +27,11 @@ impl<'a> Write<'a> {
         error: &Error,
         target: AbsenceRoute,
         ids: &[&str],
-    ) -> Result<bool, Error> {
-        let Some(sources) = error.absence_sources(target, ids) else {
+    ) -> Result<bool, crate::error::terminal::LookupFailure> {
+        let Some(sources) = error.absence_sources(target, ids)? else {
             return Ok(false);
         };
-        decide_with_sources(self.evidence(), &sources, |_| ()).map_err(|error| *error)?;
+        decide_with_sources(self.evidence(), &sources, |_| ())?;
         self.keep_sources(&sources);
         Ok(true)
     }
@@ -41,11 +41,11 @@ impl<'a> Write<'a> {
         error: &Error,
         target: AbsenceRoute,
         ids: &[&str],
-    ) -> Result<bool, Error> {
-        let Some(sources) = error.message_id_absence_sources(target, ids) else {
+    ) -> Result<bool, crate::error::terminal::LookupFailure> {
+        let Some(sources) = error.message_id_absence_sources(target, ids)? else {
             return Ok(false);
         };
-        decide_with_sources(self.evidence(), &sources, |_| ()).map_err(|error| *error)?;
+        decide_with_sources(self.evidence(), &sources, |_| ())?;
         self.keep_sources(&sources);
         Ok(true)
     }

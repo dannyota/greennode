@@ -83,11 +83,23 @@ impl Client {
             let result = write.settle(CREATE_BOUND, INTERVAL,
             &format!("{op}: route table {id} did not reach ACTIVE within 3m0s; the table exists and this create must not be repeated"),
             async |write, ctx| {
-                route_table = match write.table(ctx, &id).await {
-                    Ok(row) => row,
-                    Err(error) if write.use_absence(&error, super::wire::ROUTE_TABLE_ABSENCE, &[&id])? => return Ok(None),
-                    Err(error) => return Err(write.settled_error(&format!("{op}: route table {id}"), error)),
-                };
+                route_table = { let receipt_decision = {
+                    let result = write.table(ctx, &id).await;
+                    match result {
+                        Err(error) => {
+                            let absent = match write.use_absence(&error, super::wire::ROUTE_TABLE_ABSENCE, &[&id]) {
+                                Ok(absent) => absent,
+                                Err(refusal) => return Err(*refusal.into_error(error)),
+                            };
+                            (Err(error), absent)
+                        }
+                        Ok(value) => (Ok(value), false),
+                    }
+                }; match receipt_decision {
+                    (Ok(row), _) => row,
+                    (Err(_), true) => return Ok(None),
+                    (Err(error), _) => return Err(write.settled_error(&format!("{op}: route table {id}"), error)),
+                } };
                 match route_table.status.as_str() {
                     "ACTIVE" => Ok(Some(())),
                     "ERROR" => Err(write.status_error(op, &format!("route table {id}"))),
@@ -127,21 +139,23 @@ impl Client {
                 .map_err(not_sent)?;
             let table = write.locked_table(ctx, id).await.map_err(|error| {
                 if crate::wire::product::absence::is_not_found_diagnostic(&error) {
-                    if error
-                        .message_id_absence_sources(super::wire::ROUTE_TABLE_ABSENCE, &[id])
-                        .is_some_and(|sources| {
-                            crate::wire::product::guard::decide_with_sources(
+                    match error.message_id_absence_sources(super::wire::ROUTE_TABLE_ABSENCE, &[id])
+                    {
+                        Ok(Some(sources))
+                            if crate::wire::product::guard::decide_with_sources(
                                 write.evidence(),
                                 &sources,
                                 |_| (),
                             )
-                            .is_ok()
-                        })
-                    {
-                        return not_sent(crate::wire::product::absence::proven_not_found(
-                            op,
-                            write.evidence(),
-                        ));
+                            .is_ok() =>
+                        {
+                            return not_sent(crate::wire::product::absence::proven_not_found(
+                                op,
+                                write.evidence(),
+                            ));
+                        }
+                        Err(refusal) => return not_sent(*refusal.into_error(error)),
+                        _ => {}
                     }
                     return not_sent(write.invalid(op));
                 }
@@ -172,12 +186,24 @@ impl Client {
             }
             let result = write.settle(CREATE_BOUND, INTERVAL,
             &format!("{op}: route table {id} still exists after 3m0s; the delete may still complete and this call is safe to run again"),
-            async |write, ctx| match write.table(ctx, id).await {
-                Ok(row) if row.status == "ERROR" => Err(write.status_error(op, &format!("route table {id}"))),
-                Ok(_) => Ok(None),
-                Err(error) if write.use_message_absence(&error, super::wire::ROUTE_TABLE_ABSENCE, &[id])? => Ok(Some(())),
-                Err(error) => Err(write.settled_error(&format!("{op}: route table {id}"), error)),
-            }).await;
+            async |write, ctx| { let receipt_decision = {
+                    let result = write.table(ctx, id).await;
+                    match result {
+                        Err(error) => {
+                            let absent = match write.use_message_absence(&error, super::wire::ROUTE_TABLE_ABSENCE, &[id]) {
+                                Ok(absent) => absent,
+                                Err(refusal) => return Err(*refusal.into_error(error)),
+                            };
+                            (Err(error), absent)
+                        }
+                        Ok(value) => (Ok(value), false),
+                    }
+                }; match receipt_decision {
+                (Ok(row), _) if row.status == "ERROR" => Err(write.status_error(op, &format!("route table {id}"))),
+                (Ok(_), _) => Ok(None),
+                (Err(_), true) => Ok(Some(())),
+                (Err(error), _) => Err(write.settled_error(&format!("{op}: route table {id}"), error)),
+            } }).await;
             write.outcome(op, (), result, |()| DeleteRouteTableOutput {})
         })
     }
