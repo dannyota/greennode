@@ -139,6 +139,7 @@ pub(crate) struct Response {
     write_response: bool,
     transport_screen: std::sync::OnceLock<Screen>,
     pub(super) request: Option<super::absence::RequestIdentity>,
+    pub(super) failure_rule: Option<super::options::FailureRule>,
     #[cfg(any(test, feature = "test-support"))]
     pub(super) flow: super::exit::flow::ReplyDisposition,
 }
@@ -162,6 +163,7 @@ pub(crate) struct Failure {
     pub(crate) status: Option<http::StatusCode>,
     pub(crate) dispatch: crate::WriteDispatch,
     pub(crate) credentials: SentCredentials,
+    pub(super) no_response: Option<Box<super::absence::NoResponseProof>>,
 }
 impl Failure {
     pub(crate) fn into_failure<T>(self, error: crate::Error) -> crate::Failure<T> {
@@ -229,6 +231,7 @@ pub(crate) struct Runtime<'a> {
 
 struct Evidence {
     terminal_guard_redirect: bool,
+    direct_attempt: bool,
     status: Option<http::StatusCode>,
     dispatch: crate::WriteDispatch,
     sent: SentCredentials,
@@ -436,6 +439,7 @@ async fn run_inner(
             if let Some(hook) = route_inputs.before_handoff {
                 hook();
             }
+            evidence.direct_attempt = url == request.url;
             let result = bounded(&ctx, clock, || {
                 sent.extend(&header_credentials);
                 if let Some(slot) = route_inputs.password_slot {

@@ -1,5 +1,6 @@
 use super::*;
 
+#[allow(clippy::result_large_err)]
 pub(in crate::wire::product) async fn run(
     runtime: Runtime<'_>,
     op: &Operation<'_>,
@@ -21,6 +22,7 @@ pub(in crate::wire::product) async fn run(
         let mut evidence = Evidence {
             status: None,
             terminal_guard_redirect: false,
+            direct_attempt: false,
             dispatch,
             sent: SentCredentials::default(),
             reflection: runtime.configured_credentials.cloned().unwrap_or_default(),
@@ -44,13 +46,40 @@ pub(in crate::wire::product) async fn run(
                 &answered,
                 route_inputs,
             )),
-            Err(error) => Err(Failure {
-                terminal_guard_redirect: evidence.terminal_guard_redirect,
-                error,
-                status: evidence.status,
-                dispatch: evidence.dispatch,
-                credentials,
-            }),
+            Err(error) => {
+                let no_response = if evidence.status.is_none()
+                    && evidence.direct_attempt
+                    && matches!(&error, Error::Send(error) if matches!(error.kind(), send::Error::Transport(..)) && error.observed().is_none())
+                {
+                    route_inputs
+                        .failure_rule
+                        .filter(|rule| rule.permits_no_response())
+                        .and_then(|rule| {
+                            route_inputs.descriptor.map(|descriptor| {
+                                let identity = super::super::absence::RequestIdentity::new(
+                                    descriptor,
+                                    &op.method,
+                                    (&request.url, route_inputs.path, session_project),
+                                    &request.url,
+                                    super::super::absence::ClassifiedMode::Opaque,
+                                );
+                                Box::new(super::super::absence::NoResponseProof::new(
+                                    identity, rule,
+                                ))
+                            })
+                        })
+                } else {
+                    None
+                };
+                Err(Failure {
+                    terminal_guard_redirect: evidence.terminal_guard_redirect,
+                    error,
+                    status: evidence.status,
+                    dispatch: evidence.dispatch,
+                    credentials,
+                    no_response,
+                })
+            }
         }
     });
     super::super::exit::scope_with(shared, exchange).await

@@ -207,7 +207,7 @@ pub(crate) async fn execute_deferred_with_evidence<T: Output>(
     let output = T::decode_response(operation, &response).map_err(|error| {
         #[cfg(any(test, feature = "test-support"))]
         response.discard_flow();
-        let error = response.with_absence(*error);
+        let error = response.with_declared_failure(response.with_absence(*error));
         crate::Failure::new(evidence.screen_error(error), None, dispatch)
     })?;
     Ok((status, output, response))
@@ -488,6 +488,7 @@ async fn send_route<T>(
             target_lock: options.target_lock,
             catalogue_guard: options.keep_catalogue_receipt,
             terminal_redirect: options.terminal_redirect,
+            failure_rule: options.failure_rule,
             #[cfg(test)]
             before_handoff: None,
             #[cfg(any(test, feature = "test-support"))]
@@ -506,7 +507,27 @@ async fn send_route<T>(
                 return Err(crate::Failure::new(error, None, failure.dispatch));
             }
             let dispatch = failure.dispatch;
-            let error = evidence.screen_error(classify_failure(operation, failure));
+            let declared_body_failure = failure.status.is_some_and(|status| {
+                options
+                    .failure_rule
+                    .is_some_and(|rule| rule.permits(status))
+                    && matches!(
+                        &failure.error,
+                        sender::Error::BodyContext(_) | sender::Error::Send(_)
+                    )
+            });
+            let error = classify_failure(operation, failure);
+            let error = if declared_body_failure {
+                let error = if error.detail::<BodyReadFailure>().is_none() {
+                    error.with_outer_detail(BodyReadFailure)
+                } else {
+                    error
+                };
+                error.with_outer_detail(RefusedGuard)
+            } else {
+                error
+            };
+            let error = evidence.screen_error(error);
             return Err(crate::Failure::new(error, None, dispatch));
         }
     };
@@ -536,7 +557,9 @@ async fn send_route<T>(
         response.flow.producer = request.flow_producer().cloned();
     }
     response.receipt.pool = evidence.receipt_pool();
-    response.receipt.class = if catalogue_guard || options.catalogue_stream {
+    response.receipt.class = if !operation.success.contains(&response.status) {
+        super::guard::ReceiptClass::Ordinary
+    } else if catalogue_guard || options.catalogue_stream {
         super::guard::ReceiptClass::Page
     } else {
         options.receipt_class

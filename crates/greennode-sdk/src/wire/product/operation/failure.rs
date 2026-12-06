@@ -77,7 +77,12 @@ pub(crate) fn raw_overflow_status(error: &crate::Error) -> Option<StatusCode> {
 
 pub(super) fn classify_failure(operation: &Operation, failure: sender::Failure) -> crate::Error {
     let terminal = failure.terminal_guard_redirect;
-    TerminalGuardRedirect::mark(classify_wire_failure(operation, failure), terminal)
+    let no_response = failure.no_response.clone();
+    let error = TerminalGuardRedirect::mark(classify_wire_failure(operation, failure), terminal);
+    match no_response {
+        Some(proof) => error.with_receipt_detail(*proof),
+        None => error,
+    }
 }
 
 fn classify_wire_failure(operation: &Operation, failure: sender::Failure) -> crate::Error {

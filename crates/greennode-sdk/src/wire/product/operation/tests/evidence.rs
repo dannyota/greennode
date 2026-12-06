@@ -1,3 +1,4 @@
+mod classified;
 mod unicode_suffix;
 
 use super::*;

@@ -8,6 +8,8 @@ use std::sync::Arc;
 use url::Url;
 use zeroize::Zeroizing;
 
+mod classified;
+pub(super) use classified::NoResponseProof;
 mod shapes;
 use shapes::{database_absence_matches, glb_absence_matches, message_id_matches};
 
@@ -264,6 +266,7 @@ pub(crate) struct ClassifiedSource {
     request: RequestIdentity,
     status: StatusCode,
     proof: Guarded<()>,
+    failure_rule: Option<super::options::FailureRule>,
     message_id_absence: bool,
     empty_absence: bool,
     database_absence: bool,
@@ -271,6 +274,10 @@ pub(crate) struct ClassifiedSource {
 }
 
 impl ClassifiedSource {
+    pub(super) fn declared_for(&self, status: StatusCode) -> bool {
+        self.status == status && self.failure_rule.is_some_and(|rule| rule.permits(status))
+    }
+
     fn decides(&self, target: AbsenceRoute, ids: &[&str]) -> bool {
         is_not_found_status(self.status) && self.request.decides(target, ids)
     }
@@ -281,6 +288,7 @@ impl ClassifiedSource {
         proof: Guarded<()>,
         body: &[u8],
         content_type: &str,
+        failure_rule: Option<super::options::FailureRule>,
     ) -> Self {
         let message_id_absence = request
             .path
@@ -290,6 +298,7 @@ impl ClassifiedSource {
             request,
             status,
             proof,
+            failure_rule,
             message_id_absence,
             empty_absence: body.is_empty() && content_type.is_empty(),
             database_absence: database_absence_matches(body, content_type),
@@ -313,9 +322,9 @@ impl ClassifiedSource {
     }
 }
 
-struct ServerStatusProof(ClassifiedSource);
+struct ClassifiedStatusProof(ClassifiedSource);
 
-impl crate::error::ReceiptDetail for ServerStatusProof {}
+impl crate::error::ReceiptDetail for ClassifiedStatusProof {}
 
 pub(crate) fn envelope_reports_not_found(code: Option<&str>) -> bool {
     code.and_then(|code| code.parse::<u64>().ok()) == Some(404)
@@ -433,6 +442,12 @@ impl Error {
             }
             _ => remapped,
         };
+        let remapped = if let Some(proof) = classified.receipt_detail::<NoResponseProof>() {
+            remapped.with_receipt_detail(proof.clone())
+        } else {
+            remapped
+        };
+        let remapped = classified::preserve_failure_markers(remapped, classified);
         super::operation::TerminalGuardRedirect::preserve(remapped, classified)
     }
 
@@ -487,7 +502,7 @@ impl Error {
                 proof: Some(source),
             }))
         } else {
-            self.with_receipt_detail(ServerStatusProof(source))
+            self.with_receipt_detail(ClassifiedStatusProof(source))
         }
     }
 
@@ -500,7 +515,7 @@ impl Error {
                 Some(AbsenceLayer::Witness(_)) => return None,
                 None => {}
             }
-            if let Some(proof) = error.own_receipt_detail::<ServerStatusProof>() {
+            if let Some(proof) = error.own_receipt_detail::<ClassifiedStatusProof>() {
                 return Some(&proof.0);
             }
         }
@@ -658,67 +673,4 @@ pub(crate) fn is_not_found_diagnostic(error: &Error) -> bool {
 }
 
 #[cfg(test)]
-mod route_shape_tests {
-    use super::*;
-
-    #[test]
-    fn message_shape_requires_exact_complete_id() {
-        let valid =
-            r#"{"message":"The volume volume-1 was not found in the requested project inventory"}"#;
-        assert!(message_id_matches(valid.as_bytes(), "volume-1"));
-        for body in [
-            "{}",
-            r#"{"message":"The volume volume-12 was not found in the requested project inventory"}"#,
-            r#"{"message":"The volume volume-1 was not found in the requested project inventory","extra":1}"#,
-        ] {
-            assert!(!message_id_matches(body.as_bytes(), "volume-1"));
-        }
-    }
-
-    #[test]
-    fn message_shape_decodes_surrogates_and_rejects_invalid_utf8() {
-        let body = b"{\"message\":\"The volume volume-1 was not found in the requested project \\uD800 inventory\"}";
-        assert!(message_id_matches(body, "volume-1"));
-        let invalid = b"{\"message\":\"The volume volume-1 was not found in the requested project \xff inventory\"}";
-        assert!(!message_id_matches(invalid, "volume-1"));
-    }
-
-    #[test]
-    fn database_shape_requires_exact_fields_and_json_media_type() {
-        let valid = br#"{"code":404,"message":"not_found","errors":[{"message":"Resource not found","fieldError":null,"typeError":null,"action":null,"request":null}]}"#;
-        assert!(database_absence_matches(
-            valid,
-            "application/json; charset=utf-8"
-        ));
-        assert!(!database_absence_matches(valid, "text/plain"));
-        assert!(!database_absence_matches(
-            br#"{"code":404,"message":"not_found","errors":[]}"#,
-            "application/json"
-        ));
-        assert!(!database_absence_matches(br#"{"code":404,"message":"not_found","errors":[{"message":"Resource not found","fieldError":null,"fieldError":null,"typeError":null,"action":null,"request":null}]}"#, "application/json"));
-    }
-
-    #[test]
-    fn glb_shape_requires_valid_media_type_and_exact_envelope() {
-        let valid = br#"{"code":"global_load_balancer_not_found","error":"not found"}"#;
-        assert!(glb_absence_matches(
-            valid,
-            "application/json; charset=utf-8"
-        ));
-        assert!(glb_absence_matches(valid, "application/json; note=\"a;b\""));
-        assert!(glb_absence_matches(
-            valid,
-            "application/json; charset = utf-8;"
-        ));
-        assert!(!glb_absence_matches(valid, "application/json; @@=x"));
-        assert!(!glb_absence_matches(
-            valid,
-            r#"application/json; name="x\y"; name=xy"#
-        ));
-        assert!(!glb_absence_matches(valid, "text/plain"));
-        assert!(!glb_absence_matches(
-            br#"{"code":"global_load_balancer_not_found","error":"x","extra":1}"#,
-            "application/json"
-        ));
-    }
-}
+mod route_shape_tests;

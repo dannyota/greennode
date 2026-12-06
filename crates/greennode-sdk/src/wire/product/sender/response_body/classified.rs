@@ -1,0 +1,159 @@
+use super::*;
+
+impl Response {
+    pub(crate) fn classify_with_source(
+        &self,
+        operation: &'static str,
+        success: &[http::StatusCode],
+        rules: (bool, bool, redirect::Retry),
+        allowed_server_errors: &[http::StatusCode],
+        evidence: &crate::wire::product::evidence::Evidence,
+    ) -> Result<(), Box<crate::Error>> {
+        self.classify(operation, success, rules, false)
+            .map_err(|mut error| {
+                match self.classified_source(operation, allowed_server_errors, evidence) {
+                    Some(Ok(source)) => {
+                        error.remove_absence();
+                        Box::new(error.with_classified_source(source))
+                    }
+                    Some(Err(refusal)) => {
+                        error.remove_absence();
+                        Box::new(refusal.with_cause(*error))
+                    }
+                    None => {
+                        error.remove_absence();
+                        error
+                    }
+                }
+            })
+    }
+
+    fn classified_source(
+        &self,
+        operation: &'static str,
+        allowed_server_errors: &[http::StatusCode],
+        evidence: &crate::wire::product::evidence::Evidence,
+    ) -> Option<Result<absence::ClassifiedSource, Box<crate::Error>>> {
+        self.capture_classified(
+            Some(operation),
+            allowed_server_errors,
+            evidence.receipt_pool(),
+        )
+    }
+
+    pub(in crate::wire::product) fn not_found_source(
+        &self,
+    ) -> Option<Result<absence::ClassifiedSource, Box<crate::Error>>> {
+        let pool = self.receipt.pool.clone().or_else(|| {
+            self.approval
+                .as_ref()
+                .and_then(|(index, _)| index.receipt_pool())
+        });
+        self.capture_classified(None, &[], pool)
+    }
+
+    fn capture_classified(
+        &self,
+        operation: Option<&'static str>,
+        allowed_server_errors: &[http::StatusCode],
+        pool: Option<crate::wire::product::exit::ReceiptPool>,
+    ) -> Option<Result<absence::ClassifiedSource, Box<crate::Error>>> {
+        if self.body.len() > self.body_cap
+            || !(absence::is_not_found_status(self.status)
+                || self
+                    .failure_rule
+                    .is_some_and(|rule| rule.permits(self.status))
+                || self.status.is_server_error() && allowed_server_errors.contains(&self.status))
+        {
+            return None;
+        }
+        self.clean_request()?;
+        let request =
+            self.request.as_ref()?.direct_identity().filter(|request| {
+                operation.is_none_or(|operation| request.operation() == operation)
+            })?;
+        let policy = if matches!(self.receipt_policy, guard::ReceiptPolicy::Guard) {
+            guard::ReceiptPolicy::Guard
+        } else {
+            guard::ReceiptPolicy::All
+        };
+        let body = guard::CleanReceipt::new(
+            &self.body,
+            self.reflection.clean()?,
+            request.clone(),
+            policy,
+        )
+        .with_slot(pool, &self.receipt, &self.work);
+        let proof = self
+            .approval
+            .as_ref()
+            .and_then(|(index, generation)| index.at_generation(*generation, || body.classified()))
+            .unwrap_or_else(|| Err(guard::guard_refusal(request.operation())));
+        let proof = proof.and_then(|proof| {
+            if operation.is_some() && self.failure_rule.is_some() {
+                proof.recheck_with(&self.credentials, &self.work)?;
+                return self
+                    .approval
+                    .as_ref()
+                    .and_then(|(index, generation)| index.at_generation(*generation, || proof))
+                    .ok_or_else(|| guard::guard_refusal(request.operation()));
+            }
+            Ok(proof)
+        });
+        Some(proof.map(|proof| {
+            absence::ClassifiedSource::new(
+                request,
+                self.status,
+                proof,
+                &self.body,
+                self.headers
+                    .get(http::header::CONTENT_TYPE)
+                    .map_or("", |value| value.to_str().unwrap_or("\u{fffd}")),
+                operation.and(self.failure_rule),
+            )
+        }))
+    }
+
+    pub(in crate::wire::product) fn with_declared_failure(
+        &self,
+        mut error: crate::Error,
+    ) -> crate::Error {
+        if !self
+            .failure_rule
+            .is_some_and(|rule| rule.permits(self.status))
+        {
+            return error;
+        }
+        if error.detail::<operation::RefusedGuard>().is_some()
+            || error.api_error().is_none_or(|api| {
+                api.is_invalid_response()
+                    || api.provenance() != crate::error::ApiProvenance::Response
+                    || api.observed_response_status() != Some(self.status.as_u16())
+            })
+            || error
+                .classified_source()
+                .is_some_and(|source| source.declared_for(self.status))
+        {
+            return error;
+        }
+        let operation = self
+            .request
+            .as_ref()
+            .map_or("", absence::RequestIdentity::operation);
+        let pool = self.receipt.pool.clone().or_else(|| {
+            self.approval
+                .as_ref()
+                .and_then(|(index, _)| index.receipt_pool())
+        });
+        match self.capture_classified(Some(operation), &[], pool) {
+            Some(Ok(source)) => {
+                if absence::is_not_found_status(self.status) {
+                    error.remove_absence();
+                }
+                error.with_classified_source(source)
+            }
+            Some(Err(refusal)) => refusal.with_cause(error),
+            None => operation::unsafe_guard_response(operation).with_cause(error),
+        }
+    }
+}
