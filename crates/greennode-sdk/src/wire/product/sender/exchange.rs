@@ -27,7 +27,15 @@ pub(in crate::wire::product) async fn run(
             sent: SentCredentials::default(),
             reflection: runtime.configured_credentials.cloned().unwrap_or_default(),
         };
-        let result = run_inner(runtime, op, auth, request, route_inputs, &mut evidence).await;
+        let result = Box::pin(run_inner(
+            runtime,
+            op,
+            auth,
+            request,
+            route_inputs,
+            &mut evidence,
+        ))
+        .await;
         let mut credentials = evidence.reflection;
         credentials.extend(&evidence.sent);
         let observed_write = if route_inputs.subordinate_write {
