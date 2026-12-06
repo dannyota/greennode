@@ -78,13 +78,15 @@ impl Session {
         read: crate::discovery::ProjectRead,
     ) -> Result<crate::discovery::ProjectMetadata, Box<crate::Error>> {
         let mut jitter = || self.retry_jitter();
-        let runtime = self.runtime(ctx, &mut jitter)?;
+        let mut runtime = self.runtime(ctx, &mut jitter)?;
+        let discovery = lock.project_discovery().unwrap_or(&self.discovery);
+        runtime.discovery = Some(discovery);
         let base = self
             .endpoints()
             .vserver
             .as_ref()
             .ok_or_else(|| Box::new(crate::Error::new(crate::ErrorClass::InvalidConfig)))?;
-        self.discovery
+        discovery
             .require_with_lock(
                 runtime,
                 base,

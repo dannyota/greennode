@@ -256,6 +256,7 @@ async fn pass(
 
 mod findings;
 mod probe_status;
+mod resolved_project;
 mod revocation;
 
 #[tokio::test]

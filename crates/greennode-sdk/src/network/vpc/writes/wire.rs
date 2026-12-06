@@ -215,10 +215,13 @@ impl<'a> Write<'a> {
         };
         check(self.evidence())?;
         let session = &self.client.session;
-        let project = session
-            .require_project_id_with_evidence(self.ctx, self.reads.evidence_mut())
-            .await
-            .map_err(|err| not_sent(self.screen(*err)))?;
+        let project = match &self.locked {
+            Some(locked) => locked.project().to_owned(),
+            None => session
+                .require_project_id_with_evidence(self.ctx, self.reads.evidence_mut())
+                .await
+                .map_err(|err| not_sent(self.screen(*err)))?,
+        };
         check(self.evidence())?;
         self.check_proofs().map_err(not_sent)?;
         if self.evidence().id_reflects(&project) {
@@ -237,9 +240,14 @@ impl<'a> Write<'a> {
             .map_err(|_| input(request.id, "requires an encodable request body"))?
             .unwrap_or_default();
         let mut jitter = || session.retry_jitter();
-        let runtime = session
+        let mut runtime = session
             .runtime(self.ctx, &mut jitter)
             .map_err(|err| not_sent(self.screen(*err)))?;
+        runtime.discovery = self
+            .locked
+            .as_ref()
+            .and_then(|locked| locked.lock.project_discovery())
+            .or(runtime.discovery);
         let operation = Operation {
             id: request.id,
             template: request.template,

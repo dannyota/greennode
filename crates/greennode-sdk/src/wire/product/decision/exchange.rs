@@ -207,9 +207,19 @@ impl<'a> Exchange<'a> {
         self.pass.restart()
     }
 
+    fn validate_project(&self, project: Option<&str>) -> Result<(), Box<Error>> {
+        if self
+            .project
+            .is_some_and(|expected| Some(expected) != project)
+            || (self.resolve_project && project.is_none_or(|id| !PathIds::Strict.allows(id)))
+        {
+            return Err(self.pass.refusal());
+        }
+        Ok(())
+    }
+
     pub(crate) async fn verify(&self, evidence: &mut Evidence) -> Result<Verified<'_>, Box<Error>> {
         let route = &self.pass.route;
-        let refusal = || self.pass.refusal();
         self.pass.check_open()?;
         let clock = self.session.clock();
         if let Some(end) = self.ctx.check(clock) {
@@ -227,6 +237,7 @@ impl<'a> Exchange<'a> {
         let _guard = self.acquire_gate().await?;
         let mut sources = self.prerequisites.clone();
         if let Some(hit) = cache::lookup(route.operation, &key, &digest)? {
+            self.validate_project(hit.project.as_deref())?;
             sources.extend(&hit.sources);
             decide_with_sources(evidence, &sources, |_| ())?;
             self.pass.set_verified(digest, hit.project.clone())?;
@@ -265,9 +276,7 @@ impl<'a> Exchange<'a> {
                 (&selected, read),
             )
             .await?;
-            if self.project.is_some_and(|expected| project.id != expected) {
-                return Err(refusal());
-            }
+            self.validate_project(Some(&project.id))?;
             identity.extend(project.sources()?);
             sources.extend(project.sources()?);
             resolved = Some(project.id.clone());

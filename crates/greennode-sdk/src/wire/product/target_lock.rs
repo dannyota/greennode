@@ -167,6 +167,7 @@ pub(crate) struct TargetLock {
     _region: String,
     _product: &'static str,
     project: Option<(String, String)>,
+    verified_project: Option<std::sync::Arc<crate::discovery::Discovery>>,
     require_project_probe: bool,
     identity_gate: tokio::sync::Mutex<()>,
     state: Mutex<State>,
@@ -248,6 +249,7 @@ impl TargetLock {
             _region: region.to_owned(),
             _product: product,
             project,
+            verified_project: None,
             require_project_probe,
             identity_gate: tokio::sync::Mutex::new(()),
             state: Mutex::new(State {
@@ -532,7 +534,10 @@ impl TargetLock {
             return Err(refusal());
         }
         if state.active && self.write.project_scoped {
-            let actual = discovery.and_then(|discovery| discovery.project_snapshot().ok());
+            let actual = self
+                .project_discovery()
+                .or(discovery)
+                .and_then(|discovery| discovery.project_snapshot().ok());
             if actual.as_ref().map(|value| value.as_deref())
                 != state.origin_project.as_ref().map(|value| value.as_deref())
             {
@@ -569,7 +574,10 @@ impl TargetLock {
             return Err(refusal());
         }
         if state.active && self.write.project_scoped {
-            let actual = discovery.and_then(|discovery| discovery.project_snapshot().ok());
+            let actual = self
+                .project_discovery()
+                .or(discovery)
+                .and_then(|discovery| discovery.project_snapshot().ok());
             if actual.as_ref().map(|value| value.as_deref())
                 != state.origin_project.as_ref().map(|value| value.as_deref())
             {

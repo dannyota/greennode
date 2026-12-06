@@ -2,6 +2,8 @@ use super::*;
 use crate::testing::with_write_loopback;
 use crate::wire::product::{evidence::Evidence, exit};
 
+mod findings;
+
 const CALLER: &str = r#"{"userId":"user-1","accountId":1,"userType":"iam-user"}"#;
 const PROJECTS: &str = r#"{"projects":[{"projectId":"proj-1","region":"hcm-3"}]}"#;
 const CALLER_PATH: &str = "GET /accounts-api/v1/auth/userinfo";

@@ -168,6 +168,7 @@ pub(super) struct Reads<'a> {
     client: &'a Client,
     ctx: &'a RequestContext,
     evidence: Evidence,
+    project: Option<String>,
 }
 
 #[expect(clippy::result_large_err, reason = "SDK errors are returned by value")]
@@ -177,6 +178,7 @@ impl<'a> Reads<'a> {
             client,
             ctx,
             evidence: client.request_evidence(ctx)?,
+            project: None,
         })
     }
 
@@ -189,7 +191,12 @@ impl<'a> Reads<'a> {
             client,
             ctx,
             evidence,
+            project: None,
         }
+    }
+
+    pub(super) fn bind_project(&mut self, project: &str) {
+        self.project = Some(project.to_owned());
     }
 
     pub(super) fn into_evidence(self) -> Evidence {
@@ -306,6 +313,7 @@ impl<'a> Reads<'a> {
             session: &self.client.session,
             ctx: self.ctx,
             evidence: &mut self.evidence,
+            project: self.project.as_deref(),
         }
         .request(read, ids, &[], &source_options(sources), parse)
         .await
@@ -337,6 +345,7 @@ impl<'a> Reads<'a> {
             session: &self.client.session,
             ctx,
             evidence: &mut self.evidence,
+            project: self.project.as_deref(),
         }
         .request(
             read,
@@ -368,6 +377,7 @@ impl<'a> Reads<'a> {
             session: &self.client.session,
             ctx,
             evidence: &mut self.evidence,
+            project: self.project.as_deref(),
         }
         .response(read, ids, query, options)
         .await?;

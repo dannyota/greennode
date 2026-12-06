@@ -14,6 +14,12 @@ pub(super) struct LockedDelete {
     project_sources: crate::wire::product::guard::SourceSet,
 }
 
+impl LockedDelete {
+    pub(super) fn project(&self) -> &str {
+        &self.origin_project
+    }
+}
+
 #[expect(clippy::result_large_err, reason = "SDK errors are returned by value")]
 impl Write<'_> {
     pub(super) async fn begin_locked_delete(
@@ -83,7 +89,9 @@ impl Write<'_> {
                 true,
             ),
         )
+        .and_then(|lock| lock.with_verified_project(&project))
         .map_err(|error| *error)?;
+        self.reads.bind_project(&project);
         self.locked = Some(LockedDelete {
             lock,
             target_read: read,

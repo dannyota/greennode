@@ -391,6 +391,7 @@ pub(crate) async fn read_security_group_exposure_with_sources(
             session,
             ctx,
             evidence,
+            project: None,
         },
         id,
         attempt_check,
