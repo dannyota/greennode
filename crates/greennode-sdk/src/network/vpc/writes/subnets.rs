@@ -191,7 +191,7 @@ impl Client {
                 .await
             {
                 let trigger = match fallback_sources(failure.error()) {
-                    Ok(trigger) => trigger.cloned(),
+                    Ok(trigger) => trigger,
                     Err(crate::error::terminal::Refused) => {
                         let (error, _, dispatch) = failure.into_parts();
                         return Err(Failure::new(
@@ -206,7 +206,15 @@ impl Client {
                     && error.http_status().is_none()
                     && error
                         .api_error()
-                        .is_some_and(|api| api.observed_status().is_none());
+                        .is_some_and(|api| api.observed_status().is_none())
+                    && error
+                        .internal_detail::<super::super::wire::FallbackTarget>()
+                        .is_some_and(|target| {
+                            matches!(
+                                error.no_response_allows(&target.0, ctx, self.session.clock()),
+                                Ok(true)
+                            )
+                        });
                 if failure.write_dispatch() == WriteDispatch::MayHaveBeenSent
                     && super::wire::can_confirm(error)
                     && (network || trigger.is_some())

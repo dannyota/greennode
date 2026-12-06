@@ -1,3 +1,4 @@
+mod declared;
 mod locked;
 use locked::locked_rotating;
 mod review;

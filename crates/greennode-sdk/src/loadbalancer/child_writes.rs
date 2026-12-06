@@ -32,7 +32,6 @@ const LOAD_BALANCER: Read = Read {
     route: "v2/{}/loadBalancers/{}",
 };
 
-pub(super) use super::write::BusyRefusal;
 #[derive(Debug)]
 pub(super) struct CompleteRefusal;
 
@@ -59,6 +58,7 @@ pub(super) struct ChildWriter<'a> {
     pub(super) evidence: Evidence,
     pub(super) report_redirect: bool,
     acknowledgement: Option<AcknowledgedId>,
+    project: Option<String>,
 }
 
 pub(super) struct ReadyParent {
@@ -98,6 +98,7 @@ impl<'a> ChildWriter<'a> {
             evidence,
             report_redirect: false,
             acknowledgement: None,
+            project: None,
         })
     }
 
@@ -425,6 +426,26 @@ impl<'a> ChildWriter<'a> {
         }
     }
 
+    pub(super) fn fallback_sources(
+        &self,
+        error: &Error,
+        method: Method,
+        target: &ChildTarget<'_>,
+    ) -> Result<Option<SourceSet>, crate::error::terminal::LookupFailure> {
+        self.client.fallback_sources(
+            error,
+            (self.operation, method, target.read.route, target.ids),
+            (self.project.as_deref(), &self.evidence),
+            |_, body, evidence| {
+                crate::wire::product::response::inspect_error_body_message(
+                    body,
+                    evidence.credentials(),
+                    busy_message,
+                ) == Some(true)
+            },
+        )
+    }
+
     pub(super) async fn send<O>(
         &mut self,
         ctx: &RequestContext,
@@ -439,45 +460,34 @@ impl<'a> ChildWriter<'a> {
         } else {
             Retry::Repeatable
         };
-        let first = self
+        let failure = match self
             .send_once(ctx, &method, target, body.clone(), retry, sources)
-            .await;
-        let busy = match &first {
-            Err(failure) => match failure.error().receipt_detail::<BusyRefusal>() {
-                Ok(busy) => busy.cloned(),
-                Err(crate::error::terminal::Refused) => None,
-            },
-            Ok(_) => None,
+            .await
+        {
+            Ok(reply) => return Ok(reply),
+            Err(failure) => failure,
         };
-        let first = first.map_err(|failure| {
-            if !failure.error().receipt_refused() {
-                return failure;
+        let busy_sources = match self.fallback_sources(failure.error(), method.clone(), target) {
+            Ok(Some(sources)) => sources,
+            Ok(None) => return Err(failure),
+            Err(refusal) => {
+                let (error, partial, dispatch) = failure.into_parts();
+                return Err(Failure::new(*refusal.into_error(error), partial, dispatch));
             }
-            let (error, partial, dispatch) = failure.into_parts();
-            Failure::new(error.into_terminal(), partial, dispatch)
-        });
-        match (first, busy) {
-            (Err(failure), Some(busy)) => {
-                let busy_sources = busy
-                    .sources()
-                    .map_err(|error| Failure::new(*error, None, failure.write_dispatch()))?
-                    .clone();
-                let mut retry_gate = sources.clone();
-                retry_gate.extend(&busy_sources);
-                let retry_ready = self
-                    .ready_for_retry(ctx, busy_child, &retry_gate)
-                    .await
-                    .map_err(|error| Failure::new(*error, None, failure.write_dispatch()))?;
-                let mut retry_sources = retry_gate;
-                retry_sources.extend(&retry_ready);
-                self.send_once(ctx, &method, target, body, retry, &retry_sources)
-                    .await
-                    .map_err(|failure: Failure<O>| {
-                        Failure::new(failure.into_parts().0, None, WriteDispatch::MayHaveBeenSent)
-                    })
-            }
-            (first, _) => first,
-        }
+        };
+        let mut retry_gate = sources.clone();
+        retry_gate.extend(&busy_sources);
+        let retry_ready = self
+            .ready_for_retry(ctx, busy_child, &retry_gate)
+            .await
+            .map_err(|error| Failure::new(*error, None, failure.write_dispatch()))?;
+        let mut retry_sources = retry_gate;
+        retry_sources.extend(&retry_ready);
+        self.send_once(ctx, &method, target, body, retry, &retry_sources)
+            .await
+            .map_err(|failure: Failure<O>| {
+                Failure::new(failure.into_parts().0, None, WriteDispatch::MayHaveBeenSent)
+            })
     }
 
     pub(super) async fn send_once<O>(
@@ -503,7 +513,8 @@ impl<'a> ChildWriter<'a> {
                     WriteDispatch::NotSent,
                 )
             })?;
-        let path: Vec<_> = std::iter::once(project.as_str())
+        self.project = Some(project);
+        let path: Vec<_> = std::iter::once(self.project.as_deref().unwrap_or_default())
             .chain(target.ids.iter().map(|(_, id)| *id))
             .collect();
         screen_input(&self.evidence, path.iter().copied()).map_err(not_sent)?;
@@ -539,7 +550,10 @@ impl<'a> ChildWriter<'a> {
             runtime,
             base,
             &op,
-            &Options::with_sources(sources),
+            &Options {
+                failure_rule: super::write::busy_rule(),
+                ..Options::with_sources(sources)
+            },
             &path,
             &[],
             RouteAuth::Bearer(session.bearer_source()),
@@ -556,25 +570,27 @@ impl<'a> ChildWriter<'a> {
             return Ok(reply);
         }
         let refusal = status.is_client_error();
-        let busy = if refusal {
-            reply
-                .clean_receipt()
-                .map(|receipt| BusyRefusal::from_receipt(receipt, &self.evidence, busy_message))
-                .transpose()
-                .map_err(|error| Failure::new(*error, None, WriteDispatch::MayHaveBeenSent))?
-                .flatten()
-        } else {
-            None
-        };
         reply
             .classify(op.id, op.success, (true, false, op.retry), false)
             .map_err(|error| {
-                let mut error = self.evidence.screen_error(reply.with_absence(*error));
+                let error = reply.with_absence(*error);
+                if let Some(guard) = super::write::busy_capture_failure(
+                    &reply,
+                    &error,
+                    &self.evidence,
+                    |body, evidence| {
+                        crate::wire::product::response::inspect_error_body_message(
+                            body,
+                            evidence.credentials(),
+                            busy_message,
+                        ) == Some(true)
+                    },
+                ) {
+                    return Failure::new(*guard, None, WriteDispatch::MayHaveBeenSent);
+                }
+                let mut error = self.evidence.screen_error(error);
                 if refusal {
                     error = error.with_outer_detail(CompleteRefusal);
-                }
-                if let Some(busy) = busy {
-                    error = error.with_receipt_detail(busy);
                 }
                 Failure::new(error, None, WriteDispatch::MayHaveBeenSent)
             })?;

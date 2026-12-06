@@ -90,7 +90,7 @@ impl Client {
                 Ok(None) => return Err(failure(reads.invalid(ACL_STATE))),
                 Err(error) => {
                     let trigger = match fallback_sources(&error) {
-                        Ok(trigger) => trigger.cloned(),
+                        Ok(trigger) => trigger,
                         Err(crate::error::terminal::Refused) => {
                             return Err(failure(reads.screen(error.into_terminal())));
                         }

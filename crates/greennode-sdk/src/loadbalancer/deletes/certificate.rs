@@ -1,30 +1,150 @@
 use super::*;
 
-struct CertificateReconciliation(SourceSet);
+pub(in crate::loadbalancer) fn certificate_failure_rule()
+-> Option<crate::wire::product::options::FailureRule> {
+    crate::wire::product::options::FailureRule::range(
+        StatusCode::BAD_REQUEST,
+        StatusCode::from_u16(599).ok()?,
+        true,
+    )
+}
 
-impl crate::error::ReceiptDetail for CertificateReconciliation {}
-
-pub(in crate::loadbalancer) fn with_certificate_reconciliation(
-    reply: &crate::wire::product::sender::Response,
+pub(in crate::loadbalancer) fn preserve_certificate_failure(
     error: Error,
-    evidence: &Evidence,
+    status: StatusCode,
 ) -> Error {
-    if matches!(reply.status.as_u16(), 400 | 500..=599)
-        && let Some(receipt) = reply.clean_receipt()
-        && let Ok(proof) = receipt.guard_source((), ReceiptClass::Ordinary, evidence)
-        && let Ok(sources) = proof.sources()
-    {
-        error.with_receipt_detail(CertificateReconciliation(sources.clone()))
-    } else {
-        error
+    if !error.receipt_refused() {
+        return error;
+    }
+    let api = error
+        .chain()
+        .filter_map(Error::api_error)
+        .find(|api| api.observed_status() == Some(status.as_u16()))
+        .cloned();
+    match api {
+        Some(api) => Error::from_api(api)
+            .preserve_http_identity(&error)
+            .with_cause(error),
+        None => error,
     }
 }
 
+#[expect(
+    clippy::result_large_err,
+    reason = "The public API returns Failure by value"
+)]
 impl Client {
+    /// Deletes an unused certificate and requires a complete HTTP 204 response.
+    pub async fn delete_certificate(
+        &self,
+        ctx: &RequestContext,
+        input: DeleteCertificateInput,
+    ) -> Result<DeleteCertificateOutput, Failure<DeleteCertificateOutput>> {
+        crate::wire::product::exit::finish!("loadbalancer.DeleteCertificate", async {
+            #[cfg(any(test, feature = "test-support"))]
+            self.session
+                .record_origin_input(&input, Some(&DeleteCertificateInput::default()));
+            let id = input.certificate_id.as_str();
+            validate_ids(DELETE_CERT, &[("CertificateID", id)], PathIds::Strict)
+                .map_err(|error| not_sent(*error))?;
+            let mut evidence = Evidence::for_write();
+            let (project, project_sources) = self
+                .session
+                .require_project_id_with_sources(ctx, &mut evidence)
+                .await
+                .map_err(|error| not_sent(*error))?;
+            let base = self
+                .session
+                .endpoints()
+                .vlb
+                .as_ref()
+                .ok_or_else(|| not_sent(Error::new(ErrorClass::InvalidConfig)))?;
+            let read_target = operation::RequestTarget::new(
+                base,
+                GET_CERT,
+                Method::GET,
+                CERT_ROUTE,
+                &[&project, id],
+                &[],
+            )
+            .map_err(|error| not_sent(*error))?;
+            let delete_target = operation::RequestTarget::new(
+                base,
+                DELETE_CERT,
+                Method::DELETE,
+                CERT_ROUTE,
+                &[&project, id],
+                &[],
+            )
+            .map_err(|error| not_sent(*error))?;
+            let cert_sources = match self
+                .check_certificate(ctx, id, &project_sources, &mut evidence)
+                .await
+            {
+                Ok(sources) => sources,
+                Err(error) => {
+                    let error = if error.detail::<WriteError>().is_some() {
+                        *error
+                    } else {
+                        self.certificate_not_found(
+                            ctx,
+                            id,
+                            *error,
+                            WriteDispatch::NotSent,
+                            (&read_target, &project_sources),
+                            &mut evidence,
+                        )
+                        .await
+                    };
+                    return Err(not_sent(error));
+                }
+            };
+            let result = self
+                .send_delete::<()>(
+                    ctx,
+                    DELETE_CERT,
+                    CERT_ROUTE,
+                    id,
+                    &[StatusCode::NO_CONTENT],
+                    &cert_sources,
+                    &mut evidence,
+                )
+                .await;
+            let Err(failure) = result else {
+                return Ok(DeleteCertificateOutput {});
+            };
+            let (error, _, dispatch) = failure.into_parts();
+            if error.detail::<WriteError>() == Some(&WriteError::ResourceInUse) {
+                let mut detail = format!(
+                    "loadbalancer: certificate in use: {DELETE_CERT}: certificate {}",
+                    safe_text(id, &evidence),
+                );
+                if let Some(api) = error.api_error() {
+                    use std::fmt::Write as _;
+                    let _ = write!(detail, ": {}", api.go_text());
+                }
+                let error = local(ErrorClass::Api, &detail, &evidence).with_cause(error);
+                return Err(Failure::new(error, None, dispatch));
+            }
+            let error = self
+                .certificate_not_found(
+                    ctx,
+                    id,
+                    error,
+                    dispatch,
+                    (&delete_target, &cert_sources),
+                    &mut evidence,
+                )
+                .await;
+            Err(Failure::new(error, None, dispatch))
+        })
+    }
+
     pub(super) async fn check_certificate(
         &self,
         ctx: &RequestContext,
         id: &str,
+        prerequisites: &SourceSet,
         evidence: &mut Evidence,
     ) -> Result<SourceSet, Box<Error>> {
         let read = Read {
@@ -37,7 +157,7 @@ impl Client {
                 super::super::wire::GuardRead(&read),
                 &[("CertificateID", id)],
                 &[],
-                &SourceSet::default(),
+                prerequisites,
                 evidence,
                 |text, evidence| {
                     let cert: Certificate = super::super::guard::parse(
@@ -56,7 +176,8 @@ impl Client {
                 },
             )
             .await?;
-        let sources = guarded.sources()?.clone();
+        let mut sources = prerequisites.clone();
+        sources.extend(guarded.sources()?);
         let cert = guarded.into_checked(evidence)?;
         if cert.in_use {
             let message =
@@ -76,42 +197,72 @@ impl Client {
         id: &str,
         error: Error,
         dispatch: WriteDispatch,
+        (target, prerequisites): (&operation::RequestTarget, &SourceSet),
         evidence: &mut Evidence,
     ) -> Error {
         use crate::wire::product::operation::{RefusedGuard, TerminalGuardRedirect};
         let mut error = error;
         let unresolved_404 = crate::wire::product::absence::is_not_found_diagnostic(&error);
-        let reconciliation = match error.receipt_detail::<CertificateReconciliation>() {
-            Ok(proof) => proof.map(|proof| proof.0.clone()),
-            Err(crate::error::terminal::Refused)
-                if !unresolved_404
-                    || TerminalGuardRedirect::is_in(&error)
-                    || error.has_class(ErrorClass::InvalidInput)
-                    || error.has_identity(ErrorClass::Cancelled)
-                    || error.has_identity(ErrorClass::DeadlineExceeded) =>
+        let fixed_reconciliation = if error.receipt_refused() {
+            if !unresolved_404
+                || TerminalGuardRedirect::is_in(&error)
+                || error.has_class(ErrorClass::InvalidInput)
+                || error.has_identity(ErrorClass::Cancelled)
+                || error.has_identity(ErrorClass::DeadlineExceeded)
             {
                 return evidence.screen_error(error.into_terminal());
             }
-            Err(crate::error::terminal::Refused) if dispatch == WriteDispatch::MayHaveBeenSent => {
+            if dispatch == WriteDispatch::MayHaveBeenSent {
                 error = error.into_terminal();
-                None
-            }
-            Err(crate::error::terminal::Refused) => {
+                true
+            } else {
                 return evidence.screen_error(
                     crate::wire::product::operation::unsafe_guard_response(GET_CERT)
                         .with_cause(error.into_terminal()),
                 );
             }
+        } else {
+            false
         };
         if crate::confirms_absence(&error, DELETE_CERT, "DELETE", CERT_ROUTE)
             || crate::confirms_absence(&error, GET_CERT, "GET", CERT_ROUTE)
             || TerminalGuardRedirect::is_in(&error)
             || error.has_class(ErrorClass::InvalidInput)
-            || !(unresolved_404 || reconciliation.is_some())
         {
             return evidence.screen_error(error);
         }
-        let trigger = reconciliation.unwrap_or_default();
+        let reconciliation = if fixed_reconciliation {
+            Some(SourceSet::default())
+        } else {
+            match error.no_response_allows(target, ctx, self.session.clock()) {
+                Ok(true) => Some(SourceSet::default()),
+                Ok(false) => {
+                    let status = error
+                        .api_error()
+                        .and_then(crate::ApiError::observed_response_status)
+                        .and_then(|status| StatusCode::from_u16(status).ok());
+                    match status {
+                        Some(status) => {
+                            match error.declared_failure_sources(status, target, |_| true) {
+                                Ok(sources) => sources,
+                                Err(refusal) => {
+                                    return evidence.screen_error(*refusal.into_error(error));
+                                }
+                            }
+                        }
+                        None => None,
+                    }
+                }
+                Err(refusal) => return evidence.screen_error(*refusal.into_error(error)),
+            }
+        };
+        if !(unresolved_404 || reconciliation.is_some()) {
+            return evidence.screen_error(error);
+        }
+        let mut trigger = prerequisites.clone();
+        if let Some(reconciliation) = reconciliation {
+            trigger.extend(&reconciliation);
+        }
         let inventory = self.certificate_absent(ctx, id, &trigger, evidence).await;
         let terminal = inventory
             .as_ref()
@@ -233,6 +384,18 @@ mod receipt_refusal_tests {
     use crate::wire::test_server::{Response, Server};
     use crate::{Config, ConfigOptions, EndpointOverrides, Secret};
 
+    fn target(client: &Client) -> operation::RequestTarget {
+        operation::RequestTarget::new(
+            client.session.endpoints().vlb.as_ref().unwrap(),
+            GET_CERT,
+            Method::GET,
+            CERT_ROUTE,
+            &["proj-1", "cert-1"],
+            &[],
+        )
+        .unwrap()
+    }
+
     #[tokio::test]
     async fn cancellation_and_deadline_remain_unchanged_at_certificate_preflight() {
         let server = Server::start(vec![]);
@@ -255,6 +418,7 @@ mod receipt_refusal_tests {
                     "cert-1",
                     Error::new(class),
                     WriteDispatch::NotSent,
+                    (&target(&client), &SourceSet::default()),
                     &mut Evidence::for_write(),
                 )
                 .await;
@@ -295,6 +459,7 @@ mod receipt_refusal_tests {
                 "cert-1",
                 error,
                 WriteDispatch::NotSent,
+                (&target(&client), &SourceSet::default()),
                 &mut Evidence::for_write(),
             )
             .await;

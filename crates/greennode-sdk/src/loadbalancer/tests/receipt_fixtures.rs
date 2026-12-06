@@ -88,3 +88,34 @@ async fn credential_exhaustion_names_list_pools() {
         "loadbalancer.ListPools"
     );
 }
+
+pub(super) async fn with_retained_receipts<T>(count: usize, work: impl Future<Output = T>) -> T {
+    crate::wire::product::exit::scope(async {
+        let retained = crate::wire::product::evidence::Evidence::new();
+        let _kept: Vec<_> = (0..count)
+            .filter_map(|_| retained.retain_test_receipt("test.guard", b"{}"))
+            .collect();
+        work.await
+    })
+    .await
+}
+
+pub(super) fn assert_guard_mapping<T>(failure: &crate::Failure<T>, class: ErrorClass) {
+    let error = failure.error();
+    assert_eq!(error.class(), class);
+    let api = error.api_error().unwrap();
+    assert_eq!(api.code(), "InvalidResponse");
+    assert_eq!(api.status(), None);
+    assert_eq!(api.message(), "response failed validation; body withheld");
+    assert_eq!(failure.write_dispatch(), WriteDispatch::MayHaveBeenSent);
+}
+
+pub(super) fn assert_conflict_mapping<T>(failure: &crate::Failure<T>, message: &str) {
+    let error = failure.error();
+    assert_eq!(error.class(), ErrorClass::Api);
+    let api = error.api_error().unwrap();
+    assert_eq!(api.code(), "Conflict");
+    assert_eq!(api.status(), Some(409));
+    assert_eq!(api.message(), message);
+    assert_eq!(failure.write_dispatch(), WriteDispatch::MayHaveBeenSent);
+}

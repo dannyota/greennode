@@ -221,7 +221,15 @@ pub(crate) fn inspect_error_message<T>(
     credentials: &SentCredentials,
     predicate: impl FnOnce(&str) -> T,
 ) -> Option<T> {
-    full_error::inspect_error_message(receipt.body(), |message| {
+    inspect_error_body_message(receipt.body(), credentials, predicate)
+}
+
+pub(crate) fn inspect_error_body_message<T>(
+    body: &[u8],
+    credentials: &SentCredentials,
+    predicate: impl FnOnce(&str) -> T,
+) -> Option<T> {
+    full_error::inspect_error_message(body, |message| {
         decision_text(message, credentials).map(|text| predicate(text.as_str()))
     })
     .flatten()

@@ -438,6 +438,11 @@ impl Client {
             &Options {
                 terminal_redirect: require_complete,
                 target_lock,
+                failure_rule: if require_complete && read.id == super::deletes::GET_CERT {
+                    super::deletes::certificate_failure_rule()
+                } else {
+                    None
+                },
                 ..Options::with_sources(sources)
             },
             &path,
@@ -462,24 +467,32 @@ impl Client {
         } else {
             None
         };
-        received
-            .classify(
+        let classified = if require_complete && read.id == super::deletes::GET_CERT {
+            received.classify_with_source(
+                read.id,
+                operation.success,
+                (true, false, operation.retry),
+                &[],
+                evidence,
+            )
+        } else {
+            received.classify(
                 read.id,
                 operation.success,
                 (true, false, operation.retry),
                 false,
             )
-            .map_err(|error| {
-                let mut error = *screen(received.with_absence(*error));
-                if let Some((in_use, source)) = in_use {
-                    error = error.with_outer_detail(in_use).with_receipt_detail(source);
-                }
-                if require_complete && read.id == super::deletes::GET_CERT {
-                    error =
-                        super::deletes::with_certificate_reconciliation(&received, error, evidence);
-                }
-                Box::new(error)
-            })?;
+        };
+        classified.map_err(|error| {
+            let mut error = *screen(received.with_absence(*error));
+            if require_complete && read.id == super::deletes::GET_CERT {
+                error = super::deletes::preserve_certificate_failure(error, status);
+            }
+            if let Some((in_use, source)) = in_use {
+                error = error.with_outer_detail(in_use).with_receipt_detail(source);
+            }
+            Box::new(error)
+        })?;
         Ok(received)
     }
 }

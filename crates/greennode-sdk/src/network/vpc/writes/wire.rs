@@ -22,7 +22,7 @@ use crate::wire::product::{
 use crate::{ApiError, Error, ErrorClass, Failure, RecoveryAdvice, RequestContext, WriteDispatch};
 
 use super::super::super::{Client, inventory::acknowledgement_refusal, wire::Fields};
-use super::super::wire::{Reads, attach_fallback_source};
+use super::super::wire::{FallbackTarget, Reads};
 use super::poll::WriteSources;
 
 #[cfg(test)]
@@ -281,6 +281,10 @@ impl<'a> Write<'a> {
                 .map(|locked| &locked.lock),
             attempt_check: Some(AttemptCheck(&attempt)),
             identifier_paths: identifiers,
+            failure_rule: request
+                .checks_inventory_on_server_error
+                .then(|| FallbackTarget::rule(request.id == "network.DeleteSubnet"))
+                .flatten(),
             ..Options::with_sources(&sources)
         };
         let base = self.client.vserver_inventory_base().map_err(not_sent)?;
@@ -321,6 +325,11 @@ impl<'a> Write<'a> {
             } else {
                 error
             };
+            let error = if request.checks_inventory_on_server_error {
+                FallbackTarget::attach(error, base, &operation, &path)
+            } else {
+                error
+            };
             Failure::new(error, None, dispatch)
         })?;
         let rules = (true, request.withheld.is_some(), operation.retry);
@@ -334,14 +343,7 @@ impl<'a> Write<'a> {
                 }
                 let error = withhold(*error, request);
                 let error = if request.checks_inventory_on_server_error {
-                    attach_fallback_source(
-                        error,
-                        &reply,
-                        &operation,
-                        (base, &path),
-                        rules,
-                        self.evidence(),
-                    )
+                    FallbackTarget::attach(error, base, &operation, &path)
                 } else {
                     error
                 };

@@ -152,6 +152,17 @@ impl Response {
                 .as_ref()
                 .and_then(|(index, _)| index.receipt_pool())
         });
+        let refusal_error = |mut error: crate::Error, refusal: crate::Error| {
+            if self
+                .failure_rule
+                .is_some_and(|rule| rule.preserves_response_error())
+            {
+                error.remove_receipt_handles();
+                error.with_cause(refusal)
+            } else {
+                refusal.with_cause(error.without_authorizing_receipts())
+            }
+        };
         match self.capture_classified(Some(operation), &[], pool) {
             Some(Ok(source)) => {
                 if absence::is_not_found_status(self.status) {
@@ -159,9 +170,8 @@ impl Response {
                 }
                 error.with_classified_source(source)
             }
-            Some(Err(refusal)) => refusal.with_cause(error.without_authorizing_receipts()),
-            None => operation::unsafe_guard_response(operation)
-                .with_cause(error.without_authorizing_receipts()),
+            Some(Err(refusal)) => refusal_error(error, *refusal),
+            None => refusal_error(error, operation::unsafe_guard_response(operation)),
         }
     }
 }

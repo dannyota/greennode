@@ -1,5 +1,207 @@
 use super::*;
 
+async fn certificate_failure_checks_inventory(dispatched: bool, no_response: bool) {
+    let mut replies = Vec::new();
+    if dispatched {
+        replies.push(response("200 OK", r#"{"uuid":"cert-1","inUse":false}"#));
+    }
+    if no_response {
+        replies.extend((0..4).map(|_| Response::Close));
+    } else {
+        replies.push(response("403 Forbidden", r#"{"message":"denied"}"#));
+    }
+    replies.push(response(
+        "200 OK",
+        r#"{"listData":[],"page":1,"pageSize":10000,"totalPage":0,"totalItem":0}"#,
+    ));
+    let server = Server::start(replies);
+    let failure = client_with_options(
+        &server,
+        CANARY,
+        ConfigOptions::default().with_clock(crate::testing::retry_clock()),
+    )
+    .delete_certificate(
+        &RequestContext::new().0,
+        DeleteCertificateInput {
+            certificate_id: "cert-1".into(),
+        },
+    )
+    .await
+    .unwrap_err();
+    assert!(failure.error().has_class(ErrorClass::NotFound));
+    assert_eq!(
+        failure.write_dispatch(),
+        if dispatched {
+            WriteDispatch::MayHaveBeenSent
+        } else {
+            WriteDispatch::NotSent
+        }
+    );
+    let heads = server.heads();
+    assert_eq!(
+        heads.len(),
+        2 + usize::from(dispatched) + 3 * usize::from(no_response)
+    );
+    assert!(
+        heads
+            .last()
+            .unwrap()
+            .starts_with(b"GET /regional/v2/proj-1/cas?name=&page=1&size=10000 ")
+    );
+}
+
+#[tokio::test]
+async fn certificate_preread_403_checks_inventory() {
+    certificate_failure_checks_inventory(false, false).await;
+}
+
+#[tokio::test]
+async fn certificate_delete_403_checks_inventory() {
+    certificate_failure_checks_inventory(true, false).await;
+}
+
+#[tokio::test]
+async fn certificate_preread_no_response_checks_inventory() {
+    certificate_failure_checks_inventory(false, true).await;
+}
+
+#[tokio::test]
+async fn certificate_delete_no_response_checks_inventory() {
+    certificate_failure_checks_inventory(true, true).await;
+}
+
+#[tokio::test]
+async fn certificate_failed_reply_is_rechecked_before_inventory() {
+    for dispatched in [false, true] {
+        let mut replies = Vec::new();
+        if dispatched {
+            replies.push(response("200 OK", r#"{"uuid":"cert-1","inUse":false}"#));
+        }
+        replies.push(response(
+            "403 Forbidden",
+            r#"{"note":"confirmation-bearer"}"#,
+        ));
+        replies.push(response(
+            "200 OK",
+            r#"{"listData":[],"page":1,"pageSize":10000,"totalPage":0,"totalItem":0}"#,
+        ));
+        let server = Server::start(replies);
+        let failure =
+            super::receipt_fixtures::rotating_client(&server, 1 + usize::from(dispatched))
+                .delete_certificate(
+                    &RequestContext::new().0,
+                    DeleteCertificateInput {
+                        certificate_id: "cert-1".into(),
+                    },
+                )
+                .await
+                .unwrap_err();
+        assert!(!failure.error().has_class(ErrorClass::NotFound));
+        assert!(failure.error().has_class(ErrorClass::PermissionDenied));
+        assert_eq!(
+            failure.write_dispatch(),
+            if dispatched {
+                WriteDispatch::MayHaveBeenSent
+            } else {
+                WriteDispatch::NotSent
+            }
+        );
+        assert_eq!(server.requests(), 1 + usize::from(dispatched));
+        assert!(!format!("{failure:?}").contains("confirmation-bearer"));
+    }
+}
+
+#[tokio::test]
+async fn certificate_clean_failure_needs_complete_inventory() {
+    for dispatched in [false, true] {
+        let mut replies = Vec::new();
+        if dispatched {
+            replies.push(response("200 OK", r#"{"uuid":"cert-1","inUse":false}"#));
+        }
+        replies.push(response("403 Forbidden", r#"{"message":"denied"}"#));
+        replies.push(response(
+            "200 OK",
+            r#"{"listData":[],"page":1,"pageSize":10000,"totalPage":2,"totalItem":3}"#,
+        ));
+        let server = Server::start(replies);
+        let failure = client(&server, CANARY)
+            .delete_certificate(
+                &RequestContext::new().0,
+                DeleteCertificateInput {
+                    certificate_id: "cert-1".into(),
+                },
+            )
+            .await
+            .unwrap_err();
+        assert!(!failure.error().has_class(ErrorClass::NotFound));
+        assert_eq!(
+            failure
+                .error()
+                .api_error()
+                .and_then(crate::ApiError::status),
+            Some(403)
+        );
+        assert_eq!(server.requests(), 2 + usize::from(dispatched));
+    }
+}
+
+#[tokio::test]
+async fn certificate_delete_redirect_stops_before_inventory() {
+    let server = Server::start(vec![
+        response("200 OK", r#"{"uuid":"cert-1","inUse":false}"#),
+        Response::Http {
+            status: "307 Temporary Redirect".into(),
+            headers: vec![
+                ("Location".into(), "/other".into()),
+                ("Content-Length".into(), "0".into()),
+            ],
+            body: Vec::new(),
+        },
+        response(
+            "200 OK",
+            r#"{"listData":[],"page":1,"pageSize":10000,"totalPage":0,"totalItem":0}"#,
+        ),
+    ]);
+    let failure = client(&server, CANARY)
+        .delete_certificate(
+            &RequestContext::new().0,
+            DeleteCertificateInput {
+                certificate_id: "cert-1".into(),
+            },
+        )
+        .await
+        .unwrap_err();
+    assert!(!failure.error().has_class(ErrorClass::NotFound));
+    assert_eq!(failure.write_dispatch(), WriteDispatch::MayHaveBeenSent);
+    assert_eq!(server.requests(), 2);
+}
+
+#[tokio::test]
+async fn certificate_reflected_inventory_never_proves_absence() {
+    for dispatched in [false, true] {
+        let mut replies = Vec::new();
+        if dispatched {
+            replies.push(response("200 OK", r#"{"uuid":"cert-1","inUse":false}"#));
+        }
+        replies.push(response("403 Forbidden", r#"{"message":"denied"}"#));
+        replies.push(response("200 OK", r#"{"listData":[],"page":1,"pageSize":10000,"totalPage":0,"totalItem":0,"note":"confirmation-bearer"}"#));
+        let server = Server::start(replies);
+        let failure =
+            super::receipt_fixtures::rotating_client(&server, 1 + usize::from(dispatched))
+                .delete_certificate(
+                    &RequestContext::new().0,
+                    DeleteCertificateInput {
+                        certificate_id: "cert-1".into(),
+                    },
+                )
+                .await
+                .unwrap_err();
+        assert!(!failure.error().has_class(ErrorClass::NotFound));
+        assert_eq!(server.requests(), 2 + usize::from(dispatched));
+        assert!(!format!("{failure:?}").contains("confirmation-bearer"));
+    }
+}
+
 #[tokio::test]
 async fn certificate_inventory_admission_refusal_preserves_delete_error() {
     let server = Server::start(vec![

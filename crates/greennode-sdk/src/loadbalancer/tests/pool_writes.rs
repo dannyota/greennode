@@ -354,10 +354,16 @@ async fn busy_retry_rejects_a_reflection_in_an_unused_field() {
         response("200 OK", PARENT),
         response("202 Accepted", r#"{"uuid":"pool-1"}"#),
     ]);
-    let result = client(&server, CANARY)
+    let failure = client(&server, CANARY)
         .create_pool(&RequestContext::new().0, create(true))
-        .await;
-    assert!(result.is_err());
+        .await
+        .unwrap_err();
+    assert_eq!(failure.error().class(), ErrorClass::Api);
+    let api = failure.error().api_error().unwrap();
+    assert_eq!(api.status(), Some(409));
+    assert_eq!(api.code(), "Conflict");
+    assert_eq!(api.message(), "load balancer is not ready");
+    assert_eq!(failure.write_dispatch(), WriteDispatch::MayHaveBeenSent);
     assert_eq!(server.requests(), 2);
 }
 
@@ -430,5 +436,64 @@ async fn child_create_rechecks_the_acknowledgement_before_confirming() {
     assert!(failure.error().has_identity(ErrorClass::NotSettled));
     assert_eq!(failure.write_dispatch(), WriteDispatch::MayHaveBeenSent);
     assert!(failure.partial().is_none());
+    assert_eq!(server.requests(), 2);
+}
+
+#[tokio::test]
+async fn non_busy_conflict_never_resends_the_pool_create() {
+    let server = Server::start(vec![
+        response("200 OK", PARENT),
+        response("409 Conflict", r#"{"message":"pool name already exists"}"#),
+        response("200 OK", PARENT),
+        response("202 Accepted", r#"{"uuid":"pool-1"}"#),
+    ]);
+    let failure = client(&server, CANARY)
+        .create_pool(&RequestContext::new().0, create(true))
+        .await
+        .unwrap_err();
+    assert_eq!(failure.error().api_error().unwrap().status(), Some(409));
+    assert_eq!(failure.write_dispatch(), WriteDispatch::MayHaveBeenSent);
+    assert!(!failure.error().receipt_refused());
+    assert_eq!(server.requests(), 2);
+}
+
+#[tokio::test]
+async fn pool_create_with_a_full_receipt_pool_and_clean_busy_keeps_the_guard_mapping() {
+    let server = Server::start(vec![
+        response("200 OK", PARENT),
+        response(
+            "409 Conflict",
+            r#"{"message":"load balancer is not ready"}"#,
+        ),
+        response("200 OK", PARENT),
+        response("202 Accepted", r#"{"uuid":"pool-1"}"#),
+    ]);
+    let client = client(&server, CANARY);
+    let (ctx, _) = RequestContext::new();
+    let failure = super::receipt_fixtures::with_retained_receipts(511, async {
+        client.create_pool(&ctx, create(true)).await
+    })
+    .await
+    .unwrap_err();
+    super::receipt_fixtures::assert_guard_mapping(&failure, ErrorClass::InvalidInput);
+    assert_eq!(server.requests(), 2);
+}
+
+#[tokio::test]
+async fn pool_create_with_a_full_receipt_pool_and_clean_non_busy_keeps_the_conflict_error() {
+    let server = Server::start(vec![
+        response("200 OK", PARENT),
+        response("409 Conflict", r#"{"message":"name exists"}"#),
+        response("200 OK", PARENT),
+        response("202 Accepted", r#"{"uuid":"pool-1"}"#),
+    ]);
+    let client = client(&server, CANARY);
+    let (ctx, _) = RequestContext::new();
+    let failure = super::receipt_fixtures::with_retained_receipts(511, async {
+        client.create_pool(&ctx, create(true)).await
+    })
+    .await
+    .unwrap_err();
+    super::receipt_fixtures::assert_conflict_mapping(&failure, "name exists");
     assert_eq!(server.requests(), 2);
 }

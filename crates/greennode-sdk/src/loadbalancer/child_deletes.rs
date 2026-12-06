@@ -8,7 +8,7 @@ mod send;
 mod timing;
 mod types;
 pub(super) use reply::valid_progress;
-use reply::{Child, busy, message_has_phrase};
+use reply::{Child, busy};
 pub use types::*;
 
 use timing::{check_confirm_time, check_ready_time};
@@ -47,8 +47,6 @@ const LISTENERS: Read = Read {
 };
 const INTERVAL: Duration = Duration::from_secs(5);
 const BOUND: Duration = Duration::from_secs(10 * 60);
-
-use super::write::BusyRefusal;
 
 type ChildFailure<T> = Result<T, Failure<T>>;
 
@@ -266,34 +264,40 @@ impl Client {
         }
         let pool_sources = write_sources.clone();
 
+        let mut project = None;
         let first = self
             .send_child_delete(
                 ctx,
                 &child,
-                (&write_sources, bound.as_ref().map(|bound| &bound.lock)),
+                (
+                    &write_sources,
+                    bound.as_ref().map(|bound| &bound.lock),
+                    &mut project,
+                ),
                 &mut evidence,
             )
             .await;
-        let busy = match &first {
-            Err(failure) => match failure.error().receipt_detail::<BusyRefusal>() {
-                Ok(busy) => busy.cloned(),
-                Err(crate::error::terminal::Refused) => None,
+        let (first, busy) = match first {
+            Err(failure) => match self.fallback_sources(
+                failure.error(),
+                (child.operation, Method::DELETE, child.read.route, child.ids),
+                (project.as_deref(), &evidence),
+                |status, body, evidence| reply::busy_refusal(&child, status, body, evidence),
+            ) {
+                Ok(busy) => (Err(failure), busy),
+                Err(refusal) => {
+                    let (error, partial, dispatch) = failure.into_parts();
+                    (
+                        Err(Failure::new(*refusal.into_error(error), partial, dispatch)),
+                        None,
+                    )
+                }
             },
-            Ok(_) => None,
+            Ok(reply) => (Ok(reply), None),
         };
-        let first = first.map_err(|failure| {
-            if !failure.error().receipt_refused() {
-                return failure;
-            }
-            let (error, partial, dispatch) = failure.into_parts();
-            Failure::new(error.into_terminal(), partial, dispatch)
-        });
         match (first, busy) {
             (Err(failure), Some(busy)) => {
-                let busy_sources = busy
-                    .sources()
-                    .map_err(|error| Failure::new(*error, None, failure.write_dispatch()))?
-                    .clone();
+                let busy_sources = busy;
                 let mut retry_gate = pool_sources;
                 retry_gate.extend(&busy_sources);
                 let retry_ready = self
@@ -351,7 +355,11 @@ impl Client {
                 self.send_child_delete(
                     ctx,
                     &child,
-                    (&retry_sources, bound.as_ref().map(|bound| &bound.lock)),
+                    (
+                        &retry_sources,
+                        bound.as_ref().map(|bound| &bound.lock),
+                        &mut project,
+                    ),
                     &mut evidence,
                 )
                 .await

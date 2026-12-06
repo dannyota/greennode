@@ -394,7 +394,7 @@ impl<'a> Write<'a> {
             return result;
         };
         let trigger = match fallback_sources(&error) {
-            Ok(trigger) => trigger.cloned(),
+            Ok(trigger) => trigger,
             Err(crate::error::terminal::Refused) => return Err(self.screen(error.into_terminal())),
         };
         if let Some(trigger) = trigger {

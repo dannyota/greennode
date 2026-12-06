@@ -117,7 +117,7 @@ impl Client {
                 return Err(Failure::new(busy.with_cause(error), None, dispatch));
             }
             let trigger = match fallback_sources(&error) {
-                Ok(trigger) => trigger.cloned(),
+                Ok(trigger) => trigger,
                 Err(crate::error::terminal::Refused) => {
                     return Err(Failure::new(
                         write.screen(error.into_terminal()),

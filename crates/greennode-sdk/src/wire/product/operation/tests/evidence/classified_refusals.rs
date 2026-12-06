@@ -403,3 +403,49 @@ fn refusal_mappers_keep_original_and_fresh_error_roles() {
     assert_eq!(mapped.api_error().unwrap().code(), "Denied");
     assert!(mapped.internal_detail::<DecodeFailure>().is_some());
 }
+
+#[tokio::test]
+async fn declared_capture_refusal_option_preserves_original_diagnostic() {
+    for preserve in [false, true] {
+        let server = Server::start(vec![response(
+            "500 Internal Server Error",
+            br#"{"code":"E500","message":"service error"}"#,
+        )]);
+        exit::scope(async {
+            let filler = Evidence::new();
+            let _held: Vec<_> = (0..512)
+                .map(|_| filler.retain_test_receipt("test.occupy", b"{}").unwrap())
+                .collect();
+            let mut rule =
+                FailureRule::statuses(&[StatusCode::INTERNAL_SERVER_ERROR], false).unwrap();
+            if preserve {
+                rule = rule.preserve_response_error();
+            }
+            let empty = SourceSet::default();
+            let options = Options {
+                failure_rule: Some(rule),
+                ..Options::with_sources(&empty)
+            };
+            let failure = call_evidence(
+                &server,
+                &declaration(),
+                &options,
+                "one",
+                "toy-first",
+                &mut Evidence::new(),
+            )
+            .await
+            .unwrap_err();
+            let error = failure.error();
+            assert!(error.receipt_refused());
+            assert!(error.check_receipt_refusal().is_err());
+            assert_eq!(
+                error.api_error().unwrap().code(),
+                if preserve { "E500" } else { "InvalidResponse" }
+            );
+            assert!(error.classified_source().is_err());
+            assert_eq!(server.requests(), 1);
+        })
+        .await;
+    }
+}

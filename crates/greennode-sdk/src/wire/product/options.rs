@@ -103,6 +103,7 @@ enum FailureStatuses {
 pub(crate) struct FailureRule {
     statuses: FailureStatuses,
     no_response: bool,
+    preserve_response_error: bool,
 }
 
 impl FailureRule {
@@ -116,6 +117,7 @@ impl FailureRule {
             .then_some(Self {
                 statuses: FailureStatuses::Set(statuses),
                 no_response,
+                preserve_response_error: false,
             })
     }
 
@@ -127,7 +129,17 @@ impl FailureRule {
         (first.as_u16() >= 400 && last.as_u16() <= 599 && first <= last).then_some(Self {
             statuses: FailureStatuses::Range(first, last),
             no_response,
+            preserve_response_error: false,
         })
+    }
+
+    pub(crate) fn preserve_response_error(mut self) -> Self {
+        self.preserve_response_error = true;
+        self
+    }
+
+    pub(super) fn preserves_response_error(self) -> bool {
+        self.preserve_response_error
     }
 
     pub(crate) fn permits(self, status: http::StatusCode) -> bool {

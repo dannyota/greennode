@@ -21,7 +21,7 @@ use super::super::{
 };
 
 mod raw;
-pub(super) use raw::{RawRead, attach_fallback_source, fallback_sources, text as read_text};
+pub(super) use raw::{FallbackTarget, RawRead, fallback_sources, text as read_text};
 
 const CAP: usize = 8 << 20;
 const MAX_PAGES: i64 = 50;

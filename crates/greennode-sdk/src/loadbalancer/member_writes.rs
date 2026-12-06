@@ -9,8 +9,7 @@ use crate::wire::product::{evidence::Evidence, redirect::Retry};
 use crate::{Error, ErrorClass, Failure, RequestContext, WriteDispatch};
 
 use super::child_writes::{
-    BOUND, BusyRefusal, ChildTarget, ChildWriter, CompleteRefusal, WriteResult, encode_body,
-    not_sent,
+    BOUND, ChildTarget, ChildWriter, CompleteRefusal, WriteResult, encode_body, not_sent,
 };
 use super::deletes::{context_error, local, safe_text};
 use super::member_state::{self, Entry, MEMBERS, default_port, default_weight, key};
@@ -302,12 +301,22 @@ impl Client {
             let sent = send_replacement(ctx, &pre, &mut write, &route, encoded, &prepare_sources)
                 .await
                 .map_err(|error| Failure::new(*error, None, previous))?;
-            let busy = match &sent {
-                Err(failure) => match failure.error().receipt_detail::<BusyRefusal>() {
-                    Ok(busy) => busy.cloned(),
-                    Err(crate::error::terminal::Refused) => None,
-                },
-                Ok(_) => None,
+            let sent = match sent {
+                Err(failure) if previous == WriteDispatch::NotSent => {
+                    match write.fallback_sources(failure.error(), Method::PUT, &route) {
+                        Ok(Some(sources)) => {
+                            retry_gate = sources;
+                            previous = failure.write_dispatch();
+                            continue;
+                        }
+                        Ok(None) => Err(failure),
+                        Err(refusal) => {
+                            let (error, partial, dispatch) = failure.into_parts();
+                            Err(Failure::new(*refusal.into_error(error), partial, dispatch))
+                        }
+                    }
+                }
+                other => other,
             };
             let sent = sent.map_err(|failure| {
                 if !failure.error().receipt_refused() {
@@ -316,17 +325,6 @@ impl Client {
                 let (error, partial, dispatch) = failure.into_parts();
                 Failure::new(error.into_terminal(), partial, dispatch)
             });
-            if let Err(failure) = &sent
-                && previous == WriteDispatch::NotSent
-                && let Some(busy) = busy
-            {
-                retry_gate = busy
-                    .sources()
-                    .map_err(|error| Failure::new(*error, None, failure.write_dispatch()))?
-                    .clone();
-                previous = failure.write_dispatch();
-                continue;
-            }
             let (result, dispatch) = match sent {
                 Ok(_) => {
                     let result = if selection.no_wait {
