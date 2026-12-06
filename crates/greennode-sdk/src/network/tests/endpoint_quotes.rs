@@ -589,3 +589,77 @@ async fn concurrent_cold_endpoint_quote_uses_its_own_region_receipt() {
         );
     }
 }
+
+#[tokio::test]
+async fn endpoint_failed_region_fallback_is_uncached_and_rechecked() {
+    use super::paid_receipts::{LATER, rotated_options};
+
+    for extra in ["ordinary fixture value", LATER] {
+        let body = serde_json::json!({"ignored": extra}).to_string();
+        let detail = include_str!("../../../tests/fixtures/network/get_endpoint.json");
+        let server = Server::start(vec![
+            response("403 Forbidden", &body),
+            response("200 OK", detail),
+            response("403 Forbidden", "{}"),
+            response("200 OK", detail),
+        ]);
+        let options = rotated_options(1).with_project_id("proj-1".into());
+        let config =
+            Config::new(with_product_loopback(Product::Vnetwork, options, &server)).unwrap();
+        let client = Client::new(&config);
+        let ctx = RequestContext::new().0;
+        let result = client
+            .get_endpoint(&ctx, GetEndpointInput::new("endpoint-1"))
+            .await;
+        if extra == LATER {
+            assert!(result.is_err());
+            assert_eq!(server.requests(), 1);
+        } else {
+            assert!(result.is_ok());
+            assert!(
+                client
+                    .get_endpoint(&ctx, GetEndpointInput::new("endpoint-1"))
+                    .await
+                    .is_ok()
+            );
+            assert_eq!(server.requests(), 4);
+            let heads = server.heads();
+            assert!(heads[0].starts_with(b"GET /vnetwork/v1/regions "));
+            assert!(heads[1].starts_with(b"GET /vnetwork/v1/hcm-3/proj-1/endpoints/endpoint-1 "));
+            assert!(heads[2].starts_with(b"GET /vnetwork/v1/regions "));
+        }
+    }
+}
+
+#[tokio::test]
+async fn endpoint_region_no_response_uses_fallback() {
+    let detail = include_str!("../../../tests/fixtures/network/get_endpoint.json");
+    let server = Server::start(vec![
+        Response::Close,
+        Response::Close,
+        Response::Close,
+        Response::Close,
+        response("200 OK", detail),
+    ]);
+    let options = ConfigOptions::default()
+        .with_region("hcm-3".into())
+        .with_project_id("proj-1".into())
+        .with_static_token(Secret::new("xyz"))
+        .with_clock(crate::testing::retry_clock());
+    let config = Config::new(with_product_loopback(Product::Vnetwork, options, &server)).unwrap();
+    let client = Client::new(&config);
+    let result = client
+        .get_endpoint(
+            &RequestContext::new().0,
+            GetEndpointInput::new("endpoint-1"),
+        )
+        .await;
+    assert!(
+        result.is_ok(),
+        "requests: {}, error: {:?}",
+        server.requests(),
+        result.err().map(|failure| failure.error().class())
+    );
+    assert_eq!(server.requests(), 5);
+    assert!(server.heads()[4].starts_with(b"GET /vnetwork/v1/hcm-3/proj-1/endpoints/endpoint-1 "));
+}
