@@ -6,13 +6,9 @@ mod request;
 mod tests;
 
 pub(crate) use cache::{CacheKey, Hit};
+pub(crate) use exchange::Exchange;
 pub(in crate::wire::product) use exchange::Selected;
-#[allow(
-    unused_imports,
-    reason = "Services adopt the exchange one decision at a time"
-)]
-pub(crate) use exchange::{Exchange, Verified};
-pub(crate) use identity::{CallerIdentity, Gate, read_caller};
+pub(crate) use identity::{CallerIdentity, Gate, ProbeStatus, read_caller};
 pub(in crate::wire::product) use request::admit;
 
 use super::{exit, operation, options::Options};
@@ -63,6 +59,12 @@ impl State {
 pub(in crate::wire::product) struct Scope {
     gate: std::sync::Arc<tokio::sync::Mutex<()>>,
     state: Mutex<State>,
+}
+
+pub(crate) fn probe_status(error: &Error) -> Option<u16> {
+    error
+        .internal_detail::<ProbeStatus>()
+        .map(|probe| probe.status)
 }
 
 pub(crate) fn revoked() -> bool {
@@ -133,6 +135,7 @@ pub(crate) struct Pass {
     operation: &'static str,
     route: Route,
     base: String,
+    probes: (String, String),
     expected: Option<String>,
     state: Mutex<PassState>,
 }
@@ -152,11 +155,16 @@ impl std::fmt::Debug for Pass {
 }
 
 impl Pass {
-    fn new(route: Route, base: String, expected: Option<String>) -> Self {
+    fn new(
+        route: Route,
+        (base, probes): (String, (String, String)),
+        expected: Option<String>,
+    ) -> Self {
         Self {
             operation: route.operation,
             route,
             base,
+            probes,
             expected,
             state: Mutex::new(PassState::default()),
         }
@@ -194,11 +202,7 @@ impl Pass {
             return UnauthorizedAction::Exhausted;
         };
         let resource = descriptor == Some((self.route.operation, self.route.template));
-        let eligible = if resource {
-            resource_resend
-        } else {
-            self.route.recovery
-        };
+        let eligible = !resource || resource_resend;
         if !revoked() && !state.recovery_used && can_retry && eligible {
             state.recovery_used = true;
             state.restart_pending = true;

@@ -42,10 +42,6 @@ fn product_base<'a>(
     .as_ref()
 }
 
-#[allow(
-    dead_code,
-    reason = "Services adopt the exchange one decision at a time"
-)]
 pub(in crate::wire::product) struct Selected<'a> {
     inner: &'a dyn BearerSource,
     bearer: BearerToken,
@@ -62,10 +58,6 @@ fn duplicate(bearer: &BearerToken) -> BearerToken {
     }
 }
 
-#[allow(
-    dead_code,
-    reason = "Services adopt the exchange one decision at a time"
-)]
 impl<'a> Selected<'a> {
     pub(in crate::wire::product) async fn select(
         ctx: &RequestContext,
@@ -111,25 +103,21 @@ impl BearerSource for Selected<'_> {
     }
 }
 
-#[allow(
-    dead_code,
-    reason = "Services adopt the exchange one decision at a time"
-)]
 pub(crate) struct Verified<'a> {
     selected: Selected<'a>,
     sources: SourceSet,
     pass: &'a Pass,
 }
 
-#[allow(
-    dead_code,
-    reason = "Services adopt the exchange one decision at a time"
-)]
 impl Verified<'_> {
     pub(crate) fn source(&self) -> &dyn BearerSource {
         &self.selected
     }
 
+    #[allow(
+        dead_code,
+        reason = "Services adopt the exchange one decision at a time"
+    )]
     pub(crate) fn route(&self) -> &Route {
         &self.pass.route
     }
@@ -152,10 +140,6 @@ impl Verified<'_> {
     }
 }
 
-#[allow(
-    dead_code,
-    reason = "Services adopt the exchange one decision at a time"
-)]
 pub(crate) struct Exchange<'a> {
     session: &'a Session,
     ctx: &'a RequestContext,
@@ -165,10 +149,6 @@ pub(crate) struct Exchange<'a> {
     pass: Pass,
 }
 
-#[allow(
-    dead_code,
-    reason = "Services adopt the exchange one decision at a time"
-)]
 impl<'a> Exchange<'a> {
     pub(crate) fn new(
         session: &'a Session,
@@ -178,12 +158,18 @@ impl<'a> Exchange<'a> {
         prerequisites: &'a SourceSet,
     ) -> Result<Self, Box<Error>> {
         let refusal = || Box::new(operation::unsafe_guard_response(route.operation));
-        let base = product_base(session.endpoints(), route.product)
-            .and_then(|base| base.route("", &[]).ok());
+        let endpoints = session.endpoints();
+        let base = product_base(endpoints, route.product).and_then(|base| base.route("", &[]).ok());
+        let probes = endpoints
+            .dashboard
+            .as_ref()
+            .zip(endpoints.vserver.as_ref())
+            .and_then(|(dashboard, vserver)| {
+                Some((dashboard.route("", &[]).ok()?, vserver.route("", &[]).ok()?))
+            });
         if route.operation.is_empty()
             || route.template.is_empty()
             || route.product.is_empty()
-            || (route.probe_project && !route.template.contains("{}"))
             || (project.is_some() && !route.probe_project)
             || project.is_some_and(|id| !PathIds::Strict.allows(id))
             || !session.locked_delete_endpoints_allowed()
@@ -191,17 +177,21 @@ impl<'a> Exchange<'a> {
         {
             return Err(refusal());
         }
-        let base = base.ok_or_else(refusal)?;
+        let (base, probes) = base.zip(probes).ok_or_else(refusal)?;
         Ok(Self {
             session,
             ctx,
             project,
             prerequisites,
             resolve_project: false,
-            pass: Pass::new(route, base, project.map(str::to_owned)),
+            pass: Pass::new(route, (base, probes), project.map(str::to_owned)),
         })
     }
 
+    #[allow(
+        dead_code,
+        reason = "Services adopt the exchange one decision at a time"
+    )]
     pub(crate) fn resolving_project(mut self) -> Self {
         self.resolve_project = self.pass.route.probe_project;
         self
@@ -240,7 +230,7 @@ impl<'a> Exchange<'a> {
                 pass: &self.pass,
             });
         }
-        let caller = read_caller(
+        let (caller, accepted) = read_caller(
             self.session,
             self.ctx,
             &self.pass,
@@ -276,6 +266,7 @@ impl<'a> Exchange<'a> {
         }
         decide_with_sources(evidence, &sources, |_| ())?;
         let hit = Hit {
+            caller: accepted,
             sources: identity,
             project: resolved.clone(),
         };

@@ -41,6 +41,7 @@ pub(super) struct Entry {
 
 #[derive(Clone)]
 pub(crate) struct Hit {
+    pub(crate) caller: super::CallerIdentity,
     pub(crate) sources: SourceSet,
     pub(crate) project: Option<String>,
 }

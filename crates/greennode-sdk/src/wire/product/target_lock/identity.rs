@@ -247,6 +247,7 @@ async fn verify_route_inner(
     if let Some(digest) = &shared
         && let Some(hit) = decision::cache::lookup(operation_id, &key, digest)?
     {
+        decision::Gate::accept_caller(lock, &hit.caller)?;
         sources.extend(&hit.sources);
         decide_with_sources(evidence, &sources, |_| ())?;
         let mut state = lock.state.lock().map_err(|_| refusal())?;
@@ -264,7 +265,7 @@ async fn verify_route_inner(
         }
         state.sources.extend(prerequisites);
     }
-    let caller = decision::read_caller(
+    let (caller, identity_caller) = decision::read_caller(
         session,
         ctx,
         lock,
@@ -302,6 +303,7 @@ async fn verify_route_inner(
             .filter(|_| lock.require_project_probe)
             .map(|(id, _)| id.clone());
         let hit = decision::Hit {
+            caller: identity_caller,
             sources: identity,
             project,
         };
@@ -328,4 +330,5 @@ pub(crate) async fn read_caller(
         session.bearer_source(),
     )
     .await
+    .map(|(guarded, _)| guarded)
 }

@@ -100,6 +100,7 @@ async fn a_lock_reuses_an_identity_an_unlocked_decision_verified() {
         .unwrap();
         assert_eq!(server.requests(), 1);
         assert!(sources.receipts().next().is_some());
+        assert!(lock.state.lock().unwrap().caller_digest.is_some());
         let wrong = lock.check(
             (OPERATION, &Method::GET, TEMPLATE, &preflight_url(), &[]),
             &Secret::new("other-bearer"),

@@ -1,3 +1,4 @@
+mod decision_tests;
 mod delete_absence;
 mod receipt_tests;
 
@@ -759,7 +760,7 @@ mod kept_volume_proofs {
                     crate::WriteDispatch::MayHaveBeenSent
                 );
             }
-            delete_absence::assert_kept_requests(&server, allowed);
+            delete_absence::assert_kept_requests(&server, allowed, allowed);
         }
     }
 
@@ -779,7 +780,7 @@ mod kept_volume_proofs {
             .delete_server(&RequestContext::new().0, delete())
             .await;
         assert!(!result.is_ok());
-        delete_absence::assert_kept_requests(&server, false);
+        delete_absence::assert_kept_requests(&server, false, false);
         let failure = result.unwrap_err();
         assert_eq!(failure.error().class(), crate::ErrorClass::NotSettled);
         assert_eq!(
@@ -807,7 +808,7 @@ mod kept_volume_proofs {
                 .partial()
                 .is_none_or(|partial| partial.kept_volume_ids.is_empty())
         );
-        delete_absence::assert_kept_requests(&server, false);
+        delete_absence::assert_kept_requests(&server, false, false);
     }
 }
 

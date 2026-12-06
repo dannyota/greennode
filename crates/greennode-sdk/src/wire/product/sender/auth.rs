@@ -57,7 +57,7 @@ pub(super) fn locked_refusal(
 pub(super) fn before_credential(
     inputs: &super::RouteInputs<'_>,
     discovery: Option<&crate::discovery::Discovery>,
-    request: (&Operation<'_>, Option<&url::Url>),
+    request: (&Operation<'_>, &url::Url),
 ) -> Result<(), Error> {
     if let Some(lock) = inputs.target_lock {
         lock.before_credential(discovery).map_err(Error::Provider)?;
@@ -67,7 +67,7 @@ pub(super) fn before_credential(
 
 pub(super) fn before_attempt(
     inputs: &super::RouteInputs<'_>,
-    (op, url): (&Operation<'_>, Option<&url::Url>),
+    (op, url): (&Operation<'_>, &url::Url),
 ) -> Result<(), Error> {
     let recovery = op.allow_recovery && !matches!(op.retry, super::redirect::Retry::Once);
     crate::wire::product::decision::admit(
@@ -76,6 +76,19 @@ pub(super) fn before_attempt(
         (&op.method, url, recovery),
     )
     .map_err(Error::Provider)
+}
+
+pub(super) fn refuse_decision_redirect(
+    inputs: &super::RouteInputs<'_>,
+    status: http::StatusCode,
+) -> Result<(), Error> {
+    if inputs.decision.is_some() && super::redirect::is_redirect(status) {
+        let id = inputs.descriptor.map_or("", |descriptor| descriptor.0);
+        return Err(Error::Provider(Box::new(
+            crate::wire::product::operation::unsafe_guard_response(id),
+        )));
+    }
+    Ok(())
 }
 
 pub(super) fn unauthorized_action(

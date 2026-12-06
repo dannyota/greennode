@@ -32,6 +32,7 @@ impl RouteInputs<'_> {
     pub(super) fn terminal_redirect(&self, op: &super::Operation<'_>) -> bool {
         self.terminal_redirect
             || self.target_lock.is_some()
+            || self.decision.is_some()
             || op.guard.is_some()
             || op.catalogue_stream
             || self.catalogue_guard

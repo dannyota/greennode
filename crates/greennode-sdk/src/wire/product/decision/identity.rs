@@ -16,7 +16,7 @@ use http::Method;
 use serde::{Deserialize, Serialize};
 use sha2::Sha256;
 
-#[derive(Default, Deserialize, Serialize)]
+#[derive(Clone, Default, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct CallerIdentity {
     pub(in crate::wire::product) user_id: String,
@@ -95,14 +95,28 @@ impl operation::Output for CallerReply {
     }
 }
 
+#[derive(Debug)]
+pub(crate) struct ProbeStatus {
+    pub(crate) status: u16,
+}
+
+impl crate::error::DetailValue for ProbeStatus {}
+
 fn invalid_probe(operation: &'static str, error: Box<Error>) -> Box<Error> {
+    let status = error
+        .api_error()
+        .and_then(crate::ApiError::observed_response_status)
+        .filter(|status| *status >= 400);
+    let tag = |error: Box<Error>| match status {
+        Some(status) => Box::new(error.with_private_detail(ProbeStatus { status })),
+        None => error,
+    };
     match error.api_error() {
+        Some(_) if error.has_class(crate::ErrorClass::PermissionDenied) => tag(error),
         Some(api)
-            if !error.has_class(crate::ErrorClass::Auth)
-                && !error.has_class(crate::ErrorClass::PermissionDenied)
-                && api.code() != "InvalidResponse" =>
+            if !error.has_class(crate::ErrorClass::Auth) && api.code() != "InvalidResponse" =>
         {
-            Box::new(operation::unsafe_guard_response(operation))
+            tag(Box::new(operation::unsafe_guard_response(operation)))
         }
         _ => error,
     }
@@ -115,7 +129,7 @@ pub(crate) async fn read_caller(
     evidence: &mut Evidence,
     sources: &SourceSet,
     source: &dyn BearerSource,
-) -> Result<Guarded<CallerIdentity>, Box<Error>> {
+) -> Result<(Guarded<CallerIdentity>, CallerIdentity), Box<Error>> {
     let base = session
         .endpoints()
         .dashboard
@@ -160,7 +174,8 @@ pub(crate) async fn read_caller(
     let caller = reply
         .guarded
         .ok_or_else(|| Box::new(operation::unsafe_guard_response(op.id)))?;
-    caller.try_map(evidence, |caller| {
+    let mut seen = None;
+    let caller = caller.try_map(evidence, |caller| {
         if caller.user_id.trim().is_empty()
             || caller.account_id <= 0
             || !matches!(
@@ -172,8 +187,11 @@ pub(crate) async fn read_caller(
             return Err(Box::new(operation::unsafe_guard_response(op.id)));
         }
         gate.accept_caller(&caller)?;
+        seen = Some(caller.clone());
         Ok(caller)
-    })
+    })?;
+    let seen = seen.ok_or_else(|| Box::new(operation::unsafe_guard_response(op.id)))?;
+    Ok((caller, seen))
 }
 
 pub(crate) async fn read_project(

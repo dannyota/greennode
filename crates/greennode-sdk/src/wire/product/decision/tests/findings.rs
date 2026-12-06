@@ -22,6 +22,16 @@ async fn send(
     verified: &Verified<'_>,
     (operation, ids): (&Operation, &[&str]),
 ) -> Result<StatusCode, Box<Error>> {
+    send_with(session, ctx, evidence, verified, (operation, ids, &[])).await
+}
+
+async fn send_with(
+    session: &Session,
+    ctx: &RequestContext,
+    evidence: &mut Evidence,
+    verified: &Verified<'_>,
+    (operation, ids, query): (&Operation, &[&str], &[(&str, &str)]),
+) -> Result<StatusCode, Box<Error>> {
     let mut jitter = || session.retry_jitter();
     let runtime = session.runtime(ctx, &mut jitter)?;
     let base = session.endpoints().vserver.as_ref().unwrap();
@@ -31,7 +41,7 @@ async fn send(
         operation,
         &verified.options(),
         ids,
-        &[],
+        query,
         RouteAuth::Bearer(verified.source()),
         bytes::Bytes::new(),
         evidence,
@@ -186,10 +196,53 @@ async fn a_resource_that_cannot_replay_is_not_restarted_after_a_401() {
 }
 
 #[tokio::test]
-async fn a_probe_401_on_a_route_that_cannot_replay_is_not_restarted() {
+async fn a_probe_401_recovers_before_a_non_replayable_resource_is_sent() {
     let provider = Arc::new(Rotating::default());
     let fx = fixture(
-        vec![http("401 Unauthorized", Vec::new(), "{}")],
+        vec![
+            http("401 Unauthorized", Vec::new(), "{}"),
+            caller("user-1"),
+            projects(),
+            ok("{}"),
+        ],
+        Some(provider.clone()),
+        true,
+    );
+    exit::scope(async {
+        let (ctx, _) = RequestContext::new();
+        let mut evidence = Evidence::new();
+        pass(
+            fx.config.session(),
+            &ctx,
+            &mut evidence,
+            (ONCE, Some("project-1")),
+            "vol-1",
+        )
+        .await
+        .unwrap();
+    })
+    .await;
+    assert_eq!(
+        paths(&fx.server),
+        [
+            "/accounts-api/v1/auth/userinfo",
+            "/accounts-api/v1/auth/userinfo",
+            "/v1/projects",
+            "/v2/project-1/volumes/vol-1"
+        ]
+    );
+}
+
+#[tokio::test]
+async fn one_recovery_covers_probes_and_resource_together() {
+    let provider = Arc::new(Rotating::default());
+    let fx = fixture(
+        vec![
+            http("401 Unauthorized", Vec::new(), "{}"),
+            caller("user-1"),
+            projects(),
+            http("401 Unauthorized", Vec::new(), "{}"),
+        ],
         Some(provider.clone()),
         true,
     );
@@ -200,7 +253,7 @@ async fn a_probe_401_on_a_route_that_cannot_replay_is_not_restarted() {
             fx.config.session(),
             &ctx,
             &mut evidence,
-            (ONCE, Some("project-1")),
+            (VOLUME, Some("project-1")),
             "vol-1",
         )
         .await
@@ -208,7 +261,116 @@ async fn a_probe_401_on_a_route_that_cannot_replay_is_not_restarted() {
         assert!(error.has_class(ErrorClass::Auth));
     })
     .await;
-    assert_eq!(paths(&fx.server), ["/accounts-api/v1/auth/userinfo"]);
+    assert_eq!(fx.server.requests(), 4);
+}
+
+const PROJECTS_ROUTE: Route = Route {
+    operation: "project.ListProjects",
+    method: Method::GET,
+    template: "v1/projects",
+    product: "vserver",
+    probe_project: true,
+    recovery: true,
+};
+
+#[tokio::test]
+async fn the_projects_descriptor_resolves_a_project_without_a_placeholder() {
+    let fx = fixture(vec![caller("user-1"), projects(), projects()], None, false);
+    exit::scope(async {
+        let (ctx, _) = RequestContext::new();
+        let mut evidence = Evidence::new();
+        let session = fx.config.session();
+        let prerequisites = SourceSet::default();
+        let exchange = Exchange::new(session, &ctx, PROJECTS_ROUTE, None, &prerequisites)
+            .unwrap()
+            .resolving_project();
+        let verified = exchange.verify(&mut evidence).await.unwrap();
+        let operation = resource_operation(verified.route());
+        let status = send(session, &ctx, &mut evidence, &verified, (&operation, &[]))
+            .await
+            .unwrap();
+        assert_eq!(status, StatusCode::OK);
+        let error = send_with(
+            session,
+            &ctx,
+            &mut evidence,
+            &verified,
+            (&operation, &[], &[("page", "1")]),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(code(&error), Some("InvalidResponse"));
+        assert_eq!(fx.server.requests(), 3);
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_same_origin_redirect_is_never_followed() {
+    let fx = fixture(
+        vec![
+            caller("user-1"),
+            projects(),
+            http(
+                "302 Found",
+                vec![("Location".into(), "/v2/project-2/servers/vol-1".into())],
+                "",
+            ),
+            ok("{}"),
+        ],
+        None,
+        true,
+    );
+    exit::scope(async {
+        let (ctx, _) = RequestContext::new();
+        let mut evidence = Evidence::new();
+        let session = fx.config.session();
+        let prerequisites = SourceSet::default();
+        let exchange =
+            Exchange::new(session, &ctx, SERVER, Some("project-1"), &prerequisites).unwrap();
+        let verified = exchange.verify(&mut evidence).await.unwrap();
+        let operation = resource_operation(verified.route());
+        let result = send(
+            session,
+            &ctx,
+            &mut evidence,
+            &verified,
+            (&operation, &["project-1", "vol-1"]),
+        )
+        .await;
+        let error = result.unwrap_err();
+        assert_eq!(code(&error), Some("InvalidResponse"));
+
+        assert_eq!(fx.server.requests(), 3);
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_resource_with_a_query_sends_nothing() {
+    let fx = fixture(vec![caller("user-1"), projects(), ok("{}")], None, true);
+    exit::scope(async {
+        let (ctx, _) = RequestContext::new();
+        let mut evidence = Evidence::new();
+        let session = fx.config.session();
+        let prerequisites = SourceSet::default();
+        let exchange =
+            Exchange::new(session, &ctx, VOLUME, Some("project-1"), &prerequisites).unwrap();
+        let verified = exchange.verify(&mut evidence).await.unwrap();
+        let operation = resource_operation(verified.route());
+        let error = send_with(
+            session,
+            &ctx,
+            &mut evidence,
+            &verified,
+            (&operation, &["project-1", "vol-1"], &[("expand", "all")]),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(code(&error), Some("InvalidResponse"));
+        assert_eq!(fx.server.requests(), 2);
+    })
+    .await;
 }
 
 fn redirect() -> Response {
@@ -437,4 +599,45 @@ async fn a_restart_after_a_401_reprobes_even_when_the_bearer_is_unchanged() {
             "/v2/project-1/volumes/vol-1"
         ]
     );
+}
+
+#[tokio::test]
+async fn a_redirect_is_a_terminal_error_even_for_an_operation_that_accepts_it() {
+    let fx = fixture(
+        vec![
+            caller("user-1"),
+            projects(),
+            http(
+                "302 Found",
+                vec![("Location".into(), "/v2/project-1/servers/vol-1".into())],
+                "",
+            ),
+        ],
+        None,
+        true,
+    );
+    exit::scope(async {
+        let (ctx, _) = RequestContext::new();
+        let mut evidence = Evidence::new();
+        let session = fx.config.session();
+        let prerequisites = SourceSet::default();
+        let exchange =
+            Exchange::new(session, &ctx, SERVER, Some("project-1"), &prerequisites).unwrap();
+        let verified = exchange.verify(&mut evidence).await.unwrap();
+        let mut operation = resource_operation(verified.route());
+        operation.success = &[StatusCode::OK, StatusCode::FOUND];
+        let error = send(
+            session,
+            &ctx,
+            &mut evidence,
+            &verified,
+            (&operation, &["project-1", "vol-1"]),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(code(&error), Some("InvalidResponse"));
+        assert_eq!(probe_status(&error), None);
+        assert_eq!(fx.server.requests(), 3);
+    })
+    .await;
 }

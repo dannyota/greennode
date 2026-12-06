@@ -1,3 +1,4 @@
+use super::exchange::Verified;
 use super::*;
 use crate::testing::{Product, Response, Server, with_write_loopback};
 use crate::wire::product::operation::Output;
@@ -177,8 +178,14 @@ fn resource_operation(route: &Route) -> Operation {
         overflow_overrides_status: false,
         sensitive: true,
         reflection: Reflection::Refuse,
-        no_redirect: route.operation == "compute.GetServer",
-        report_redirect: route.operation == "compute.GetServer",
+        no_redirect: matches!(
+            route.operation,
+            "compute.GetServer" | "project.ListProjects"
+        ),
+        report_redirect: matches!(
+            route.operation,
+            "compute.GetServer" | "project.ListProjects"
+        ),
         retry_config: retry::Config::default(),
     }
 }
@@ -248,6 +255,7 @@ async fn pass(
 }
 
 mod findings;
+mod probe_status;
 mod revocation;
 
 #[tokio::test]

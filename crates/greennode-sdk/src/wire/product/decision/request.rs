@@ -9,7 +9,7 @@ const PROJECTS: (&str, &str) = ("project.ListProjects", "v1/projects");
 pub(in crate::wire::product) fn admit(
     pass: Option<&Pass>,
     descriptor: Option<(&'static str, &'static str)>,
-    (method, url, recovery): (&Method, Option<&Url>, bool),
+    (method, url, recovery): (&Method, &Url, bool),
 ) -> Result<(), Box<Error>> {
     let operation = pass
         .map(|pass| pass.operation)
@@ -26,36 +26,36 @@ pub(in crate::wire::product) fn admit(
     if state.restart_pending {
         return Err(refusal());
     }
-    let (id, template) = descriptor.ok_or_else(refusal)?;
-    if *method == Method::GET && ((id, template) == CALLER || (id, template) == PROJECTS) {
-        return Ok(());
-    }
-    let route = &pass.route;
-    if id != route.operation
-        || template != route.template
-        || *method != route.method
-        || recovery != route.recovery
-    {
+    let descriptor = descriptor.ok_or_else(refusal)?;
+    let mut bare = url.clone();
+    if url.query().is_some() || url.fragment().is_some() {
         return Err(refusal());
     }
-    let Some(url) = url else {
-        return Ok(());
-    };
-    let mut bare = url.clone();
     bare.set_query(None);
-    bare.set_fragment(None);
-    let rest = bare
-        .as_str()
-        .strip_prefix(pass.base.as_str())
-        .ok_or_else(refusal)?;
-    let values = placeholders(route.template.trim_matches('/'), rest).ok_or_else(refusal)?;
-    if route.probe_project {
-        let project = state.project.as_deref().ok_or_else(refusal)?;
-        if values.first() != Some(&project) {
-            return Err(refusal());
-        }
+    let route = &pass.route;
+    let resource = descriptor == (route.operation, route.template)
+        && *method == route.method
+        && recovery == route.recovery
+        && bare
+            .as_str()
+            .strip_prefix(pass.base.as_str())
+            .and_then(|rest| placeholders(route.template.trim_matches('/'), rest))
+            .is_some_and(|values| {
+                !route.probe_project
+                    || values.is_empty()
+                    || state.project.as_deref() == values.first().copied()
+            });
+    let probe = *method == Method::GET
+        && [(CALLER, &pass.probes.0), (PROJECTS, &pass.probes.1)]
+            .iter()
+            .any(|(expected, prefix)| {
+                descriptor == *expected && bare.as_str() == format!("{prefix}{}", expected.1)
+            });
+    if resource || probe {
+        Ok(())
+    } else {
+        Err(refusal())
     }
-    Ok(())
 }
 
 fn placeholders<'a>(template: &str, rest: &'a str) -> Option<Vec<&'a str>> {
