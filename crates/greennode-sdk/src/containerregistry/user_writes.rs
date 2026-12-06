@@ -345,7 +345,18 @@ impl Client {
                     &delete,
                     &[id],
                     &[],
-                    (Bytes::new(), source_options(&no_sources)),
+                    (
+                        Bytes::new(),
+                        Options {
+                            failure_rule: FailureRule::range(
+                                StatusCode::INTERNAL_SERVER_ERROR,
+                                StatusCode::from_u16(599)
+                                    .unwrap_or(StatusCode::INTERNAL_SERVER_ERROR),
+                                false,
+                            ),
+                            ..source_options(&no_sources)
+                        },
+                    ),
                     &mut evidence,
                 )
                 .await;

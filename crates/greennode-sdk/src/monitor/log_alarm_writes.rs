@@ -345,11 +345,15 @@ impl Client {
                 )
                 .await;
             if let Err(failure) = delete {
-                let fallback = match fallback_sources(failure.error()) {
-                    Ok(source) => source.cloned(),
-                    Err(crate::error::terminal::Refused) => {
+                let Some(base) = self.session.endpoints().monitor.as_ref() else {
+                    return Err(failure);
+                };
+                let fallback = match fallback_sources(failure.error(), base, &DELETE, &[id]) {
+                    Ok(source) => source,
+                    Err(refusal) => {
                         let (error, _, dispatch) = failure.into_parts();
-                        return Err(Failure::new(screen_details(error.into_terminal(), &evidence), None, dispatch));
+                        let error = refusal.map_terminal(error, |error| screen_details(error, &evidence));
+                        return Err(Failure::new(error, None, dispatch));
                     }
                 };
                 if let Some(fallback) = fallback {

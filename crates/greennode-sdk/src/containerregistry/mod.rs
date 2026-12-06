@@ -15,7 +15,7 @@ use crate::wire::product::{
     evidence::Evidence,
     guard::{Guarded, SourceSet},
     operation::{self, Operation, Output},
-    options::Options,
+    options::{FailureRule, Options},
     output::{FieldScan, PublicOutput},
     redirect::{Classification, Retry},
     retry,
@@ -454,6 +454,8 @@ impl Client {
                     )
                     .with_cause(error)
                 } else if error.detail::<operation::RefusedGuard>().is_some()
+                    && !(operation.id == GET_REPOSITORY
+                        && error.detail::<operation::BodyReadFailure>().is_some())
                     && matches!(operation.class, Classification::Read)
                 {
                     registry_error(
@@ -498,9 +500,6 @@ impl<T: Output> Output for RegistryResponse<T> {
     }
 
     fn decode_response(op: &Operation, response: &Response) -> Result<Self, Box<Error>> {
-        if let Some(classified) = sources::classify_fallback(op, response)? {
-            return Err(classified);
-        }
         if matches!(op.class, Classification::Read) && !op.sensitive {
             return T::decode_response(op, response).map(Self);
         }

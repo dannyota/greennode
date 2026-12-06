@@ -527,3 +527,42 @@ async fn cancelled_quota_status_includes_all_unavailable_rows() {
     }
     assert_eq!(server.requests(), 0);
 }
+
+#[tokio::test]
+async fn quota_status_failed_sibling_is_not_a_source_for_other_rows() {
+    use super::{Product, Refresh, with_product_loopback};
+    use greennode_sdk::{Config, ConfigOptions};
+    use std::sync::{Arc, atomic::AtomicBool};
+
+    for taint_success in [false, true] {
+        let quota = if taint_success {
+            QUOTA.replace("quota-1", "prefixYWJjsuffix")
+        } else {
+            QUOTA.to_owned()
+        };
+        let server = Server::start(vec![
+            response("200 OK", QUOTA),
+            response("404 Not Found", r#"{"message":"abc"}"#),
+            response("200 OK", &quota),
+            response("200 OK", "[]"),
+            response("401 Unauthorized", ""),
+            response("404 Not Found", "{}"),
+        ]);
+        let options = ConfigOptions::default()
+            .with_region("hcm-3".into())
+            .with_credentials_provider(Arc::new(Refresh(AtomicBool::new(false))));
+        let client = greennode_sdk::monitor::Client::new(
+            &Config::new(with_product_loopback(Product::Monitor, options, &server)).unwrap(),
+        );
+        let failure = client
+            .get_quota_status(&RequestContext::new().0, GetQuotaStatusInput::default())
+            .await
+            .unwrap_err();
+        assert!(failure.error().has_class(ErrorClass::NotFound));
+        let output = serde_json::to_value(failure.partial().unwrap()).unwrap();
+        assert_eq!(output["Items"][0]["Status"], "unavailable");
+        assert_eq!(output["Items"][1]["Status"] == "unavailable", taint_success);
+        assert_eq!(output["Items"][2]["Status"], "none");
+        assert_eq!(server.requests(), 6);
+    }
+}

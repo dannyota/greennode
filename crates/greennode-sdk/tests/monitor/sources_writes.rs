@@ -433,6 +433,32 @@ async fn delete_log_alarm_rechecks_preflight_fallback_and_absence_walk_sources()
 }
 
 #[tokio::test]
+async fn delete_log_alarm_fallback_is_limited_to_bad_request_and_server_errors() {
+    let (ctx, _) = RequestContext::new();
+    for (status, fallback) in [
+        ("400 Bad Request", true),
+        ("403 Forbidden", false),
+        ("599 Server Error", true),
+    ] {
+        let server = Server::start(vec![
+            response("200 OK", ALARM),
+            response(status, "{}"),
+            response("200 OK", EMPTY_ALARM_PAGE),
+        ]);
+        let failure = flow_check_scope(
+            "delete_log_alarm_fallback_status_scope",
+            None,
+            rotating(&server, 99, LATE).delete_log_alarm(&ctx, DeleteLogAlarmInput::new("alarm-1")),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(failure.error().has_identity(ErrorClass::NotFound), fallback);
+        assert_eq!(failure.write_dispatch(), WriteDispatch::MayHaveBeenSent);
+        assert_eq!(server.requests(), if fallback { 3 } else { 2 });
+    }
+}
+
+#[tokio::test]
 async fn delete_log_project_rechecks_preflight_absence_purge_and_settlement_sources() {
     let (ctx, _) = RequestContext::new();
     let trashed = PROJECT.replace("ACTIVE", "TRASHED");

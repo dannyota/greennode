@@ -416,6 +416,11 @@ impl Client {
                     bytes::Bytes::new(),
                     Options {
                         terminal_redirect: true,
+                        failure_rule: FailureRule::range(
+                            StatusCode::INTERNAL_SERVER_ERROR,
+                            StatusCode::from_u16(599).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR),
+                            false,
+                        ),
                         ..source_options(parents)
                     },
                 ),
