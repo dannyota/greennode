@@ -6,7 +6,7 @@ use super::wire::{Request, Write};
 use crate::network::{RouteTable, Vpc};
 
 pub(super) struct LockedDelete {
-    pub(super) lock: TargetLock,
+    pub(super) lock: std::sync::Arc<TargetLock>,
     pub(super) target_read: &'static str,
     pub(super) write: &'static str,
     target_route: &'static str,
@@ -91,7 +91,8 @@ impl Write<'_> {
         )
         .and_then(|lock| lock.with_verified_project(&project))
         .map_err(|error| *error)?;
-        self.reads.bind_project(&project);
+        let lock = std::sync::Arc::new(lock);
+        self.reads.bind_project(&project, lock.clone());
         self.locked = Some(LockedDelete {
             lock,
             target_read: read,

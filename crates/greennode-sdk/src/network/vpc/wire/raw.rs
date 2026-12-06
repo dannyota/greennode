@@ -72,6 +72,7 @@ pub(in crate::network::vpc) struct RawRead<'a> {
     pub(in crate::network::vpc) ctx: &'a RequestContext,
     pub(in crate::network::vpc) evidence: &'a mut Evidence,
     pub(in crate::network::vpc) project: Option<&'a str>,
+    pub(in crate::network::vpc) gate: Option<&'a dyn crate::wire::product::decision::Gate>,
 }
 
 #[expect(clippy::result_large_err, reason = "SDK errors are returned by value")]
@@ -141,13 +142,9 @@ impl RawRead<'_> {
             .as_ref()
             .ok_or_else(|| Error::new(ErrorClass::InvalidConfig))?;
         let mut jitter = || session.retry_jitter();
-        let project_scope = self.project.map(|project| {
-            crate::discovery::Discovery::new(Some(project.to_owned()), session.region())
-        });
-        let mut runtime = session
-            .runtime(ctx, &mut jitter)
+        let runtime = session
+            .runtime_with_gate(ctx, &mut jitter, self.gate)
             .map_err(|err| self.screen(*err))?;
-        runtime.discovery = project_scope.as_ref().or(runtime.discovery);
         let protected = read.style != Style::Plain;
         let operation = Operation {
             id: read.id,

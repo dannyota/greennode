@@ -284,25 +284,24 @@ impl Client {
         selection: Selection<'_>,
         evidence: &mut Evidence,
     ) -> Result<Response, Error> {
-        self.route_inventory_response_with_project(ctx, base, read, selection, evidence, None)
+        self.route_inventory_response_with_gate(ctx, base, read, selection, evidence, None)
             .await
     }
 
-    pub(super) async fn route_inventory_response_with_project(
+    pub(super) async fn route_inventory_response_with_gate(
         &self,
         ctx: &RequestContext,
         base: &Base,
         read: InventoryRead,
         selection: Selection<'_>,
         evidence: &mut Evidence,
-        project: Option<&crate::discovery::Discovery>,
+        gate: Option<&dyn crate::wire::product::decision::Gate>,
     ) -> Result<Response, Error> {
         let mut jitter = || self.session.retry_jitter();
-        let mut runtime = self
+        let runtime = self
             .session
-            .runtime(ctx, &mut jitter)
+            .runtime_with_gate(ctx, &mut jitter, gate)
             .map_err(|error| *error)?;
-        runtime.discovery = project.or(runtime.discovery);
         let operation = Operation {
             id: read.id,
             template: read.template,

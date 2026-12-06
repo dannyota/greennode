@@ -67,6 +67,10 @@ impl CallerIdentity {
 }
 
 pub(crate) trait Gate: Sync {
+    fn project_discovery(&self) -> Option<&crate::discovery::Discovery> {
+        None
+    }
+
     fn operation(&self) -> &'static str;
     fn options<'a>(&'a self, options: Options<'a>) -> Options<'a>;
     fn accept_caller(&self, caller: &CallerIdentity) -> Result<(), Box<Error>>;
@@ -169,7 +173,7 @@ pub(crate) async fn read_caller(
     };
     let options = gate.options(Options::with_sources(sources));
     let mut jitter = || session.retry_jitter();
-    let runtime = session.runtime(ctx, &mut jitter)?;
+    let runtime = session.runtime_with_gate(ctx, &mut jitter, Some(gate))?;
     let (_, reply) = operation::execute_with_evidence::<CallerReply>(
         runtime,
         base,
@@ -215,7 +219,7 @@ pub(crate) async fn read_project(
     (source, read): (&dyn BearerSource, ProjectRead),
 ) -> Result<ProjectMetadata, Box<Error>> {
     let mut jitter = || session.retry_jitter();
-    let runtime = session.runtime(ctx, &mut jitter)?;
+    let runtime = session.runtime_with_gate(ctx, &mut jitter, Some(gate))?;
     let discovery = runtime
         .discovery
         .ok_or_else(|| Box::new(operation::unsafe_guard_response(gate.operation())))?;

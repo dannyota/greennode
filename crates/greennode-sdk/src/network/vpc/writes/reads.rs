@@ -226,7 +226,7 @@ impl<'a> Write<'a> {
                         .locked
                         .as_ref()
                         .filter(|locked| locked.target_read == op)
-                        .map(|locked| &locked.lock),
+                        .map(|locked| locked.lock.as_ref()),
                     attempt_check: Some(AttemptCheck(&attempt)),
                     ..Options::with_sources(&sources)
                 },
@@ -528,7 +528,7 @@ impl<'a> Write<'a> {
                 ("size", size.as_str()),
             ];
             let response = client
-                .route_inventory_response_with_project(
+                .route_inventory_response_with_gate(
                     &ctx,
                     base,
                     read,
@@ -542,9 +542,9 @@ impl<'a> Write<'a> {
                         },
                     },
                     evidence,
-                    self.locked
-                        .as_ref()
-                        .and_then(|locked| locked.lock.project_discovery()),
+                    self.locked.as_ref().map(|locked| {
+                        locked.lock.as_ref() as &dyn crate::wire::product::decision::Gate
+                    }),
                 )
                 .await?;
             let (out, proof) =

@@ -21,7 +21,7 @@ impl<'a> Write<'a> {
             )
             .await?;
         let response = client
-            .route_inventory_response_with_project(
+            .route_inventory_response_with_gate(
                 ctx,
                 client.vserver_inventory_base()?,
                 ROUTE_TABLE,
@@ -33,15 +33,15 @@ impl<'a> Write<'a> {
                             .locked
                             .as_ref()
                             .filter(|locked| locked.target_read == ROUTE_TABLE.id)
-                            .map(|locked| &locked.lock),
+                            .map(|locked| locked.lock.as_ref()),
                         attempt_check: Some(AttemptCheck(&attempt)),
                         ..Options::with_sources(&sources)
                     },
                 },
                 evidence,
-                self.locked
-                    .as_ref()
-                    .and_then(|locked| locked.lock.project_discovery()),
+                self.locked.as_ref().map(|locked| {
+                    locked.lock.as_ref() as &dyn crate::wire::product::decision::Gate
+                }),
             )
             .await?;
         let (row, proof) = bind_response(

@@ -240,14 +240,15 @@ impl<'a> Write<'a> {
             .map_err(|_| input(request.id, "requires an encodable request body"))?
             .unwrap_or_default();
         let mut jitter = || session.retry_jitter();
-        let mut runtime = session
-            .runtime(self.ctx, &mut jitter)
+        let runtime = session
+            .runtime_with_gate(
+                self.ctx,
+                &mut jitter,
+                self.locked.as_ref().map(|locked| {
+                    locked.lock.as_ref() as &dyn crate::wire::product::decision::Gate
+                }),
+            )
             .map_err(|err| not_sent(self.screen(*err)))?;
-        runtime.discovery = self
-            .locked
-            .as_ref()
-            .and_then(|locked| locked.lock.project_discovery())
-            .or(runtime.discovery);
         let operation = Operation {
             id: request.id,
             template: request.template,
@@ -284,7 +285,7 @@ impl<'a> Write<'a> {
                 .locked
                 .as_ref()
                 .filter(|locked| locked.write == request.id)
-                .map(|locked| &locked.lock),
+                .map(|locked| locked.lock.as_ref()),
             attempt_check: Some(AttemptCheck(&attempt)),
             identifier_paths: identifiers,
             ..Options::with_sources(&sources)

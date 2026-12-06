@@ -2,6 +2,8 @@ use super::*;
 use crate::{CredentialsProvider, Token};
 use std::sync::atomic::AtomicBool;
 
+mod scope;
+
 const OTHER_PROJECT: &str = r#"{"projects":[{"projectId":"proj-2","region":"hcm-3"}]}"#;
 const LATE: &str = "late-restarted-project-bearer";
 

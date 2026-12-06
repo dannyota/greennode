@@ -1,6 +1,19 @@
 use super::{AuthKind, Base, Session};
 
 impl Session {
+    pub(crate) fn runtime_with_gate<'a>(
+        &'a self,
+        ctx: &'a crate::RequestContext,
+        jitter: &'a mut (dyn FnMut() -> u64 + Send),
+        gate: Option<&'a dyn crate::wire::product::decision::Gate>,
+    ) -> Result<crate::wire::product::sender::Runtime<'a>, Box<crate::Error>> {
+        let mut runtime = self.runtime(ctx, jitter)?;
+        runtime.discovery = gate
+            .and_then(|gate| gate.project_discovery())
+            .or(runtime.discovery);
+        Ok(runtime)
+    }
+
     pub(crate) async fn require_decision_project_id(
         &self,
         ctx: &crate::RequestContext,
@@ -78,9 +91,12 @@ impl Session {
         read: crate::discovery::ProjectRead,
     ) -> Result<crate::discovery::ProjectMetadata, Box<crate::Error>> {
         let mut jitter = || self.retry_jitter();
-        let mut runtime = self.runtime(ctx, &mut jitter)?;
-        let discovery = lock.project_discovery().unwrap_or(&self.discovery);
-        runtime.discovery = Some(discovery);
+        let runtime = self.runtime_with_gate(ctx, &mut jitter, Some(lock))?;
+        let discovery = runtime.discovery.ok_or_else(|| {
+            Box::new(crate::wire::product::operation::unsafe_guard_response(
+                crate::discovery::LIST_PROJECTS,
+            ))
+        })?;
         let base = self
             .endpoints()
             .vserver

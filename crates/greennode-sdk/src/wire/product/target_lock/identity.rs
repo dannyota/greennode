@@ -67,6 +67,10 @@ impl TargetLock {
 type RouteKey<'a> = (&'static str, &'a Method, &'static str);
 
 impl decision::Gate for TargetLock {
+    fn project_discovery(&self) -> Option<&crate::discovery::Discovery> {
+        TargetLock::project_discovery(self)
+    }
+
     fn operation(&self) -> &'static str {
         self.write.operation
     }
