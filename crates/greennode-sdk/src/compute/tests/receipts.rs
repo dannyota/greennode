@@ -352,6 +352,8 @@ async fn delete_preflight_rechecks_volume_inventory_before_delete() {
         .await;
         let expected_requests = if expected_requests == 2 {
             4
+        } else if expected_requests == 5 {
+            11
         } else {
             expected_requests + 4
         };
@@ -359,10 +361,10 @@ async fn delete_preflight_rechecks_volume_inventory_before_delete() {
         let heads = server.heads();
         assert!(heads[2].starts_with(b"GET /v2/project-1/servers/server-1 "));
         assert!(heads[3].starts_with(b"GET /v2/project-1/volumes/servers/server-1 "));
-        if expected_requests == 9 {
+        if expected_requests == 11 {
             assert!(heads[6].starts_with(b"DELETE /v2/project-1/servers/server-1 "));
             assert!(heads[7].starts_with(b"GET /v2/project-1/servers/server-1 "));
-            assert!(heads[8].starts_with(b"GET /v2/project-1/volumes/volume-kept "));
+            assert!(heads[10].starts_with(b"GET /v2/project-1/volumes/volume-kept "));
             assert_eq!(result.unwrap().kept_volume_ids, ["volume-kept"]);
         } else {
             let failure = result.unwrap_err();
@@ -410,6 +412,8 @@ async fn delete_settlement_rechecks_volume_inventory() {
         .await;
         let expected_requests = if expected_requests == 2 {
             4
+        } else if expected_requests == 5 {
+            11
         } else {
             expected_requests + 4
         };
@@ -417,8 +421,8 @@ async fn delete_settlement_rechecks_volume_inventory() {
         let heads = server.heads();
         assert!(heads[6].starts_with(b"DELETE /v2/project-1/servers/server-1 "));
         assert!(heads[7].starts_with(b"GET /v2/project-1/servers/server-1 "));
-        if expected_requests == 9 {
-            assert!(heads[8].starts_with(b"GET /v2/project-1/volumes/volume-kept "));
+        if expected_requests == 11 {
+            assert!(heads[10].starts_with(b"GET /v2/project-1/volumes/volume-kept "));
             assert_eq!(result.unwrap().kept_volume_ids, ["volume-kept"]);
         } else {
             let failure = result.unwrap_err();
@@ -576,6 +580,8 @@ fn assert_locked_delete_requests(server: &TestServer, count: usize) {
         "GET /v1/projects ",
         "DELETE /v2/project-1/servers/server-1 ",
         "GET /v2/project-1/servers/server-1 ",
+        "GET /accounts-api/v1/auth/userinfo ",
+        "GET /v1/projects ",
         "GET /v2/project-1/volumes/volume-kept ",
     ];
     let heads = server.heads();

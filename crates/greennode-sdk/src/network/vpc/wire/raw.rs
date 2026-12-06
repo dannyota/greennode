@@ -80,6 +80,8 @@ pub(in crate::network::vpc) struct RawRead<'a> {
     pub(in crate::network::vpc) session: &'a crate::config::Session,
     pub(in crate::network::vpc) ctx: &'a RequestContext,
     pub(in crate::network::vpc) evidence: &'a mut Evidence,
+    pub(in crate::network::vpc) project: Option<&'a str>,
+    pub(in crate::network::vpc) gate: Option<&'a dyn crate::wire::product::decision::Gate>,
 }
 
 #[expect(clippy::result_large_err, reason = "SDK errors are returned by value")]
@@ -130,10 +132,13 @@ impl RawRead<'_> {
             scoped = ctx.child_with_deadline(session.clock().monotonic_now() + read_deadline());
             &scoped
         };
-        let project = session
-            .require_project_id_with_evidence(ctx, self.evidence)
-            .await
-            .map_err(|err| self.screen(*err))?;
+        let project = match self.project {
+            Some(project) => project.to_owned(),
+            None => session
+                .require_project_id_with_evidence(ctx, self.evidence)
+                .await
+                .map_err(|err| self.screen(*err))?,
+        };
         if self.evidence.id_reflects(&project) || reflects_inputs(self.evidence) {
             return Err(Error::new(ErrorClass::InvalidInput));
         }
@@ -147,7 +152,7 @@ impl RawRead<'_> {
             .ok_or_else(|| Error::new(ErrorClass::InvalidConfig))?;
         let mut jitter = || session.retry_jitter();
         let runtime = session
-            .runtime(ctx, &mut jitter)
+            .runtime_with_gate(ctx, &mut jitter, self.gate)
             .map_err(|err| self.screen(*err))?;
         let protected = read.style != Style::Plain;
         let operation = Operation {

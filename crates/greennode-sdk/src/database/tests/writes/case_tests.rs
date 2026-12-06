@@ -8,7 +8,7 @@ async fn unicode_create(catalog: &str, detail: &str) {
         br#"{"code":200,"data":[{"resourceId":"db-1"}]}"#,
     ));
     replies.push(response("200 OK", detail.as_bytes()));
-    let server = Server::start(replies);
+    let server = delete_absence::locked_server(replies);
     let result = fixture(&server)
         .create_database_instance(&RequestContext::new().0, create_input())
         .await;
@@ -21,7 +21,7 @@ async fn unicode_create(catalog: &str, detail: &str) {
         )),
         server.requests()
     );
-    assert_eq!(server.requests(), 7);
+    assert_eq!(server.requests(), 8);
 }
 
 #[tokio::test]

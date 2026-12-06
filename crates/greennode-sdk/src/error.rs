@@ -18,7 +18,7 @@ pub use parts::{ApiError, LoginError, ServiceAccountLoginError};
 mod display;
 #[path = "error/provenance.rs"]
 mod provenance;
-pub(crate) use provenance::ApiProvenance;
+pub(crate) use provenance::{ApiProvenance, CodeOrigin};
 #[path = "error/receipts.rs"]
 mod receipts;
 #[path = "error/recovery.rs"]
@@ -454,6 +454,7 @@ impl Error {
     }
 
     pub(crate) fn remove_private_details(&mut self) {
+        self.revoke_declared_provider_codes();
         let mut error = Some(self);
         while let Some(node) = error {
             if node.detail.as_ref().is_some_and(Detail::is_private) {

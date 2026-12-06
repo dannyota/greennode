@@ -133,4 +133,21 @@ impl Error {
         }
         Ok(Some(sources.clone()))
     }
+
+    pub(in crate::wire::product) fn declared_status_sources(
+        &self,
+        status: u16,
+    ) -> Result<Option<SourceSet>, crate::error::terminal::LookupFailure> {
+        let Ok(status) = StatusCode::from_u16(status) else {
+            return Ok(None);
+        };
+        self.check_receipt_refusal()?;
+        let Some(source) = self.classified_source()? else {
+            return Ok(None);
+        };
+        if !source.declared_for(status) {
+            return Ok(None);
+        }
+        Ok(Some(source.proof.sources()?.clone()))
+    }
 }

@@ -309,31 +309,6 @@ impl Client {
         Ok(current)
     }
 
-    pub(crate) async fn get_volume_source(
-        &self,
-        ctx: &RequestContext,
-        id: &str,
-        evidence: &mut Evidence,
-        sources: &SourceSet,
-    ) -> Result<Guarded<Volume>, Box<Error>> {
-        path_id(VOLUME.id, "VolumeID", id)?;
-        let project = self.project(ctx, evidence).await?;
-        self.read_inventory_source(
-            ctx,
-            VOLUME,
-            &[&project, id],
-            evidence,
-            &Options::with_sources(sources),
-            |raw, names| {
-                let (volume, _) = decode_volume_detail(raw, names, id)
-                    .map_err(|issue| VOLUME.decode_error(issue))?;
-                require_status(&volume)?;
-                Ok(volume)
-            },
-        )
-        .await
-    }
-
     /// Reads the backing volume mapping.
     pub async fn get_underlying_volume(
         &self,
@@ -417,7 +392,10 @@ impl Client {
             BY_SERVER,
             &[&project, id],
             evidence,
-            &Options::with_sources(sources),
+            (
+                &Options::with_sources(sources),
+                self.session.bearer_source(),
+            ),
             |raw, names| {
                 decode_volumes_by_server(raw, names).map_err(|issue| BY_SERVER.decode_error(issue))
             },
@@ -425,13 +403,18 @@ impl Client {
         .await
     }
 
-    async fn read_inventory_source<T: Serialize + crate::wire::product::output::PublicOutput>(
+    pub(super) async fn read_inventory_source<
+        T: Serialize + crate::wire::product::output::PublicOutput,
+    >(
         &self,
         ctx: &RequestContext,
         read: Read,
         path: &[&str],
         evidence: &mut Evidence,
-        options: &Options<'_>,
+        (options, bearer): (
+            &Options<'_>,
+            &dyn crate::wire::product::sender::BearerSource,
+        ),
         from_wire: impl FnOnce(&RawValue, FieldNames) -> Result<T, Box<Error>>,
     ) -> Result<Guarded<T>, Box<Error>> {
         let mut jitter = || self.session.retry_jitter();
@@ -444,7 +427,7 @@ impl Client {
             options,
             path,
             &[],
-            RouteAuth::Bearer(self.session.bearer_source()),
+            RouteAuth::Bearer(bearer),
             bytes::Bytes::new(),
             evidence,
         )

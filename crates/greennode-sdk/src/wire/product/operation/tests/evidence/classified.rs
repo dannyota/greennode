@@ -392,6 +392,135 @@ async fn poll_replaces_failure_receipt_and_releases_its_slot() {
 }
 
 #[tokio::test]
+async fn single_classification_attaches_the_provider_code_proof() {
+    for (reply, status, declared) in [
+        ("403 Forbidden", 403, true),
+        ("404 Not Found", 404, true),
+        ("500 Internal Server Error", 500, true),
+        ("500 Internal Server Error", 500, false),
+    ] {
+        let server = Server::start(vec![response(reply, br#"{"code":"InvalidResponse"}"#)]);
+        let clients = sender::Clients {
+            pooled: PooledClient::new(HeadLimit::Api, Trust::test(server.root_der.clone()))
+                .unwrap(),
+            one_send: OneSendClient::new(HeadLimit::Api, Trust::test(server.root_der.clone()))
+                .unwrap(),
+        };
+        let (ctx, _) = crate::RequestContext::new();
+        let clock = TestClock::new(time::OffsetDateTime::UNIX_EPOCH);
+        let base = crate::endpoint::Base::parse(&server.origin).unwrap();
+        let empty = SourceSet::default();
+        let options = Options {
+            failure_rule: FailureRule::range(
+                StatusCode::BAD_REQUEST,
+                StatusCode::from_u16(599).unwrap(),
+                false,
+            )
+            .filter(|_| declared),
+            ..Options::with_sources(&empty)
+        };
+        let op = declaration();
+        exit::scope(async {
+            let mut evidence = Evidence::new();
+            let reply = execute_raw(
+                sender::Runtime {
+                    configured_credentials: None,
+                    client: &clients,
+                    ctx: &ctx,
+                    clock: &clock,
+                    deadline: clock.monotonic_now() + Duration::from_secs(5),
+                    sleeper: &Immediate,
+                    discovery: None,
+                    jitter: &mut || 0,
+                },
+                &base,
+                &op,
+                &options,
+                &["one"],
+                &[],
+                RouteAuth::Bearer(&EvidenceSource::Token("toy-first")),
+                bytes::Bytes::new(),
+                &mut evidence,
+            )
+            .await
+            .unwrap();
+            let error = reply
+                .classify(op.id, op.success, (true, false, op.retry), false)
+                .unwrap_err();
+            let target = target(&server, "test.get", Method::GET, "items/{}", "one", &[]);
+            let sources = error.declared_failure_sources(
+                StatusCode::from_u16(status).unwrap(),
+                &target,
+                |_| true,
+            );
+            if declared {
+                let sources = sources
+                    .unwrap_or_else(|_| panic!("declared {status} lost its proof"))
+                    .unwrap_or_else(|| panic!("declared {status} has no proof"));
+                assert!(decide_with_sources(&evidence, &sources, |_| ()).is_ok());
+                assert!(!error.receipt_refused());
+            } else {
+                assert!(sources.is_err());
+                assert!(error.receipt_refused());
+            }
+        })
+        .await;
+    }
+}
+
+#[tokio::test]
+async fn provider_invalid_response_code_is_a_proof_only_under_declaration() {
+    for (reply, status, declared) in [
+        ("403 Forbidden", 403, true),
+        ("404 Not Found", 404, true),
+        ("500 Internal Server Error", 500, true),
+        ("500 Internal Server Error", 500, false),
+    ] {
+        let server = Server::start(vec![response(reply, br#"{"code":"InvalidResponse"}"#)]);
+        let empty = SourceSet::default();
+        let options = Options {
+            failure_rule: FailureRule::range(
+                StatusCode::BAD_REQUEST,
+                StatusCode::from_u16(599).unwrap(),
+                false,
+            )
+            .filter(|_| declared),
+            ..Options::with_sources(&empty)
+        };
+        let mut evidence = Evidence::new();
+        let failure = call_evidence(
+            &server,
+            &declaration(),
+            &options,
+            "one",
+            "toy-first",
+            &mut evidence,
+        )
+        .await
+        .unwrap_err();
+        let error = failure.error();
+        let api = error.api_error().unwrap();
+        assert!(api.is_invalid_response() && !api.is_local_invalid_response());
+        assert_eq!(api.is_provider_invalid_response(), !declared);
+        let target = target(&server, "test.get", Method::GET, "items/{}", "one", &[]);
+        let sources =
+            error
+                .declared_failure_sources(StatusCode::from_u16(status).unwrap(), &target, |_| true);
+        if declared {
+            let sources = sources
+                .unwrap_or_else(|_| panic!("declared {status} was refused"))
+                .unwrap();
+            assert!(decide_with_sources(&evidence, &sources, |_| ()).is_ok());
+            assert!(!error.receipt_refused());
+        } else {
+            assert!(sources.is_err());
+            assert!(error.receipt_refused());
+        }
+        assert_eq!(server.requests(), 1);
+    }
+}
+
+#[tokio::test]
 async fn declared_forbidden_response_is_captured_on_typed_path() {
     let server = Server::start(vec![response(
         "403 Forbidden",

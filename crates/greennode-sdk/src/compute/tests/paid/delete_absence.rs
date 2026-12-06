@@ -147,6 +147,107 @@ async fn delete_server_rejects_unproven_confirmation_404() {
 }
 
 #[tokio::test]
+async fn retained_volume_accepts_empty_object() {
+    let server = locked_server(vec![
+        response(r#"{"data":{"uuid":"server-1","bootVolumeId":"vol-boot"}}"#),
+        response(r#"[{"uuid":"vol-data"}]"#),
+        http("202 Accepted", ""),
+        http(
+            "404 Not Found",
+            r#"{"message":"The server server-1 was not found in the requested project inventory"}"#,
+        ),
+        response("{}"),
+    ]);
+    let output = client(&server)
+        .delete_server(
+            &RequestContext::new().0,
+            DeleteServerInput {
+                server_id: "server-1".into(),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(output.kept_volume_ids, ["vol-data"]);
+}
+
+#[tokio::test]
+async fn retained_volume_keeps_id_when_caller_probe_fails() {
+    let caller = r#"{"userId":"user-1","accountId":1,"userType":"iam-user"}"#;
+    let projects = r#"{"projects":[{"projectId":"project-1","region":"hcm-3"}]}"#;
+    for status in ["403 Forbidden", "500 Internal Server Error"] {
+        let server = TestServer::start(vec![
+            response(caller),
+            response(projects),
+            response(r#"{"data":{"uuid":"server-1","bootVolumeId":"vol-boot"}}"#),
+            response(r#"[{"uuid":"vol-data"}]"#),
+            response(caller),
+            response(projects),
+            http("202 Accepted", ""),
+            http(
+                "404 Not Found",
+                r#"{"message":"The server server-1 was not found in the requested project inventory"}"#,
+            ),
+            http(status, "{}"),
+        ]);
+        let output = client(&server)
+            .delete_server(
+                &RequestContext::new().0,
+                DeleteServerInput {
+                    server_id: "server-1".into(),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(output.kept_volume_ids, ["vol-data"]);
+        let heads = server.heads();
+        assert_eq!(heads.len(), 9);
+        assert!(heads[8].starts_with(b"GET /accounts-api/v1/auth/userinfo "));
+    }
+}
+
+#[tokio::test]
+async fn retained_volume_decision_verifies_identity() {
+    let server = locked_server(vec![
+        response(r#"{"data":{"uuid":"server-1","bootVolumeId":"vol-boot"}}"#),
+        response(r#"[{"uuid":"vol-data"}]"#),
+        http("202 Accepted", ""),
+        http(
+            "404 Not Found",
+            r#"{"message":"The server server-1 was not found in the requested project inventory"}"#,
+        ),
+        http("404 Not Found", "{}"),
+    ]);
+    let output = client(&server)
+        .delete_server(
+            &RequestContext::new().0,
+            DeleteServerInput {
+                server_id: "server-1".into(),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(output.kept_volume_ids, ["vol-data"]);
+    let heads = server.heads();
+    assert_eq!(
+        heads
+            .iter()
+            .filter(|head| head.starts_with(b"GET /accounts-api/v1/auth/userinfo "))
+            .count(),
+        3
+    );
+    assert_eq!(
+        heads
+            .iter()
+            .filter(|head| head.starts_with(b"GET /v1/projects "))
+            .count(),
+        3
+    );
+}
+
+#[tokio::test]
 async fn delete_server_does_not_drop_volume_on_unproven_404() {
     let server = locked_server(vec![
         response(r#"{"data":{"uuid":"server-1","bootVolumeId":"vol-boot"}}"#),
@@ -311,7 +412,11 @@ pub(super) fn assert_server_requests(
         expected.push("GET /v2/project-1/servers/server-1 ");
     }
     if retained {
-        expected.push("GET /v2/project-1/volumes/vol-data ");
+        expected.extend([
+            "GET /accounts-api/v1/auth/userinfo ",
+            "GET /v1/projects ",
+            "GET /v2/project-1/volumes/vol-data ",
+        ]);
     }
     let heads = server.heads();
     assert_eq!(server.requests(), expected.len());
@@ -321,7 +426,7 @@ pub(super) fn assert_server_requests(
     }
 }
 
-pub(super) fn assert_kept_requests(server: &TestServer, second_volume: bool) {
+pub(super) fn assert_kept_requests(server: &TestServer, second_volume: bool, reprobed: bool) {
     let mut expected = vec![
         "GET /accounts-api/v1/auth/userinfo ",
         "GET /v1/projects ",
@@ -331,13 +436,17 @@ pub(super) fn assert_kept_requests(server: &TestServer, second_volume: bool) {
         "GET /v1/projects ",
         "DELETE /v2/project-1/servers/server-1 ",
         "GET /v2/project-1/servers/server-1 ",
+        "GET /accounts-api/v1/auth/userinfo ",
+        "GET /v1/projects ",
         "GET /v2/project-1/volumes/vol-a ",
     ];
+    if reprobed {
+        expected.extend(["GET /accounts-api/v1/auth/userinfo ", "GET /v1/projects "]);
+    }
     if second_volume {
         expected.push("GET /v2/project-1/volumes/vol-b ");
     }
     let heads = server.heads();
-    assert_eq!(server.requests(), expected.len());
     assert_eq!(heads.len(), expected.len());
     for (head, expected) in heads.iter().zip(expected) {
         assert!(head.starts_with(expected.as_bytes()));

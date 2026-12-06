@@ -91,6 +91,7 @@ impl LookupFailure {
 impl Error {
     pub(crate) fn into_terminal(mut self) -> Self {
         self.remove_receipt_handles();
+        self.revoke_declared_provider_codes();
         self
     }
 
@@ -103,6 +104,16 @@ impl Error {
     }
 
     pub(crate) fn receipt_refused(&self) -> bool {
+        self.local_receipt_refusal()
+            || self.chain().any(|layer| {
+                layer
+                    .api
+                    .as_ref()
+                    .is_some_and(ApiError::is_provider_invalid_response)
+            })
+    }
+
+    pub(crate) fn local_receipt_refusal(&self) -> bool {
         self.chain().any(|layer| {
             layer.own_detail::<RefusedGuard>().is_some()
                 || layer.own_detail::<BodyReadFailure>().is_some()
@@ -118,7 +129,7 @@ impl Error {
                 || layer
                     .api
                     .as_ref()
-                    .is_some_and(ApiError::is_invalid_response)
+                    .is_some_and(ApiError::is_local_invalid_response)
         })
     }
 }

@@ -2,7 +2,7 @@ use super::super::unauthorized;
 use super::{Auth, BearerSource, BearerToken, Error, Operation, SentCredentials, bounded};
 use crate::{Clock, RequestContext};
 
-pub(super) async fn acquire_bearer(
+pub(in crate::wire::product) async fn acquire_bearer(
     ctx: &RequestContext,
     clock: &dyn Clock,
     source: &dyn BearerSource,
@@ -54,6 +54,58 @@ pub(super) fn locked_refusal(
     Error::Provider(error)
 }
 
+pub(super) fn before_credential(
+    inputs: &super::RouteInputs<'_>,
+    discovery: Option<&crate::discovery::Discovery>,
+    request: (&Operation<'_>, &url::Url),
+) -> Result<(), Error> {
+    if let Some(lock) = inputs.target_lock {
+        lock.before_credential(discovery).map_err(Error::Provider)?;
+    }
+    before_attempt(inputs, request)
+}
+
+pub(super) fn before_attempt(
+    inputs: &super::RouteInputs<'_>,
+    (op, url): (&Operation<'_>, &url::Url),
+) -> Result<(), Error> {
+    let recovery = op.allow_recovery && !matches!(op.retry, super::redirect::Retry::Once);
+    crate::wire::product::decision::admit(
+        inputs.decision,
+        inputs.descriptor,
+        (&op.method, url, recovery),
+    )
+    .map_err(Error::Provider)
+}
+
+pub(super) fn refuse_decision_redirect(
+    inputs: &super::RouteInputs<'_>,
+    status: http::StatusCode,
+) -> Result<(), Error> {
+    if inputs.decision.is_some() && super::redirect::is_redirect(status) {
+        let id = inputs.descriptor.map_or("", |descriptor| descriptor.0);
+        return Err(Error::Provider(Box::new(
+            crate::wire::product::operation::unsafe_guard_response(id),
+        )));
+    }
+    Ok(())
+}
+
+pub(super) fn unauthorized_action(
+    inputs: &super::RouteInputs<'_>,
+    can_restart: bool,
+    resend: bool,
+) -> Option<crate::wire::product::decision::UnauthorizedAction> {
+    inputs
+        .target_lock
+        .map(|lock| lock.unauthorized_action(can_restart))
+        .or_else(|| {
+            inputs
+                .decision
+                .map(|pass| pass.unauthorized_action(inputs.descriptor, (can_restart, resend)))
+        })
+}
+
 pub(super) fn active_request_context(error: Error) -> Error {
     match error {
         Error::Context(end) => Error::ActiveRequestContext(end),
@@ -98,4 +150,16 @@ pub(super) fn unauthorized_decision<'a>(
             wall: clock.utc_now(),
         },
     )
+}
+
+impl super::Response {
+    pub(in crate::wire::product) fn clean_error_status(&self) -> Option<u16> {
+        (self.status.as_u16() >= 400
+            && self.approval_current()
+            && self.work.charge(0)
+            && !self.terminal_guard_redirect
+            && self.body.len() <= self.body_cap
+            && self.reflection.clean().is_some())
+        .then_some(self.status.as_u16())
+    }
 }

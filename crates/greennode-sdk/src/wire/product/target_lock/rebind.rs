@@ -67,11 +67,13 @@ impl TargetLock {
             _region: self._region.clone(),
             _product: self._product,
             project: self.project.clone(),
+            verified_project: self.verified_project.clone(),
             require_project_probe: self.require_project_probe,
             identity_gate: tokio::sync::Mutex::new(()),
             state: Mutex::new(State {
                 digest: state.digest.clone(),
                 caller_digest: state.caller_digest.clone(),
+                shared: state.shared.clone(),
                 revoked: false,
                 active: true,
                 recovery_used: true,

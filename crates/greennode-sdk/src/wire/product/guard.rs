@@ -891,7 +891,7 @@ fn third() {}
             (
                 "compute/server_writes/delete.rs",
                 "delete_server",
-                ".get_volume_source(ctx, &volume_id, &mut evidence, &volume_sources)",
+                ".volume_absence_decision(",
             ),
             (
                 "compute/server_groups.rs",

@@ -246,7 +246,7 @@ async fn vpc_preflight_rechecks_request_source() {
     let (ctx, _) = RequestContext::new();
     let mut route_input = DeleteRouteTableInput::new("table-1");
     route_input.no_wait = true;
-    let table_out = locked_rotating(&table, 3)
+    let table_out = locked_rotating(&table, 4)
         .delete_route_table(&ctx, route_input)
         .await;
     let dhcp_out = rotating(&dhcp, 1)
@@ -267,10 +267,12 @@ async fn vpc_preflight_rechecks_request_source() {
             (first_acl.requests(), observed(first_out)),
             (second_acl.requests(), observed(second_out)),
         ],
-        [3, 1, 5, 6].map(|count| (count, Some((true, WriteDispatch::NotSent))))
+        [5, 1, 5, 6].map(|count| (count, Some((true, WriteDispatch::NotSent))))
     );
     let heads = table.heads();
     let expected = [
+        "GET /accounts-api/v1/auth/userinfo ",
+        "GET /v1/projects ",
         "GET /accounts-api/v1/auth/userinfo ",
         "GET /v1/projects ",
         "GET /v2/proj-1/route-table/table-1 ",

@@ -351,7 +351,7 @@ async fn list_volumes_by_server_source_rechecks_declared_sources_without_legacy_
             let list = inventory.into_checked(&evidence).unwrap();
             assert_eq!(list.items.len(), 1);
             let detail = client
-                .get_volume_source(&ctx, &list.items[0].uuid, &mut evidence, &sources)
+                .volume_source_with_sources(&ctx, &list.items[0].uuid, &mut evidence, &sources)
                 .await
                 .unwrap();
             detail.into_checked(&evidence).unwrap()
@@ -384,7 +384,7 @@ async fn list_volumes_by_server_source_rechecks_declared_sources_without_legacy_
     let result = exit::scope(async {
         let mut evidence = Evidence::for_write();
         let preflight = client
-            .get_volume_source(&ctx, "volume-1", &mut evidence, &empty)
+            .volume_source_with_sources(&ctx, "volume-1", &mut evidence, &empty)
             .await
             .unwrap();
         let declared = preflight.sources().unwrap().clone();
