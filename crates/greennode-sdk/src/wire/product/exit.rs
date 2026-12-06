@@ -12,8 +12,11 @@ struct Observed {
     transport: SentCredentials,
     write: Option<WriteDispatch>,
     subordinate_mutation: bool,
+    decision: Option<std::sync::Arc<super::decision::Scope>>,
 }
 
+#[cfg(test)]
+mod decision_scope_tests;
 #[cfg(any(test, feature = "test-support"))]
 pub(crate) mod flow;
 mod receipts;
@@ -26,7 +29,6 @@ tokio::task_local! {
     static OBSERVED: RefCell<Observed>;
     static INDEX: super::evidence::SharedIndex;
     static OPERATION: &'static str;
-    static DECISION: super::decision::Scope;
 }
 
 pub(crate) async fn with_operation<T>(
@@ -41,7 +43,16 @@ pub(crate) async fn with_operation<T>(
 }
 
 pub(super) fn with_decision<R>(f: impl FnOnce(&super::decision::Scope) -> R) -> Option<R> {
-    DECISION.try_with(f).ok()
+    let scope = OBSERVED
+        .try_with(|state| {
+            state
+                .try_borrow()
+                .ok()
+                .and_then(|state| state.decision.clone())
+        })
+        .ok()
+        .flatten()?;
+    Some(f(&scope))
 }
 
 pub(crate) fn current_index() -> Option<super::evidence::SharedIndex> {
@@ -56,13 +67,33 @@ pub(crate) async fn isolated_scope<T>(future: impl Future<Output = T>) -> T {
     INDEX
         .scope(
             super::evidence::SharedIndex::default(),
-            OBSERVED.scope(RefCell::default(), future),
+            OBSERVED.scope(replacement_observed(Observed::default()), future),
         )
         .await
 }
 
 pub(crate) fn observe_signed(credentials: &SentCredentials, dispatch: WriteDispatch) {
     record(credentials, credentials, dispatch);
+}
+
+fn replacement_observed(state: Observed) -> RefCell<Observed> {
+    let decision = OBSERVED
+        .try_with(|outer| {
+            outer
+                .try_borrow()
+                .ok()
+                .and_then(|outer| outer.decision.clone())
+        })
+        .ok()
+        .flatten();
+    RefCell::new(Observed { decision, ..state })
+}
+
+fn fresh_observed() -> RefCell<Observed> {
+    RefCell::new(Observed {
+        decision: Some(std::sync::Arc::default()),
+        ..Observed::default()
+    })
 }
 
 pub(super) async fn scope_with<T>(
@@ -72,13 +103,7 @@ pub(super) async fn scope_with<T>(
     if OBSERVED.try_with(|_| ()).is_ok() {
         future.await
     } else {
-        let scope = INDEX.scope(
-            index,
-            OBSERVED.scope(
-                RefCell::default(),
-                DECISION.scope(super::decision::Scope::default(), future),
-            ),
-        );
+        let scope = INDEX.scope(index, OBSERVED.scope(fresh_observed(), future));
         #[cfg(any(test, feature = "test-support"))]
         let scope = flow::screening_scope(Box::pin(scope));
         scope.await
@@ -102,7 +127,7 @@ pub(crate) async fn admission_seed_failure_scope<T>(future: impl Future<Output =
     INDEX
         .scope(
             super::evidence::SharedIndex::seed_failure(),
-            OBSERVED.scope(RefCell::default(), future),
+            OBSERVED.scope(replacement_observed(Observed::default()), future),
         )
         .await
 }
@@ -115,11 +140,10 @@ pub async fn matcher_fixture_scope<T>(future: impl Future<Output = T>) -> T {
         .scope(
             super::evidence::SharedIndex::seeded(),
             OBSERVED.scope(
-                RefCell::new(Observed {
+                replacement_observed(Observed {
                     public: credentials.clone(),
                     transport: credentials.transport_only(),
-                    write: None,
-                    subordinate_mutation: false,
+                    ..Observed::default()
                 }),
                 async move {
                     assert!(credentials.prepare_matcher().is_some());
@@ -554,7 +578,16 @@ pub(crate) fn verify_with_completed_error<T: Serialize + super::output::PublicOu
                 _ => state.write.unwrap_or(WriteDispatch::NotAWrite),
             };
             let completed = result.is_ok();
+            let revoked = super::decision::revoked();
             let refused = |earlier: Option<Error>| {
+                if revoked {
+                    let dispatch = if state.subordinate_mutation {
+                        WriteDispatch::MayHaveBeenSent
+                    } else {
+                        dispatch
+                    };
+                    return Err(Box::new(revocation_failure(operation, earlier, dispatch)));
+                }
                 if admission_exhausted() {
                     let dispatch = if state.subordinate_mutation {
                         WriteDispatch::MayHaveBeenSent
@@ -576,23 +609,9 @@ pub(crate) fn verify_with_completed_error<T: Serialize + super::output::PublicOu
                 };
                 Err(Box::new(Failure::new(error, None, dispatch)))
             };
-            if super::decision::revoked() {
-                if outer {
-                    close_admission();
-                }
-                let dispatch = if state.subordinate_mutation {
-                    WriteDispatch::MayHaveBeenSent
-                } else {
-                    dispatch
-                };
-                return Err(Box::new(revocation_failure(
-                    operation,
-                    result.err().map(|failure| failure.into_parts().0),
-                    dispatch,
-                )));
-            }
             let index = current_index();
-            if admission_exhausted()
+            if revoked
+                || admission_exhausted()
                 || (!state.public.is_empty() && state.public.prepare_matcher().is_none())
             {
                 if outer {
