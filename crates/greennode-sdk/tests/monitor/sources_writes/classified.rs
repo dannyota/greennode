@@ -1,6 +1,56 @@
 use super::*;
 
 #[tokio::test]
+async fn log_project_truncated_preflight_delete_purge_and_confirmation_stop() {
+    for step in 0..4 {
+        let truncated =
+            Response::RawClose(b"HTTP/1.1 404 Not Found\r\nContent-Length: 9\r\n\r\n{}".to_vec());
+        let mut replies = Vec::new();
+        if step > 0 {
+            replies.push(response("200 OK", PROJECT));
+        }
+        if step > 1 {
+            replies.push(response("204 No Content", ""));
+        }
+        replies.push(truncated);
+        let server = Server::start(replies);
+        let mut input = DeleteLogProjectInput::new("project-1");
+        input.purge = step != 3;
+        let failure = rotating(&server, usize::MAX, LATE)
+            .delete_log_project(&RequestContext::new().0, input)
+            .await
+            .unwrap_err();
+        assert_eq!(
+            server.requests(),
+            if step == 0 {
+                1
+            } else if step == 1 {
+                2
+            } else {
+                3
+            }
+        );
+        assert_eq!(
+            failure.write_dispatch(),
+            if step == 0 {
+                WriteDispatch::NotSent
+            } else {
+                WriteDispatch::MayHaveBeenSent
+            }
+        );
+        assert_eq!(
+            failure.error().class(),
+            if step == 3 {
+                ErrorClass::NotSettled
+            } else {
+                ErrorClass::Api
+            }
+        );
+        assert_eq!(failure.error().api_error().unwrap().code(), "");
+    }
+}
+
+#[tokio::test]
 async fn toggle_confirmation_rechecks_absence_before_next_poll() {
     let disabled = CHECK.replace("ENABLED", "DISABLED");
     for pause in [true, false] {
@@ -141,8 +191,14 @@ async fn toggle_confirmation_refused_failure_stops_polling() {
     let result = client
         .pause_check(&RequestContext::new().0, PauseCheckInput::new("chk-1"))
         .await;
-    assert!(result.is_err());
+    let failure = result.unwrap_err();
     assert_eq!(server.requests(), 3);
+    assert_eq!(failure.write_dispatch(), WriteDispatch::MayHaveBeenSent);
+    assert_eq!(failure.error().class(), ErrorClass::Api);
+    assert_eq!(
+        failure.error().api_error().unwrap().code(),
+        "InvalidResponse"
+    );
 }
 
 #[tokio::test]

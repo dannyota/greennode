@@ -94,11 +94,10 @@ impl Client {
                     let result = write.vpc(ctx, &id).await;
                     match result {
                         Err(error) => {
-                            let absent = match write.use_absence(&error, super::wire::VPC_ABSENCE, &[&id]) {
-                                Ok(absent) => absent,
-                                Err(refusal) => return Err(*refusal.into_error(error)),
-                            };
-                            (Err(error), absent)
+                            match write.use_absence(&error, super::wire::VPC_ABSENCE, &[&id]) {
+                                Ok(absent) => (Err(error), absent),
+                                Err(refusal) => return Err(refusal.map_terminal(error, |cause| write.settled_error(&format!("{}: {resource}", CREATE.id), cause))),
+                            }
                         }
                         Ok(value) => (Ok(value), false),
                     }
@@ -192,7 +191,11 @@ impl Client {
                                 write.evidence(),
                             ));
                         }
-                        Err(refusal) => return not_sent(*refusal.into_error(error)),
+                        Err(refusal) => {
+                            return not_sent(refusal.map_preflight(error, |cause| {
+                                write.invalid(DELETE.id).with_cause(cause)
+                            }));
+                        }
                         _ => {}
                     }
                     return not_sent(write.invalid(DELETE.id));
@@ -226,11 +229,10 @@ impl Client {
                     let result = write.vpc(ctx, id).await;
                     match result {
                         Err(error) => {
-                            let absent = match write.use_message_absence(&error, super::wire::VPC_ABSENCE, &[id]) {
-                                Ok(absent) => absent,
-                                Err(refusal) => return Err(*refusal.into_error(error)),
-                            };
-                            (Err(error), absent)
+                            match write.use_message_absence(&error, super::wire::VPC_ABSENCE, &[id]) {
+                                Ok(absent) => (Err(error), absent),
+                                Err(refusal) => return Err(refusal.map_terminal(error, |cause| write.settled_error(&format!("{}: {resource}", DELETE.id), cause))),
+                            }
                         }
                         Ok(value) => (Ok(value), false),
                     }

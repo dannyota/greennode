@@ -336,9 +336,5 @@ fn safe_error(operation: &'static str, error: Error) -> Error {
     } else {
         Error::new(class).with_cause(safe)
     };
-    if error.receipt_refused() {
-        return safe.with_cause(error.into_terminal());
-    }
-    safe.retaining_response_proof(&error)
-        .unwrap_or_else(|_| error.into_terminal())
+    safe.retaining_response_mapping(error)
 }

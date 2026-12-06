@@ -107,8 +107,22 @@ async fn refused_failed_poll_never_sends_another_read() {
                 },
             )
             .await;
-        assert!(result.is_err());
+        let failure = result.unwrap_err();
         assert_eq!(server.requests(), if confirmation { 3 } else { 4 });
+        assert_eq!(failure.write_dispatch(), WriteDispatch::MayHaveBeenSent);
+        assert_eq!(
+            failure.error().class(),
+            if confirmation {
+                ErrorClass::Api
+            } else {
+                ErrorClass::NotSettled
+            }
+        );
+        assert!(failure.error().receipt_refused());
+        assert_eq!(
+            failure.error().api_error().unwrap().code(),
+            "InvalidResponse"
+        );
     }
 }
 
@@ -507,4 +521,48 @@ async fn one_shot_interruption_keeps_clean_partial() {
         assert_eq!(failure.write_dispatch(), WriteDispatch::MayHaveBeenSent);
         assert_eq!(server.requests(), 3);
     }
+}
+
+#[tokio::test]
+async fn invalid_response_unauthorized_write_does_not_probe_detail() {
+    let server = Server::start(vec![
+        reply(ACTIVE),
+        with_status("401 Unauthorized", r#"{"code":"InvalidResponse"}"#),
+        reply(ACTIVE),
+    ]);
+    let failure = cdn_client(&server)
+        .delete_web_accelerator(
+            &RequestContext::new().0,
+            DeleteWebAcceleratorInput::new("cdn-1"),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(server.requests(), 2);
+    assert_eq!(failure.write_dispatch(), WriteDispatch::MayHaveBeenSent);
+    assert_eq!(failure.error().class(), ErrorClass::Auth);
+    assert!(failure.error().receipt_refused());
+    assert_eq!(
+        failure.error().api_error().unwrap().code(),
+        "InvalidResponse"
+    );
+}
+
+#[tokio::test]
+async fn truncated_unauthorized_detail_keeps_original_auth_failure() {
+    let server = Server::start(vec![
+        reply(ACTIVE),
+        with_status("401 Unauthorized", "{}"),
+        Response::RawClose(b"HTTP/1.1 404 Not Found\r\nContent-Length: 9\r\n\r\n{}".to_vec()),
+    ]);
+    let failure = cdn_client(&server)
+        .delete_web_accelerator(
+            &RequestContext::new().0,
+            DeleteWebAcceleratorInput::new("cdn-1"),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(server.requests(), 3);
+    assert_eq!(failure.write_dispatch(), WriteDispatch::MayHaveBeenSent);
+    assert_eq!(failure.error().class(), ErrorClass::Auth);
+    assert_eq!(failure.error().api_error().unwrap().code(), "Unauthorized");
 }

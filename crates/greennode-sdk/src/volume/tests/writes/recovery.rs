@@ -586,3 +586,21 @@ fn confirmation_token_cache_failure_keeps_the_fixed_reason() {
         "vngcloud: write outcome not confirmed: volume.CreateVolume: volume volume-1: vngcloud: token cache unavailable"
     );
 }
+
+#[tokio::test]
+async fn truncated_volume_create_confirmation_stays_unsettled() {
+    let server = Server::start(vec![
+        response(EMPTY),
+        response(QUOTE),
+        reply("202 Accepted", r#"{"data":{"uuid":"volume-1"}}"#),
+        Response::RawClose(b"HTTP/1.1 404 Not Found\r\nContent-Length: 9\r\n\r\n{}".to_vec()),
+    ]);
+    let failure = client(&server, "hcm-3")
+        .create_volume(&RequestContext::new().0, create())
+        .await
+        .unwrap_err();
+    assert_eq!(server.requests(), 4);
+    assert_eq!(failure.write_dispatch(), WriteDispatch::MayHaveBeenSent);
+    assert_eq!(failure.error().class(), ErrorClass::NotSettled);
+    assert_eq!(failure.error().api_error().unwrap().code(), "");
+}

@@ -84,8 +84,15 @@ impl Client {
         let reconciliation = match error.receipt_detail::<CertificateReconciliation>() {
             Ok(proof) => proof.map(|proof| proof.0.clone()),
             Err(crate::error::terminal::Refused)
-                if unresolved_404 && dispatch == WriteDispatch::MayHaveBeenSent =>
+                if !unresolved_404
+                    || TerminalGuardRedirect::is_in(&error)
+                    || error.has_class(ErrorClass::InvalidInput)
+                    || error.has_identity(ErrorClass::Cancelled)
+                    || error.has_identity(ErrorClass::DeadlineExceeded) =>
             {
+                return evidence.screen_error(error.into_terminal());
+            }
+            Err(crate::error::terminal::Refused) if dispatch == WriteDispatch::MayHaveBeenSent => {
                 error = error.into_terminal();
                 None
             }
@@ -225,6 +232,37 @@ mod receipt_refusal_tests {
     use super::*;
     use crate::wire::test_server::{Response, Server};
     use crate::{Config, ConfigOptions, EndpointOverrides, Secret};
+
+    #[tokio::test]
+    async fn cancellation_and_deadline_remain_unchanged_at_certificate_preflight() {
+        let server = Server::start(vec![]);
+        let config = Config::new(
+            ConfigOptions::default()
+                .with_region("hcm-3".into())
+                .with_project_id("proj-1".into())
+                .with_static_token(Secret::new("toy-token"))
+                .with_endpoint_overrides(EndpointOverrides {
+                    vlb: Some(format!("{}/regional/", server.origin)),
+                    ..EndpointOverrides::default()
+                }),
+        )
+        .unwrap();
+        let client = Client::new(&config);
+        for class in [ErrorClass::Cancelled, ErrorClass::DeadlineExceeded] {
+            let result = client
+                .certificate_not_found(
+                    &RequestContext::new().0,
+                    "cert-1",
+                    Error::new(class),
+                    WriteDispatch::NotSent,
+                    &mut Evidence::for_write(),
+                )
+                .await;
+            assert_eq!(result.class(), class);
+            assert!(result.api_error().is_none());
+            assert_eq!(server.requests(), 0);
+        }
+    }
 
     #[tokio::test]
     async fn terminal_404_refusal_never_starts_certificate_inventory() {

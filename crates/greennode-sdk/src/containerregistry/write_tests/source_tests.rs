@@ -61,6 +61,37 @@ async fn registry_receipt_refusal_never_becomes_status_only_failure() {
             .unwrap_err();
         assert!(failure.error().receipt_refused());
         assert_eq!(server.requests(), 1);
+        assert_eq!(failure.write_dispatch(), WriteDispatch::NotAWrite);
+        assert_eq!(failure.error().class(), ErrorClass::Api);
+        assert_eq!(
+            failure.error().api_error().unwrap().code(),
+            "InvalidResponse"
+        );
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn delete_user_receipt_refusal_stops_before_inventory() {
+    let server = Server::start(vec![response("500 Internal Server Error", "{}")]);
+    let client = client(&server);
+    crate::wire::product::exit::scope(async {
+        let evidence = Evidence::new();
+        let _held: Vec<_> = (0..512)
+            .map(|_| evidence.retain_test_receipt("test.occupy", b"{}").unwrap())
+            .collect();
+        let failure = client
+            .delete_user(&RequestContext::new().0, DeleteUserInput::new("user-1"))
+            .await
+            .unwrap_err();
+        assert_eq!(server.requests(), 1);
+        assert_eq!(failure.write_dispatch(), WriteDispatch::MayHaveBeenSent);
+        assert!(failure.error().receipt_refused());
+        assert_eq!(failure.error().class(), ErrorClass::InvalidInput);
+        assert_eq!(
+            failure.error().api_error().unwrap().code(),
+            "InvalidResponse"
+        );
     })
     .await;
 }
@@ -211,6 +242,25 @@ async fn repository_detail_stops_at_first_redirect() {
         .unwrap_err();
     assert_eq!(server.requests(), 1);
     assert!(operation::TerminalGuardRedirect::is_in(failure.error()));
+}
+
+#[tokio::test]
+async fn repository_settlement_stops_on_terminal_poll_refusal() {
+    let server = Server::start(vec![
+        response("202 Accepted", r#"{"uuid":"repo-1","name":"images"}"#),
+        Response::Raw(b"HTTP/1.1 307 Temporary Redirect\r\nLocation: /v1/repository/other-1\r\nContent-Length: 0\r\n\r\n".to_vec()),
+    ]);
+    let failure = client(&server)
+        .create_repository(
+            &RequestContext::new().0,
+            CreateRepositoryInput::new("images", 4),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(server.requests(), 2);
+    assert_eq!(failure.write_dispatch(), WriteDispatch::MayHaveBeenSent);
+    assert_eq!(failure.error().class(), ErrorClass::NotSettled);
+    assert_eq!(failure.error().api_error().unwrap().code(), "");
 }
 
 #[tokio::test]

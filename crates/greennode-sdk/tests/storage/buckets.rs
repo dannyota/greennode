@@ -1,3 +1,6 @@
+#[path = "buckets/terminal.rs"]
+mod terminal;
+
 use super::*;
 use greennode_sdk::storage::*;
 use greennode_sdk::testing::with_clock;

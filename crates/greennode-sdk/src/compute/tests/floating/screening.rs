@@ -582,3 +582,38 @@ fn retained_server_credits_bounded_serialization_to_the_shared_allowance() {
     )));
     assert!(budget.charge(1));
 }
+
+#[tokio::test]
+async fn refused_sensitive_create_keeps_userdata_withheld() {
+    let server = TestServer::start(vec![
+        response(LIST),
+        response(GROUP),
+        response(SAFE),
+        response(QUOTE),
+        response(GROUP),
+        response(SAFE),
+        http(
+            "403 Forbidden",
+            r#"{"code":"InvalidResponse","message":"provider detail"}"#,
+        ),
+    ]);
+    let mut input = floating_input();
+    input.ssh_key_id.clear();
+    input.user_data = Some(Secret::new("toy cloud init"));
+    let failure = floating_client(
+        &server,
+        ConfigOptions::default().with_static_token(Secret::new("toy-token")),
+    )
+    .create_server(&RequestContext::new().0, input)
+    .await
+    .unwrap_err();
+    assert_eq!(failure.error().class(), ErrorClass::PermissionDenied);
+    let api = failure.error().api_error().unwrap();
+    assert_eq!(api.code(), "InvalidResponse");
+    assert_eq!(
+        api.message(),
+        "server message withheld: it may quote user data"
+    );
+    assert_eq!(failure.write_dispatch(), WriteDispatch::MayHaveBeenSent);
+    assert_eq!(server.requests(), 7);
+}

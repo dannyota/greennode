@@ -453,7 +453,11 @@ impl Client {
                                 evidence,
                             ));
                         }
-                        Err(refusal) => return Box::new(*refusal.into_error(*error)),
+                        Err(refusal) => {
+                            return Box::new(refusal.map_preflight(*error, |cause| {
+                                operation::unsafe_guard_response(child.operation).with_cause(cause)
+                            }));
+                        }
                         _ => {}
                     }
                     return Box::new(operation::unsafe_guard_response(child.operation));

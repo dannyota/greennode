@@ -101,6 +101,15 @@ mod tests {
     use crate::wire::product::operation::RefusedGuard;
 
     #[test]
+    fn missing_detail_refuses_terminal_capture_failure() {
+        let error = crate::wire::product::operation::unsafe_guard_response("cdn.GetWebAccelerator");
+        let result = missing_detail_sources(&error, "cdn.GetWebAccelerator", "cdn-1");
+        assert!(result.is_err());
+        assert_eq!(error.class(), ErrorClass::Api);
+        assert_eq!(error.api_error().unwrap().code(), "InvalidResponse");
+    }
+
+    #[test]
     fn unauthorized_source_refuses_terminal_capture_failure() {
         let clean = Error::new(ErrorClass::Api)
             .with_receipt_detail(WriteUnauthorizedSource(SourceSet::default()));

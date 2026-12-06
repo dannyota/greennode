@@ -307,6 +307,27 @@ async fn update_log_alarm_rechecks_alarm_project_and_settlement_sources() {
 }
 
 #[tokio::test]
+async fn truncated_log_alarm_delete_stops_before_inventory() {
+    let server = Server::start(vec![
+        response("200 OK", ALARM),
+        Response::RawClose(
+            b"HTTP/1.1 500 Internal Server Error\r\nContent-Length: 9\r\n\r\n{}".to_vec(),
+        ),
+    ]);
+    let failure = rotating(&server, usize::MAX, LATE)
+        .delete_log_alarm(
+            &RequestContext::new().0,
+            DeleteLogAlarmInput::new("alarm-1"),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(server.requests(), 2);
+    assert_eq!(failure.write_dispatch(), WriteDispatch::MayHaveBeenSent);
+    assert_eq!(failure.error().class(), ErrorClass::Api);
+    assert_eq!(failure.error().api_error().unwrap().code(), "");
+}
+
+#[tokio::test]
 async fn delete_log_alarm_rechecks_preflight_fallback_and_absence_walk_sources() {
     let (ctx, _) = RequestContext::new();
 

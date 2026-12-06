@@ -380,3 +380,26 @@ async fn iam_read_refuses_when_redaction_would_publish_the_bearer() {
     assert_eq!(clean.user.username, "worker");
     assert_eq!(server.requests(), 2);
 }
+
+#[tokio::test]
+async fn refused_service_account_response_keeps_withheld_account_message() {
+    let server = Server::start(vec![response(
+        "403 Forbidden",
+        br#"{"code":"InvalidResponse","message":"provider detail"}"#,
+    )]);
+    let failure = client(&server, "toy-bearer")
+        .get_service_account(
+            &RequestContext::new().0,
+            GetServiceAccountInput::new("sa-1"),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(server.requests(), 1);
+    assert_eq!(failure.error().class(), ErrorClass::PermissionDenied);
+    let api = failure.error().api_error().unwrap();
+    assert_eq!(api.code(), "Forbidden");
+    assert!(
+        api.message()
+            .contains("IAM user request failed; response withheld")
+    );
+}

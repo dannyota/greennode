@@ -13,7 +13,16 @@ pub(super) fn preflight_error(
                     DELETE, evidence,
                 ));
             }
-            Err(refusal) => return not_sent(*refusal.into_error(*error)),
+            Err(refusal) => {
+                return not_sent(refusal.map_preflight(*error, |cause| {
+                    let mapped = crate::wire::product::absence::keep_not_found_diagnostic(
+                        crate::wire::product::operation::unsafe_guard_response(DELETE),
+                        &cause,
+                        evidence,
+                    );
+                    mapped.with_cause(cause)
+                }));
+            }
             _ => {}
         }
         return not_sent(crate::wire::product::absence::keep_not_found_diagnostic(

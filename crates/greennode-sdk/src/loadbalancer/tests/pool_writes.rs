@@ -362,6 +362,23 @@ async fn busy_retry_rejects_a_reflection_in_an_unused_field() {
 }
 
 #[tokio::test]
+async fn truncated_busy_response_never_retries_pool_create() {
+    let server = Server::start(vec![
+        response("200 OK", PARENT),
+        Response::RawClose(b"HTTP/1.1 409 Conflict\r\nContent-Length: 9\r\n\r\n{}".to_vec()),
+    ]);
+    let failure = client(&server, CANARY)
+        .create_pool(&RequestContext::new().0, create(true))
+        .await
+        .unwrap_err();
+    assert_eq!(server.requests(), 2);
+    assert_eq!(failure.write_dispatch(), WriteDispatch::MayHaveBeenSent);
+    assert_eq!(failure.error().class(), ErrorClass::Api);
+    assert!(failure.error().receipt_refused());
+    assert_eq!(failure.error().api_error().unwrap().code(), "");
+}
+
+#[tokio::test]
 async fn busy_receipt_is_rechecked_after_readiness_before_retrying() {
     for (rotates_at, expected_requests) in [(2, 2), (3, 3)] {
         let server = Server::start(vec![

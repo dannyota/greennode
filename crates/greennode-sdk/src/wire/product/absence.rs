@@ -437,21 +437,41 @@ impl Error {
         }
     }
 
+    pub(crate) fn retaining_response_mapping(self, original: Error) -> Self {
+        match self.retaining_response_proof(&original) {
+            Ok(mapped) => mapped,
+            Err((_, mapped)) => (*mapped)
+                .into_terminal()
+                .with_cause(original.into_terminal()),
+        }
+    }
+
     pub(crate) fn retaining_response_proof(
         self,
         classified: &Error,
-    ) -> Result<Self, crate::error::terminal::Refused> {
-        let absence = classified.clean_absence_proof()?;
+    ) -> Result<Self, (crate::error::terminal::Refused, Box<Self>)> {
+        let absence = match classified.clean_absence_proof() {
+            Ok(absence) => absence,
+            Err(refusal) => return Err((refusal, Box::new(self))),
+        };
         let remapped = self
             .retain_status_visibility(classified.api_error())
             .with_clean_absence(absence);
-        let remapped = match classified.classified_source()? {
+        let source = match classified.classified_source() {
+            Ok(source) => source,
+            Err(refusal) => return Err((refusal, Box::new(remapped))),
+        };
+        let remapped = match source {
             Some(source) if !is_not_found_status(source.status) => {
                 remapped.with_classified_source(source.clone())
             }
             _ => remapped,
         };
-        let remapped = match classified.receipt_detail::<NoResponseProof>()? {
+        let proof = match classified.receipt_detail::<NoResponseProof>() {
+            Ok(proof) => proof,
+            Err(refusal) => return Err((refusal, Box::new(remapped))),
+        };
+        let remapped = match proof {
             Some(proof) => remapped.with_receipt_detail(proof.clone()),
             None => remapped,
         };

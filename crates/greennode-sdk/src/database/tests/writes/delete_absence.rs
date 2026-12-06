@@ -19,6 +19,27 @@ async fn delete_rejects_unproven_database_preflight_404() {
 }
 
 #[tokio::test]
+async fn delete_rejects_unproven_database_preflight_404_when_truncated() {
+    let server = locked_server(vec![crate::wire::test_server::Response::RawClose(
+        b"HTTP/1.1 404 Not Found\r\nContent-Length: 9\r\n\r\n{}".to_vec(),
+    )]);
+    let failure = fixture(&server)
+        .delete_database_instance(
+            &RequestContext::new().0,
+            DeleteDatabaseInstanceInput::new("db-1"),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(failure.error().class(), ErrorClass::Api);
+    assert_eq!(
+        failure.error().api_error().unwrap().code(),
+        "InvalidResponse"
+    );
+    assert_eq!(failure.write_dispatch(), WriteDispatch::NotSent);
+    assert_database_requests(&server, false, false);
+}
+
+#[tokio::test]
 async fn database_delete_404_is_unconfirmed() {
     let mut replies = delete_reads(br#"{"code":200,"data":[]}"#);
     replies.push(response("404 Not Found", b"{}"));
@@ -32,6 +53,28 @@ async fn database_delete_404_is_unconfirmed() {
         .unwrap_err();
     assert!(failure.error().has_identity(ErrorClass::NotSettled));
     assert_database_requests(&server, true, false);
+}
+
+#[tokio::test]
+async fn delete_confirmation_stops_on_truncated_database_response() {
+    let mut replies = delete_reads(br#"{"code":200,"data":[]}"#);
+    replies.extend([
+        response("204 No Content", b""),
+        Response::RawClose(b"HTTP/1.1 404 Not Found\r\nContent-Length: 9\r\n\r\n{}".to_vec()),
+    ]);
+    let server = locked_server(replies);
+    let failure = fixture(&server)
+        .delete_database_instance(
+            &RequestContext::new().0,
+            DeleteDatabaseInstanceInput::new("db-1"),
+        )
+        .await
+        .unwrap_err();
+    assert_database_requests(&server, true, true);
+    assert_eq!(failure.write_dispatch(), WriteDispatch::MayHaveBeenSent);
+    assert_eq!(failure.error().class(), ErrorClass::NotSettled);
+    assert!(failure.error().receipt_refused());
+    assert_eq!(failure.error().api_error().unwrap().code(), "");
 }
 
 #[tokio::test]

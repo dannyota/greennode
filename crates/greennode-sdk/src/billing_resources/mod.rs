@@ -456,8 +456,20 @@ async fn exchange(
     let reply = result.map_err(|failure| {
         let (error, _, dispatch) = failure.into_parts();
         let terminal = operation::TerminalGuardRedirect::is_in(&error);
+        let body_failure = error
+            .internal_detail::<operation::BodyReadFailure>()
+            .is_some();
         let error =
             operation::TerminalGuardRedirect::mark(withheld_error(op, error, evidence), terminal);
+        let error = if body_failure
+            && error
+                .internal_detail::<operation::BodyReadFailure>()
+                .is_none()
+        {
+            error.with_outer_detail(operation::BodyReadFailure)
+        } else {
+            error
+        };
         Failure::new(error, None, dispatch)
     })?;
     let dispatch = if op.method == Method::PUT {

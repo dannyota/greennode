@@ -92,11 +92,10 @@ impl Client {
                     let result = write.subnet(ctx, vpc_id, &id).await;
                     match result {
                         Err(error) => {
-                            let absent = match write.use_absence(&error, super::wire::SUBNET_ABSENCE, &[vpc_id, &id]) {
-                                Ok(absent) => absent,
-                                Err(refusal) => return Err(*refusal.into_error(error)),
-                            };
-                            (Err(error), absent)
+                            match write.use_absence(&error, super::wire::SUBNET_ABSENCE, &[vpc_id, &id]) {
+                                Ok(absent) => (Err(error), absent),
+                                Err(refusal) => return Err(refusal.map_terminal(error, |cause| write.settled_error(&format!("{op}: {resource}"), cause))),
+                            }
                         }
                         Ok(value) => (Ok(value), false),
                     }
@@ -195,7 +194,11 @@ impl Client {
                     Ok(trigger) => trigger.cloned(),
                     Err(crate::error::terminal::Refused) => {
                         let (error, _, dispatch) = failure.into_parts();
-                        return Err(Failure::new(error.into_terminal(), None, dispatch));
+                        return Err(Failure::new(
+                            write.screen(error.into_terminal()),
+                            None,
+                            dispatch,
+                        ));
                     }
                 };
                 let error = failure.error();
@@ -247,6 +250,22 @@ impl Client {
     reason = "SDK failures are returned by value"
 )]
 impl Write<'_> {
+    fn subnet_acl_read_error(&self, op: &'static str, error: Error) -> Error {
+        if error
+            .internal_detail::<super::reads::AclAbsenceUnprovenAfterServerError>()
+            .is_some()
+            || crate::wire::product::absence::is_not_found_diagnostic(&error)
+        {
+            self.invalid(op)
+        } else {
+            self.local(
+                ErrorClass::Api,
+                &format!("{op}: could not confirm a network ACL does not hold the subnet"),
+            )
+            .with_cause(error)
+        }
+    }
+
     async fn subnet_unused(&mut self, vpc: &str, id: &str) -> Result<(), Error> {
         let op = DELETE.id;
         let servers = self.servers(id).await?;
@@ -289,9 +308,9 @@ impl Write<'_> {
                             ) {
                                 Ok(absent) => absent,
                                 Err(refusal) => {
-                                    return Err(self
-                                        .invalid(op)
-                                        .with_cause(*refusal.into_error(error)));
+                                    return Err(refusal.map_terminal(error, |cause| {
+                                        self.subnet_acl_read_error(op, cause)
+                                    }));
                                 }
                             };
                             (Err(error), absent)
@@ -326,28 +345,7 @@ impl Write<'_> {
                 {
                     continue;
                 }
-                (Err(error), _)
-                    if error
-                        .internal_detail::<super::reads::AclAbsenceUnprovenAfterServerError>()
-                        .is_some() =>
-                {
-                    return Err(self.invalid(op));
-                }
-                (Err(error), _)
-                    if crate::wire::product::absence::is_not_found_diagnostic(&error) =>
-                {
-                    return Err(self.invalid(op));
-                }
-                (Err(error), _) => {
-                    return Err(self
-                        .local(
-                            ErrorClass::Api,
-                            &format!(
-                                "{op}: could not confirm a network ACL does not hold the subnet"
-                            ),
-                        )
-                        .with_cause(error));
-                }
+                (Err(error), _) => return Err(self.subnet_acl_read_error(op, error)),
             }
             };
             if detail.vpc_id == vpc && detail.subnet_ids.iter().any(|held| held == id) {

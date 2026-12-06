@@ -61,7 +61,9 @@ pub(in crate::network::vpc) fn attach_fallback_source(
     let classified = match classified.classified_source() {
         Ok(Some(classified)) => classified,
         Ok(None) => return error,
-        Err(crate::error::terminal::Refused) => return (*classified).into_terminal(),
+        Err(crate::error::terminal::Refused) => {
+            return error.with_cause((*classified).into_terminal());
+        }
     };
     let Some(proof) = classified.for_target(
         reply.status,
@@ -74,7 +76,7 @@ pub(in crate::network::vpc) fn attach_fallback_source(
     };
     match proof.sources() {
         Ok(sources) => error.with_receipt_detail(FallbackSource(sources.clone())),
-        Err(refusal) => (*refusal).with_cause(error),
+        Err(refusal) => error.with_cause(*refusal),
     }
 }
 
@@ -196,8 +198,7 @@ impl RawRead<'_> {
                 {
                     return self.screen(
                         read.api(Some(status), api.code(), WITHHELD, api.retryable())
-                            .retaining_response_proof(&err)
-                            .unwrap_or_else(|_| err.into_terminal()),
+                            .retaining_response_mapping(err),
                     );
                 }
             }
@@ -212,8 +213,7 @@ impl RawRead<'_> {
         };
         let error = if protected && let Some(api) = error.api_error() {
             read.api(api.observed_status(), api.code(), WITHHELD, api.retryable())
-                .retaining_response_proof(&error)
-                .unwrap_or_else(|_| (*error).into_terminal())
+                .retaining_response_mapping(*error)
         } else {
             *error
         };

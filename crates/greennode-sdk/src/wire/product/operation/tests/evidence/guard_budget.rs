@@ -275,7 +275,7 @@ async fn classified_error(
 }
 
 #[allow(clippy::result_large_err)]
-async fn raw_receipt(
+pub(super) async fn raw_receipt(
     server: &Server,
     evidence: &mut Evidence,
     op: &Operation,

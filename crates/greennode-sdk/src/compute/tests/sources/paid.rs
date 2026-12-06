@@ -396,3 +396,24 @@ async fn floating_quote_preserves_error_redaction_and_retry_contract() {
     assert!(api.retryable());
     assert_eq!(exhausted_502.requests(), 4);
 }
+
+#[tokio::test]
+async fn truncated_server_create_confirmation_stays_unsettled() {
+    let server = TestServer::start(vec![
+        empty_inv(ORDINARY),
+        quote_body(20.0, ORDINARY),
+        ack_reply(ORDINARY),
+        Response::RawClose(b"HTTP/1.1 404 Not Found\r\nContent-Length: 9\r\n\r\n{}".to_vec()),
+    ]);
+    let client = sequenced_client(&server, "hcm-3", vec![EARLY, EARLY, EARLY, EARLY]);
+    let failure = flow(
+        "truncated_server_create_confirmation",
+        client.create_server(&RequestContext::new().0, create_input(false, false)),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(server.requests(), 4);
+    assert_eq!(failure.write_dispatch(), WriteDispatch::MayHaveBeenSent);
+    assert_eq!(failure.error().class(), ErrorClass::NotSettled);
+    assert_eq!(failure.error().api_error().unwrap().code(), "");
+}

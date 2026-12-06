@@ -455,7 +455,12 @@ pub(super) fn preflight_error(
                     DELETE.id, evidence,
                 ));
             }
-            Err(refusal) => return not_sent(*refusal.into_error(error)),
+            Err(refusal) => {
+                return not_sent(refusal.map_preflight(error, |cause| {
+                    crate::wire::product::operation::unsafe_guard_response(DELETE.id)
+                        .with_cause(cause)
+                }));
+            }
             _ => {}
         }
         return not_sent(crate::wire::product::operation::unsafe_guard_response(

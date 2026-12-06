@@ -597,8 +597,7 @@ pub(super) fn account_error(id: &'static str, error: Error) -> Error {
             .with_formatted_message(),
         )
         .retain_status_visibility(Some(api))
-        .retaining_response_proof(&error)
-        .unwrap_or_else(|_| error.into_terminal());
+        .retaining_response_mapping(error);
     }
     if error.detail::<ObservedResponse>().is_some() && api.status().is_none() {
         let safe = Error::from_api(ApiError::without_fallback(
@@ -668,6 +667,25 @@ fn decode_error(operation: &Operation, detail: super::DecodeError) -> Error {
 #[cfg(test)]
 mod condition_order_tests {
     use super::*;
+
+    #[test]
+    fn terminal_account_error_keeps_withheld_mapping() {
+        let original = Error::from_api(ApiError::without_fallback(
+            "iam.GetServiceAccount",
+            Some(403),
+            SafeText::new("InvalidResponse", &[]),
+            SafeText::new("provider detail", &[]),
+            false,
+        ));
+        let error = account_error("iam.GetServiceAccount", original);
+        assert_eq!(error.class(), crate::ErrorClass::PermissionDenied);
+        let api = error.api_error().unwrap();
+        assert_eq!(api.code(), "InvalidResponse");
+        assert!(
+            api.message()
+                .contains("IAM user request failed; response withheld")
+        );
+    }
 
     #[test]
     fn nested_condition_objects_serialize_in_sorted_key_order() {

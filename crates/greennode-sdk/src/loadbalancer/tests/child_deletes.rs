@@ -32,6 +32,24 @@ async fn listener_delete_rejects_unproven_parent_preflight_404() {
 }
 
 #[tokio::test]
+async fn listener_delete_rejects_truncated_parent_preflight_404() {
+    let server = Server::start(vec![crate::wire::test_server::Response::RawClose(
+        b"HTTP/1.1 404 Not Found\r\nContent-Length: 9\r\n\r\n{}".to_vec(),
+    )]);
+    let failure = client(&server, CANARY)
+        .delete_listener(&RequestContext::new().0, listener_input(true))
+        .await
+        .unwrap_err();
+    assert_eq!(failure.error().class(), ErrorClass::Api);
+    assert_eq!(
+        failure.error().api_error().unwrap().code(),
+        "InvalidResponse"
+    );
+    assert_eq!(failure.write_dispatch(), WriteDispatch::NotSent);
+    server.assert_trace(&['P']);
+}
+
+#[tokio::test]
 async fn pool_delete_rejects_lone_case_variants_and_collisions() {
     for (listeners, allowed) in [
         (

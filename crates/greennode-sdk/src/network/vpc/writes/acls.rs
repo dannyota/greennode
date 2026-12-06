@@ -119,7 +119,11 @@ impl Client {
             let trigger = match fallback_sources(&error) {
                 Ok(trigger) => trigger.cloned(),
                 Err(crate::error::terminal::Refused) => {
-                    return Err(Failure::new(error.into_terminal(), None, dispatch));
+                    return Err(Failure::new(
+                        write.screen(error.into_terminal()),
+                        None,
+                        dispatch,
+                    ));
                 }
             };
             if dispatch == WriteDispatch::MayHaveBeenSent
@@ -209,11 +213,10 @@ impl Write<'_> {
                     let result = write.acl(ctx, id).await;
                     match result {
                         Err(error) => {
-                            let absent = match write.use_absence(&error, super::wire::ACL_ABSENCE, &[id]) {
-                                Ok(absent) => absent,
-                                Err(refusal) => return Err(*refusal.into_error(error)),
-                            };
-                            (Err(error), absent)
+                            match write.use_absence(&error, super::wire::ACL_ABSENCE, &[id]) {
+                                Ok(absent) => (Err(error), absent),
+                                Err(refusal) => return Err(refusal.map_terminal(error, |cause| write.settled_error(&format!("{op}: network ACL {id}"), cause))),
+                            }
                         }
                         Ok(value) => (Ok(value), false),
                     }

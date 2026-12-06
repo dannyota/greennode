@@ -166,6 +166,46 @@ async fn refused_after_automatic_absence(exhaust_work: bool) {
 }
 
 #[tokio::test]
+async fn terminal_absence_mapping_preserves_refusal() {
+    let server = Server::start(vec![response("404 Not Found", b"{}")]);
+    exit::scope(async {
+        let mut evidence = Evidence::new();
+        let op = declaration();
+        let reply = super::guard_budget::raw_receipt(&server, &mut evidence, &op)
+            .await
+            .unwrap();
+        let proof = reply.clean_absence().unwrap();
+        let error = unsafe_guard_response(op.id).with_clean_absence(proof);
+        assert!(error.receipt_refused());
+        let base = crate::endpoint::Base::parse(&server.origin).unwrap();
+        let target =
+            RequestTarget::new(&base, op.id, Method::GET, op.template, &["one"], &[]).unwrap();
+        assert!(
+            error
+                .declared_failure_sources(StatusCode::NOT_FOUND, &target, |_| true)
+                .is_err()
+        );
+        let clock = TestClock::new(time::OffsetDateTime::UNIX_EPOCH);
+        assert!(
+            error
+                .no_response_allows(&target, &crate::RequestContext::new().0, &clock)
+                .is_err()
+        );
+        assert!(
+            error
+                .bad_request_absence_sources(AbsenceRoute::global(op.id, "GET", op.template), "one")
+                .is_err()
+        );
+        let error = error.classify_bad_request_absence("item", "one", &evidence);
+        assert!(error.receipt_refused());
+        assert_eq!(error.class(), ErrorClass::Api);
+        assert_eq!(error.api_error().unwrap().code(), "InvalidResponse");
+    })
+    .await;
+    assert_eq!(server.requests(), 1);
+}
+
+#[tokio::test]
 async fn exhausted_screening_cannot_release_automatic_absence() {
     refused_after_automatic_absence(true).await;
 }
@@ -333,4 +373,33 @@ fn terminal_receipt_lookup_keeps_original_identity() {
         assert_eq!(terminal.is_credential_exhaustion(), exhausted);
         assert!(terminal.receipt_detail::<ToyReceipt>().is_err());
     }
+}
+
+#[test]
+fn refusal_mappers_keep_original_and_fresh_error_roles() {
+    use crate::error::terminal::LookupFailure;
+    let original = || crate::Error::new(ErrorClass::Api).with_outer_detail(DecodeFailure);
+    let map = |cause| crate::Error::new(ErrorClass::NotSettled).with_cause(cause);
+    let terminal = LookupFailure::Refused.map_terminal(original(), map);
+    assert_eq!(terminal.class(), ErrorClass::NotSettled);
+    assert!(terminal.internal_detail::<DecodeFailure>().is_some());
+    let fresh = LookupFailure::Fresh(Box::new(crate::Error::new(ErrorClass::Cancelled)))
+        .map_terminal(original(), map);
+    assert_eq!(fresh.class(), ErrorClass::Cancelled);
+    let preflight = LookupFailure::Fresh(Box::new(crate::Error::new(ErrorClass::DeadlineExceeded)))
+        .map_preflight(original(), map);
+    assert_eq!(preflight.class(), ErrorClass::NotSettled);
+    assert!(preflight.has_identity(ErrorClass::DeadlineExceeded));
+    assert!(preflight.internal_detail::<DecodeFailure>().is_some());
+    let mapped = crate::Error::from_api(crate::ApiError::without_fallback(
+        "test.get",
+        Some(403),
+        crate::error::SafeText::new("Denied", &[]),
+        crate::error::SafeText::new("withheld", &[]),
+        false,
+    ))
+    .retaining_response_mapping(original());
+    assert_eq!(mapped.class(), ErrorClass::PermissionDenied);
+    assert_eq!(mapped.api_error().unwrap().code(), "Denied");
+    assert!(mapped.internal_detail::<DecodeFailure>().is_some());
 }

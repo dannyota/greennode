@@ -103,7 +103,12 @@ impl Child<'_> {
                 let result = error.glb_absence_sources(absence, path);
                 let sources = match result {
                     Ok(sources) => sources,
-                    Err(refusal) => return Err(refusal.into_error(*error)),
+                    Err(refusal) => {
+                        return Err(Box::new(refusal.map_preflight(*error, |cause| {
+                            crate::wire::product::operation::unsafe_guard_response(self.0.id)
+                                .with_cause(cause)
+                        })));
+                    }
                 };
                 if let Some(sources) = sources {
                     if decide_with_sources(&self.0.evidence, &sources, |_| ()).is_err() {
@@ -137,14 +142,19 @@ impl Child<'_> {
             let sources = match result {
                 Some(sources) => Some(sources),
                 None => match base {
-                    Some(base) => internal_error_sources(
+                    Some(base) => match internal_error_sources(
                         &reply,
                         &op,
                         base,
                         path,
                         &self.0.evidence,
                         report_500,
-                    )?,
+                    ) {
+                        Ok(sources) => sources,
+                        Err(refusal) => {
+                            return Err(Box::new((*error).into_terminal().with_cause(*refusal)));
+                        }
+                    },
                     None => None,
                 },
             };
@@ -263,8 +273,11 @@ fn internal_error_sources(
         struct Code {
             code: Option<String>,
         }
-        let envelope =
-            reply.decode_projection(|body| decode_canonical::<Code>(operation, body, &shape))?;
+        let Ok(envelope) =
+            reply.decode_projection(|body| decode_canonical::<Code>(operation, body, &shape))
+        else {
+            return Ok(None);
+        };
         if envelope.code.as_deref() != Some("internal_error") {
             return Ok(None);
         }

@@ -527,7 +527,17 @@ impl Client {
                                         ),
                                     )));
                                 }
-                                Err(refusal) => return Err(not_sent(refusal.into_error(*error))),
+                                Err(refusal) => {
+                                    return Err(not_sent(Box::new(refusal.map_preflight(
+                                        *error,
+                                        |cause| {
+                                            crate::wire::product::operation::unsafe_guard_response(
+                                                DELETE.id,
+                                            )
+                                            .with_cause(cause)
+                                        },
+                                    ))));
+                                }
                                 _ => {}
                             }
                             return Err(not_sent(Box::new(

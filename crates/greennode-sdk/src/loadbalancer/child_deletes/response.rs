@@ -438,3 +438,39 @@ impl Child<'_> {
         Box::new(local(ErrorClass::NotSettled, &message, evidence).with_cause(cause))
     }
 }
+
+#[cfg(test)]
+mod refusal_tests {
+    use super::*;
+
+    #[test]
+    fn in_use_refusal_retains_terminal_original() {
+        let child = Child {
+            operation: "loadbalancer.DeletePool",
+            kind: "pool",
+            read: Read {
+                id: "loadbalancer.GetPool",
+                route: "v2/{}/pools/{}",
+            },
+            ids: &[],
+            load_balancer: "lb-1",
+            id: "pool-1",
+        };
+        let error = Error::from_api(crate::ApiError::without_fallback(
+            "loadbalancer.DeletePool",
+            Some(409),
+            crate::error::SafeText::new("Conflict", &[]),
+            crate::error::SafeText::new("withheld", &[]),
+            false,
+        ))
+        .with_outer_detail(PoolInUseRefusal(crate::error::SafeText::new(
+            "pool in use",
+            &[],
+        )))
+        .with_cause(operation::unsafe_guard_response("loadbalancer.DeletePool"));
+        let result = child.in_use_refusal(error, &Evidence::new());
+        assert_eq!(result.class(), ErrorClass::Api);
+        assert_eq!(result.api_error().unwrap().code(), "Conflict");
+        assert!(result.receipt_refused());
+    }
+}

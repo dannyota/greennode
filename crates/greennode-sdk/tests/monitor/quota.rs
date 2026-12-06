@@ -357,6 +357,9 @@ async fn truncated_quota_source_404_is_unavailable() {
         )
         .await
         .unwrap_err();
+    assert_eq!(server.requests(), 1);
+    assert_eq!(failure.write_dispatch(), WriteDispatch::NotAWrite);
+    assert_eq!(failure.error().class(), ErrorClass::Api);
     let output = serde_json::to_value(failure.partial().unwrap()).unwrap();
     assert_eq!(output["Complete"], false);
     assert_eq!(output["Items"][0]["Status"], "unavailable");

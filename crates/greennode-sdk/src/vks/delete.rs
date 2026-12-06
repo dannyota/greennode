@@ -202,7 +202,12 @@ impl Client {
                                     ),
                                 ));
                             }
-                            Err(refusal) => return Err(not_sent(*refusal.into_error(*error))),
+                            Err(refusal) => {
+                                return Err(not_sent(refusal.map_preflight(*error, |cause| {
+                                    operation::unsafe_guard_response("vks.GetCluster")
+                                        .with_cause(cause)
+                                })));
+                            }
                             _ => {}
                         }
                         return Err(not_sent(operation::unsafe_guard_response("vks.GetCluster")));

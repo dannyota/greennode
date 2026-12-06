@@ -229,11 +229,7 @@ pub(super) fn safe_error(operation: &Operation, error: Error) -> Error {
     } else {
         Error::new(error.class()).with_cause(safe)
     };
-    if error.receipt_refused() {
-        return safe.with_cause(error.into_terminal());
-    }
-    safe.retaining_response_proof(&error)
-        .unwrap_or_else(|_| error.into_terminal())
+    safe.retaining_response_mapping(error)
 }
 
 pub(super) fn invalid_response(operation: &Operation) -> Error {

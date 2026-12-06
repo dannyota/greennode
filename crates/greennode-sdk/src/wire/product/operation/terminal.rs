@@ -57,6 +57,29 @@ impl From<Box<Error>> for LookupFailure {
 }
 
 impl LookupFailure {
+    pub(crate) fn map_terminal(
+        self,
+        original: Error,
+        mapper: impl FnOnce(Error) -> Error,
+    ) -> Error {
+        match self {
+            Self::Refused => mapper(original.into_terminal()),
+            Self::Fresh(error) => *error,
+        }
+    }
+
+    pub(crate) fn map_preflight(
+        self,
+        original: Error,
+        mapper: impl FnOnce(Error) -> Error,
+    ) -> Error {
+        let original = original.into_terminal();
+        match self {
+            Self::Refused => mapper(original),
+            Self::Fresh(error) => mapper(original.with_cause(*error)),
+        }
+    }
+
     pub(crate) fn into_error(self, original: Error) -> Box<Error> {
         match self {
             Self::Refused => Box::new(original.into_terminal()),

@@ -655,6 +655,7 @@ pub(crate) fn opaque_delete(id: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
+    mod caller_inventory;
     mod flow;
 
     use super::*;

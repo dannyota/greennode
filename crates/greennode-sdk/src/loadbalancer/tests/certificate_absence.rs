@@ -70,6 +70,36 @@ async fn oversized_certificate_delete_failure_does_not_start_inventory() {
 }
 
 #[tokio::test]
+async fn truncated_certificate_preflight_preserves_original_error() {
+    for (status, observed) in [
+        ("200 OK", http::StatusCode::OK),
+        ("403 Forbidden", http::StatusCode::FORBIDDEN),
+        (
+            "500 Internal Server Error",
+            http::StatusCode::INTERNAL_SERVER_ERROR,
+        ),
+    ] {
+        let response = format!("HTTP/1.1 {status}\r\nContent-Length: 9\r\n\r\n{{}}");
+        let server = Server::start(vec![Response::RawClose(response.into_bytes())]);
+        let failure = client(&server, CANARY)
+            .delete_certificate(
+                &RequestContext::new().0,
+                DeleteCertificateInput {
+                    certificate_id: "cert-1".into(),
+                },
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(server.requests(), 1);
+        assert_eq!(failure.write_dispatch(), WriteDispatch::NotSent);
+        assert_eq!(failure.error().class(), ErrorClass::Api);
+        assert_eq!(failure.error().api_error().unwrap().code(), "");
+        assert_eq!(failure.error().api_error().unwrap().status(), None);
+        assert_eq!(failure.error().http_status(), Some(observed));
+    }
+}
+
+#[tokio::test]
 async fn certificate_preflight_redirect_stops_before_inventory() {
     let server = Server::start(vec![
         Response::Http {

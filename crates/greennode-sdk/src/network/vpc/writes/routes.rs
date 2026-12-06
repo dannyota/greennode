@@ -325,11 +325,10 @@ impl Write<'_> {
                     let result = write.table(ctx, id).await;
                     match result {
                         Err(error) => {
-                            let absent = match write.use_absence(&error, super::wire::ROUTE_TABLE_ABSENCE, &[id]) {
-                                Ok(absent) => absent,
-                                Err(refusal) => return Err(*refusal.into_error(error)),
-                            };
-                            (Err(error), absent)
+                            match write.use_absence(&error, super::wire::ROUTE_TABLE_ABSENCE, &[id]) {
+                                Ok(absent) => (Err(error), absent),
+                                Err(refusal) => return Err(refusal.map_terminal(error, |cause| write.settled_error(&format!("{op}: {resource}"), cause))),
+                            }
                         }
                         Ok(value) => (Ok(value), false),
                     }

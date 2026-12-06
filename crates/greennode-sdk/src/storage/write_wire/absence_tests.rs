@@ -107,6 +107,20 @@ async fn a_discarded_key_keeps_no_response_receipts() {
         assert!(!issued.discard_after_delivery_failure().await, "{status}");
         assert_eq!(server.requests(), 3);
     }
+    let server = Server::start(vec![
+        reply("200 OK", REGIONS),
+        reply("200 OK", CREATED_KEY),
+        Response::RawClose(b"HTTP/1.1 404 Not Found\r\nContent-Length: 9\r\n\r\n{}".to_vec()),
+    ]);
+    let mut issued = client(&server)
+        .create_s3_key(
+            &RequestContext::new().0,
+            crate::storage::CreateS3KeyInput::new("project-1"),
+        )
+        .await
+        .unwrap();
+    assert!(!issued.discard_after_delivery_failure().await);
+    assert_eq!(server.requests(), 3);
 }
 
 #[tokio::test]

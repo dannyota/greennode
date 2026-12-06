@@ -163,8 +163,7 @@ pub(super) fn create_error(
                 SafeText::new(&message, &[]),
                 observed.is_some_and(ApiError::retryable),
             ))
-            .retaining_response_proof(&error)
-            .unwrap_or_else(|_| error.into_terminal()),
+            .retaining_response_mapping(error),
         )
     } else {
         error

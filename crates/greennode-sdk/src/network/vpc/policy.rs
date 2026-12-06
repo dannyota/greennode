@@ -92,7 +92,7 @@ impl Client {
                     let trigger = match fallback_sources(&error) {
                         Ok(trigger) => trigger.cloned(),
                         Err(crate::error::terminal::Refused) => {
-                            return Err(failure(error.into_terminal()));
+                            return Err(failure(reads.screen(error.into_terminal())));
                         }
                     };
                     if let Some(trigger) = &trigger

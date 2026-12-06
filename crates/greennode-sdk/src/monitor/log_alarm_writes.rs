@@ -349,7 +349,7 @@ impl Client {
                     Ok(source) => source.cloned(),
                     Err(crate::error::terminal::Refused) => {
                         let (error, _, dispatch) = failure.into_parts();
-                        return Err(Failure::new(error.into_terminal(), None, dispatch));
+                        return Err(Failure::new(screen_details(error.into_terminal(), &evidence), None, dispatch));
                     }
                 };
                 if let Some(fallback) = fallback {

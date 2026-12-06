@@ -612,3 +612,22 @@ async fn group_rule_create_ignores_an_unrelated_dirty_receipt() {
     assert!(result.is_ok());
     assert!(server.heads()[0].starts_with(b"POST /v2/proj-1/secgroups/sg-1/secgroupRules "));
 }
+
+#[tokio::test]
+async fn group_create_truncated_confirmation_stops_polling_with_unsettled_error() {
+    let (server, client, ctx) = advancing_session(vec![
+        response(
+            "201 Created",
+            r#"{"data":{"id":10,"uuid":"sg-1","secgroupName":"test"}}"#,
+        ),
+        Response::RawClose(b"HTTP/1.1 404 Not Found\r\nContent-Length: 9\r\n\r\n{}".to_vec()),
+    ]);
+    let failure = client
+        .create_security_group(&ctx, CreateSecurityGroupInput::new("test"))
+        .await
+        .unwrap_err();
+    assert_eq!(server.requests(), 2);
+    assert_eq!(failure.write_dispatch(), WriteDispatch::MayHaveBeenSent);
+    assert_eq!(failure.error().class(), ErrorClass::NotSettled);
+    assert_eq!(failure.error().api_error().unwrap().code(), "NotSettled");
+}

@@ -326,7 +326,7 @@ impl Client {
             {
                 Ok(Some(absence)) => return Box::new(absence),
                 Ok(None) => {}
-                Err(refusal) => return refusal,
+                Err(refusal) => return Box::new((*error).into_terminal().with_cause(*refusal)),
             }
         }
         error

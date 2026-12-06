@@ -626,3 +626,70 @@ async fn notification_order_preserves_opaque_order_reference() {
     assert_eq!(accepted.order_id, "4001.0");
     assert_eq!(server.requests(), 5);
 }
+
+#[tokio::test]
+async fn refused_notification_quota_preflight_keeps_withheld_diagnostic() {
+    let server = delete_fixture::server(vec![response(
+        "404 Not Found",
+        r#"{"code":"InvalidResponse","message":"provider detail"}"#,
+    )]);
+    let failure = delete_fixture::client(&server)
+        .delete_notification_quota(
+            &RequestContext::new().0,
+            DeleteNotificationQuotaInput::new("Email"),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(failure.error().class(), ErrorClass::Api);
+    let api = failure.error().api_error().unwrap();
+    assert_eq!(api.code(), "InvalidResponse");
+    assert_eq!(api.message(), "quota response withheld");
+    assert_eq!(failure.write_dispatch(), WriteDispatch::NotSent);
+    delete_fixture::assert_trace(&server, "email", &['C', 'Q']);
+}
+
+#[tokio::test]
+async fn truncated_notification_delete_confirmation_stays_unsettled() {
+    let server = delete_fixture::server(vec![
+        response("200 OK", EMAIL),
+        response("200 OK", EMAIL),
+        response("204 No Content", ""),
+        Response::RawClose(b"HTTP/1.1 404 Not Found\r\nContent-Length: 9\r\n\r\n{}".to_vec()),
+    ]);
+    let failure = delete_fixture::client(&server)
+        .delete_notification_quota(
+            &RequestContext::new().0,
+            DeleteNotificationQuotaInput::new("Email"),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(failure.error().class(), ErrorClass::NotSettled);
+    assert_eq!(
+        failure.error().api_error().unwrap().code(),
+        "InvalidResponse"
+    );
+    assert_eq!(failure.write_dispatch(), WriteDispatch::MayHaveBeenSent);
+    delete_fixture::assert_trace(&server, "email", &['C', 'Q', 'Q', 'C', 'X', 'Q']);
+}
+
+#[tokio::test]
+async fn reflected_quota_delete_404_keeps_baseline_invalid_response() {
+    let server = delete_fixture::server(vec![response(
+        "404 Not Found",
+        r#"{"message":"toy-management"}"#,
+    )]);
+    let failure = delete_fixture::client(&server)
+        .delete_notification_quota(
+            &RequestContext::new().0,
+            DeleteNotificationQuotaInput::new("Email"),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(failure.write_dispatch(), WriteDispatch::NotSent);
+    assert_eq!(failure.error().class(), ErrorClass::Api);
+    let api = failure.error().api_error().unwrap();
+    assert_eq!(api.code(), "InvalidResponse");
+    assert_eq!(api.status(), None);
+    assert_eq!(api.message(), "quota response withheld");
+    delete_fixture::assert_trace(&server, "email", &['C', 'Q']);
+}

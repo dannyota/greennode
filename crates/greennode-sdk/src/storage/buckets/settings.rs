@@ -465,8 +465,12 @@ impl Client {
                         Ok(Some(error)) => return Err(sent(error)),
                         Ok(None) => {}
                         Err(refusal) => {
-                            let (_, _, dispatch) = failure.into_parts();
-                            return Err(Failure::new(*refusal, None, dispatch));
+                            let (error, partial, dispatch) = failure.into_parts();
+                            return Err(Failure::new(
+                                error.into_terminal().with_cause(*refusal),
+                                partial,
+                                dispatch,
+                            ));
                         }
                     }
                 }
