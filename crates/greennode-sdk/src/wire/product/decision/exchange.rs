@@ -107,6 +107,7 @@ pub(crate) struct Verified<'a> {
     selected: Selected<'a>,
     sources: SourceSet,
     identity: SourceSet,
+    project: Option<String>,
     pass: &'a Pass,
 }
 
@@ -121,6 +122,10 @@ impl Verified<'_> {
     )]
     pub(crate) fn route(&self) -> &Route {
         &self.pass.route
+    }
+
+    pub(crate) fn project(&self) -> Option<&str> {
+        self.project.as_deref()
     }
 
     pub(crate) fn sources(&self) -> &SourceSet {
@@ -193,10 +198,6 @@ impl<'a> Exchange<'a> {
         })
     }
 
-    #[allow(
-        dead_code,
-        reason = "Services adopt the exchange one decision at a time"
-    )]
     pub(crate) fn resolving_project(mut self) -> Self {
         self.resolve_project = self.pass.route.probe_project;
         self
@@ -228,11 +229,12 @@ impl<'a> Exchange<'a> {
         if let Some(hit) = cache::lookup(route.operation, &key, &digest)? {
             sources.extend(&hit.sources);
             decide_with_sources(evidence, &sources, |_| ())?;
-            self.pass.set_verified(digest, hit.project)?;
+            self.pass.set_verified(digest, hit.project.clone())?;
             return Ok(Verified {
                 selected,
                 sources,
                 identity: hit.sources,
+                project: hit.project,
                 pass: &self.pass,
             });
         }
@@ -278,11 +280,12 @@ impl<'a> Exchange<'a> {
         };
         let identity = hit.sources.clone();
         cache::store(route.operation, key, digest.clone(), hit)?;
-        self.pass.set_verified(digest, resolved)?;
+        self.pass.set_verified(digest, resolved.clone())?;
         Ok(Verified {
             selected,
             sources,
             identity,
+            project: resolved,
             pass: &self.pass,
         })
     }

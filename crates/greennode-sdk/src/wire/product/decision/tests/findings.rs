@@ -306,6 +306,26 @@ async fn the_projects_descriptor_resolves_a_project_without_a_placeholder() {
 }
 
 #[tokio::test]
+async fn the_projects_accessor_returns_the_probe_selected_project_on_a_cache_hit() {
+    let fx = fixture(vec![caller("user-1"), projects()], None, false);
+    exit::scope(async {
+        let (ctx, _) = RequestContext::new();
+        let mut evidence = Evidence::new();
+        let session = fx.config.session();
+        let sources = SourceSet::default();
+        for _ in 0..2 {
+            let exchange = Exchange::new(session, &ctx, PROJECTS_ROUTE, None, &sources)
+                .unwrap()
+                .resolving_project();
+            let verified = exchange.verify(&mut evidence).await.unwrap();
+            assert_eq!(verified.project(), Some("project-1"));
+        }
+        assert_eq!(fx.server.requests(), 2);
+    })
+    .await;
+}
+
+#[tokio::test]
 async fn a_same_origin_redirect_is_never_followed() {
     let fx = fixture(
         vec![

@@ -1,5 +1,7 @@
 use super::*;
 
+mod identity;
+
 #[tokio::test]
 async fn vpc_delete_reports_observed_preflight_absence() {
     let server = locked_server(vec![reply(
@@ -333,6 +335,8 @@ pub(super) fn assert_locked_requests(server: &Server, kind: &str, write: bool, c
         "/v2/proj-1/route-table/table-1"
     };
     let mut expected = vec![
+        ("GET", "/accounts-api/v1/auth/userinfo"),
+        ("GET", "/v1/projects"),
         ("GET", "/accounts-api/v1/auth/userinfo"),
         ("GET", "/v1/projects"),
         ("GET", target),

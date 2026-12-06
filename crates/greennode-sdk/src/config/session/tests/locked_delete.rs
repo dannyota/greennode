@@ -299,6 +299,8 @@ async fn database_delete_rejects_unverified_caller_before_target_read() {
 async fn vpc_and_route_table_deletes_keep_guard_order_under_lock() {
     for route_table in [false, true] {
         let mut replies = vec![
+            caller(),
+            project(),
             response(
                 "200 OK",
                 None,
@@ -368,7 +370,7 @@ async fn vpc_and_route_table_deletes_keep_guard_order_under_lock() {
                 .map_err(|error| error.error().class())
         };
         assert!(result.is_ok());
-        assert_eq!(server.requests(), if route_table { 8 } else { 7 });
+        assert_eq!(server.requests(), if route_table { 10 } else { 9 });
     }
 }
 

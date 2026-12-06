@@ -3,6 +3,40 @@ use super::Session;
 use super::{AuthKind, Base};
 
 impl Session {
+    pub(crate) async fn require_decision_project_id(
+        &self,
+        ctx: &crate::RequestContext,
+        evidence: &mut crate::wire::product::evidence::Evidence,
+        sources: &crate::wire::product::guard::SourceSet,
+    ) -> Result<(String, crate::wire::product::guard::SourceSet), Box<crate::Error>> {
+        use crate::wire::product::{decision, operation};
+        let route = decision::Route {
+            operation: crate::discovery::LIST_PROJECTS,
+            method: http::Method::GET,
+            template: "v1/projects",
+            product: "vserver",
+            probe_project: true,
+            recovery: true,
+        };
+        let exchange =
+            decision::Exchange::new(self, ctx, route, self.configured_project_id(), sources)?
+                .resolving_project();
+        loop {
+            match exchange.verify(evidence).await {
+                Ok(verified) => {
+                    let project = verified.project().ok_or_else(|| {
+                        Box::new(operation::unsafe_guard_response(
+                            crate::discovery::LIST_PROJECTS,
+                        ))
+                    })?;
+                    return Ok((project.to_owned(), verified.sources().clone()));
+                }
+                Err(_) if exchange.restart() => continue,
+                Err(error) => return Err(error),
+            }
+        }
+    }
+
     pub(crate) async fn require_project_with_lock(
         &self,
         ctx: &crate::RequestContext,
