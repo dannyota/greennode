@@ -309,29 +309,66 @@ impl Client {
         Ok(current)
     }
 
-    pub(crate) async fn get_volume_source(
+    pub(crate) async fn volume_absence_decision(
         &self,
         ctx: &RequestContext,
         id: &str,
         evidence: &mut Evidence,
         sources: &SourceSet,
-    ) -> Result<Guarded<Volume>, Box<Error>> {
+    ) -> Result<(Result<Guarded<()>, Box<Error>>, SourceSet), Box<Error>> {
         path_id(VOLUME.id, "VolumeID", id)?;
         let project = self.project(ctx, evidence).await?;
-        self.read_inventory_source(
+        let operation = VOLUME.operation(Reflection::Guard);
+        let route = crate::wire::product::decision::Route {
+            operation: operation.id,
+            method: operation.method.clone(),
+            template: operation.template,
+            product: "vserver",
+            probe_project: true,
+            recovery: operation.allow_recovery
+                && !matches!(operation.retry, crate::wire::product::redirect::Retry::Once),
+        };
+        let exchange = crate::wire::product::decision::Exchange::new(
+            &self.session,
             ctx,
-            VOLUME,
-            &[&project, id],
-            evidence,
-            &Options::with_sources(sources),
-            |raw, names| {
-                let (volume, _) = decode_volume_detail(raw, names, id)
-                    .map_err(|issue| VOLUME.decode_error(issue))?;
-                require_status(&volume)?;
-                Ok(volume)
-            },
-        )
-        .await
+            route,
+            Some(&project),
+            sources,
+        )?;
+        loop {
+            let pass = async {
+                let verified = exchange.verify(evidence).await?;
+                let result = self
+                    .read_inventory_source(
+                        ctx,
+                        VOLUME,
+                        &[&project, id],
+                        evidence,
+                        (&verified.options(), verified.source()),
+                        |raw, names| {
+                            Object::parse(raw, names)
+                                .map_err(|issue| VOLUME.decode_error(issue))?;
+                            Ok(())
+                        },
+                    )
+                    .await;
+                let mut joined = verified.sources().clone();
+                if let Ok(guarded) = &result {
+                    joined = verified.joined(guarded.sources()?);
+                } else if let Err(error) = &result
+                    && let Some(absence) = error.absence_sources(VOLUME_ABSENCE, &[id])
+                {
+                    joined = verified.joined(&absence);
+                }
+                Ok::<_, Box<Error>>((result, joined))
+            }
+            .await;
+            match pass {
+                Ok((Err(_), _)) if exchange.restart() => continue,
+                Err(_) if exchange.restart() => continue,
+                other => break other,
+            }
+        }
     }
 
     /// Reads the backing volume mapping.
@@ -417,7 +454,10 @@ impl Client {
             BY_SERVER,
             &[&project, id],
             evidence,
-            &Options::with_sources(sources),
+            (
+                &Options::with_sources(sources),
+                self.session.bearer_source(),
+            ),
             |raw, names| {
                 decode_volumes_by_server(raw, names).map_err(|issue| BY_SERVER.decode_error(issue))
             },
@@ -431,7 +471,10 @@ impl Client {
         read: Read,
         path: &[&str],
         evidence: &mut Evidence,
-        options: &Options<'_>,
+        (options, bearer): (
+            &Options<'_>,
+            &dyn crate::wire::product::sender::BearerSource,
+        ),
         from_wire: impl FnOnce(&RawValue, FieldNames) -> Result<T, Box<Error>>,
     ) -> Result<Guarded<T>, Box<Error>> {
         let mut jitter = || self.session.retry_jitter();
@@ -444,7 +487,7 @@ impl Client {
             options,
             path,
             &[],
-            RouteAuth::Bearer(self.session.bearer_source()),
+            RouteAuth::Bearer(bearer),
             bytes::Bytes::new(),
             evidence,
         )

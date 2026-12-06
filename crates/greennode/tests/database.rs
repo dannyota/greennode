@@ -45,7 +45,7 @@ fn invoke_using(
             .with_static_token(Secret::new("toy-cli-bearer")),
         server,
     );
-    let config_options = if write && args.contains(&"delete-database-instance") {
+    let config_options = if write {
         with_write_loopback(Product::Dashboard, config_options, server)
     } else {
         config_options
@@ -304,7 +304,7 @@ fn database_write_success_matches_all_go_renderers() {
     drop(file);
     let line = format!("{PASSWORD}\r\n");
     for (index, format) in ["json", "table", "text"].into_iter().enumerate() {
-        let server = Server::start(create_replies(DETAIL));
+        let server = decision_server(create_replies(DETAIL));
         let password_path = if index == 0 {
             path.to_str().unwrap()
         } else {
@@ -326,12 +326,12 @@ fn database_write_success_matches_all_go_renderers() {
                 include_bytes!("fixtures/database/create-database-instance.text.golden"),
             ][index]
         );
-        assert_eq!(server.requests(), 7);
+        assert_database_create_trace(&server);
         let post: serde_json::Value = serde_json::from_slice(&server.bodies()[5]).unwrap();
         assert!(post["user"]["password"].as_str() == Some(PASSWORD));
 
         let body = br#"{"code":404,"message":"not_found","errors":[{"message":"Resource not found","fieldError":null,"typeError":null,"action":null,"request":null}]}"#;
-        let server = locked_delete_server(delete_replies(Response::Http {
+        let server = decision_server(delete_replies(Response::Http {
             status: "404 Not Found".into(),
             headers: vec![
                 ("Content-Type".into(), "application/json".into()),
@@ -372,7 +372,7 @@ fn database_partial_outputs_match_go_without_querying_unconfirmed_data() {
     let failed = String::from_utf8(DETAIL.to_vec())
         .unwrap()
         .replace("ACTIVE", "FAILED");
-    let server = Server::start(create_replies(failed.as_bytes()));
+    let server = decision_server(create_replies(failed.as_bytes()));
     let mut args = create_args("-", "json").to_vec();
     args.extend(["--query", "Instance.Name"]);
     let (status, stdout, stderr) = invoke_using(&args, &server, true, &mut PASSWORD.as_bytes());
@@ -383,8 +383,9 @@ fn database_partial_outputs_match_go_without_querying_unconfirmed_data() {
     );
     assert!(String::from_utf8_lossy(&stderr).contains("WriteFailed"));
     assert!(!String::from_utf8_lossy(&stderr).contains(PASSWORD));
+    assert_database_create_trace(&server);
 
-    let server = locked_delete_server(delete_replies(http("403 Forbidden", b"{}")));
+    let server = decision_server(delete_replies(http("403 Forbidden", b"{}")));
     let (status, stdout, stderr) = invoke_using(
         &[
             "database",
@@ -595,13 +596,27 @@ fn database_unicode_engine_invalid_selection_exits_as_usage() {
     assert_eq!(server.requests(), 2);
 }
 
-fn locked_delete_server(responses: Vec<Response>) -> Server {
+fn decision_server(responses: Vec<Response>) -> Server {
     Server::start_with_probes(
         responses,
         "/accounts-api/v1/auth/userinfo",
         r#"{"userId":"user-1","accountId":1,"userType":"iam-user"}"#,
         None,
     )
+}
+
+fn assert_database_create_trace(server: &Server) {
+    let expected = [
+        "GET /vdb-relational/v1/database-instances/datastore ",
+        "GET /vdb-relational/v1/database-instances/zones ",
+        "GET /vdb-relational/v1/database-instances/flavors?type=mysql&version=8.0&zoneId=zone-1 ",
+        "GET /vdb-relational/v1/database-instances/volume/types?zoneId=zone-1 ",
+        "GET /vdb-relational/v1/database-instances/networks/subnets?zoneId=zone-1 ",
+        "POST /vdb-relational/v1/payment/database-instances ",
+        "GET /accounts-api/v1/auth/userinfo ",
+        "GET /vdb-relational/v1/database-instances/id/db-1 ",
+    ];
+    assert_request_trace(server, &expected);
 }
 
 fn assert_database_delete_trace(server: &Server) {
@@ -615,6 +630,10 @@ fn assert_database_delete_trace(server: &Server) {
         "POST /vdb-relational/v1/database-instances/db-1/delete ",
         "GET /vdb-relational/v1/database-instances/id/db-1 ",
     ];
+    assert_request_trace(server, &expected);
+}
+
+fn assert_request_trace(server: &Server, expected: &[&str]) {
     let heads = server.heads();
     assert_eq!(server.requests(), expected.len());
     assert_eq!(heads.len(), expected.len());

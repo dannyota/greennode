@@ -3,7 +3,8 @@ mod identity;
 mod monitor;
 mod project;
 mod rebind;
-use identity::CallerIdentity;
+use super::decision::CallerIdentity;
+pub(super) use super::decision::UnauthorizedAction;
 pub(crate) use identity::{verify_route, verify_route_after, verify_route_after_screened};
 pub(crate) use project::UNRESOLVED_PROJECT;
 
@@ -101,16 +102,10 @@ impl TargetRequest {
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum UnauthorizedAction {
-    Active,
-    Restart,
-    Exhausted,
-}
-
 struct State {
     digest: Option<Zeroizing<[u8; 32]>>,
     caller_digest: Option<Zeroizing<[u8; 32]>>,
+    shared: Option<Zeroizing<[u8; 32]>>,
     revoked: bool,
     active: bool,
     recovery_used: bool,
@@ -172,6 +167,7 @@ pub(crate) struct TargetLock {
     _region: String,
     _product: &'static str,
     project: Option<(String, String)>,
+    verified_project: Option<std::sync::Arc<crate::discovery::Discovery>>,
     require_project_probe: bool,
     identity_gate: tokio::sync::Mutex<()>,
     state: Mutex<State>,
@@ -253,11 +249,13 @@ impl TargetLock {
             _region: region.to_owned(),
             _product: product,
             project,
+            verified_project: None,
             require_project_probe,
             identity_gate: tokio::sync::Mutex::new(()),
             state: Mutex::new(State {
                 digest: None,
                 caller_digest: None,
+                shared: None,
                 revoked: false,
                 active: false,
                 recovery_used: false,
@@ -492,6 +490,9 @@ impl TargetLock {
         }
         state.restart_pending = false;
         state.digest = None;
+        if let Some(shared) = state.shared.take() {
+            super::decision::cache::evict(self.write.operation, &shared);
+        }
         state.sources = SourceSet::default();
         state.verified_routes.clear();
         true
@@ -499,15 +500,7 @@ impl TargetLock {
 
     fn record_caller(&self, caller: &CallerIdentity) -> Result<(), Box<Error>> {
         let refusal = || Box::new(operation::unsafe_guard_response(self.write.operation));
-        let mut mac = Hmac::<Sha256>::new_from_slice(self.key.as_ref()).map_err(|_| refusal())?;
-        mac.update(b"greennode caller\0");
-        let user_len = u64::try_from(caller.user_id.len()).map_err(|_| refusal())?;
-        let type_len = u64::try_from(caller.user_type.len()).map_err(|_| refusal())?;
-        mac.update(&user_len.to_be_bytes());
-        mac.update(caller.user_id.as_bytes());
-        mac.update(&caller.account_id.to_be_bytes());
-        mac.update(&type_len.to_be_bytes());
-        mac.update(caller.user_type.as_bytes());
+        let mac = caller.mac(self.key.as_ref()).ok_or_else(refusal)?;
         let mut state = self.state.lock().map_err(|_| refusal())?;
         if state.revoked {
             return Err(refusal());
@@ -541,7 +534,10 @@ impl TargetLock {
             return Err(refusal());
         }
         if state.active && self.write.project_scoped {
-            let actual = discovery.and_then(|discovery| discovery.project_snapshot().ok());
+            let actual = self
+                .project_discovery()
+                .or(discovery)
+                .and_then(|discovery| discovery.project_snapshot().ok());
             if actual.as_ref().map(|value| value.as_deref())
                 != state.origin_project.as_ref().map(|value| value.as_deref())
             {
@@ -578,7 +574,10 @@ impl TargetLock {
             return Err(refusal());
         }
         if state.active && self.write.project_scoped {
-            let actual = discovery.and_then(|discovery| discovery.project_snapshot().ok());
+            let actual = self
+                .project_discovery()
+                .or(discovery)
+                .and_then(|discovery| discovery.project_snapshot().ok());
             if actual.as_ref().map(|value| value.as_deref())
                 != state.origin_project.as_ref().map(|value| value.as_deref())
             {
@@ -651,6 +650,7 @@ impl TargetLock {
             let mut digest = Zeroizing::new([0; 32]);
             digest.copy_from_slice(&mac.finalize().into_bytes());
             state.digest = Some(digest);
+            state.shared = super::decision::bearer_digest(self.write.operation, bearer).ok();
         }
         Ok(state)
     }

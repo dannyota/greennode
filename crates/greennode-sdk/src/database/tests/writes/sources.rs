@@ -75,10 +75,10 @@ async fn recheck_create_catalogue_parent(
     (server.requests(), dispatch)
 }
 
-struct PollClock(crate::TestClock);
+pub(super) struct PollClock(crate::TestClock);
 
 impl PollClock {
-    fn new() -> Arc<Self> {
+    pub(super) fn new() -> Arc<Self> {
         Arc::new(Self(crate::TestClock::new(
             time::OffsetDateTime::UNIX_EPOCH,
         )))
@@ -108,18 +108,14 @@ impl crate::Clock for PollClock {
 }
 
 fn polling_client(server: &Server, rotate_after: usize, later: &'static str) -> Client {
-    Client::new(
-        &Config::new(with_write_loopback(
-            Product::Database,
-            ConfigOptions::default()
-                .with_region("hcm-3".into())
-                .with_project_id("project-1".into())
-                .with_clock(PollClock::new())
-                .with_credentials_provider(Arc::new(Rotating(0.into(), rotate_after, later))),
-            server,
-        ))
-        .unwrap(),
-    )
+    let options = ConfigOptions::default()
+        .with_region("hcm-3".into())
+        .with_project_id("project-1".into())
+        .with_clock(PollClock::new())
+        .with_credentials_provider(Arc::new(Rotating(0.into(), rotate_after, later)));
+    let options = with_write_loopback(Product::Database, options, server);
+    let options = with_write_loopback(Product::Dashboard, options, server);
+    Client::new(&Config::new(options).unwrap())
 }
 
 fn taint_json(body: &[u8], token: &str) -> Response {
@@ -203,7 +199,7 @@ async fn create_polling_rechecks_acknowledgement_absence_and_continuation() {
                 response("200 OK", DETAIL),
             ],
             rotate_after: 7,
-            expected_requests: 7,
+            expected_requests: 8,
             expect_ok: false,
             expect_partial: Some("db-1"),
         },
@@ -214,7 +210,7 @@ async fn create_polling_rechecks_acknowledgement_absence_and_continuation() {
                 response("200 OK", DETAIL),
             ],
             rotate_after: 7,
-            expected_requests: 7,
+            expected_requests: 8,
             expect_ok: false,
             expect_partial: Some("db-1"),
         },
@@ -226,7 +222,7 @@ async fn create_polling_rechecks_acknowledgement_absence_and_continuation() {
                 response("200 OK", DETAIL),
             ],
             rotate_after: 8,
-            expected_requests: 9,
+            expected_requests: 11,
             expect_ok: true,
             expect_partial: None,
         },
@@ -237,7 +233,7 @@ async fn create_polling_rechecks_acknowledgement_absence_and_continuation() {
                 response("200 OK", DETAIL),
             ],
             rotate_after: 99,
-            expected_requests: 8,
+            expected_requests: 9,
             expect_ok: true,
             expect_partial: None,
         },
@@ -253,7 +249,7 @@ async fn create_polling_rechecks_acknowledgement_absence_and_continuation() {
     {
         let mut replies = catalogs();
         replies.extend(tail);
-        let server = Server::start(replies);
+        let server = delete_absence::locked_server(replies);
         let client = polling_client(&server, rotate_after, LATER);
         let (ctx, _) = RequestContext::new();
         let result = crate::testing::flow_check_scope(

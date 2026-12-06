@@ -223,14 +223,28 @@ impl Client {
         inputs: &[&str],
         evidence: &mut Evidence,
     ) -> Result<String, Error> {
+        self.inventory_project_with_binding(ctx, inputs, evidence, None)
+            .await
+    }
+
+    pub(super) async fn inventory_project_with_binding(
+        &self,
+        ctx: &RequestContext,
+        inputs: &[&str],
+        evidence: &mut Evidence,
+        project: Option<&str>,
+    ) -> Result<String, Error> {
         if inputs.iter().any(|value| evidence.text_reflects(value)) {
             return Err(Error::new(ErrorClass::InvalidInput));
         }
-        let project = self
-            .session
-            .require_project_id_with_evidence(ctx, evidence)
-            .await
-            .map_err(|error| *error)?;
+        let project = match project {
+            Some(project) => project.to_owned(),
+            None => self
+                .session
+                .require_project_id_with_evidence(ctx, evidence)
+                .await
+                .map_err(|error| *error)?,
+        };
         if evidence.id_reflects(&project) {
             return Err(Error::new(ErrorClass::InvalidInput));
         }
@@ -270,10 +284,23 @@ impl Client {
         selection: Selection<'_>,
         evidence: &mut Evidence,
     ) -> Result<Response, Error> {
+        self.route_inventory_response_with_gate(ctx, base, read, selection, evidence, None)
+            .await
+    }
+
+    pub(super) async fn route_inventory_response_with_gate(
+        &self,
+        ctx: &RequestContext,
+        base: &Base,
+        read: InventoryRead,
+        selection: Selection<'_>,
+        evidence: &mut Evidence,
+        gate: Option<&dyn crate::wire::product::decision::Gate>,
+    ) -> Result<Response, Error> {
         let mut jitter = || self.session.retry_jitter();
         let runtime = self
             .session
-            .runtime(ctx, &mut jitter)
+            .runtime_with_gate(ctx, &mut jitter, gate)
             .map_err(|error| *error)?;
         let operation = Operation {
             id: read.id,

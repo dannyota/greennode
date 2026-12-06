@@ -1,6 +1,7 @@
 //! Relational database inventory, catalogs, and instance writes.
 
 mod create;
+mod decision;
 mod delete;
 mod model;
 mod read_operation;

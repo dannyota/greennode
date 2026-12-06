@@ -86,7 +86,7 @@ async fn delete_server_rechecks_preflight_inventory_and_settlement_sources() {
             ),
         )
         .await;
-        assert_delete_requests(&server, expected_requests + 4, "volume-kept");
+        assert_delete_requests(&server, expected_requests + if expect_ok { 6 } else { 4 }, "volume-kept");
         if expect_ok {
             assert_eq!(result.unwrap().kept_volume_ids, ["volume-kept"]);
         } else {
@@ -134,7 +134,11 @@ async fn delete_server_rechecks_preflight_inventory_and_settlement_sources() {
             ),
         )
         .await;
-        assert_delete_requests(&server, expected_requests + 4, "volume-gone");
+        assert_delete_requests(
+            &server,
+            expected_requests + if expect_ok { 8 } else { 6 },
+            "volume-gone",
+        );
         if expect_ok {
             assert_eq!(result.unwrap().kept_volume_ids, ["volume-kept"]);
         } else {
@@ -344,8 +348,14 @@ fn assert_delete_requests(server: &TestServer, count: usize, first_volume: &str)
         "GET /v1/projects ".into(),
         "DELETE /v2/project-1/servers/server-1 ".into(),
         "GET /v2/project-1/servers/server-1 ".into(),
+        "GET /accounts-api/v1/auth/userinfo ".into(),
+        "GET /v1/projects ".into(),
         format!("GET /v2/project-1/volumes/{first_volume} "),
     ];
+    if count > 12 {
+        expected.push("GET /accounts-api/v1/auth/userinfo ".into());
+        expected.push("GET /v1/projects ".into());
+    }
     expected.push("GET /v2/project-1/volumes/volume-kept ".into());
     let heads = server.heads();
     assert_eq!(server.requests(), count);

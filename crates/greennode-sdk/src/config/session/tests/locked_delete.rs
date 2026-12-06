@@ -44,6 +44,54 @@ impl CredentialsProvider for ChangingProvider {
 }
 
 #[test]
+fn decision_endpoint_scope_only_requires_project_endpoint_when_probed() {
+    let config = Config::new(
+        options()
+            .with_static_token(Secret::new("toy-token"))
+            .with_endpoint_overrides(EndpointOverrides {
+                vserver: Some("https://override.invalid/".into()),
+                ..Default::default()
+            }),
+    )
+    .unwrap();
+    assert!(
+        config
+            .session()
+            .decision_endpoints_allowed("database", false)
+    );
+    assert!(
+        !config
+            .session()
+            .decision_endpoints_allowed("database", true)
+    );
+    assert!(
+        !config
+            .session()
+            .decision_endpoints_allowed("unknown", false)
+    );
+}
+
+#[test]
+fn decision_endpoint_scope_checks_explicit_default_signin_by_build_mode() {
+    let default = Config::new(options().with_iam_user(iam())).unwrap();
+    let signin = default
+        .session()
+        .default_endpoints()
+        .signin
+        .as_ref()
+        .unwrap()
+        .configured_url()
+        .to_owned();
+    let config = Config::new(options().with_iam_user(iam().with_signin_base_url(signin))).unwrap();
+    assert_eq!(
+        config
+            .session()
+            .decision_endpoints_allowed("database", false),
+        !cfg!(debug_assertions)
+    );
+}
+
+#[test]
 fn custom_provider_can_use_registered_vks_write_fixture() {
     let server = crate::testing::Server::start(vec![]);
     let config = Config::new(crate::testing::with_write_loopback(
@@ -299,6 +347,8 @@ async fn database_delete_rejects_unverified_caller_before_target_read() {
 async fn vpc_and_route_table_deletes_keep_guard_order_under_lock() {
     for route_table in [false, true] {
         let mut replies = vec![
+            caller(),
+            project(),
             response(
                 "200 OK",
                 None,
@@ -368,7 +418,7 @@ async fn vpc_and_route_table_deletes_keep_guard_order_under_lock() {
                 .map_err(|error| error.error().class())
         };
         assert!(result.is_ok());
-        assert_eq!(server.requests(), if route_table { 8 } else { 7 });
+        assert_eq!(server.requests(), if route_table { 10 } else { 9 });
     }
 }
 
@@ -534,6 +584,62 @@ async fn volume_delete_requires_configured_project_membership() {
     assert_eq!(server.requests(), 2);
     assert!(server.heads()[0].starts_with(b"GET /accounts-api/v1/auth/userinfo "));
     assert!(server.heads()[1].starts_with(b"GET /v1/projects "));
+}
+
+#[tokio::test]
+async fn unrelated_override_refuses_server_and_network_deletes_before_token() {
+    let provider = Arc::new(Provider(AtomicUsize::new(0)));
+    let server = crate::testing::Server::start(vec![]);
+    let config = Config::new(crate::testing::with_write_loopback(
+        crate::testing::Product::Vserver,
+        options()
+            .with_project_id("project-1".into())
+            .with_credentials_provider(provider.clone())
+            .with_endpoint_overrides(EndpointOverrides {
+                portal: Some("https://override.invalid/".into()),
+                ..Default::default()
+            }),
+        &server,
+    ))
+    .unwrap();
+    let context = RequestContext::new().0;
+    let server_failure = crate::compute::Client::new(&config)
+        .delete_server(
+            &context,
+            crate::compute::DeleteServerInput {
+                server_id: "server-1".into(),
+                delete_volumes: false,
+                no_wait: false,
+            },
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(server_failure.error().class(), ErrorClass::InvalidConfig);
+    assert_eq!(
+        server_failure.write_dispatch(),
+        crate::WriteDispatch::NotSent
+    );
+    let network = crate::network::Client::new(&config);
+    let vpc_failure = network
+        .delete_vpc(&context, crate::network::DeleteVpcInput::new("vpc-1"))
+        .await
+        .unwrap_err();
+    assert_eq!(vpc_failure.error().class(), ErrorClass::InvalidConfig);
+    assert_eq!(vpc_failure.write_dispatch(), crate::WriteDispatch::NotSent);
+    let table_failure = network
+        .delete_route_table(
+            &context,
+            crate::network::DeleteRouteTableInput::new("table-1"),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(table_failure.error().class(), ErrorClass::InvalidConfig);
+    assert_eq!(
+        table_failure.write_dispatch(),
+        crate::WriteDispatch::NotSent
+    );
+    assert_eq!(provider.0.load(Ordering::SeqCst), 0);
+    assert_eq!(server.requests(), 0);
 }
 
 #[tokio::test]

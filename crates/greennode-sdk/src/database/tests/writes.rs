@@ -1,4 +1,5 @@
 mod case_tests;
+mod decision_identity;
 mod delete_absence;
 mod regressions;
 mod sources;
@@ -11,17 +12,7 @@ const BEARER: &str = "synthetic-bearer";
 const DETAIL: &[u8] = br#"{"code":200,"data":{"id":"db-1","name":"demo-db","status":"ACTIVE","datastoreType":"MySQL","datastoreVersion":"8.0","quotaPackageId":"1","publicAccess":false,"backupAuto":false,"zoneId":"zone-1","projectId":"project-1"}}"#;
 
 fn fixture(server: &Server) -> Client {
-    Client::new(
-        &Config::new(with_write_loopback(
-            Product::Database,
-            ConfigOptions::default()
-                .with_region("hcm-3".into())
-                .with_project_id("project-1".into())
-                .with_static_token(Secret::new(BEARER)),
-            server,
-        ))
-        .unwrap(),
-    )
+    delete_absence::fixture(server)
 }
 
 fn create_input() -> CreateDatabaseInstanceInput {
@@ -63,7 +54,7 @@ async fn create_checks_catalogs_sends_once_and_settles() {
         br#"{"code":200,"data":[{"resourceId":"db-1"}]}"#,
     ));
     responses.push(response("200 OK", DETAIL));
-    let server = Server::start(responses);
+    let server = delete_absence::locked_server(responses);
     let (ctx, _) = RequestContext::new();
     let client = fixture(&server);
     let output = crate::testing::flow_check_scope(
@@ -74,7 +65,7 @@ async fn create_checks_catalogs_sends_once_and_settles() {
     .await
     .unwrap();
     assert_eq!(output.instance.id, "db-1");
-    assert_eq!(server.requests(), 7);
+    assert_eq!(server.requests(), 8);
     let heads = server.heads();
     for (head, route) in heads.iter().zip([
         "GET /vdb-relational/v1/database-instances/datastore ",
@@ -83,6 +74,7 @@ async fn create_checks_catalogs_sends_once_and_settles() {
         "GET /vdb-relational/v1/database-instances/volume/types?zoneId=zone-1 ",
         "GET /vdb-relational/v1/database-instances/networks/subnets?zoneId=zone-1 ",
         "POST /vdb-relational/v1/payment/database-instances ",
+        "GET /accounts-api/v1/auth/userinfo ",
         "GET /vdb-relational/v1/database-instances/id/db-1 ",
     ]) {
         assert!(head.starts_with(route.as_bytes()));
@@ -147,7 +139,7 @@ async fn create_confirmation_withholds_an_encoded_password_in_instance_name() {
         br#"{"code":200,"data":[{"resourceId":"db-1"}]}"#,
     ));
     replies.push(response("200 OK", detail.as_bytes()));
-    let server = Server::start(replies);
+    let server = delete_absence::locked_server(replies);
     let (ctx, _) = RequestContext::new();
     let outcome = fixture(&server)
         .create_database_instance(&ctx, create_input())
@@ -159,7 +151,7 @@ async fn create_confirmation_withholds_an_encoded_password_in_instance_name() {
     let partial = &failure.partial().unwrap().instance;
     assert_eq!(partial.id, "db-1");
     assert!(partial.name.is_empty());
-    assert_eq!(server.requests(), 7);
+    assert_eq!(server.requests(), 8);
 }
 
 #[tokio::test]
@@ -194,7 +186,7 @@ async fn create_uncertainty_does_not_replay_and_withholds_reflected_detail() {
         if let Some(detail) = &detail {
             responses.push(response("200 OK", detail.as_bytes()));
         }
-        let server = Server::start(responses);
+        let server = delete_absence::locked_server(responses);
         let (ctx, _) = RequestContext::new();
         let failure = fixture(&server)
             .create_database_instance(&ctx, create_input())
@@ -207,7 +199,7 @@ async fn create_uncertainty_does_not_replay_and_withholds_reflected_detail() {
             detail.as_ref().map(|_| "db-1")
         );
         assert!(!format!("{failure:?}").contains(PASS));
-        assert_eq!(server.requests(), 6 + usize::from(detail.is_some()));
+        assert_eq!(server.requests(), 6 + 2 * usize::from(detail.is_some()));
     }
 }
 
