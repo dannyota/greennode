@@ -535,6 +535,11 @@ impl Error {
         self.remove_details::<AbsenceWitness>(|_| true);
     }
 
+    pub(super) fn with_declared_source(self, source: ClassifiedSource) -> Self {
+        self.with_declared_provider_code()
+            .with_classified_source(source)
+    }
+
     pub(super) fn with_classified_source(self, source: ClassifiedSource) -> Self {
         if is_not_found_status(source.status) {
             self.with_clean_absence(Some(CleanAbsence {

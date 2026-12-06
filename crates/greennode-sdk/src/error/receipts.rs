@@ -23,7 +23,7 @@ impl Error {
         Ok(self.unchecked_receipt_detail())
     }
 
-    fn unchecked_receipt_detail<T: ReceiptDetail>(&self) -> Option<&T> {
+    pub(super) fn unchecked_receipt_detail<T: ReceiptDetail>(&self) -> Option<&T> {
         self.own_detail::<PrivateReceipt<T>>()
             .map(|receipt| &receipt.0)
     }

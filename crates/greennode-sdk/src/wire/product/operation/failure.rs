@@ -44,18 +44,6 @@ fn refused_guard_read(error: &crate::Error) -> bool {
         || error.is_body_too_large()
 }
 
-pub(crate) fn retryable_confirmation_read(error: &crate::Error) -> bool {
-    !refused_guard_read(error)
-        && error.api_error().is_some_and(|api| {
-            api.retryable()
-                && match api.observed_response_status() {
-                    Some(429 | 502..=504) => true,
-                    None => api.provenance() == crate::error::ApiProvenance::Transport,
-                    _ => false,
-                }
-        })
-}
-
 pub(crate) fn is_active_transport_failure(error: &crate::Error) -> bool {
     error.detail::<ActiveRequestInterruption>().is_some()
         || error.detail::<BodyReadFailure>().is_some()

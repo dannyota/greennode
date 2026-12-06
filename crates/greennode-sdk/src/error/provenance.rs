@@ -8,6 +8,13 @@ pub(crate) enum ApiProvenance {
     Local,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum CodeOrigin {
+    Local,
+    Provider,
+    DeclaredProvider,
+}
+
 impl ApiProvenance {
     pub(super) fn from_fields(operation: &str, status: Option<u16>) -> Self {
         if operation.is_empty() && status.is_none() {
@@ -21,6 +28,31 @@ impl ApiProvenance {
 impl ApiError {
     pub(crate) fn is_invalid_response(&self) -> bool {
         self.invalid_response
+    }
+
+    pub(crate) fn is_local_invalid_response(&self) -> bool {
+        self.invalid_response && self.code_origin == CodeOrigin::Local
+    }
+
+    pub(crate) fn is_provider_invalid_response(&self) -> bool {
+        self.invalid_response && self.code_origin == CodeOrigin::Provider
+    }
+
+    pub(super) fn declare_provider_code(&mut self) {
+        if self.code_origin == CodeOrigin::Provider {
+            self.code_origin = CodeOrigin::DeclaredProvider;
+        }
+    }
+
+    pub(super) fn revoke_declared_provider_code(&mut self) {
+        if self.code_origin == CodeOrigin::DeclaredProvider {
+            self.code_origin = CodeOrigin::Provider;
+        }
+    }
+
+    pub(crate) fn with_provider_code(mut self) -> Self {
+        self.code_origin = CodeOrigin::Provider;
+        self
     }
 
     pub(crate) fn provenance(&self) -> ApiProvenance {
@@ -65,6 +97,20 @@ impl ApiError {
 }
 
 impl Error {
+    pub(crate) fn with_declared_provider_code(self) -> Self {
+        self.update_api(ApiError::declare_provider_code)
+    }
+
+    pub(super) fn revoke_declared_provider_codes(&mut self) {
+        let mut layer = Some(self);
+        while let Some(error) = layer {
+            if let Some(api) = error.api.as_mut() {
+                api.revoke_declared_provider_code();
+            }
+            layer = error.cause.0.as_deref_mut();
+        }
+    }
+
     pub(crate) fn completed_output_withheld(class: ErrorClass) -> Self {
         Self {
             output_withheld_after_completion: true,
@@ -101,7 +147,10 @@ impl Error {
             fallback_message_reflected: self.fallback_message_reflected,
             display_reflected: self.display_reflected,
             debug_reflected: self.debug_reflected,
-            api: self.api.clone(),
+            api: self.api.clone().map(|mut api| {
+                api.revoke_declared_provider_code();
+                api
+            }),
             login: self.login.clone(),
             service_login: self.service_login.clone(),
             detail,
@@ -144,6 +193,58 @@ impl Error {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn invalid_response(provider: bool) -> Error {
+        let api = ApiError::without_fallback(
+            "test.get",
+            Some(500),
+            SafeText::new("InvalidResponse", &[]),
+            SafeText::new("", &[]),
+            false,
+        );
+        Error::from_api(if provider {
+            api.with_provider_code()
+        } else {
+            api
+        })
+    }
+
+    #[test]
+    fn provider_and_local_invalid_response_codes_are_distinct() {
+        let local = invalid_response(false);
+        let provider = invalid_response(true);
+        let (local_api, provider_api) = (local.api_error().unwrap(), provider.api_error().unwrap());
+        assert!(local_api.is_local_invalid_response() && !local_api.is_provider_invalid_response());
+        assert!(
+            provider_api.is_provider_invalid_response()
+                && !provider_api.is_local_invalid_response()
+        );
+        assert!(local_api.is_invalid_response() && provider_api.is_invalid_response());
+        assert_eq!(local_api.code(), provider_api.code());
+        assert!(local.receipt_refused() && provider.receipt_refused());
+        assert!(local.local_receipt_refusal() && !provider.local_receipt_refusal());
+    }
+
+    #[test]
+    fn declared_proof_lifts_only_the_provider_code_refusal() {
+        let provider = invalid_response(true).with_declared_provider_code();
+        assert!(!provider.receipt_refused());
+        assert!(
+            invalid_response(false)
+                .with_declared_provider_code()
+                .receipt_refused()
+        );
+        let refusal = invalid_response(false)
+            .with_outer_detail(crate::error::terminal::RefusedGuard)
+            .with_cause(invalid_response(true).with_declared_provider_code());
+        assert!(refusal.receipt_refused());
+        assert!(
+            invalid_response(true)
+                .with_declared_provider_code()
+                .into_terminal()
+                .receipt_refused()
+        );
+    }
 
     #[test]
     fn completion_state_survives_screening_and_classified_copies() {

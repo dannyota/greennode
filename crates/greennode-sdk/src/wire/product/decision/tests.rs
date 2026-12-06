@@ -556,7 +556,8 @@ async fn absence_carries_the_identity_sources() {
             .unwrap_err();
         let absence = error
             .message_id_absence_sources(VOLUME_ABSENCE, &["vol-1"])
-            .unwrap();
+            .unwrap()
+            .expect("expected missing volume proof");
         let origin = &fx.server.origin;
         let has = |sources: &SourceSet, operation: &str, route: &str, path: &str| {
             let url = url::Url::parse(&format!("{origin}{path}")).unwrap();
@@ -615,6 +616,7 @@ async fn an_identity_reply_alone_proves_no_absence() {
         assert!(
             error
                 .message_id_absence_sources(VOLUME_ABSENCE, &["vol-1"])
+                .unwrap()
                 .is_none()
         );
         assert!(verified.sources().receipts().count() >= 2);
@@ -651,7 +653,8 @@ async fn identity_sources_exclude_the_prerequisites() {
             .unwrap_err();
         let absence = error
             .message_id_absence_sources(VOLUME_ABSENCE, &["vol-1"])
-            .unwrap();
+            .unwrap()
+            .expect("expected missing volume proof");
         assert_eq!(absence.receipts().count(), 1);
         assert_eq!(first.identity_sources().receipts().count(), 2);
         assert_eq!(first.sources().receipts().count(), 2);

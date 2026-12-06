@@ -77,9 +77,8 @@ fn terminal_receipt_refusal_cannot_retry_confirmation() {
         crate::error::SafeText::new("", &[]),
         true,
     ));
-    assert!(retryable_confirmation_read(&clean));
+    assert!(is_scoped_read_failure(&clean));
     let refused = clean.with_outer_detail(DecodeFailure);
-    assert!(!retryable_confirmation_read(&refused));
     assert!(!is_scoped_read_failure(&refused));
 }
 
@@ -217,6 +216,12 @@ async fn changed_generation_cannot_release_automatic_absence() {
 
 #[tokio::test]
 async fn classified_invalid_response_does_not_recapture_its_absence() {
+    for declared in [false, true] {
+        classified_provider_invalid_response(declared).await;
+    }
+}
+
+async fn classified_provider_invalid_response(declared: bool) {
     let server = Server::start(vec![response(
         "404 Not Found",
         br#"{"code":"InvalidResponse"}"#,
@@ -230,7 +235,7 @@ async fn classified_invalid_response_does_not_recapture_its_absence() {
     let base = crate::endpoint::Base::parse(&server.origin).unwrap();
     let empty = SourceSet::default();
     let options = Options {
-        failure_rule: FailureRule::statuses(&[StatusCode::NOT_FOUND], false),
+        failure_rule: FailureRule::statuses(&[StatusCode::NOT_FOUND], false).filter(|_| declared),
         ..Options::with_sources(&empty)
     };
     let op = declaration();
@@ -262,10 +267,15 @@ async fn classified_invalid_response_does_not_recapture_its_absence() {
         let error = reply
             .classify_with_source(op.id, op.success, (true, false, op.retry), &[], &evidence)
             .unwrap_err();
-        assert!(error.receipt_refused());
-        drop(reply);
-        assert!(target_owner.upgrade().is_none());
-        assert!(error.classified_source().is_err());
+        if declared {
+            assert!(!error.receipt_refused());
+            assert!(error.classified_source().unwrap().is_some());
+        } else {
+            assert!(error.receipt_refused());
+            drop(reply);
+            assert!(target_owner.upgrade().is_none());
+            assert!(error.classified_source().is_err());
+        }
     })
     .await;
 }

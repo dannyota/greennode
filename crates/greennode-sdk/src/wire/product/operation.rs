@@ -6,7 +6,6 @@ pub(crate) use crate::error::terminal::{
 use failure::{FailureText, classify_failure, invalid_response, request_failure};
 pub(crate) use failure::{
     is_active_transport_failure, is_scoped_read_failure, raw_overflow_status,
-    retryable_confirmation_read,
 };
 pub(crate) use target::RequestTarget;
 

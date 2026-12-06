@@ -845,25 +845,16 @@ mod kept_volume_proofs {
     }
 
     #[tokio::test]
-    async fn delete_server_cannot_count_a_forbidden_volume_as_kept() {
+    async fn delete_server_keeps_a_forbidden_volume_with_its_receipt() {
         let mut replies = preflight();
         replies.extend([http("403 Forbidden", "{}"), http("404 Not Found", "{}")]);
         let server = delete_absence::locked_server(replies);
-        let failure = delete_absence::client(&server)
+        let output = delete_absence::client(&server)
             .delete_server(&RequestContext::new().0, delete())
             .await
-            .unwrap_err();
-        assert_eq!(failure.error().class(), crate::ErrorClass::NotSettled);
-        assert_eq!(
-            failure.write_dispatch(),
-            crate::WriteDispatch::MayHaveBeenSent
-        );
-        assert!(
-            failure
-                .partial()
-                .is_none_or(|partial| partial.kept_volume_ids.is_empty())
-        );
-        delete_absence::assert_kept_requests(&server, false, false);
+            .unwrap();
+        assert_eq!(output.kept_volume_ids, ["vol-a", "vol-b"]);
+        delete_absence::assert_kept_requests(&server, true, false);
     }
 }
 

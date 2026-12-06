@@ -16,6 +16,7 @@ const ACCESSORS: &[&str] = &[
     "glb_absence_sources",
     "bad_request_absence_sources",
     "declared_failure_sources",
+    "declared_status_sources",
     "no_response_allows",
     "check_receipt_refusal",
     "retaining_response_proof",

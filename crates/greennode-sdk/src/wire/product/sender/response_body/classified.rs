@@ -117,6 +117,10 @@ impl Response {
         }))
     }
 
+    pub(in crate::wire::product) fn failure_declared(&self) -> bool {
+        self.failure_rule.is_some()
+    }
+
     pub(in crate::wire::product) fn with_declared_failure(
         &self,
         mut error: crate::Error,
@@ -127,16 +131,20 @@ impl Response {
         {
             return error;
         }
-        if error.receipt_refused() {
+        if error.local_receipt_refusal() {
             return error.without_authorizing_receipts();
         }
-        let already = match error.classified_source() {
-            Ok(Some(source)) => source.declared_for(self.status),
-            Ok(None) => false,
-            Err(_) => return error.into_terminal(),
+        let already = if error.receipt_refused() {
+            false
+        } else {
+            match error.classified_source() {
+                Ok(Some(source)) => source.declared_for(self.status),
+                Ok(None) => false,
+                Err(_) => return error.into_terminal(),
+            }
         };
         if error.api_error().is_none_or(|api| {
-            api.is_invalid_response()
+            api.is_local_invalid_response()
                 || api.provenance() != crate::error::ApiProvenance::Response
                 || api.observed_response_status() != Some(self.status.as_u16())
         }) || already
@@ -157,7 +165,7 @@ impl Response {
                 if absence::is_not_found_status(self.status) {
                     error.remove_absence();
                 }
-                error.with_classified_source(source)
+                error.with_declared_source(source)
             }
             Some(Err(refusal)) => refusal.with_cause(error.without_authorizing_receipts()),
             None => operation::unsafe_guard_response(operation)

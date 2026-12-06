@@ -502,7 +502,7 @@ async fn route_table_delete_confirmation_failures_remain_not_settled(truncated: 
         .await
         .unwrap_err();
     assert_eq!(failure.write_dispatch(), WriteDispatch::MayHaveBeenSent);
-    assert_eq!(server.requests(), 9);
+    assert_eq!(server.requests(), 11);
     assert_eq!(failure.error().class(), ErrorClass::NotSettled);
     assert_eq!(
         failure.error().api_error().unwrap().code(),
@@ -548,7 +548,7 @@ async fn vpc_delete_confirmation_failures_remain_not_settled(truncated: bool) {
         .await
         .unwrap_err();
     assert_eq!(failure.write_dispatch(), WriteDispatch::MayHaveBeenSent);
-    assert_eq!(server.requests(), 8);
+    assert_eq!(server.requests(), 10);
     assert_eq!(failure.error().class(), ErrorClass::NotSettled);
     assert_eq!(
         failure.error().api_error().unwrap().code(),
@@ -629,7 +629,7 @@ async fn truncated_network_delete_preflight_keeps_invalid_response(vpc: bool) {
     assert_eq!(dispatch, WriteDispatch::NotSent);
     assert_eq!(error.class(), ErrorClass::Api);
     assert_eq!(error.api_error().unwrap().code(), "InvalidResponse");
-    assert_eq!(server.requests(), 3);
+    assert_eq!(server.requests(), 5);
 }
 
 #[tokio::test]

@@ -1,13 +1,13 @@
 use super::{
     CacheKey, Hit, Pass, Route, bearer_digest, cache,
-    identity::{read_caller, read_project},
+    identity::{read_caller, read_project, with_attempt_sources},
 };
 use crate::wire::product::{
     evidence::Evidence,
     exit,
     guard::{SourceSet, decide_with_sources},
     operation,
-    options::{Options, PathIds},
+    options::{self, Options, PathIds},
     sender::{self, BearerSource, BearerToken},
     unauthorized::ObtainedAt,
 };
@@ -198,6 +198,16 @@ impl<'a> Exchange<'a> {
         })
     }
 
+    pub(crate) fn keeping_probe_failures(mut self) -> Result<Self, Box<Error>> {
+        self.pass.probe_failures = http::StatusCode::from_u16(599).ok().and_then(|last| {
+            options::FailureRule::range(http::StatusCode::BAD_REQUEST, last, false)
+        });
+        if self.pass.probe_failures.is_none() {
+            return Err(self.pass.refusal());
+        }
+        Ok(self)
+    }
+
     pub(crate) fn resolving_project(mut self) -> Self {
         self.resolve_project = self.pass.route.probe_project;
         self
@@ -257,7 +267,8 @@ impl<'a> Exchange<'a> {
             &sources,
             &selected,
         )
-        .await?;
+        .await
+        .map_err(|error| with_attempt_sources(error, &sources))?;
         let mut identity = caller.sources()?.clone();
         sources.extend(&identity);
         let mut resolved = None;
@@ -275,7 +286,8 @@ impl<'a> Exchange<'a> {
                 &sources,
                 (&selected, read),
             )
-            .await?;
+            .await
+            .map_err(|error| with_attempt_sources(error, &sources))?;
             self.validate_project(Some(&project.id))?;
             identity.extend(project.sources()?);
             sources.extend(project.sources()?);
