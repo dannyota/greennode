@@ -620,3 +620,54 @@ async fn an_identity_reply_alone_proves_no_absence() {
     })
     .await;
 }
+
+#[tokio::test]
+async fn identity_sources_exclude_the_prerequisites() {
+    let fx = fixture(
+        vec![
+            caller("user-1"),
+            projects(),
+            http(
+                "404 Not Found",
+                Vec::new(),
+                r#"{"message":"The volume vol-1 was not found in the requested project inventory"}"#,
+            ),
+            caller("user-1"),
+            projects(),
+        ],
+        None,
+        true,
+    );
+    exit::scope(async {
+        let (ctx, _) = RequestContext::new();
+        let mut evidence = Evidence::new();
+        let session = fx.config.session();
+        let empty = SourceSet::default();
+        let exchange = Exchange::new(session, &ctx, VOLUME, Some("project-1"), &empty).unwrap();
+        let first = exchange.verify(&mut evidence).await.unwrap();
+        let error = resource(session, &ctx, &mut evidence, &first, "vol-1")
+            .await
+            .unwrap_err();
+        let absence = error
+            .message_id_absence_sources(VOLUME_ABSENCE, &["vol-1"])
+            .unwrap();
+        assert_eq!(absence.receipts().count(), 1);
+        assert_eq!(first.identity_sources().receipts().count(), 2);
+        assert_eq!(first.sources().receipts().count(), 2);
+        for route in [SERVER, VOLUME] {
+            let exchange =
+                Exchange::new(session, &ctx, route, Some("project-1"), &absence).unwrap();
+            let verified = exchange.verify(&mut evidence).await.unwrap();
+            assert_eq!(verified.identity_sources().receipts().count(), 2);
+            assert_eq!(verified.sources().receipts().count(), 3);
+            assert!(
+                verified
+                    .identity_sources()
+                    .receipts()
+                    .all(|receipt| !absence.contains(receipt))
+            );
+        }
+        assert_eq!(fx.server.requests(), 5);
+    })
+    .await;
+}

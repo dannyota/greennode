@@ -436,6 +436,7 @@ async fn read_projects_with_evidence(
     })?;
     let status = reply.status;
     let document = DiscoveryDocument::decode_response(&op, &reply)
+        .map_err(|error| crate::wire::product::decision::mark_probe(gate.map(|_| &reply), error))
         .map_err(|error| Box::new(evidence.screen_error(*error)))?;
     let result = (|| {
         if let Some(limits) = limits.as_deref() {

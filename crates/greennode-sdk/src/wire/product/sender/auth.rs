@@ -151,3 +151,15 @@ pub(super) fn unauthorized_decision<'a>(
         },
     )
 }
+
+impl super::Response {
+    pub(in crate::wire::product) fn clean_error_status(&self) -> Option<u16> {
+        (self.status.as_u16() >= 400
+            && self.approval_current()
+            && self.work.charge(0)
+            && !self.terminal_guard_redirect
+            && self.body.len() <= self.body_cap
+            && self.reflection.clean().is_some())
+        .then_some(self.status.as_u16())
+    }
+}

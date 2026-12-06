@@ -167,6 +167,47 @@ async fn failed_volume_probe_keeps_id_and_checks_later_volume() {
 }
 
 #[tokio::test]
+async fn project_probe_403_keeps_the_id_only_when_the_response_is_clean() {
+    let reflected = format!(r#"{{"message":"{}"}}"#, CANARY);
+    let mut replies = base(http("404 Not Found", missing_server()));
+    replies.extend([
+        caller("user-1"),
+        http("403 Forbidden", &reflected),
+        caller("user-1"),
+        projects(),
+        http("404 Not Found", missing_volume()),
+    ]);
+    let server = TestServer::start(replies);
+    let failure = delete_absence::client(&server)
+        .delete_server(&RequestContext::new().0, input())
+        .await
+        .unwrap_err();
+    assert_eq!(failure.error().class(), ErrorClass::NotSettled);
+    assert!(failure.partial().is_none());
+    let heads = server.heads();
+    assert_eq!(heads.len(), 10);
+    assert!(heads[9].starts_with(b"GET /v1/projects "));
+
+    let mut replies = base(http("404 Not Found", missing_server()));
+    replies.extend([
+        caller("user-1"),
+        http("403 Forbidden", "{}"),
+        caller("user-1"),
+        projects(),
+        http(
+            "404 Not Found",
+            r#"{"message":"The volume vol-b was not found in the requested project inventory"}"#,
+        ),
+    ]);
+    let server = TestServer::start(replies);
+    let output = delete_absence::client(&server)
+        .delete_server(&RequestContext::new().0, input())
+        .await
+        .unwrap();
+    assert_eq!(output.kept_volume_ids, ["vol-a"]);
+}
+
+#[tokio::test]
 async fn two_volumes_share_one_decision_identity() {
     let mut replies = base(http("404 Not Found", missing_server()));
     replies.extend([

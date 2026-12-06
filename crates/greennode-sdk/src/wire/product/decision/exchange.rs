@@ -106,6 +106,7 @@ impl BearerSource for Selected<'_> {
 pub(crate) struct Verified<'a> {
     selected: Selected<'a>,
     sources: SourceSet,
+    identity: SourceSet,
     pass: &'a Pass,
 }
 
@@ -124,6 +125,10 @@ impl Verified<'_> {
 
     pub(crate) fn sources(&self) -> &SourceSet {
         &self.sources
+    }
+
+    pub(crate) fn identity_sources(&self) -> &SourceSet {
+        &self.identity
     }
 
     pub(crate) fn joined(&self, resource: &SourceSet) -> SourceSet {
@@ -227,6 +232,7 @@ impl<'a> Exchange<'a> {
             return Ok(Verified {
                 selected,
                 sources,
+                identity: hit.sources,
                 pass: &self.pass,
             });
         }
@@ -270,11 +276,13 @@ impl<'a> Exchange<'a> {
             sources: identity,
             project: resolved.clone(),
         };
+        let identity = hit.sources.clone();
         cache::store(route.operation, key, digest.clone(), hit)?;
         self.pass.set_verified(digest, resolved)?;
         Ok(Verified {
             selected,
             sources,
+            identity,
             pass: &self.pass,
         })
     }

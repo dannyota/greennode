@@ -8,7 +8,7 @@ mod tests;
 pub(crate) use cache::{CacheKey, Hit};
 pub(crate) use exchange::Exchange;
 pub(in crate::wire::product) use exchange::Selected;
-pub(crate) use identity::{CallerIdentity, Gate, ProbeStatus, read_caller};
+pub(crate) use identity::{CallerIdentity, Gate, ProbeStatus, mark_probe, read_caller};
 pub(in crate::wire::product) use request::admit;
 
 use super::{exit, operation, options::Options};

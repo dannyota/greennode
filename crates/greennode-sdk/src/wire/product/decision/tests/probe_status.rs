@@ -140,3 +140,32 @@ async fn a_cancelled_context_is_terminal() {
     })
     .await;
 }
+
+#[tokio::test]
+async fn a_reflected_403_is_never_typed() {
+    let reflected = r#"{"message":"toy-bearer"}"#;
+    for replies in [
+        vec![http("403 Forbidden", Vec::new(), reflected)],
+        vec![
+            caller("user-1"),
+            http("403 Forbidden", Vec::new(), reflected),
+        ],
+    ] {
+        let error = failure(replies).await;
+        assert_eq!(probe_status(&error), None);
+    }
+}
+
+#[tokio::test]
+async fn a_reflected_status_of_any_kind_is_never_typed() {
+    let reflected = r#"{"message":"toy-bearer"}"#;
+    for status in ["404 Not Found", "500 Internal Server Error"] {
+        for replies in [
+            vec![http(status, Vec::new(), reflected)],
+            vec![caller("user-1"), http(status, Vec::new(), reflected)],
+        ] {
+            let error = failure(replies).await;
+            assert_eq!(probe_status(&error), None, "{status}");
+        }
+    }
+}

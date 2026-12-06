@@ -84,7 +84,9 @@ impl operation::Output for CallerReply {
     const SCHEMA: Shape<'static> = <CallerIdentity as operation::Output>::SCHEMA;
 
     fn decode_response(op: &operation::Operation, response: &Response) -> Result<Self, Box<Error>> {
-        response.classify(op.id, op.success, (true, op.sensitive, op.retry), false)?;
+        response
+            .classify(op.id, op.success, (true, op.sensitive, op.retry), false)
+            .map_err(|error| mark_probe(Some(response), error))?;
         let evidence = Evidence::from_credentials(&response.credentials);
         let guarded = response.decode_source(&evidence, |_| {
             operation::decode_response::<CallerIdentity>(op, response)
@@ -102,21 +104,31 @@ pub(crate) struct ProbeStatus {
 
 impl crate::error::DetailValue for ProbeStatus {}
 
-fn invalid_probe(operation: &'static str, error: Box<Error>) -> Box<Error> {
-    let status = error
-        .api_error()
-        .and_then(crate::ApiError::observed_response_status)
-        .filter(|status| *status >= 400);
-    let tag = |error: Box<Error>| match status {
+pub(crate) fn mark_probe(response: Option<&Response>, error: Box<Error>) -> Box<Error> {
+    match response
+        .and_then(Response::clean_error_status)
+        .filter(|status| *status != 401)
+    {
         Some(status) => Box::new(error.with_private_detail(ProbeStatus { status })),
         None => error,
-    };
+    }
+}
+
+fn invalid_probe(operation: &'static str, error: Box<Error>) -> Box<Error> {
+    let status = error
+        .internal_detail::<ProbeStatus>()
+        .map(|probe| probe.status);
     match error.api_error() {
-        Some(_) if error.has_class(crate::ErrorClass::PermissionDenied) => tag(error),
         Some(api)
-            if !error.has_class(crate::ErrorClass::Auth) && api.code() != "InvalidResponse" =>
+            if !error.has_class(crate::ErrorClass::PermissionDenied)
+                && !error.has_class(crate::ErrorClass::Auth)
+                && api.code() != "InvalidResponse" =>
         {
-            tag(Box::new(operation::unsafe_guard_response(operation)))
+            let refusal = Box::new(operation::unsafe_guard_response(operation));
+            match status {
+                Some(status) => Box::new(refusal.with_private_detail(ProbeStatus { status })),
+                None => refusal,
+            }
         }
         _ => error,
     }
