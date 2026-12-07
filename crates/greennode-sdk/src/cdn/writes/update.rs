@@ -280,7 +280,7 @@ impl Client {
                 .await
             {
                 let failure = self
-                    .explain_401(ctx, &UPDATE, &input.cdn_id, failure, &mut evidence)
+                    .explain_401(ctx, &UPDATE, (&input.cdn_id, &[]), failure, &mut evidence)
                     .await;
                 return Err(convert(possibly_applied(failure, "update")));
             }

@@ -401,7 +401,7 @@ fn endpoint_error(read: Read, error: Error, evidence: &Evidence) -> Error {
     if error.is_body_too_large()
         || error.api_error().is_some_and(|api| {
             api.observed_status() == Some(200)
-                || api.code() == "InvalidResponse" && api.observed_status().is_none()
+                || api.is_invalid_response() && api.observed_status().is_none()
         })
     {
         return read.invalid(evidence);

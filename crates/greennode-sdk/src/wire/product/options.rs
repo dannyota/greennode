@@ -104,6 +104,7 @@ pub(crate) struct FailureRule {
     statuses: FailureStatuses,
     no_response: bool,
     preserve_response_error: bool,
+    transport_screening: bool,
 }
 
 impl FailureRule {
@@ -118,6 +119,7 @@ impl FailureRule {
                 statuses: FailureStatuses::Set(statuses),
                 no_response,
                 preserve_response_error: false,
+                transport_screening: false,
             })
     }
 
@@ -130,6 +132,7 @@ impl FailureRule {
             statuses: FailureStatuses::Range(first, last),
             no_response,
             preserve_response_error: false,
+            transport_screening: false,
         })
     }
 
@@ -140,6 +143,15 @@ impl FailureRule {
 
     pub(super) fn preserves_response_error(self) -> bool {
         self.preserve_response_error
+    }
+
+    pub(crate) fn transport_screening(mut self) -> Self {
+        self.transport_screening = true;
+        self
+    }
+
+    pub(super) fn screens_transport_only(self) -> bool {
+        self.transport_screening
     }
 
     pub(crate) fn permits(self, status: http::StatusCode) -> bool {

@@ -259,7 +259,7 @@ pub(super) fn read_failure_response(operation: &Operation, error: Error) -> Erro
         return error;
     };
     if status.is_success()
-        && api.code() != "InvalidResponse"
+        && !api.is_invalid_response()
         && (error.is_body_too_large()
             || error.detail::<operation::BodyReadFailure>().is_some()
             || error.detail::<operation::DecodeFailure>().is_some())

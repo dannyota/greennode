@@ -240,7 +240,13 @@ pub(crate) struct CleanAbsence {
     proof: Option<ClassifiedSource>,
 }
 
-impl crate::error::ReceiptDetail for CleanAbsence {}
+impl crate::error::ReceiptDetail for CleanAbsence {
+    fn covers_declared_status(&self, status: Option<u16>) -> bool {
+        self.proof
+            .as_ref()
+            .is_some_and(|source| source.covers(status))
+    }
+}
 
 pub(super) struct AbsenceWitness(Arc<RequestDescriptor>);
 
@@ -277,8 +283,19 @@ pub(crate) struct ClassifiedSource {
 }
 
 impl ClassifiedSource {
+    fn same_request(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.request.descriptor, &other.request.descriptor)
+    }
+
     pub(super) fn declared_for(&self, status: StatusCode) -> bool {
         self.status == status && self.failure_rule.is_some_and(|rule| rule.permits(status))
+    }
+
+    fn covers(&self, status: Option<u16>) -> bool {
+        status
+            .and_then(|status| StatusCode::from_u16(status).ok())
+            .is_some_and(|status| self.declared_for(status))
+            && self.proof.sources().is_ok()
     }
 
     fn decides(&self, target: AbsenceRoute, ids: &[&str]) -> bool {
@@ -327,7 +344,11 @@ impl ClassifiedSource {
 
 struct ClassifiedStatusProof(ClassifiedSource);
 
-impl crate::error::ReceiptDetail for ClassifiedStatusProof {}
+impl crate::error::ReceiptDetail for ClassifiedStatusProof {
+    fn covers_declared_status(&self, status: Option<u16>) -> bool {
+        self.0.covers(status)
+    }
+}
 
 pub(crate) fn envelope_reports_not_found(code: Option<&str>) -> bool {
     code.and_then(|code| code.parse::<u64>().ok()) == Some(404)
@@ -356,10 +377,17 @@ fn matches_message_id(message: &str, prefix: &str, suffix: &str, id: &str) -> bo
 
 impl Response {
     pub(crate) fn clean_request(&self) -> Option<CleanRequest> {
+        self.clean_request_with(self.reflection)
+    }
+
+    pub(super) fn clean_request_with(
+        &self,
+        screen: super::response::Screen,
+    ) -> Option<CleanRequest> {
         if self.terminal_guard_redirect || !self.approval_current() || !self.work.charge(0) {
             return None;
         }
-        self.reflection.clean()?;
+        screen.clean()?;
         self.request.as_ref()?.direct()
     }
 
@@ -446,39 +474,70 @@ impl Error {
         }
     }
 
+    pub(crate) fn retaining_response_chain(self, original: Error) -> Self {
+        match self.retaining_response_proof(&original) {
+            Ok(mapped) => mapped.with_cause(original),
+            Err((_, mapped)) => (*mapped)
+                .into_terminal()
+                .with_cause(original.into_terminal()),
+        }
+    }
+
     pub(crate) fn retaining_response_proof(
         self,
         classified: &Error,
     ) -> Result<Self, (crate::error::terminal::Refused, Box<Self>)> {
-        let absence = match classified.clean_absence_proof() {
-            Ok(absence) => absence,
-            Err(refusal) => return Err((refusal, Box::new(self))),
-        };
-        let remapped = self
-            .retain_status_visibility(classified.api_error())
-            .with_clean_absence(absence);
-        let source = match classified.classified_source() {
-            Ok(source) => source,
-            Err(refusal) => return Err((refusal, Box::new(remapped))),
-        };
-        let remapped = match source {
-            Some(source) if !is_not_found_status(source.status) => {
-                remapped.with_classified_source(source.clone())
+        let attempt = |this: Self| -> Result<Self, (crate::error::terminal::Refused, Box<Self>)> {
+            let absence = match classified.clean_absence_proof() {
+                Ok(absence) => absence,
+                Err(refusal) => return Err((refusal, Box::new(this))),
+            };
+            let declared = match classified.classified_source() {
+                Ok(Some(source))
+                    if classified
+                        .api_error()
+                        .is_some_and(crate::ApiError::is_provider_invalid_response) =>
+                {
+                    Some(source)
+                }
+                _ => None,
+            };
+            let remapped = this
+                .retain_status_visibility(classified.api_error())
+                .with_clean_absence(absence);
+            let source = match classified.classified_source() {
+                Ok(source) => source,
+                Err(refusal) => return Err((refusal, Box::new(remapped))),
+            };
+            let remapped = match source {
+                Some(source) if !is_not_found_status(source.status) => {
+                    remapped.with_classified_source(source.clone())
+                }
+                _ => remapped,
+            };
+            let proof = match classified.receipt_detail::<NoResponseProof>() {
+                Ok(proof) => proof,
+                Err(refusal) => return Err((refusal, Box::new(remapped))),
+            };
+            let remapped = match proof {
+                Some(proof) => remapped.with_receipt_detail(proof.clone()),
+                None => remapped,
+            };
+            let remapped = classified::preserve_failure_markers(remapped, classified);
+            if let Some(source) = declared
+                && !remapped.holds_classified_source(source)
+            {
+                return Err((crate::error::terminal::Refused, Box::new(remapped)));
             }
-            _ => remapped,
+            Ok(super::operation::TerminalGuardRedirect::preserve(
+                remapped, classified,
+            ))
         };
-        let proof = match classified.receipt_detail::<NoResponseProof>() {
-            Ok(proof) => proof,
-            Err(refusal) => return Err((refusal, Box::new(remapped))),
-        };
-        let remapped = match proof {
-            Some(proof) => remapped.with_receipt_detail(proof.clone()),
-            None => remapped,
-        };
-        let remapped = classified::preserve_failure_markers(remapped, classified);
-        Ok(super::operation::TerminalGuardRedirect::preserve(
-            remapped, classified,
-        ))
+        attempt(self).map_err(|(refusal, mapped)| (refusal, Box::new((*mapped).into_terminal())))
+    }
+
+    fn holds_classified_source(&self, source: &ClassifiedSource) -> bool {
+        matches!(self.classified_source(), Ok(Some(held)) if held.same_request(source))
     }
 
     pub(crate) fn clean_absence_proof(
@@ -503,10 +562,31 @@ impl Error {
         let Some(absence) = proof else {
             return self;
         };
-        let earlier = match self.clean_absence_proof() {
-            Ok(earlier) => earlier,
-            Err(_) => return self.into_terminal(),
+        let declared = absence
+            .proof
+            .as_ref()
+            .is_some_and(|source| source.declared_for(source.status));
+        let refused = if declared {
+            self.local_receipt_refusal()
+        } else {
+            self.receipt_refused()
         };
+        if refused {
+            return self.into_terminal();
+        }
+        let earlier = self.chain().find_map(|layer| {
+            layer
+                .unchecked_receipt_detail::<CleanAbsence>()
+                .cloned()
+                .or_else(|| {
+                    layer
+                        .own_detail::<AbsenceWitness>()
+                        .map(|witness| CleanAbsence {
+                            witness: witness.0.clone(),
+                            proof: None,
+                        })
+                })
+        });
         if earlier.is_some_and(|earlier| {
             Arc::ptr_eq(&earlier.witness, &absence.witness)
                 && (earlier.proof.is_some() || absence.proof.is_none())
@@ -535,9 +615,9 @@ impl Error {
         self.remove_details::<AbsenceWitness>(|_| true);
     }
 
-    pub(super) fn with_declared_source(self, source: ClassifiedSource) -> Self {
-        self.with_declared_provider_code()
-            .with_classified_source(source)
+    pub(super) fn remove_classified_proofs(&mut self) {
+        self.remove_absence();
+        self.remove_receipt_details::<ClassifiedStatusProof>();
     }
 
     pub(super) fn with_classified_source(self, source: ClassifiedSource) -> Self {

@@ -35,8 +35,8 @@ interrupts it with `NotSettled`. A server delete checks each retained volume
 through an unlocked decision after its locked wait: only a proven absence
 removes the ID. A complete, clean 400 to 599 reply to a probe or to the volume
 read keeps it, as does a genuine failure before response headers on the volume
-read. The kept ID carries that reply's source through the remaining scan and
-the final result, and a provider code of `InvalidResponse` does not make a clean
+read. The kept ID carries that reply's source through the remaining scan and the
+final result, and a provider code of `InvalidResponse` does not make a clean
 reply a local refusal. A refusal, a body failure after headers or a missing
 receipt stops the scan.
 

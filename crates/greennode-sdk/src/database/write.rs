@@ -274,7 +274,7 @@ pub(super) fn preflight<T, O>(failure: Failure<T>, operation: &'static str) -> F
         return not_sent(error);
     }
     if let Some(api) = error.api_error()
-        && api.code() == "InvalidResponse"
+        && api.is_invalid_response()
     {
         return not_sent(api_error(
             operation,

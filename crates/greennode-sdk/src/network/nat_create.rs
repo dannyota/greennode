@@ -261,7 +261,7 @@ impl Client {
             if result.as_ref().is_err_and(|error| {
                 error
                     .api_error()
-                    .is_some_and(|api| api.code() == "InvalidResponse")
+                    .is_some_and(crate::ApiError::is_invalid_response)
             }) {
                 output.nat_instance = None;
             }

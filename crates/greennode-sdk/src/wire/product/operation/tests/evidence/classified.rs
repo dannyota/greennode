@@ -500,8 +500,7 @@ async fn provider_invalid_response_code_is_a_proof_only_under_declaration() {
         .unwrap_err();
         let error = failure.error();
         let api = error.api_error().unwrap();
-        assert!(api.is_invalid_response() && !api.is_local_invalid_response());
-        assert_eq!(api.is_provider_invalid_response(), !declared);
+        assert!(api.is_provider_invalid_response() && !api.is_local_invalid_response());
         let target = target(&server, "test.get", Method::GET, "items/{}", "one", &[]);
         let sources =
             error

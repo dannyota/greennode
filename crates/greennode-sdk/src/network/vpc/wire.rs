@@ -124,6 +124,22 @@ impl Read {
         ))
     }
 
+    fn api_copying(
+        self,
+        status: Option<u16>,
+        source: &ApiError,
+        message: &str,
+        retryable: bool,
+    ) -> Error {
+        Error::from_api(ApiError::new_copying(
+            source,
+            self.id,
+            status,
+            SafeText::new(message, &[]),
+            retryable,
+        ))
+    }
+
     fn syntax(self) -> Error {
         if self.style == Style::Plain {
             let message = format!("{}: request failed: response failed to decode", self.id);

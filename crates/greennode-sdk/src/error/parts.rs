@@ -83,6 +83,27 @@ impl ApiError {
             display: Default::default(),
         }
     }
+    pub(crate) fn new_copying(
+        source: &ApiError,
+        operation: &'static str,
+        status: Option<u16>,
+        message: SafeText,
+        retryable: bool,
+    ) -> Self {
+        Self {
+            code: source.code.clone(),
+            invalid_response: source.invalid_response,
+            code_origin: source.code_origin,
+            ..Self::without_fallback(
+                operation,
+                status,
+                SafeText::new("", &[]),
+                message,
+                retryable,
+            )
+        }
+    }
+
     pub(crate) fn with_formatted_message(mut self) -> Self {
         self.message_is_formatted = true;
         self

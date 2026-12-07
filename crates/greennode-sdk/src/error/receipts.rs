@@ -19,13 +19,21 @@ impl Error {
     pub(crate) fn own_receipt_detail<T: ReceiptDetail>(
         &self,
     ) -> Result<Option<&T>, terminal::Refused> {
-        self.check_receipt_refusal()?;
+        if self.local_receipt_refusal() {
+            return Err(terminal::Refused);
+        }
         Ok(self.unchecked_receipt_detail())
     }
 
-    pub(super) fn unchecked_receipt_detail<T: ReceiptDetail>(&self) -> Option<&T> {
+    pub(crate) fn unchecked_receipt_detail<T: ReceiptDetail>(&self) -> Option<&T> {
         self.own_detail::<PrivateReceipt<T>>()
             .map(|receipt| &receipt.0)
+    }
+
+    pub(super) fn holds_declared_receipt_for(&self, status: Option<u16>) -> bool {
+        self.detail
+            .as_ref()
+            .is_some_and(|detail| detail.covers_declared_status(status))
     }
 
     pub(crate) fn remove_receipt_details<T: ReceiptDetail>(&mut self) {
@@ -40,5 +48,11 @@ impl Error {
             }
             error = node.cause.0.as_deref_mut();
         }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn holds_response_sources(&self) -> bool {
+        self.chain()
+            .any(|layer| layer.detail.as_ref().is_some_and(Detail::is_receipt))
     }
 }

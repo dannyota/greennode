@@ -7,16 +7,22 @@ use crate::wire::product::{
     sender::Response,
 };
 
-struct WriteUnauthorizedSource(SourceSet);
-
-impl crate::error::ReceiptDetail for WriteUnauthorizedSource {}
-
 pub(in crate::cdn) fn write_unauthorized_sources(
     error: &Error,
-) -> Result<Option<&SourceSet>, crate::error::terminal::Refused> {
-    Ok(error
-        .receipt_detail::<WriteUnauthorizedSource>()?
-        .map(|source| &source.0))
+    base: &crate::endpoint::Base,
+    call: &super::Call,
+    path: &[&str],
+) -> Result<Option<SourceSet>, crate::error::terminal::LookupFailure> {
+    error.check_receipt_refusal()?;
+    let target = crate::wire::product::operation::RequestTarget::new(
+        base,
+        call.id,
+        call.method.clone(),
+        call.route,
+        path,
+        &[],
+    )?;
+    error.declared_failure_sources(http::StatusCode::UNAUTHORIZED, &target, |_| true)
 }
 
 struct AbsentDetailSource {
@@ -45,25 +51,6 @@ pub(in crate::cdn) fn missing_detail_sources(
                 && proof.cdn_id.as_str() == cdn_id
         })
         .map(|proof| proof.sources.clone()))
-}
-
-pub(super) fn attach_write_unauthorized(
-    error: Error,
-    reply: &Response,
-    evidence: &Evidence,
-) -> Error {
-    let source = reply
-        .clean_receipt()
-        .and_then(|receipt| {
-            receipt
-                .guard_source((), ReceiptClass::Ordinary, evidence)
-                .ok()
-        })
-        .and_then(|proof| proof.sources().ok().cloned());
-    match source {
-        Some(sources) => error.with_receipt_detail(WriteUnauthorizedSource(sources)),
-        None => error,
-    }
 }
 
 pub(super) fn attach_absent_detail(
@@ -98,7 +85,6 @@ pub(super) fn attach_absent_detail(
 mod tests {
     use super::*;
     use crate::ErrorClass;
-    use crate::wire::product::operation::RefusedGuard;
 
     #[test]
     fn missing_detail_refuses_terminal_capture_failure() {
@@ -107,15 +93,5 @@ mod tests {
         assert!(result.is_err());
         assert_eq!(error.class(), ErrorClass::Api);
         assert_eq!(error.api_error().unwrap().code(), "InvalidResponse");
-    }
-
-    #[test]
-    fn unauthorized_source_refuses_terminal_capture_failure() {
-        let clean = Error::new(ErrorClass::Api)
-            .with_receipt_detail(WriteUnauthorizedSource(SourceSet::default()));
-        assert!(write_unauthorized_sources(&clean).unwrap().is_some());
-        let refused =
-            clean.with_cause(Error::new(ErrorClass::InvalidInput).with_outer_detail(RefusedGuard));
-        assert!(write_unauthorized_sources(&refused).is_err());
     }
 }

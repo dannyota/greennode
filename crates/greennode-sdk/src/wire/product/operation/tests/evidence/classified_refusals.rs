@@ -459,3 +459,210 @@ async fn declared_capture_refusal_option_preserves_original_diagnostic() {
         .await;
     }
 }
+
+#[tokio::test]
+async fn declared_failure_capture_screens_with_the_rule_policy() {
+    for transport in [false, true] {
+        let server = Server::start(vec![response(
+            "500 Internal Server Error",
+            br#"{"code":"E500","message":"service error","trace":"toy-account-id"}"#,
+        )]);
+        let clients = sender::Clients {
+            pooled: PooledClient::new(HeadLimit::Api, Trust::test(server.root_der.clone()))
+                .unwrap(),
+            one_send: OneSendClient::new(HeadLimit::Api, Trust::test(server.root_der.clone()))
+                .unwrap(),
+        };
+        let (ctx, _) = crate::RequestContext::new();
+        let clock = TestClock::new(time::OffsetDateTime::UNIX_EPOCH);
+        let base = crate::endpoint::Base::parse(&server.origin).unwrap();
+        let mut rule = FailureRule::statuses(&[StatusCode::INTERNAL_SERVER_ERROR], false).unwrap();
+        if transport {
+            rule = rule.transport_screening();
+        }
+        let empty = SourceSet::default();
+        let options = Options {
+            failure_rule: Some(rule),
+            receipt_policy: crate::wire::product::guard::ReceiptPolicy::Transport,
+            ..Options::with_sources(&empty)
+        };
+        let mut op = declaration();
+        op.class = crate::wire::product::redirect::Classification::Write;
+        exit::scope(async {
+            let mut evidence = Evidence::new();
+            evidence.add_received_redaction(&Secret::new("toy-account-id"));
+            let reply = execute_raw(
+                sender::Runtime {
+                    configured_credentials: None,
+                    client: &clients,
+                    ctx: &ctx,
+                    clock: &clock,
+                    deadline: clock.monotonic_now() + Duration::from_secs(5),
+                    sleeper: &Immediate,
+                    discovery: None,
+                    jitter: &mut || 0,
+                },
+                &base,
+                &op,
+                &options,
+                &["one"],
+                &[],
+                RouteAuth::Bearer(&EvidenceSource::Token("toy-first")),
+                bytes::Bytes::new(),
+                &mut evidence,
+            )
+            .await
+            .unwrap();
+            let error = *reply
+                .classify(op.id, op.success, (true, false, op.retry), false)
+                .unwrap_err();
+            assert_eq!(error.receipt_refused(), !transport);
+            assert_eq!(error.classified_source().is_ok(), transport);
+            assert_eq!(server.requests(), 1);
+        })
+        .await;
+    }
+}
+
+pub(super) async fn declared_invalid_response(status: StatusCode) -> crate::Error {
+    let line = match status {
+        StatusCode::NOT_FOUND => "404 Not Found",
+        _ => "500 Internal Server Error",
+    };
+    let server = Server::start(vec![response(line, br#"{"code":"InvalidResponse"}"#)]);
+    let empty = SourceSet::default();
+    let rule = if status == StatusCode::NOT_FOUND {
+        FailureRule::statuses(&[StatusCode::NOT_FOUND], false)
+    } else {
+        FailureRule::statuses(&[StatusCode::INTERNAL_SERVER_ERROR], false)
+    };
+    let options = Options {
+        failure_rule: rule,
+        ..Options::with_sources(&empty)
+    };
+    let failure = exit::scope(async {
+        call_evidence(
+            &server,
+            &declaration(),
+            &options,
+            "one",
+            "toy-first",
+            &mut Evidence::new(),
+        )
+        .await
+        .unwrap_err()
+    })
+    .await;
+    failure.into_parts().0
+}
+
+#[tokio::test]
+async fn local_refusal_never_inherits_a_declared_provider_origin() {
+    for status in [StatusCode::NOT_FOUND, StatusCode::INTERNAL_SERVER_ERROR] {
+        let declared = declared_invalid_response(status).await;
+        assert!(!declared.receipt_refused());
+        assert!(declared.classified_source().unwrap().is_some());
+        let local = crate::Error::from_api(crate::ApiError::without_fallback(
+            "test.get",
+            Some(status.as_u16()),
+            crate::error::SafeText::new("InvalidResponse", &[]),
+            crate::error::SafeText::new("", &[]),
+            false,
+        ));
+        let mapped = match local.retaining_response_proof(&declared) {
+            Ok(mapped) => mapped,
+            Err((_, mapped)) => *mapped,
+        };
+        assert!(mapped.receipt_refused());
+        assert!(mapped.classified_source().is_err());
+        assert!(mapped.api_error().unwrap().is_local_invalid_response());
+        assert!(!declared.receipt_refused());
+    }
+}
+
+pub(super) fn copied_replacement(declared: &crate::Error, status: StatusCode) -> crate::Error {
+    crate::Error::from_api(crate::ApiError::new_copying(
+        declared.api_error().unwrap(),
+        "test.get",
+        Some(status.as_u16()),
+        crate::error::SafeText::new("withheld", &[]),
+        false,
+    ))
+}
+
+#[tokio::test]
+async fn explicit_copy_with_attached_proof_is_not_refused() {
+    for status in [StatusCode::NOT_FOUND, StatusCode::INTERNAL_SERVER_ERROR] {
+        let declared = declared_invalid_response(status).await;
+        let mapped = copied_replacement(&declared, status)
+            .retaining_response_proof(&declared)
+            .ok()
+            .unwrap();
+        assert!(!mapped.receipt_refused());
+        assert!(mapped.classified_source().unwrap().is_some());
+        assert!(mapped.api_error().unwrap().is_provider_invalid_response());
+        let chained = copied_replacement(&declared, status).retaining_response_chain(declared);
+        assert!(!chained.receipt_refused());
+        assert!(chained.chain().count() >= 2);
+        assert!(chained.classified_source().unwrap().is_some());
+    }
+}
+
+#[tokio::test]
+async fn explicit_copy_whose_proof_attachment_is_refused_stays_refused() {
+    for status in [StatusCode::NOT_FOUND, StatusCode::INTERNAL_SERVER_ERROR] {
+        let declared = declared_invalid_response(status).await;
+        let refused = copied_replacement(&declared, status).with_outer_detail(RefusedGuard);
+        let mapped = match refused.retaining_response_proof(&declared) {
+            Ok(mapped) => mapped,
+            Err((_, mapped)) => *mapped,
+        };
+        assert!(mapped.receipt_refused());
+        assert!(mapped.classified_source().is_err());
+        assert!(!declared.receipt_refused());
+        let terminal = copied_replacement(&declared, status)
+            .with_outer_detail(RefusedGuard)
+            .retaining_response_mapping(declared);
+        assert!(terminal.receipt_refused());
+        assert!(terminal.classified_source().is_err());
+    }
+}
+
+#[tokio::test]
+async fn copied_error_with_attached_proof_refuses_once_the_proof_is_stripped() {
+    for status in [StatusCode::NOT_FOUND, StatusCode::INTERNAL_SERVER_ERROR] {
+        let declared = declared_invalid_response(status).await;
+        let mapped = || {
+            copied_replacement(&declared, status)
+                .retaining_response_proof(&declared)
+                .ok()
+                .unwrap()
+        };
+        assert!(!mapped().receipt_refused());
+        assert!(mapped().into_terminal().receipt_refused());
+        assert!(mapped().copy_classified().receipt_refused());
+        let mut stripped = mapped();
+        stripped.remove_private_details();
+        assert!(stripped.receipt_refused());
+        assert!(stripped.classified_source().is_err());
+        assert!(declared.copy_classified().receipt_refused());
+        assert!(declared.into_terminal().receipt_refused());
+    }
+}
+
+#[tokio::test]
+async fn refused_pending_write_exit_keeps_no_response_source() {
+    let declared = declared_invalid_response(StatusCode::INTERNAL_SERVER_ERROR).await;
+    assert!(declared.holds_response_sources() && !declared.receipt_refused());
+    let pending = crate::Error::new(ErrorClass::NotSettled).with_cause(declared);
+    let failure = exit::verify("test.Write", async move {
+        crate::wire::product::decision::revoke();
+        Err::<(), _>(Failure::new(pending, None, WriteDispatch::MayHaveBeenSent))
+    })
+    .await
+    .unwrap_err();
+    assert!(failure.error().has_class(ErrorClass::NotSettled));
+    assert_eq!(failure.write_dispatch(), WriteDispatch::MayHaveBeenSent);
+    assert!(failure.error().receipt_refused());
+    assert!(!failure.error().holds_response_sources());
+}

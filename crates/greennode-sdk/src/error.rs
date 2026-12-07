@@ -27,11 +27,19 @@ pub use recovery::{RecoveryAction, RecoveryAdvice};
 #[path = "wire/product/operation/terminal.rs"]
 pub(crate) mod terminal;
 
-pub(crate) trait ReceiptDetail: Any + Send + Sync {}
+pub(crate) trait ReceiptDetail: Any + Send + Sync {
+    fn covers_declared_status(&self, _status: Option<u16>) -> bool {
+        false
+    }
+}
 
 struct PrivateReceipt<T>(T);
 
-impl<T: ReceiptDetail> DetailValue for PrivateReceipt<T> {}
+impl<T: ReceiptDetail> DetailValue for PrivateReceipt<T> {
+    fn covers_declared_status(&self, status: Option<u16>) -> bool {
+        self.0.covers_declared_status(status)
+    }
+}
 
 impl<T> fmt::Debug for PrivateReceipt<T> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -353,7 +361,8 @@ impl Error {
             self.display_reflected || reflects(&zeroize::Zeroizing::new(self.to_string()));
     }
 
-    pub(crate) fn screen_public(self, reflects: &impl Fn(&str) -> bool) -> Self {
+    pub(crate) fn screen_public(mut self, reflects: &impl Fn(&str) -> bool) -> Self {
+        self.remove_response_sources();
         let mut error = self.screen_api(reflects);
         let mut node = Some(&mut error);
         while let Some(current) = node {
@@ -454,10 +463,21 @@ impl Error {
     }
 
     pub(crate) fn remove_private_details(&mut self) {
-        self.revoke_declared_provider_codes();
         let mut error = Some(self);
         while let Some(node) = error {
             if node.detail.as_ref().is_some_and(Detail::is_private) {
+                node.detail = None;
+            }
+            error = node.cause.0.as_deref_mut();
+        }
+    }
+
+    fn remove_response_sources(&mut self) {
+        let mut error = Some(self);
+        while let Some(node) = error {
+            if node.detail.as_ref().is_some_and(Detail::is_private)
+                && node.own_detail::<CredentialExhaustion>().is_none()
+            {
                 node.detail = None;
             }
             error = node.cause.0.as_deref_mut();

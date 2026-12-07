@@ -12,7 +12,6 @@ pub(crate) enum ApiProvenance {
 pub(crate) enum CodeOrigin {
     Local,
     Provider,
-    DeclaredProvider,
 }
 
 impl ApiProvenance {
@@ -36,18 +35,6 @@ impl ApiError {
 
     pub(crate) fn is_provider_invalid_response(&self) -> bool {
         self.invalid_response && self.code_origin == CodeOrigin::Provider
-    }
-
-    pub(super) fn declare_provider_code(&mut self) {
-        if self.code_origin == CodeOrigin::Provider {
-            self.code_origin = CodeOrigin::DeclaredProvider;
-        }
-    }
-
-    pub(super) fn revoke_declared_provider_code(&mut self) {
-        if self.code_origin == CodeOrigin::DeclaredProvider {
-            self.code_origin = CodeOrigin::Provider;
-        }
     }
 
     pub(crate) fn with_provider_code(mut self) -> Self {
@@ -97,18 +84,17 @@ impl ApiError {
 }
 
 impl Error {
-    pub(crate) fn with_declared_provider_code(self) -> Self {
-        self.update_api(ApiError::declare_provider_code)
-    }
-
-    pub(super) fn revoke_declared_provider_codes(&mut self) {
-        let mut layer = Some(self);
-        while let Some(error) = layer {
-            if let Some(api) = error.api.as_mut() {
-                api.revoke_declared_provider_code();
-            }
-            layer = error.cause.0.as_deref_mut();
-        }
+    pub(crate) fn copying_api(source: &ApiError, message: &str) -> Self {
+        let mut api = ApiError::new_copying(
+            source,
+            source.operation,
+            source.status,
+            SafeText::new(message, &[]),
+            false,
+        );
+        api.operation_withheld = source.operation_withheld;
+        api.status_withheld = source.status_withheld;
+        Self::from_api(api)
     }
 
     pub(crate) fn completed_output_withheld(class: ErrorClass) -> Self {
@@ -147,10 +133,7 @@ impl Error {
             fallback_message_reflected: self.fallback_message_reflected,
             display_reflected: self.display_reflected,
             debug_reflected: self.debug_reflected,
-            api: self.api.clone().map(|mut api| {
-                api.revoke_declared_provider_code();
-                api
-            }),
+            api: self.api.clone(),
             login: self.login.clone(),
             service_login: self.service_login.clone(),
             detail,
@@ -160,7 +143,9 @@ impl Error {
 
     pub(crate) fn with_api_diagnostic(self, code: SafeText, message: SafeText) -> Self {
         self.update_api(|api| {
+            api.invalid_response = code.as_str() == "InvalidResponse";
             api.code = code.0;
+            api.code_origin = CodeOrigin::Local;
             api.message = message.0;
         })
     }
@@ -225,25 +210,104 @@ mod tests {
         assert!(local.local_receipt_refusal() && !provider.local_receipt_refusal());
     }
 
+    fn copy_of(source: &Error, text_status: Option<u16>) -> Error {
+        Error::from_api(ApiError::new_copying(
+            source.api_error().unwrap(),
+            "test.get",
+            text_status,
+            SafeText::new("", &[]),
+            false,
+        ))
+    }
+
     #[test]
-    fn declared_proof_lifts_only_the_provider_code_refusal() {
-        let provider = invalid_response(true).with_declared_provider_code();
-        assert!(!provider.receipt_refused());
+    fn explicit_copies_keep_provider_origin_and_text_constructors_stay_local() {
+        let provider = invalid_response(true);
+        let local = invalid_response(false);
+        let copied = copy_of(&provider, Some(500));
+        let api = copied.api_error().unwrap();
+        assert!(api.is_provider_invalid_response() && !api.is_local_invalid_response());
+        let copied_local = copy_of(&local, Some(500));
         assert!(
-            invalid_response(false)
-                .with_declared_provider_code()
-                .receipt_refused()
+            copied_local
+                .api_error()
+                .unwrap()
+                .is_local_invalid_response()
         );
-        let refusal = invalid_response(false)
-            .with_outer_detail(crate::error::terminal::RefusedGuard)
-            .with_cause(invalid_response(true).with_declared_provider_code());
-        assert!(refusal.receipt_refused());
-        assert!(
-            invalid_response(true)
-                .with_declared_provider_code()
-                .into_terminal()
-                .receipt_refused()
+        let text = Error::from_api(ApiError::new(
+            "test.get",
+            Some(500),
+            SafeText::new("InvalidResponse", &[]),
+            SafeText::new("", &[]),
+            false,
+        ));
+        assert!(text.api_error().unwrap().is_local_invalid_response());
+        assert!(copied.receipt_refused() && text.receipt_refused());
+        assert!(!copied.local_receipt_refusal() && text.local_receipt_refusal());
+    }
+
+    #[test]
+    fn copy_keeps_a_blanked_code_and_its_refusal() {
+        let source = Error::from_api(
+            ApiError::without_fallback(
+                "test.get",
+                Some(500),
+                SafeText::new("InvalidResponse", &[]),
+                SafeText::new("", &[]),
+                false,
+            )
+            .with_provider_code(),
+        )
+        .screen_public(&|text| text == "InvalidResponse");
+        let api = source.api_error().unwrap();
+        assert!(api.code().is_empty() && api.is_provider_invalid_response());
+        assert!(source.receipt_refused());
+        let copied = Error::copying_api(api, "withheld");
+        let copy = copied.api_error().unwrap();
+        assert!(copy.code().is_empty() && copy.is_provider_invalid_response());
+        assert!(copied.receipt_refused());
+    }
+
+    #[test]
+    fn copying_api_keeps_withheld_operation_and_status() {
+        let build = || {
+            ApiError::without_fallback(
+                "test.get",
+                Some(500),
+                SafeText::new("ServerError", &[]),
+                SafeText::new("", &[]),
+                false,
+            )
+        };
+        let mut source = build();
+        source.operation_withheld = true;
+        source.status_withheld = true;
+        let copied = Error::copying_api(&source, "withheld");
+        let copy = copied.api_error().unwrap();
+        assert!(copy.operation().is_empty() && copy.status().is_none());
+        assert_eq!(copy.observed_status(), Some(500));
+        let plain = Error::copying_api(&build(), "kept");
+        let plain = plain.api_error().unwrap();
+        assert_eq!((plain.operation(), plain.status()), ("test.get", Some(500)));
+    }
+
+    #[test]
+    fn api_diagnostic_leaves_no_provider_origin_on_the_new_code() {
+        let provider = invalid_response(true);
+        assert!(provider.receipt_refused());
+        let replaced = provider.with_api_diagnostic(
+            SafeText::new("ServerError", &[]),
+            SafeText::new("withheld", &[]),
         );
+        let api = replaced.api_error().unwrap();
+        assert!(!api.is_invalid_response() && !api.is_provider_invalid_response());
+        assert!(!replaced.receipt_refused());
+        let local = invalid_response(true).with_api_diagnostic(
+            SafeText::new("InvalidResponse", &[]),
+            SafeText::new("withheld", &[]),
+        );
+        assert!(local.api_error().unwrap().is_local_invalid_response());
+        assert!(local.local_receipt_refusal());
     }
 
     #[test]

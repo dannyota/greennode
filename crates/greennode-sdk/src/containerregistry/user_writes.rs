@@ -219,7 +219,7 @@ impl Client {
                     return not_sent(error);
                 };
                 let message = format!("containerregistry.CreateUser: could not prove the requested user name is absent: {}", api.go_text());
-                not_sent(registry_error(api.operation(), api.status(), api.code(), &message).with_cause(error))
+                not_sent(Error::copying_api(api, &message).retaining_response_chain(error))
             })?;
             if found {
                 return Err(invalid_input(

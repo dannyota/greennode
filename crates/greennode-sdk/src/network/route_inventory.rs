@@ -163,6 +163,23 @@ impl InventoryRead {
         self.api(status, "", VPN_WITHHELD, retryable, evidence)
     }
 
+    fn api_copying(
+        self,
+        status: Option<StatusCode>,
+        source: &ApiError,
+        message: &str,
+        retryable: bool,
+        evidence: &Evidence,
+    ) -> Error {
+        evidence.screen_error(Error::from_api(ApiError::new_copying(
+            source,
+            self.id,
+            status.map(|status| status.as_u16()),
+            SafeText::new(message, &[]),
+            retryable,
+        )))
+    }
+
     fn api(
         self,
         status: Option<StatusCode>,
@@ -371,13 +388,7 @@ impl Client {
                 }
                 if status.is_some() {
                     return read
-                        .api(
-                            status,
-                            api.code(),
-                            ROUTE_TABLE_WITHHELD,
-                            api.retryable(),
-                            evidence,
-                        )
+                        .api_copying(status, api, ROUTE_TABLE_WITHHELD, api.retryable(), evidence)
                         .retaining_response_mapping(error);
                 }
             }
@@ -406,9 +417,9 @@ impl Client {
                     && let Some(api) = error.api_error()
                 {
                     return read
-                        .api(
+                        .api_copying(
                             Some(status),
-                            api.code(),
+                            api,
                             ROUTE_TABLE_WITHHELD,
                             api.retryable(),
                             evidence,

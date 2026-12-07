@@ -155,7 +155,7 @@ fn invalid_probe(operation: &'static str, error: Box<Error>) -> Box<Error> {
         Some(api)
             if !error.has_class(crate::ErrorClass::PermissionDenied)
                 && !error.has_class(crate::ErrorClass::Auth)
-                && api.code() != "InvalidResponse" =>
+                && !api.is_invalid_response() =>
         {
             let refusal = Box::new(operation::unsafe_guard_response(operation));
             match probe {

@@ -16,15 +16,15 @@ impl Response {
                 }
                 match self.classified_source(operation, allowed_server_errors, evidence) {
                     Some(Ok(source)) => {
-                        error.remove_absence();
+                        error.remove_classified_proofs();
                         Box::new(error.with_classified_source(source))
                     }
                     Some(Err(refusal)) => {
-                        error.remove_absence();
+                        error.remove_classified_proofs();
                         Box::new(refusal.with_cause((*error).without_authorizing_receipts()))
                     }
                     None => {
-                        error.remove_absence();
+                        error.remove_classified_proofs();
                         error
                     }
                 }
@@ -70,23 +70,25 @@ impl Response {
         {
             return None;
         }
-        self.clean_request()?;
+        let (policy, screen) = match self.receipt_policy {
+            guard::ReceiptPolicy::Guard => (guard::ReceiptPolicy::Guard, self.reflection),
+            guard::ReceiptPolicy::Transport
+                if operation.is_some()
+                    && self
+                        .failure_rule
+                        .is_some_and(|rule| rule.screens_transport_only()) =>
+            {
+                (guard::ReceiptPolicy::Transport, self.receipt_screen)
+            }
+            _ => (guard::ReceiptPolicy::All, self.reflection),
+        };
+        self.clean_request_with(screen)?;
         let request =
             self.request.as_ref()?.direct_identity().filter(|request| {
                 operation.is_none_or(|operation| request.operation() == operation)
             })?;
-        let policy = if matches!(self.receipt_policy, guard::ReceiptPolicy::Guard) {
-            guard::ReceiptPolicy::Guard
-        } else {
-            guard::ReceiptPolicy::All
-        };
-        let body = guard::CleanReceipt::new(
-            &self.body,
-            self.reflection.clean()?,
-            request.clone(),
-            policy,
-        )
-        .with_slot(pool, &self.receipt, &self.work);
+        let body = guard::CleanReceipt::new(&self.body, screen.clean()?, request.clone(), policy)
+            .with_slot(pool, &self.receipt, &self.work);
         let proof = self
             .approval
             .as_ref()
@@ -176,7 +178,7 @@ impl Response {
                 if absence::is_not_found_status(self.status) {
                     error.remove_absence();
                 }
-                error.with_declared_source(source)
+                error.with_classified_source(source)
             }
             Some(Err(refusal)) => refusal_error(error, *refusal),
             None => refusal_error(error, operation::unsafe_guard_response(operation)),

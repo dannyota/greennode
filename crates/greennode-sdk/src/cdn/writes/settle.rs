@@ -1,5 +1,7 @@
 use crate::wire::product::guard::{Guarded, SourceSet, decide_with_sources, guarded_poll};
-use crate::wire::product::operation::{RefusedGuard, TerminalGuardRedirect};
+use crate::wire::product::operation::{
+    BodyReadFailure, DecodeFailure, RefusedGuard, TerminalGuardRedirect,
+};
 use std::time::Duration;
 
 use bytes::Bytes;
@@ -410,12 +412,12 @@ impl Client {
             .await
         {
             Ok(_) => None,
-            Err(failure) if failure.error().detail::<RefusedGuard>().is_some() => {
+            Err(failure) if refused_before_confirmation(failure.error()) => {
                 return Err(convert(failure));
             }
             Err(failure) if rejected(&failure) => {
                 return Err(convert(
-                    self.explain_401(ctx, call, cdn_id, failure, &mut evidence)
+                    self.explain_401(ctx, call, (cdn_id, &[cdn_id]), failure, &mut evidence)
                         .await,
                 ));
             }
@@ -461,6 +463,15 @@ impl Client {
             output(model, true)
         })
     }
+}
+
+fn refused_before_confirmation(error: &Error) -> bool {
+    error.detail::<RefusedGuard>().is_some()
+        && !(error.detail::<BodyReadFailure>().is_some()
+            && error.detail::<DecodeFailure>().is_none()
+            && !TerminalGuardRedirect::is_in(error)
+            && !error.is_body_too_large()
+            && !error.is_credential_exhaustion())
 }
 
 pub(super) fn finish<T>(

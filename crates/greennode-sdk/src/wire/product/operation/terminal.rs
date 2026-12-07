@@ -1,4 +1,4 @@
-use super::{ApiError, BodyTooLarge, CredentialExhaustion, Error, ErrorClass};
+use super::{ApiError, BodyTooLarge, CredentialExhaustion, Detail, Error, ErrorClass};
 
 #[derive(Debug)]
 pub(crate) struct RefusedGuard;
@@ -91,7 +91,6 @@ impl LookupFailure {
 impl Error {
     pub(crate) fn into_terminal(mut self) -> Self {
         self.remove_receipt_handles();
-        self.revoke_declared_provider_codes();
         self
     }
 
@@ -104,13 +103,28 @@ impl Error {
     }
 
     pub(crate) fn receipt_refused(&self) -> bool {
-        self.local_receipt_refusal()
-            || self.chain().any(|layer| {
-                layer
-                    .api
-                    .as_ref()
-                    .is_some_and(ApiError::is_provider_invalid_response)
-            })
+        self.local_receipt_refusal() || self.uncovered_provider_code()
+    }
+
+    fn uncovered_provider_code(&self) -> bool {
+        let mut receipts: Vec<&Error> = Vec::new();
+        for layer in self.chain() {
+            if layer.detail.as_ref().is_some_and(Detail::is_receipt) {
+                receipts.push(layer);
+            }
+            let Some(api) = layer.api.as_ref() else {
+                continue;
+            };
+            if api.is_provider_invalid_response()
+                && !receipts
+                    .iter()
+                    .any(|holder| holder.holds_declared_receipt_for(api.observed_status()))
+            {
+                return true;
+            }
+            receipts.clear();
+        }
+        false
     }
 
     pub(crate) fn local_receipt_refusal(&self) -> bool {

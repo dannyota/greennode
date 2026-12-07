@@ -202,7 +202,7 @@ impl RawRead<'_> {
                     && let Some(status) = api.observed_status()
                 {
                     return self.screen(
-                        read.api(Some(status), api.code(), WITHHELD, api.retryable())
+                        read.api_copying(Some(status), api, WITHHELD, api.retryable())
                             .retaining_response_mapping(err),
                     );
                 }
@@ -217,7 +217,7 @@ impl RawRead<'_> {
             return Err(self.invalid(read));
         };
         let error = if protected && let Some(api) = error.api_error() {
-            read.api(api.observed_status(), api.code(), WITHHELD, api.retryable())
+            read.api_copying(api.observed_status(), api, WITHHELD, api.retryable())
                 .retaining_response_mapping(*error)
         } else {
             *error

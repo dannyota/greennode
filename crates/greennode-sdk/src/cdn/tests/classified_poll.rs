@@ -524,7 +524,27 @@ async fn one_shot_interruption_keeps_clean_partial() {
 }
 
 #[tokio::test]
-async fn invalid_response_unauthorized_write_does_not_probe_detail() {
+async fn declared_write_401_with_provider_invalid_response_code_still_reads_detail() {
+    let server = Server::start(vec![
+        reply(ACTIVE),
+        with_status("401 Unauthorized", r#"{"code":"InvalidResponse"}"#),
+        reply(NOT_FOUND),
+    ]);
+    let failure = cdn_client(&server)
+        .delete_web_accelerator(
+            &RequestContext::new().0,
+            DeleteWebAcceleratorInput::new("cdn-1"),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(server.requests(), 3);
+    assert_eq!(failure.write_dispatch(), WriteDispatch::MayHaveBeenSent);
+    assert_eq!(failure.error().class(), ErrorClass::NotFound);
+    assert!(!failure.error().receipt_refused());
+}
+
+#[tokio::test]
+async fn declared_write_401_with_provider_invalid_response_code_keeps_auth_when_detail_exists() {
     let server = Server::start(vec![
         reply(ACTIVE),
         with_status("401 Unauthorized", r#"{"code":"InvalidResponse"}"#),
@@ -537,8 +557,29 @@ async fn invalid_response_unauthorized_write_does_not_probe_detail() {
         )
         .await
         .unwrap_err();
-    assert_eq!(server.requests(), 2);
+    assert_eq!(server.requests(), 3);
     assert_eq!(failure.write_dispatch(), WriteDispatch::MayHaveBeenSent);
+    assert_eq!(failure.error().class(), ErrorClass::Auth);
+    assert_eq!(
+        failure.error().api_error().unwrap().code(),
+        "InvalidResponse"
+    );
+}
+
+#[tokio::test]
+async fn undeclared_write_401_with_provider_invalid_response_code_stays_refused() {
+    let server = Server::start(vec![with_status(
+        "401 Unauthorized",
+        r#"{"code":"InvalidResponse"}"#,
+    )]);
+    let failure = cdn_client(&server)
+        .purge_paths(
+            &RequestContext::new().0,
+            PurgePathsInput::new("cdn.example.test", vec!["/a".into()]),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(server.requests(), 1);
     assert_eq!(failure.error().class(), ErrorClass::Auth);
     assert!(failure.error().receipt_refused());
     assert_eq!(

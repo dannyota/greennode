@@ -1,3 +1,6 @@
+mod errors;
+pub(in crate::cdn) use errors::api_error;
+use errors::{explains_write_401, key_message};
 mod sources;
 pub(super) use sources::{missing_detail_sources, write_unauthorized_sources};
 
@@ -9,7 +12,6 @@ use serde_json::value::RawValue;
 use crate::wire::product::lossy;
 
 use super::{Client, ErrorDetail};
-use crate::error::SafeText;
 use crate::wire::product::{
     evidence::Evidence,
     guard::{Guarded, SourceSet},
@@ -92,11 +94,6 @@ impl Call {
             ErrorClass::Api,
             false,
         )
-    }
-
-    fn key_error(&self, status: u16, error: &Error, message: &str) -> Error {
-        let code = error.api_error().map_or("", ApiError::code);
-        api_error(self.id, status, code, message, error_class(status), false)
     }
 
     fn short(&self) -> &str {
@@ -347,18 +344,24 @@ impl Client {
                 dispatch => dispatch,
             };
             let (error, _, _) = failure.into_parts();
+            let status = error.api_error().and_then(ApiError::observed_status);
             if error
                 .detail::<crate::wire::product::operation::RefusedGuard>()
                 .is_some()
+                && !(call.write
+                    && explains_write_401(call.id)
+                    && status == Some(401)
+                    && error
+                        .detail::<crate::wire::product::operation::BodyReadFailure>()
+                        .is_some())
             {
                 return Failure::new(error, None, dispatch);
             }
-            let status = error.api_error().and_then(ApiError::observed_status);
             let error = match status {
                 Some(status) if let Some(message) = key_message(status) => call
                     .key_error(status, &error, message)
                     .retain_status_visibility(error.api_error())
-                    .with_cause(error),
+                    .retaining_response_chain(error),
                 Some(status) if (200..300).contains(&status) => call
                     .unexpected(status)
                     .retain_status_visibility(error.api_error()),
@@ -392,14 +395,10 @@ impl Client {
                 .err()
                 .map_or_else(|| call.unexpected(status), |error| *error);
             let error = if let Some(message) = fixed_key_message {
-                call.key_error(status, &error, message).with_cause(error)
+                call.key_error(status, &error, message)
+                    .retaining_response_chain(error)
             } else if status == 400 {
                 Error::new(ErrorClass::InvalidInput).with_cause(error)
-            } else {
-                error
-            };
-            let error = if call.write && status == 401 {
-                sources::attach_write_unauthorized(error, &reply, evidence)
             } else {
                 error
             };
@@ -567,6 +566,14 @@ pub(super) async fn raw(
                         true,
                     )
                 })
+            } else if matches!(operation.class, Classification::Write)
+                && explains_write_401(operation.id)
+            {
+                crate::wire::product::options::FailureRule::statuses(
+                    &[StatusCode::UNAUTHORIZED],
+                    false,
+                )
+                .map(crate::wire::product::options::FailureRule::transport_screening)
             } else {
                 None
             },
@@ -631,14 +638,6 @@ fn parse_code(raw: &RawValue) -> Option<String> {
         .map(|number| number.to_string())
 }
 
-fn key_message(status: u16) -> Option<&'static str> {
-    match status {
-        401 => Some("vCDN API key rejected: check the key and its expiry"),
-        403 => Some("vCDN API key not allowed to call this API"),
-        _ => None,
-    }
-}
-
 fn error_class(status: u16) -> ErrorClass {
     match status {
         400 => ErrorClass::InvalidInput,
@@ -646,28 +645,6 @@ fn error_class(status: u16) -> ErrorClass {
         403 => ErrorClass::PermissionDenied,
         404 => ErrorClass::NotFound,
         _ => ErrorClass::Api,
-    }
-}
-
-pub(super) fn api_error(
-    operation: &'static str,
-    status: u16,
-    code: &str,
-    message: &str,
-    class: ErrorClass,
-    retryable: bool,
-) -> Error {
-    let api = Error::from_api(ApiError::new(
-        operation,
-        Some(status),
-        SafeText::new(code, &[]),
-        SafeText::new(message, &[]),
-        retryable,
-    ));
-    if class == ErrorClass::Api {
-        api
-    } else {
-        Error::new(class).with_cause(api)
     }
 }
 

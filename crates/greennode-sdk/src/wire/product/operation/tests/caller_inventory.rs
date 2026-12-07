@@ -7,6 +7,7 @@ use syn::visit::{self, Visit};
 const ACCESSORS: &[&str] = &[
     "receipt_detail",
     "own_receipt_detail",
+    "unchecked_receipt_detail",
     "clean_absence_proof",
     "classified_source",
     "absence_sources",
@@ -34,6 +35,7 @@ const ACCESSORS: &[&str] = &[
     "map_terminal",
     "map_preflight",
     "retaining_response_mapping",
+    "retaining_response_chain",
 ];
 
 #[derive(Default)]
@@ -55,6 +57,7 @@ impl Callers {
                 "map_terminal",
                 "map_preflight",
                 "retaining_response_mapping",
+                "retaining_response_chain",
             ]
             .contains(&name)
             {

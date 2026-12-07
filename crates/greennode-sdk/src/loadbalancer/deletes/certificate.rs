@@ -428,8 +428,7 @@ mod receipt_refusal_tests {
         }
     }
 
-    #[tokio::test]
-    async fn terminal_404_refusal_never_starts_certificate_inventory() {
+    fn inventory_client() -> (Server, Client) {
         let body = br#"{"listData":[],"page":1,"pageSize":10000,"totalPage":0,"totalItem":0}"#;
         let server = Server::start(vec![Response::Http {
             status: "200 OK".into(),
@@ -451,6 +450,12 @@ mod receipt_refusal_tests {
             .session()
             .set_test_product_root(server.root_der.clone());
         let client = Client::new(&config);
+        (server, client)
+    }
+
+    #[tokio::test]
+    async fn terminal_404_refusal_never_starts_certificate_inventory() {
+        let (server, client) = inventory_client();
         let error = crate::wire::product::operation::unsafe_guard_response(GET_CERT)
             .with_observed_http_status(StatusCode::NOT_FOUND);
         let result = client
@@ -464,6 +469,34 @@ mod receipt_refusal_tests {
             )
             .await;
         assert!(result.receipt_refused());
+        assert_eq!(server.requests(), 0);
+    }
+
+    #[tokio::test]
+    async fn provider_invalid_response_without_its_proof_never_starts_certificate_inventory() {
+        let (server, client) = inventory_client();
+        let api = crate::ApiError::without_fallback(
+            GET_CERT,
+            Some(404),
+            crate::error::SafeText::new("InvalidResponse", &[]),
+            crate::error::SafeText::new("", &[]),
+            false,
+        )
+        .with_provider_code();
+        let error = Error::from_api(api);
+        assert!(error.receipt_refused());
+        let result = client
+            .certificate_not_found(
+                &RequestContext::new().0,
+                "cert-1",
+                error,
+                WriteDispatch::NotSent,
+                (&target(&client), &SourceSet::default()),
+                &mut Evidence::for_write(),
+            )
+            .await;
+        assert!(result.receipt_refused());
+        assert!(!result.has_class(ErrorClass::NotFound));
         assert_eq!(server.requests(), 0);
     }
 }

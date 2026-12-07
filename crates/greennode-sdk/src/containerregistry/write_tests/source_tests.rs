@@ -47,6 +47,38 @@ async fn registry_fallback_rechecks_server_error_before_inventory() {
 }
 
 #[tokio::test]
+async fn registry_declared_server_error_with_provider_invalid_response_code_reaches_inventory() {
+    for delete in [false, true] {
+        let server = Server::start(vec![
+            response("500 Internal Server Error", r#"{"code":"InvalidResponse"}"#),
+            response("200 OK", r#"{"data":[],"totalPage":0,"totalItem":0}"#),
+        ]);
+        let client = client(&server);
+        let ctx = RequestContext::new().0;
+        let error = if delete {
+            client
+                .delete_user(&ctx, DeleteUserInput::new("user-1"))
+                .await
+                .unwrap_err()
+                .into_parts()
+                .0
+        } else {
+            client
+                .get_repository(&ctx, GetRepositoryInput::new("repo-1"))
+                .await
+                .unwrap_err()
+                .into_parts()
+                .0
+        };
+        assert_eq!(server.requests(), 2, "delete user: {delete}");
+        assert!(
+            error.has_identity(ErrorClass::NotFound),
+            "delete user: {delete}"
+        );
+    }
+}
+
+#[tokio::test]
 async fn registry_receipt_refusal_never_becomes_status_only_failure() {
     let server = Server::start(vec![response("500 Internal Server Error", "{}")]);
     let client = client(&server);

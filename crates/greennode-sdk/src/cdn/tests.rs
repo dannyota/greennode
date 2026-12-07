@@ -1,5 +1,6 @@
 mod classified_poll;
 mod projections;
+mod write_unauthorized;
 
 use super::*;
 use crate::testing::{Product, Response, Server, flow_check_scope, with_product_loopback};

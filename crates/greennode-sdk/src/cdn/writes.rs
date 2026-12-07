@@ -178,7 +178,13 @@ impl Client {
                 .await
             {
                 let failure = self
-                    .explain_401(ctx, &DELETE, &input.cdn_id, failure, &mut evidence)
+                    .explain_401(
+                        ctx,
+                        &DELETE,
+                        (&input.cdn_id, &[&input.cdn_id]),
+                        failure,
+                        &mut evidence,
+                    )
                     .await;
                 return Err(super::wire::convert(possibly_applied(failure, "delete")));
             }
@@ -352,7 +358,7 @@ impl Client {
         &self,
         ctx: &RequestContext,
         call: &Call,
-        cdn_id: &str,
+        (cdn_id, write_path): (&str, &[&str]),
         failure: Failure<()>,
         evidence: &mut Evidence,
     ) -> Failure<()> {
@@ -364,12 +370,20 @@ impl Client {
         {
             return failure;
         }
-        let trigger = match super::wire::write_unauthorized_sources(failure.error()) {
-            Ok(Some(trigger)) => trigger.clone(),
+        let Some(base) = self.session.endpoints().cdn.as_ref() else {
+            return failure;
+        };
+        let trigger = match super::wire::write_unauthorized_sources(
+            failure.error(),
+            base,
+            call,
+            write_path,
+        ) {
+            Ok(Some(trigger)) => trigger,
             Ok(None) => return failure,
-            Err(crate::error::terminal::Refused) => {
+            Err(refusal) => {
                 let (error, _, dispatch) = failure.into_parts();
-                return Failure::new(error.into_terminal(), None, dispatch);
+                return Failure::new(*refusal.into_error(error), None, dispatch);
             }
         };
         let Err(read) = self

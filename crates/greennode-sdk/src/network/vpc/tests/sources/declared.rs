@@ -64,6 +64,51 @@ async fn declared_server_error_supplies_sources_only_for_its_target() {
 }
 
 #[tokio::test]
+async fn declared_server_error_with_provider_invalid_response_code_reaches_inventory() {
+    let server = Server::start(vec![
+        reply(
+            "500 Internal Server Error",
+            r#"{"code":"InvalidResponse","message":"service error"}"#,
+        ),
+        reply("200 OK", EMPTY),
+    ]);
+    let failure = client(&server)
+        .get_network_acl(
+            &RequestContext::new().0,
+            crate::network::GetNetworkAclInput::new("acl-1"),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(failure.error().class(), ErrorClass::NotFound);
+    let heads = server.heads();
+    assert_eq!(heads.len(), 2);
+    assert!(heads[1].starts_with(b"GET /v2/proj-1/network-acl/list?name=&page=1&size=10000 "));
+}
+
+#[tokio::test]
+async fn declared_server_error_with_provider_invalid_response_code_keeps_presence() {
+    let server = Server::start(vec![
+        reply(
+            "500 Internal Server Error",
+            r#"{"code":"InvalidResponse","message":"service error"}"#,
+        ),
+        reply(
+            "200 OK",
+            r#"{"listData":[{"uuid":"acl-1"}],"page":1,"pageSize":1,"totalPage":1,"totalItem":1}"#,
+        ),
+    ]);
+    let failure = client(&server)
+        .get_network_acl(
+            &RequestContext::new().0,
+            crate::network::GetNetworkAclInput::new("acl-1"),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(failure.error().class(), ErrorClass::Api);
+    assert_eq!(server.heads().len(), 2);
+}
+
+#[tokio::test]
 async fn undeclared_statuses_supply_no_fallback_sources() {
     for status in ["403 Forbidden", "404 Not Found"] {
         let server = Server::start(vec![reply(status, E500)]);
