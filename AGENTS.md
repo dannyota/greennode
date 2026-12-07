@@ -6,7 +6,7 @@ Shared rules live here and in `instructions/`. [CLAUDE.md](CLAUDE.md) adds Claud
 
 `greennode` is Danny's personal, unofficial Rust SDK and AWS-style command-line tool for GreenNode, formerly VNG Cloud. Its compatibility baseline is [vngcloud](https://github.com/dannyota/vngcloud), the Go SDK and CLI whose commands, flags and output it matches. It is licensed under Apache-2.0 and not affiliated with GreenNode or VNG. Two crates publish to crates.io: `greennode-sdk` and the tool `greennode`. The repository and CI logs are public.
 
-The SDK has configuration, both sign-in kinds with the token cache, the request stack, project discovery and the shared quote code. The tool ships `version`, `configure`, and commands for backup, billing, cdn, compute, containerregistry, database, dns, globalloadbalancer, iam, loadbalancer, monitor, network, portal, pricing, project, storage, tagging, vks and volume, which covers every command of the baseline; `crates/greennode/tests/parity/shipped-commands.json` lists them, and the remaining work is in the [plans](docs/plans/).
+The SDK has configuration, both sign-in kinds with the token cache, the request stack, project discovery and the shared quote code. The tool ships `version`, `configure`, and commands for backup, billing, cdn, compute, containerregistry, database, dns, globalloadbalancer, iam, loadbalancer, monitor, network, portal, pricing, project, storage, tagging, vks and volume, which covers every command of the baseline; `crates/greennode/tests/parity/shipped-commands.json` lists them.
 
 ## Map
 
@@ -19,7 +19,7 @@ The SDK has configuration, both sign-in kinds with the token cache, the request 
 |What must hold for credentials, requests, and writes?|[Security design](docs/design/security.md)|
 |How does a version reach crates.io?|[Release design](docs/design/release.md); [Mac recovery](docs/design/release-first.md)|
 |Why was a choice made?|[ADRs](docs/adr/README.md)|
-|What work remains, in what order?|[Plans](docs/plans/)|
+|What work remains, in what order?|A plan under `docs/plans/`, when one is open|
 |How should documents and comments be written?|[Engineering standard](docs/standards/engineering.md)|
 |What did the Go CLI do?|The [baseline](instructions/compatibility.md#baseline), `vngcloud` at tag `v1.8.7`|
 |What does the system do now?|Code and tests|
@@ -113,7 +113,7 @@ Each name is a model family that resolves to its newest model, so plans, briefs,
 
 - Run `gh` as `dannyota`: prefix it with `GH_TOKEN=$(gh auth token -u dannyota)` and pass `--repo dannyota/greennode`. Never run `gh auth switch` or change git config.
 - Push with `GH_TOKEN=$(gh auth token -u dannyota) git -c credential.helper= -c 'credential.helper=!gh auth git-credential' push`.
-- Use one worktree per task under `.worktrees/`. Every change lands through a pull request against `master`. Only the primary edits the shared files the [plan](docs/plans/foundation.md#shared-files) lists, unless a brief hands a named one to a worker for that task.
+- Use one worktree per task under `.worktrees/`. Every change lands through a pull request against `master`. Only the primary edits the [shared files](instructions/workflow.md#shared-files), unless a brief hands a named one to a worker for that task.
 - The primary commits, pushes, opens pull requests, and merges with a merge commit when the `ci` check is green on the exact head and an independent review passes. CodeQL is not awaited. Documentation-only changes and changes only to agent setup (`AGENTS.md`, `CLAUDE.md`, `instructions/`) need no independent review unless they set a design or ADR.
 - Tags, releases, and crates.io publishing need the owner's approval each time.
 - Commits are signed. Use Conventional Commits. Messages describe the change only and never mention agents, AI, or automated assistance. Stage named paths; never use `git add -A` or `git add .`. Never use `git stash`.
