@@ -7,7 +7,7 @@ use crate::model::wire::{Field, go_json};
 use crate::wire::product::{
     evidence::Evidence,
     guard::SourceSet,
-    options::{Options, PathIds},
+    options::{FailureRule, Options, PathIds},
 };
 use crate::{Error, ErrorClass, Failure, List, PagedList, RequestContext};
 
@@ -193,7 +193,10 @@ impl Client {
                 )
                 .await
                 .map_err(|error| failure(recheck(DETAIL, error, &zone, discovered, &evidence)))?;
-            Ok(GetEndpointOutput { endpoint })
+            crate::wire::product::guard::decide_with_sources(&evidence, &sources, |_| {
+                GetEndpointOutput { endpoint }
+            })
+            .map_err(|error| failure(*error))
         })
     }
 
@@ -237,38 +240,41 @@ impl Client {
             let encoded = serde_json::to_string(&params)
                 .map_err(|_| failure(Error::new(ErrorClass::InvalidInput)))?;
             let identifiers = Filter::identifiers(&params.search);
-            self.inventory(
-                ctx,
-                &base,
-                LIST,
-                Selection {
-                    path: &[&zone, &project],
-                    query: &[("params", &encoded)],
-                    options: Options {
-                        identifier_values: &identifiers,
-                        ..Options::with_sources(&sources)
+            let output = self
+                .inventory(
+                    ctx,
+                    &base,
+                    LIST,
+                    Selection {
+                        path: &[&zone, &project],
+                        query: &[("params", &encoded)],
+                        options: Options {
+                            identifier_values: &identifiers,
+                            ..Options::with_sources(&sources)
+                        },
                     },
-                },
-                &mut evidence,
-                |body, evidence| {
-                    let text = go_json(body);
-                    let fields = envelope(LIST, &text, evidence)?;
-                    let items: Vec<Endpoint> = member(&fields, "data", LIST, evidence)?;
-                    for item in &items {
-                        validate_endpoint_ids(evidence, item)
-                            .map_err(|()| LIST.refused(evidence))?;
-                    }
-                    Ok(PagedList {
-                        items: LIST.retain(items, evidence)?,
-                        page: scalar(&fields, "page", LIST, evidence)?,
-                        page_size: scalar(&fields, "size", LIST, evidence)?,
-                        total_page: scalar(&fields, "totalPage", LIST, evidence)?,
-                        total_item: scalar(&fields, "total", LIST, evidence)?,
-                    })
-                },
-            )
-            .await
-            .map_err(|error| failure(recheck(LIST, error, &zone, discovered, &evidence)))
+                    &mut evidence,
+                    |body, evidence| {
+                        let text = go_json(body);
+                        let fields = envelope(LIST, &text, evidence)?;
+                        let items: Vec<Endpoint> = member(&fields, "data", LIST, evidence)?;
+                        for item in &items {
+                            validate_endpoint_ids(evidence, item)
+                                .map_err(|()| LIST.refused(evidence))?;
+                        }
+                        Ok(PagedList {
+                            items: LIST.retain(items, evidence)?,
+                            page: scalar(&fields, "page", LIST, evidence)?,
+                            page_size: scalar(&fields, "size", LIST, evidence)?,
+                            total_page: scalar(&fields, "totalPage", LIST, evidence)?,
+                            total_item: scalar(&fields, "total", LIST, evidence)?,
+                        })
+                    },
+                )
+                .await
+                .map_err(|error| failure(recheck(LIST, error, &zone, discovered, &evidence)))?;
+            crate::wire::product::guard::decide_with_sources(&evidence, &sources, |_| output)
+                .map_err(|error| failure(*error))
         })
     }
 
@@ -408,12 +414,59 @@ impl Client {
                 &ctx,
                 base,
                 REGIONS,
-                Selection::path(&[], &SourceSet::default()),
+                Selection {
+                    path: &[],
+                    query: &[],
+                    options: Options {
+                        failure_rule: FailureRule::range(
+                            http::StatusCode::BAD_REQUEST,
+                            http::StatusCode::from_u16(599)
+                                .map_err(|_| Error::new(ErrorClass::InvalidConfig))?,
+                            true,
+                        ),
+                        ..Options::with_sources(&SourceSet::default())
+                    },
+                },
                 evidence,
             )
             .await;
         drop(scope);
-        let reply = reply?;
+        let reply = match reply {
+            Ok(reply) => reply,
+            Err(error) => {
+                let target = match crate::wire::product::operation::RequestTarget::new(
+                    base,
+                    REGIONS.id,
+                    http::Method::GET,
+                    REGIONS.template,
+                    &[],
+                    &[],
+                ) {
+                    Ok(target) => target,
+                    Err(refusal) => return Err((*refusal).with_cause(error)),
+                };
+                match error.no_response_allows(&target, &ctx, self.session.clock()) {
+                    Ok(true) => return Ok((self.region.clone(), SourceSet::default(), false)),
+                    Ok(false) => {}
+                    Err(refusal) => return Err(*refusal.into_error(error)),
+                }
+                if let Some(status) = error
+                    .api_error()
+                    .and_then(crate::ApiError::observed_response_status)
+                    .and_then(|status| http::StatusCode::from_u16(status).ok())
+                {
+                    match error.declared_failure_sources(status, &target, |_| true) {
+                        Ok(Some(sources)) => {
+                            super::wire_fields::check_sources(evidence, &sources)?;
+                            return Ok((self.region.clone(), sources, false));
+                        }
+                        Ok(None) => return Err(error),
+                        Err(refusal) => return Err(*refusal.into_error(error)),
+                    }
+                }
+                return Err(error);
+            }
+        };
         let source = bind_source(
             &reply,
             evidence,

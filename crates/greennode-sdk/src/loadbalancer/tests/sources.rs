@@ -531,6 +531,24 @@ async fn member_prepare_and_confirm_reads_recheck_parent_pool_and_settlement() {
 }
 
 #[tokio::test]
+async fn child_create_confirmation_stops_on_truncated_response() {
+    let server = Server::start(vec![
+        lb("CREATED", "package-1", false),
+        response("202 Accepted", r#"{"uuid":"policy-1"}"#),
+        Response::RawClose(b"HTTP/1.1 404 Not Found\r\nContent-Length: 9\r\n\r\n{}".to_vec()),
+    ]);
+    let failure = rotating(&server, usize::MAX)
+        .create_policy(&RequestContext::new().0, create_policy_input(false))
+        .await
+        .unwrap_err();
+    assert_eq!(server.requests(), 3);
+    assert_eq!(failure.write_dispatch(), WriteDispatch::MayHaveBeenSent);
+    assert_eq!(failure.error().class(), ErrorClass::NotSettled);
+    assert!(failure.error().receipt_refused());
+    assert_eq!(failure.error().api_error().unwrap().code(), "");
+}
+
+#[tokio::test]
 async fn child_write_ready_and_settlement_reads_recheck_parent_child_and_absence() {
     let server = Server::start(vec![
         lb("CREATED", "package-1", true),

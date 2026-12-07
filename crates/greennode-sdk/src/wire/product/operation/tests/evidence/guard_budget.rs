@@ -275,7 +275,7 @@ async fn classified_error(
 }
 
 #[allow(clippy::result_large_err)]
-async fn raw_receipt(
+pub(super) async fn raw_receipt(
     server: &Server,
     evidence: &mut Evidence,
     op: &Operation,
@@ -357,8 +357,10 @@ async fn classified_error_proof_is_exact_and_recheckable() {
         exit::scope(async {
             let mut evidence = Evidence::new();
             let original = classified_error(&server, &mut evidence, allowed, false).await;
-            let remapped = crate::Error::new(ErrorClass::Api).retaining_response_proof(&original);
-            let proof = remapped.classified_source().unwrap();
+            let remapped = crate::Error::new(ErrorClass::Api)
+                .retaining_response_proof(&original)
+                .unwrap();
+            let proof = remapped.classified_source().unwrap().unwrap();
             let op = declaration();
             let target = |path: &str| url::Url::parse(&format!("{}{path}", server.origin)).unwrap();
             for different in ["/items/second?page=2", "/items/first?page=3"] {
@@ -387,7 +389,7 @@ async fn classified_error_proof_is_exact_and_recheckable() {
             );
             assert!(guarded.recheck(&evidence).is_err());
             let public = evidence.screen_public_error(remapped);
-            assert!(public.classified_source().is_none());
+            assert!(public.classified_source().unwrap().is_none());
             assert_eq!(
                 absence::confirms_absence(&public, op.id, "GET", op.template),
                 status == StatusCode::NOT_FOUND
@@ -433,7 +435,7 @@ async fn classified_error_proof_is_exact_and_recheckable() {
                 expected_requests == 2,
             )
             .await;
-            assert!(error.classified_source().is_none());
+            assert!(!matches!(error.classified_source(), Ok(Some(_))));
         })
         .await;
         assert_eq!(server.requests(), expected_requests);

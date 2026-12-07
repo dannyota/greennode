@@ -1,4 +1,5 @@
 mod delete_preflight;
+mod output;
 use super::wire::{DecodeError, Field, WireField, go_json, response_error};
 use super::write::{
     Settlement, Write, guard_operation, not_sent, rejected_response, write_operation,
@@ -16,6 +17,7 @@ use crate::wire::strict_json::{self, Shape, ShapeField};
 use crate::{Error, Failure, RequestContext, WriteDispatch};
 use delete_preflight::preflight_error;
 use http::{Method, StatusCode};
+use output::{create_output, delete_output};
 use serde::{Deserialize, Serialize, Serializer, ser::SerializeStruct};
 use serde_json::{Value, json};
 use std::time::Duration;
@@ -477,8 +479,20 @@ impl Client {
                     Err(error) => {
                         let target =
                             AbsenceRoute::global("globalloadbalancer.WriteDetail", "GET", RESOURCE);
-                        let Some(absence) = error.glb_absence_sources(target, &[id]) else {
-                            break Settlement::Unreadable("delete confirmation interrupted", error);
+                        let absence = match error.glb_absence_sources(target, &[id]) {
+                            Ok(Some(absence)) => absence,
+                            Ok(None) => {
+                                break Settlement::Unreadable(
+                                    "delete confirmation interrupted",
+                                    error,
+                                );
+                            }
+                            Err(refusal) => {
+                                break Settlement::Unreadable(
+                                    "delete confirmation interrupted",
+                                    Box::new(*refusal.into_error(*error)),
+                                );
+                            }
                         };
                         let mut decision_sources = continuation.clone();
                         decision_sources.extend(&absence);
@@ -653,36 +667,6 @@ impl From<Detail> for LoadBalancer {
             r#type: value.kind.0,
             ..Self::default()
         }
-    }
-}
-
-fn create_output(mut load_balancer: LoadBalancer, evidence: &Evidence) -> CreateLoadBalancerOutput {
-    for text in [
-        &mut load_balancer.id,
-        &mut load_balancer.name,
-        &mut load_balancer.description,
-        &mut load_balancer.status,
-        &mut load_balancer.package,
-        &mut load_balancer.r#type,
-        &mut load_balancer.created_at,
-        &mut load_balancer.updated_at,
-        &mut load_balancer.deleted_at,
-    ] {
-        text.redact(evidence);
-    }
-    CreateLoadBalancerOutput {
-        load_balancer,
-        redact_user_id: evidence.output_reflects(&json!(0)),
-    }
-}
-
-fn delete_output(id: &str, deleted: bool, evidence: &Evidence) -> DeleteLoadBalancerOutput {
-    let mut load_balancer_id = id.to_owned();
-    load_balancer_id.redact(evidence);
-    DeleteLoadBalancerOutput {
-        load_balancer_id,
-        deleted,
-        redact_deleted: evidence.output_reflects(&json!(deleted)),
     }
 }
 

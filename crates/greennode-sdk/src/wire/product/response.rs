@@ -175,7 +175,7 @@ fn classify_with_decoder(
             retryable,
         )
     };
-    let error = crate::Error::from_api(api).screen_api(&|text| {
+    let error = crate::Error::from_api(api.with_provider_code()).screen_api(&|text| {
         if text == diagnostic {
             return !diagnostic_approved;
         }
@@ -221,7 +221,15 @@ pub(crate) fn inspect_error_message<T>(
     credentials: &SentCredentials,
     predicate: impl FnOnce(&str) -> T,
 ) -> Option<T> {
-    full_error::inspect_error_message(receipt.body(), |message| {
+    inspect_error_body_message(receipt.body(), credentials, predicate)
+}
+
+pub(crate) fn inspect_error_body_message<T>(
+    body: &[u8],
+    credentials: &SentCredentials,
+    predicate: impl FnOnce(&str) -> T,
+) -> Option<T> {
+    full_error::inspect_error_message(body, |message| {
         decision_text(message, credentials).map(|text| predicate(text.as_str()))
     })
     .flatten()
@@ -680,6 +688,21 @@ mod tests {
             credentials,
         )
         .unwrap_err()
+    }
+
+    #[test]
+    fn provider_invalid_response_code_is_marked_as_provider_text() {
+        let failure = error(
+            500,
+            br#"{"code":"InvalidResponse"}"#,
+            false,
+            false,
+            &SentCredentials::default(),
+        );
+        let api = failure.api_error().unwrap();
+        assert_eq!(api.code(), "InvalidResponse");
+        assert!(api.is_provider_invalid_response());
+        assert!(!api.is_local_invalid_response());
     }
 
     #[test]

@@ -46,6 +46,38 @@ async fn a_clean_status_failure_of_the_project_probe_is_typed() {
 }
 
 #[tokio::test]
+async fn a_failed_probe_returns_every_source_of_its_attempt() {
+    for (replies, accumulated) in [
+        (vec![http("403 Forbidden", Vec::new(), "{}")], 1),
+        (
+            vec![caller("user-1"), http("403 Forbidden", Vec::new(), "{}")],
+            2,
+        ),
+    ] {
+        let fx = fixture(replies, None, true);
+        exit::scope(async {
+            let (ctx, _) = RequestContext::new();
+            let mut evidence = Evidence::new();
+            let prerequisites = SourceSet::default();
+            let exchange = Exchange::new(
+                fx.config.session(),
+                &ctx,
+                VOLUME,
+                Some("project-1"),
+                &prerequisites,
+            )
+            .unwrap()
+            .keeping_probe_failures()
+            .unwrap();
+            let error = exchange.verify(&mut evidence).await.err().unwrap();
+            let sources = probe_failure_sources(&error).unwrap();
+            assert_eq!(sources.receipts().count(), accumulated);
+        })
+        .await;
+    }
+}
+
+#[tokio::test]
 async fn a_typed_status_keeps_its_public_code() {
     let denied = failure(vec![http("403 Forbidden", Vec::new(), "{}")]).await;
     assert!(denied.has_class(ErrorClass::PermissionDenied));

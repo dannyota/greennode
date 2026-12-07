@@ -229,7 +229,7 @@ pub(super) fn safe_error(operation: &Operation, error: Error) -> Error {
     } else {
         Error::new(error.class()).with_cause(safe)
     };
-    safe.with_clean_absence(error.clean_absence_proof())
+    safe.retaining_response_mapping(error)
 }
 
 pub(super) fn invalid_response(operation: &Operation) -> Error {

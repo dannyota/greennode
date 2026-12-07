@@ -141,6 +141,198 @@ async fn rotated_bearer_rechecks_caller_before_volume() {
 }
 
 #[tokio::test]
+async fn kept_volume_failures_need_clean_response_proofs() {
+    for (status, body, expected) in [
+        ("403 Forbidden", r#"{"message":"forbidden"}"#, vec!["vol-a"]),
+        (
+            "500 Internal Server Error",
+            r#"{"code":"InvalidResponse"}"#,
+            vec!["vol-a"],
+        ),
+        ("404 Not Found", "{}", vec!["vol-a"]),
+        ("404 Not Found", missing_volume(), vec![]),
+    ] {
+        let mut replies = base(http("404 Not Found", missing_server()));
+        replies.extend([
+            caller("user-1"),
+            projects(),
+            http(status, body),
+            http("404 Not Found", r#"{"message":"The volume vol-b was not found in the requested project inventory"}"#),
+        ]);
+        let server = TestServer::start(replies);
+        let output = delete_absence::client(&server)
+            .delete_server(&RequestContext::new().0, input())
+            .await
+            .unwrap_or_else(|_| panic!("kept volume case {status} was refused"));
+        assert_eq!(output.kept_volume_ids, expected);
+        let heads = server.heads();
+        assert_eq!(heads.len(), 12);
+        assert!(heads[10].starts_with(b"GET /v2/project-1/volumes/vol-a "));
+        assert!(heads[11].starts_with(b"GET /v2/project-1/volumes/vol-b "));
+    }
+}
+
+#[tokio::test]
+async fn kept_failure_receipts_recheck_new_credentials_before_later_volume() {
+    for origin in ["caller", "project", "resource"] {
+        let (failure, ready, proceed) = gate("403 Forbidden", r#"{"note":"late-bearer"}"#);
+        let mut replies = base(http("404 Not Found", missing_server()));
+        match origin {
+            "caller" => replies.extend([failure, caller("user-1"), projects(), response("{}")]),
+            "project" => replies.extend([
+                caller("user-1"),
+                failure,
+                caller("user-1"),
+                projects(),
+                response("{}"),
+            ]),
+            _ => replies.extend([
+                caller("user-1"),
+                projects(),
+                failure,
+                caller("user-1"),
+                projects(),
+                response("{}"),
+            ]),
+        }
+        let server = TestServer::start(replies);
+        let provider = Arc::new(Provider {
+            rotated: AtomicBool::new(false),
+            later: "late-bearer",
+        });
+        let client = delete_absence::client_with_options(
+            &server,
+            ConfigOptions::default().with_credentials_provider(provider.clone()),
+        );
+        let mut task = tokio::spawn(async move {
+            client
+                .delete_server(&RequestContext::new().0, input())
+                .await
+        });
+        tokio::select! {
+            result = ready => result.unwrap(),
+            _ = &mut task => panic!("operation ended before the gated response"),
+        }
+        provider.rotated.store(true, Ordering::SeqCst);
+        proceed.send(()).unwrap();
+        let failure = task.await.unwrap().unwrap_err();
+        assert_eq!(failure.error().class(), ErrorClass::NotSettled);
+        assert_eq!(failure.write_dispatch(), WriteDispatch::MayHaveBeenSent);
+        assert!(
+            failure
+                .partial()
+                .is_none_or(|partial| partial.kept_volume_ids.is_empty())
+        );
+        assert!(
+            !server
+                .heads()
+                .iter()
+                .any(|head| { head.starts_with(b"GET /v2/project-1/volumes/vol-b ") })
+        );
+    }
+}
+
+#[tokio::test]
+async fn project_probe_failure_keeps_the_caller_receipt() {
+    let (success, ready, proceed) = gate(
+        "200 OK",
+        r#"{"userId":"user-1","accountId":1,"userType":"iam-user","note":"late-bearer"}"#,
+    );
+    let mut replies = base(http("404 Not Found", missing_server()));
+    replies.extend([
+        success,
+        http("403 Forbidden", "{}"),
+        caller("user-1"),
+        projects(),
+        response("{}"),
+    ]);
+    let server = TestServer::start(replies);
+    let provider = Arc::new(Provider {
+        rotated: AtomicBool::new(false),
+        later: "late-bearer",
+    });
+    let client = delete_absence::client_with_options(
+        &server,
+        ConfigOptions::default().with_credentials_provider(provider.clone()),
+    );
+    let mut task = tokio::spawn(async move {
+        client
+            .delete_server(&RequestContext::new().0, input())
+            .await
+    });
+    tokio::select! {
+        result = ready => result.unwrap(),
+        _ = &mut task => panic!("operation ended before the gated response"),
+    }
+    provider.rotated.store(true, Ordering::SeqCst);
+    proceed.send(()).unwrap();
+    let failure = task.await.unwrap().unwrap_err();
+    assert_eq!(failure.error().class(), ErrorClass::NotSettled);
+    assert_eq!(failure.write_dispatch(), WriteDispatch::MayHaveBeenSent);
+    assert!(
+        failure
+            .partial()
+            .is_none_or(|partial| partial.kept_volume_ids.is_empty())
+    );
+    assert!(
+        !server
+            .heads()
+            .iter()
+            .any(|head| { head.starts_with(b"GET /v2/project-1/volumes/vol-b ") })
+    );
+}
+
+#[tokio::test]
+async fn no_response_can_continue_but_interrupted_body_cannot() {
+    for truncated in [false, true] {
+        let mut replies = base(http("404 Not Found", missing_server()));
+        replies.extend([caller("user-1"), projects()]);
+        if truncated {
+            replies.push(Response::RawClose(
+                b"HTTP/1.1 403 Forbidden\r\nContent-Length: 9\r\n\r\n{}".to_vec(),
+            ));
+        } else {
+            replies.extend([
+                Response::Close,
+                Response::Close,
+                Response::Close,
+                Response::Close,
+            ]);
+        }
+        replies.push(http(
+            "404 Not Found",
+            r#"{"message":"The volume vol-b was not found in the requested project inventory"}"#,
+        ));
+        let server = TestServer::start(replies);
+        let options = ConfigOptions::default()
+            .with_static_token(Secret::new(CANARY))
+            .with_clock(crate::testing::retry_clock());
+        let result = delete_absence::client_with_options(&server, options)
+            .delete_server(&RequestContext::new().0, input())
+            .await;
+        let heads = server.heads();
+        if truncated {
+            let failure = result.unwrap_err();
+            assert_eq!(failure.error().class(), ErrorClass::NotSettled);
+            assert_eq!(failure.write_dispatch(), WriteDispatch::MayHaveBeenSent);
+            assert!(
+                !heads
+                    .iter()
+                    .any(|head| head.starts_with(b"GET /v2/project-1/volumes/vol-b "))
+            );
+        } else {
+            assert_eq!(result.unwrap().kept_volume_ids, ["vol-a"]);
+            assert!(
+                heads
+                    .last()
+                    .unwrap()
+                    .starts_with(b"GET /v2/project-1/volumes/vol-b ")
+            );
+        }
+    }
+}
+
+#[tokio::test]
 async fn failed_volume_probe_keeps_id_and_checks_later_volume() {
     let mut replies = base(http("404 Not Found", missing_server()));
     replies.extend([

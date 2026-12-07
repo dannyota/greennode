@@ -96,6 +96,7 @@ async fn redirect_base64_query_with_bearer_is_refused() {
     check_reflected_redirect(&format!("/next?copy={encoded}")).await;
 }
 
+#[allow(clippy::result_large_err)]
 async fn send_with_short_bearer(
     server: &Server,
     bearer: &str,

@@ -331,10 +331,13 @@ async fn delete_confirms_only_a_complete_not_found_after_a_write() {
             assert!(result.unwrap().deleted);
         } else {
             let error = result.unwrap_err();
-            assert!(error.error().has_identity(ErrorClass::NotSettled));
+            assert_eq!(error.error().class(), ErrorClass::NotSettled);
             assert_eq!(error.write_dispatch(), WriteDispatch::MayHaveBeenSent);
+            assert!(error.error().receipt_refused());
+            assert_eq!(error.error().api_error().unwrap().code(), "");
             assert!(!error.partial().unwrap().deleted);
         }
+        assert_eq!(server.requests(), 3);
         let heads = server.heads();
         assert!(heads[0].starts_with(format!("GET {COLLECTION}/{GLB} ").as_bytes()));
         assert!(heads[1].starts_with(format!("DELETE {COLLECTION}/{GLB} ").as_bytes()));
@@ -414,6 +417,26 @@ async fn a_preflight_not_found_is_not_a_delete_confirmation() {
         .delete_load_balancer(&ctx, DeleteLoadBalancerInput::new(GLB))
         .await
         .unwrap_err();
+    assert_eq!(
+        failure.error().api_error().unwrap().code(),
+        "InvalidResponse"
+    );
+    assert_eq!(failure.write_dispatch(), WriteDispatch::NotSent);
+    assert!(failure.partial().is_none());
+    assert_eq!(server.requests(), 1);
+}
+
+#[tokio::test]
+async fn truncated_preflight_not_found_is_not_a_delete_confirmation() {
+    let server = Server::start(vec![Response::RawClose(
+        b"HTTP/1.1 404 Not Found\r\nContent-Length: 9\r\n\r\n{}".to_vec(),
+    )]);
+    let (ctx, _) = RequestContext::new();
+    let failure = write_client(&server, TOKEN)
+        .delete_load_balancer(&ctx, DeleteLoadBalancerInput::new(GLB))
+        .await
+        .unwrap_err();
+    assert_eq!(failure.error().class(), ErrorClass::Api);
     assert_eq!(
         failure.error().api_error().unwrap().code(),
         "InvalidResponse"

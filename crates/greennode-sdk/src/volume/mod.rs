@@ -7,6 +7,7 @@ mod model;
 mod paid;
 mod prices;
 mod quotes;
+mod retained;
 mod snapshots;
 #[cfg(test)]
 mod tests;
@@ -20,6 +21,7 @@ pub use model::*;
 pub use paid::*;
 pub use prices::*;
 pub use quotes::*;
+pub(crate) use retained::Retained;
 pub use snapshots::*;
 
 use std::sync::Arc;

@@ -242,8 +242,10 @@ impl Client {
                 Ok(bound) => bound,
                 Err(error) => {
                     let target = AbsenceRoute::global(op, "GET", kind.current());
-                    let Some(proof) = error.absence_sources(target, &[]) else {
-                        return Err(error);
+                    let proof = match error.absence_sources(target, &[]) {
+                        Ok(Some(proof)) => proof,
+                        Ok(None) => return Err(error),
+                        Err(refusal) => return Err(*refusal.into_error(error)),
                     };
                     return decide_with_sources(&reader.evidence, &proof, |_| {
                         Observation::Absent(error)

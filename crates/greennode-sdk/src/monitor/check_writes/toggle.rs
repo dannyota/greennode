@@ -121,7 +121,7 @@ impl Client {
                 id,
                 &mut evidence,
                 &mut privacy,
-                &SourceSet::default(),
+                (&SourceSet::default(), false),
             )
             .await
             .map_err(not_sent)?;
@@ -176,7 +176,8 @@ impl Client {
         let clock = self.session.clock();
         let mut last_status = String::new();
         let mut last_error = None;
-        let mut poll_sources = preflight;
+        let mut poll_sources = preflight.clone();
+        let mut last_sources = preflight;
         crate::wire::product::guard::guarded_poll!(evidence, for seconds in [0, 1, 2, 4], {
             if seconds > 0 {
                 let wait =
@@ -187,8 +188,10 @@ impl Client {
                 last_error = Some(end.into());
                 break;
             }
+            let mut required = last_sources.clone();
+            required.extend(&poll_sources);
             let found = self
-                .toggle_snapshot(ctx, mutation, id, &mut evidence, &mut privacy, &poll_sources)
+                .toggle_snapshot(ctx, mutation, id, &mut evidence, &mut privacy, (&required, true))
                 .await;
             if crate::wire::product::exit::incomplete_evidence() {
                 return Err(maybe_sent(Error::new(ErrorClass::InvalidInput)));
@@ -205,17 +208,26 @@ impl Client {
                 Ok((found, proof)) => {
                     last_status = found.status;
                     last_error = None;
+                    last_sources = proof.clone();
                     poll_sources = proof;
                 }
                 Err(error) => {
-                    let retry = crate::wire::product::operation::retryable_confirmation_read(&error);
-                    last_error = Some(error);
-                    if !retry {
-                        break;
+                    let next = self.toggle_continuation(ctx, mutation, id, &error);
+                    match next {
+                        Ok(Some(Some(sources))) => poll_sources = sources,
+                        Ok(Some(None)) => {}
+                        Ok(None) => { last_error = Some(error); break; }
+                        Err(refusal) => { last_error = Some(*refusal.into_error(error)); break; }
                     }
+                    last_error = Some(error);
                 }
             }
         });
+        last_sources.extend(&poll_sources);
+        if let Err(error) = decide_with_sources(&evidence, &last_sources, |_| ()) {
+            last_error = Some(*error);
+            last_status.clear();
+        }
         let status = if last_status.is_empty()
             || evidence.text_reflects(&last_status)
             || privacy.withheld(&last_status)
@@ -247,6 +259,40 @@ impl Client {
             error.screen_api(&|text| evidence.text_reflects(text)),
         )))
     }
+    fn toggle_continuation(
+        &self,
+        ctx: &RequestContext,
+        mutation: &Mutation,
+        id: &str,
+        error: &Error,
+    ) -> Result<Option<Option<SourceSet>>, crate::error::terminal::LookupFailure> {
+        error.check_receipt_refusal()?;
+        let route = super::CHECK_ROUTE;
+        let Some(base) = self.session.endpoints().monitor.as_ref() else {
+            return Ok(None);
+        };
+        let target = crate::wire::product::operation::RequestTarget::new(
+            base,
+            mutation.id,
+            Method::GET,
+            route,
+            &[id],
+            &[],
+        )?;
+        if error.no_response_allows(&target, ctx, self.session.clock())? {
+            return Ok(Some(None));
+        }
+        let Some(status) = error
+            .api_error()
+            .and_then(|api| api.observed_response_status())
+            .and_then(|status| StatusCode::from_u16(status).ok())
+        else {
+            return Ok(None);
+        };
+        error
+            .declared_failure_sources(status, &target, |_| true)
+            .map(|source| source.map(Some))
+    }
     async fn toggle_snapshot(
         &self,
         ctx: &RequestContext,
@@ -254,7 +300,7 @@ impl Client {
         id: &str,
         evidence: &mut Evidence,
         privacy: &mut Privacy,
-        sources: &SourceSet,
+        sources: (&SourceSet, bool),
     ) -> Result<(Check, SourceSet), Error> {
         let (check, proof) = self
             .read_check_guard(ctx, mutation.id, id, evidence, privacy, sources)

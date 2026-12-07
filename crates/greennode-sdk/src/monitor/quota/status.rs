@@ -382,8 +382,10 @@ async fn status_row(
                 "GET",
                 kind.source(),
             );
-            let Some(proof) = error.absence_sources(target, &[]) else {
-                return Err(error);
+            let proof = match error.absence_sources(target, &[]) {
+                Ok(Some(proof)) => proof,
+                Ok(None) => return Err(error),
+                Err(refusal) => return Err(*refusal.into_error(error)),
             };
             reader.sources = Some(proof);
             return Ok(row);

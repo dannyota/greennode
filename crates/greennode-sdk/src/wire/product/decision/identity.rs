@@ -104,33 +104,62 @@ impl operation::Output for CallerReply {
 #[derive(Debug)]
 pub(crate) struct ProbeStatus {
     pub(crate) status: u16,
+    pub(crate) sources: Option<SourceSet>,
 }
 
 impl crate::error::DetailValue for ProbeStatus {}
 
 pub(crate) fn mark_probe(response: Option<&Response>, error: Box<Error>) -> Box<Error> {
-    match response
-        .and_then(Response::clean_error_status)
-        .filter(|status| *status != 401)
-    {
-        Some(status) => Box::new(error.with_private_detail(ProbeStatus { status })),
-        None => error,
-    }
+    let Some((response, status)) = response.and_then(|response| {
+        response
+            .clean_error_status()
+            .filter(|status| *status != 401)
+            .map(|status| (response, status))
+    }) else {
+        return error;
+    };
+    let sources = if response.failure_declared() {
+        match error.declared_status_sources(status) {
+            Ok(Some(sources)) => Some(sources),
+            _ => return error,
+        }
+    } else {
+        None
+    };
+    Box::new(error.with_private_detail(ProbeStatus { status, sources }))
+}
+
+pub(super) fn with_attempt_sources(error: Box<Error>, accumulated: &SourceSet) -> Box<Error> {
+    let Some((status, failed)) = error
+        .internal_detail::<ProbeStatus>()
+        .and_then(|probe| Some((probe.status, probe.sources.as_ref()?)))
+    else {
+        return error;
+    };
+    let mut sources = accumulated.clone();
+    sources.extend(failed);
+    Box::new(error.with_private_detail(ProbeStatus {
+        status,
+        sources: Some(sources),
+    }))
 }
 
 fn invalid_probe(operation: &'static str, error: Box<Error>) -> Box<Error> {
-    let status = error
+    let probe = error
         .internal_detail::<ProbeStatus>()
-        .map(|probe| probe.status);
+        .map(|probe| ProbeStatus {
+            status: probe.status,
+            sources: probe.sources.clone(),
+        });
     match error.api_error() {
         Some(api)
             if !error.has_class(crate::ErrorClass::PermissionDenied)
                 && !error.has_class(crate::ErrorClass::Auth)
-                && api.code() != "InvalidResponse" =>
+                && !api.is_invalid_response() =>
         {
             let refusal = Box::new(operation::unsafe_guard_response(operation));
-            match status {
-                Some(status) => Box::new(refusal.with_private_detail(ProbeStatus { status })),
+            match probe {
+                Some(probe) => Box::new(refusal.with_private_detail(probe)),
                 None => refusal,
             }
         }

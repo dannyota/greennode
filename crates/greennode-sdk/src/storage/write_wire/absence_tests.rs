@@ -52,7 +52,7 @@ async fn a_missing_key_reply_without_a_receipt_slot_is_a_typed_refusal() {
         else {
             panic!("a missing key reply was accepted");
         };
-        assert!(failure.error().receipt_detail::<KeyAlreadyGone>().is_none());
+        assert!(failure.error().receipt_detail::<KeyAlreadyGone>().is_err());
         assert!(failure.error().detail::<RefusedGuard>().is_some());
         drop(kept);
         drop(filler);
@@ -107,6 +107,20 @@ async fn a_discarded_key_keeps_no_response_receipts() {
         assert!(!issued.discard_after_delivery_failure().await, "{status}");
         assert_eq!(server.requests(), 3);
     }
+    let server = Server::start(vec![
+        reply("200 OK", REGIONS),
+        reply("200 OK", CREATED_KEY),
+        Response::RawClose(b"HTTP/1.1 404 Not Found\r\nContent-Length: 9\r\n\r\n{}".to_vec()),
+    ]);
+    let mut issued = client(&server)
+        .create_s3_key(
+            &RequestContext::new().0,
+            crate::storage::CreateS3KeyInput::new("project-1"),
+        )
+        .await
+        .unwrap();
+    assert!(!issued.discard_after_delivery_failure().await);
+    assert_eq!(server.requests(), 3);
 }
 
 #[tokio::test]
@@ -129,9 +143,9 @@ async fn a_missing_key_receipt_never_reaches_a_public_error() {
     };
     let error = failure.into_parts().0;
     assert!(error.detail::<KeyAlreadyGone>().is_none());
-    assert!(error.receipt_detail::<KeyAlreadyGone>().is_some());
+    assert!(error.receipt_detail::<KeyAlreadyGone>().unwrap().is_some());
     let public = evidence.screen_public_error(error);
-    assert!(public.receipt_detail::<KeyAlreadyGone>().is_none());
+    assert!(public.receipt_detail::<KeyAlreadyGone>().unwrap().is_none());
     assert_eq!(server.requests(), 1);
 }
 

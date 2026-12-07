@@ -1,3 +1,5 @@
+mod classified;
+
 use super::Response;
 use crate::wire::product::{absence, guard, operation, redirect, response};
 use bytes::Bytes;
@@ -90,6 +92,7 @@ impl Response {
             transport_screen: std::sync::OnceLock::new(),
             #[cfg(any(test, feature = "test-support"))]
             flow: Default::default(),
+            failure_rule: inputs.failure_rule,
             request: inputs.descriptor.map(|descriptor| {
                 let mode = if absence::is_not_found_status(reply.status) {
                     absence::ClassifiedMode::NotFound
@@ -350,99 +353,6 @@ impl Response {
         self.classify_body(operation, success, rules, &self.body, classify)
     }
 
-    pub(crate) fn classify_with_source(
-        &self,
-        operation: &'static str,
-        success: &[http::StatusCode],
-        rules: (bool, bool, redirect::Retry),
-        allowed_server_errors: &[http::StatusCode],
-        evidence: &super::super::evidence::Evidence,
-    ) -> Result<(), Box<crate::Error>> {
-        self.classify(operation, success, rules, false)
-            .map_err(|mut error| {
-                match self.classified_source(operation, allowed_server_errors, evidence) {
-                    Some(Ok(source)) => {
-                        error.remove_absence();
-                        Box::new(error.with_classified_source(source))
-                    }
-                    Some(Err(refusal)) => {
-                        error.remove_absence();
-                        Box::new(refusal.with_cause(*error))
-                    }
-                    None => {
-                        error.remove_absence();
-                        error
-                    }
-                }
-            })
-    }
-
-    fn classified_source(
-        &self,
-        operation: &'static str,
-        allowed_server_errors: &[http::StatusCode],
-        evidence: &super::super::evidence::Evidence,
-    ) -> Option<Result<absence::ClassifiedSource, Box<crate::Error>>> {
-        self.capture_classified(
-            Some(operation),
-            allowed_server_errors,
-            evidence.receipt_pool(),
-        )
-    }
-
-    pub(in crate::wire::product) fn not_found_source(
-        &self,
-    ) -> Option<Result<absence::ClassifiedSource, Box<crate::Error>>> {
-        let pool = self.receipt.pool.clone().or_else(|| {
-            self.approval
-                .as_ref()
-                .and_then(|(index, _)| index.receipt_pool())
-        });
-        self.capture_classified(None, &[], pool)
-    }
-
-    fn capture_classified(
-        &self,
-        operation: Option<&'static str>,
-        allowed_server_errors: &[http::StatusCode],
-        pool: Option<crate::wire::product::exit::ReceiptPool>,
-    ) -> Option<Result<absence::ClassifiedSource, Box<crate::Error>>> {
-        if self.body.len() > self.body_cap
-            || !(absence::is_not_found_status(self.status)
-                || self.status.is_server_error() && allowed_server_errors.contains(&self.status))
-        {
-            return None;
-        }
-        self.clean_request()?;
-        let request =
-            self.request.as_ref()?.direct_identity().filter(|request| {
-                operation.is_none_or(|operation| request.operation() == operation)
-            })?;
-        let policy = if matches!(self.receipt_policy, guard::ReceiptPolicy::Guard) {
-            guard::ReceiptPolicy::Guard
-        } else {
-            guard::ReceiptPolicy::All
-        };
-        let body = guard::CleanReceipt::new(
-            &self.body,
-            self.reflection.clean()?,
-            request.clone(),
-            policy,
-        )
-        .with_slot(pool, &self.receipt, &self.work);
-        Some(body.classified().map(|proof| {
-            absence::ClassifiedSource::new(
-                request,
-                self.status,
-                proof,
-                &self.body,
-                self.headers
-                    .get(http::header::CONTENT_TYPE)
-                    .map_or("", |value| value.to_str().unwrap_or("\u{fffd}")),
-            )
-        }))
-    }
-
     pub(crate) fn classify_normalized_json(
         &self,
         operation: &'static str,
@@ -563,7 +473,7 @@ impl Response {
             )
         })
         .map(drop)
-        .map_err(|error| Box::new(self.with_absence(*error)))
+        .map_err(|error| Box::new(self.with_declared_failure(self.with_absence(*error))))
     }
 
     fn transport_screen(&self) -> response::Screen {

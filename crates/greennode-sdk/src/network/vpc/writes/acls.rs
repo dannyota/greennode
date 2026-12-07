@@ -116,10 +116,20 @@ impl Client {
             if let Some(busy) = write.acl_busy(&error) {
                 return Err(Failure::new(busy.with_cause(error), None, dispatch));
             }
+            let trigger = match fallback_sources(&error) {
+                Ok(trigger) => trigger,
+                Err(crate::error::terminal::Refused) => {
+                    return Err(Failure::new(
+                        write.screen(error.into_terminal()),
+                        None,
+                        dispatch,
+                    ));
+                }
+            };
             if dispatch == WriteDispatch::MayHaveBeenSent
-                && let Some(trigger) = fallback_sources(&error)
+                && let Some(trigger) = trigger
             {
-                write.keep_sources(trigger);
+                write.keep_sources(&trigger);
                 let absent = write
                     .settle(
                         BOUND,
@@ -199,11 +209,22 @@ impl Write<'_> {
         self.settle(BOUND, INTERVAL,
             &format!("{op}: network ACL {id} did not settle within 1m0s; the write may have reached the server and is safe to run again"),
             async |write, ctx| {
-                let row = match write.acl(ctx, id).await {
-                    Ok(row) => row,
-                    Err(error) if write.use_absence(&error, super::wire::ACL_ABSENCE, &[id])? => return Ok(None),
-                    Err(error) => return Err(write.settled_error(&format!("{op}: network ACL {id}"), error)),
-                };
+                let row = { let receipt_decision = {
+                    let result = write.acl(ctx, id).await;
+                    match result {
+                        Err(error) => {
+                            match write.use_absence(&error, super::wire::ACL_ABSENCE, &[id]) {
+                                Ok(absent) => (Err(error), absent),
+                                Err(refusal) => return Err(refusal.map_terminal(error, |cause| write.settled_error(&format!("{op}: network ACL {id}"), cause))),
+                            }
+                        }
+                        Ok(value) => (Ok(value), false),
+                    }
+                }; match receipt_decision {
+                    (Ok(row), _) => row,
+                    (Err(_), true) => return Ok(None),
+                    (Err(error), _) => return Err(write.settled_error(&format!("{op}: network ACL {id}"), error)),
+                } };
                 let active = row.status == "ACTIVE";
                 let error = row.status == "ERROR";
                 *last = Some(row);

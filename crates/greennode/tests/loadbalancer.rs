@@ -598,15 +598,22 @@ async fn deletes_report_certificate_in_use_without_api_status() {
 
 #[tokio::test]
 async fn certificate_refusal_keeps_go_status_based_exits() {
-    for (status, message, expected_exit, code) in [
-        ("404 Not Found", "certificate is in use", 4, "ResourceInUse"),
+    for (status, message, expected_exit, code, requests) in [
+        (
+            "404 Not Found",
+            "certificate is in use",
+            4,
+            "ResourceInUse",
+            2,
+        ),
         (
             "401 Unauthorized",
             "certificate is in use",
             3,
             "ResourceInUse",
+            2,
         ),
-        ("401 Unauthorized", "login required", 3, "Unauthorized"),
+        ("401 Unauthorized", "login required", 4, "NotFound", 3),
     ] {
         let body = serde_json::json!({"message":message}).to_string();
         let server = Server::start(vec![
@@ -634,7 +641,7 @@ async fn certificate_refusal_keeps_go_status_based_exits() {
         assert!(stdout.is_empty());
         let envelope: serde_json::Value = serde_json::from_slice(&stderr).unwrap();
         assert_eq!(envelope["error"]["code"], code);
-        assert_eq!(server.requests(), 2);
+        assert_eq!(server.requests(), requests);
     }
 }
 

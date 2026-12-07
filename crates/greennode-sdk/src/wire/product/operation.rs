@@ -1,9 +1,13 @@
 mod failure;
-pub(crate) use failure::{
-    BodyReadFailure, DecodeFailure, is_active_transport_failure, is_scoped_read_failure,
-    raw_overflow_status, retryable_confirmation_read,
+mod target;
+pub(crate) use crate::error::terminal::{
+    BodyReadFailure, DecodeFailure, RefusedGuard, TerminalGuardRedirect,
 };
 use failure::{FailureText, classify_failure, invalid_response, request_failure};
+pub(crate) use failure::{
+    is_active_transport_failure, is_scoped_read_failure, raw_overflow_status,
+};
+pub(crate) use target::RequestTarget;
 
 use super::evidence::Evidence;
 use super::options::{Options, PasswordSlot};
@@ -44,34 +48,6 @@ pub(crate) struct Operation {
 }
 
 pub(crate) use super::guard::GuardOperation;
-
-#[derive(Debug)]
-pub(crate) struct RefusedGuard;
-
-impl crate::error::DetailValue for RefusedGuard {}
-
-#[derive(Debug)]
-pub(crate) struct TerminalGuardRedirect;
-
-impl crate::error::DetailValue for TerminalGuardRedirect {}
-
-impl TerminalGuardRedirect {
-    pub(crate) fn is_in(error: &crate::Error) -> bool {
-        error.detail::<Self>().is_some()
-    }
-
-    pub(crate) fn mark(error: crate::Error, terminal: bool) -> crate::Error {
-        if terminal && !Self::is_in(&error) {
-            error.with_outer_detail(Self)
-        } else {
-            error
-        }
-    }
-
-    pub(crate) fn preserve(error: crate::Error, original: &crate::Error) -> crate::Error {
-        Self::mark(error, Self::is_in(original))
-    }
-}
 
 #[derive(Debug)]
 pub(crate) struct MalformedGuard;
@@ -207,7 +183,7 @@ pub(crate) async fn execute_deferred_with_evidence<T: Output>(
     let output = T::decode_response(operation, &response).map_err(|error| {
         #[cfg(any(test, feature = "test-support"))]
         response.discard_flow();
-        let error = response.with_absence(*error);
+        let error = response.with_declared_failure(response.with_absence(*error));
         crate::Failure::new(evidence.screen_error(error), None, dispatch)
     })?;
     Ok((status, output, response))
@@ -338,36 +314,16 @@ async fn send_route<T>(
             return Err(invalid());
         }
     }
-    let mut parts = operation.template.split("{}");
-    let mut rendered = parts.next().ok_or_else(invalid)?.to_owned();
-    for id in path {
-        let suffix = parts.next().ok_or_else(invalid)?;
-        rendered.push_str(id);
-        rendered.push_str(suffix);
-    }
-    if parts.next().is_some() {
-        return Err(invalid());
-    }
-    let route = if rendered.is_empty() {
-        base.to_string()
-    } else {
-        base.route(&rendered, &[]).map_err(|_| invalid())?
-    };
-    let mut url = url::Url::parse(&route).map_err(|_| invalid())?;
-    let mut pairs: Vec<_> = query.to_vec();
-    pairs.sort_by(|left, right| left.0.cmp(right.0));
-    if !pairs.is_empty() {
-        let mut encoded = String::new();
-        for (name, value) in pairs {
-            if !encoded.is_empty() {
-                encoded.push('&');
-            }
-            super::request_roles::encode_query(name, &mut encoded);
-            encoded.push('=');
-            super::request_roles::encode_query(value, &mut encoded);
-        }
-        url.set_query(Some(&encoded));
-    }
+    let target = RequestTarget::new(
+        base,
+        operation.id,
+        operation.method.clone(),
+        operation.template,
+        path,
+        query,
+    )
+    .map_err(|_| invalid())?;
+    let url = target.url;
     let mut key_evidence = Evidence::new();
     if let RouteAuth::CdnKey(Some(key)) = auth {
         key_evidence.add_secret(key);
@@ -489,6 +445,7 @@ async fn send_route<T>(
             decision: options.decision,
             catalogue_guard: options.keep_catalogue_receipt,
             terminal_redirect: options.terminal_redirect,
+            failure_rule: options.failure_rule,
             #[cfg(test)]
             before_handoff: None,
             #[cfg(any(test, feature = "test-support"))]
@@ -507,7 +464,27 @@ async fn send_route<T>(
                 return Err(crate::Failure::new(error, None, failure.dispatch));
             }
             let dispatch = failure.dispatch;
-            let error = evidence.screen_error(classify_failure(operation, failure));
+            let declared_body_failure = failure.status.is_some_and(|status| {
+                options
+                    .failure_rule
+                    .is_some_and(|rule| rule.permits(status))
+                    && matches!(
+                        &failure.error,
+                        sender::Error::BodyContext(_) | sender::Error::Send(_)
+                    )
+            });
+            let error = classify_failure(operation, failure);
+            let error = if declared_body_failure {
+                let error = if error.detail::<BodyReadFailure>().is_none() {
+                    error.with_outer_detail(BodyReadFailure)
+                } else {
+                    error
+                };
+                error.with_outer_detail(RefusedGuard)
+            } else {
+                error
+            };
+            let error = evidence.screen_error(error);
             return Err(crate::Failure::new(error, None, dispatch));
         }
     };
@@ -537,7 +514,9 @@ async fn send_route<T>(
         response.flow.producer = request.flow_producer().cloned();
     }
     response.receipt.pool = evidence.receipt_pool();
-    response.receipt.class = if catalogue_guard || options.catalogue_stream {
+    response.receipt.class = if !operation.success.contains(&response.status) {
+        super::guard::ReceiptClass::Ordinary
+    } else if catalogue_guard || options.catalogue_stream {
         super::guard::ReceiptClass::Page
     } else {
         options.receipt_class
@@ -676,6 +655,7 @@ pub(crate) fn opaque_delete(id: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
+    mod caller_inventory;
     mod flow;
 
     use super::*;

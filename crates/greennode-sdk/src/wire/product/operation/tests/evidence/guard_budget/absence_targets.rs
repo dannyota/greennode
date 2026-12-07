@@ -21,6 +21,7 @@ async fn a_body_free_absence_witness_decides_nothing() {
         assert!(
             witness
                 .absence_sources(AbsenceRoute::global(op.id, "GET", op.template), &["first"])
+                .unwrap()
                 .is_none()
         );
     })
@@ -44,10 +45,12 @@ async fn an_absence_receipt_decides_only_the_target_it_answered() {
             assert!(
                 error
                     .absence_sources(AbsenceRoute::global(op.id, "GET", op.template), &["second"])
+                    .unwrap()
                     .is_none()
             );
             let sources = error
                 .absence_sources(AbsenceRoute::global(op.id, "GET", op.template), &["first"])
+                .unwrap()
                 .unwrap();
             assert!(decide_with_sources(&evidence, &sources, |_| ()).is_ok());
         })
@@ -91,15 +94,22 @@ async fn an_absence_decision_needs_every_resource_id_of_its_route() {
         assert!(
             error
                 .absence_sources(target, &["zone-b", "record-1"])
+                .unwrap()
                 .is_none()
         );
         let sources = error
             .absence_sources(target, &["zone-a", "record-1"])
+            .unwrap()
             .unwrap();
         assert!(decide_with_sources(&evidence, &sources, |_| ()).is_ok());
         let error = record_404_error(&server, &mut evidence, records).await;
         let unverified = AbsenceRoute::in_project("test.get", "GET", records);
-        assert!(error.absence_sources(unverified, &["record-1"]).is_none());
+        assert!(
+            error
+                .absence_sources(unverified, &["record-1"])
+                .unwrap()
+                .is_none()
+        );
     })
     .await;
     assert_eq!(server.requests(), 2);
@@ -112,7 +122,7 @@ async fn partial_record_list(ids: &[&str]) -> bool {
         let records = "zones/{}/records/{}";
         let error = record_404_error(&server, &mut evidence, records).await;
         let target = AbsenceRoute::global("test.get", "GET", records);
-        error.absence_sources(target, ids).is_some()
+        error.absence_sources(target, ids).unwrap().is_some()
     })
     .await
 }

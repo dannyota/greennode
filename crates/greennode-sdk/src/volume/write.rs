@@ -357,8 +357,10 @@ impl Settlement<'_> {
                 } else {
                     error.absence_sources(super::inventory::VOLUME_ABSENCE, &[id])
                 };
-                let Some(absence) = absence else {
-                    return Err(error);
+                let absence = match absence {
+                    Ok(Some(absence)) => absence,
+                    Ok(None) => return Err(error),
+                    Err(refusal) => return Err(refusal.into_error(*error)),
                 };
                 let mut decision = poll_sources.clone();
                 decision.extend(&absence);

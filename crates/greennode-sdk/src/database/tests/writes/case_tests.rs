@@ -25,6 +25,28 @@ async fn unicode_create(catalog: &str, detail: &str) {
 }
 
 #[tokio::test]
+async fn create_confirmation_stops_on_truncated_database_response() {
+    let mut replies = catalogs();
+    replies.push(response(
+        "200 OK",
+        br#"{"code":200,"data":[{"resourceId":"db-1"}]}"#,
+    ));
+    replies.push(Response::RawClose(
+        b"HTTP/1.1 404 Not Found\r\nContent-Length: 9\r\n\r\n{}".to_vec(),
+    ));
+    let server = Server::start(replies);
+    let failure = fixture(&server)
+        .create_database_instance(&RequestContext::new().0, create_input())
+        .await
+        .unwrap_err();
+    assert_eq!(server.requests(), 7);
+    assert_eq!(failure.write_dispatch(), WriteDispatch::MayHaveBeenSent);
+    assert_eq!(failure.error().class(), ErrorClass::NotSettled);
+    assert!(failure.error().receipt_refused());
+    assert_eq!(failure.error().api_error().unwrap().code(), "");
+}
+
+#[tokio::test]
 async fn create_catalog_engine_uses_go_fold() {
     let mut replies = catalogs();
     replies[0] = response(

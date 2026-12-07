@@ -346,7 +346,7 @@ impl Client {
                     &id,
                     &mut evidence,
                     &mut privacy,
-                    &SourceSet::default(),
+                    (&SourceSet::default(), false),
                 )
                 .await
                 .map_err(|error| not_sent(privacy.screen_error(error)))?;
@@ -406,7 +406,7 @@ impl Client {
                         &id,
                         &mut evidence,
                         &mut privacy,
-                        &confirm,
+                        (&confirm, false),
                     )
                     .await
                     .map_err(|error| maybe_sent(privacy.screen_error(error)))?;
@@ -459,7 +459,7 @@ impl Client {
         id: &str,
         evidence: &mut Evidence,
         privacy: &mut Privacy,
-        sources: &SourceSet,
+        (sources, poll_failures): (&SourceSet, bool),
     ) -> Result<(Check, SourceSet), Error> {
         use crate::wire::product::operation::TerminalGuardRedirect;
 
@@ -471,6 +471,7 @@ impl Client {
             evidence,
             ReadGuards {
                 sources: Some(sources),
+                poll_failures,
                 ..ReadGuards::default()
             },
             |raw, evidence| {

@@ -1,3 +1,4 @@
+mod declared;
 mod locked;
 use locked::locked_rotating;
 mod review;
@@ -100,27 +101,6 @@ fn subnet_preflights(extra: [&str; 2]) -> Vec<Response> {
             .to_string(),
         ),
     ]
-}
-
-#[tokio::test]
-async fn subnet_delete_rejects_unproven_acl_404() {
-    let mut replies = subnet_preflights([ORDINARY; 2]);
-    replies.push(Response::RawClose(
-        b"HTTP/1.1 404 Not Found\r\nContent-Length: 9\r\n\r\n{}".to_vec(),
-    ));
-    let server = Server::start(replies);
-    let mut input = DeleteSubnetInput::new("vpc-1", "subnet-1");
-    input.no_wait = true;
-    let failure = client(&server)
-        .delete_subnet(&RequestContext::new().0, input)
-        .await
-        .unwrap_err();
-    assert_eq!(
-        failure.error().api_error().unwrap().code(),
-        "InvalidResponse"
-    );
-    assert_eq!(failure.write_dispatch(), WriteDispatch::NotSent);
-    assert_eq!(server.requests(), 6);
 }
 
 #[tokio::test]
@@ -406,18 +386,26 @@ async fn declared_absence_requires_the_exact_complete_target() {
         assert!(
             error
                 .absence_sources(TARGET, &["vpc-1", "subnet-1"])
+                .unwrap()
                 .is_some()
         );
         assert!(
             error
                 .absence_sources(TARGET, &["vpc-1", "subnet-2"])
+                .unwrap()
                 .is_none()
         );
-        assert!(error.absence_sources(TARGET, &["subnet-1"]).is_none());
+        assert!(
+            error
+                .absence_sources(TARGET, &["subnet-1"])
+                .unwrap()
+                .is_none()
+        );
         let wrong_method = AbsenceRoute::in_project("network.GetSubnet", "DELETE", ROUTE);
         assert!(
             error
                 .absence_sources(wrong_method, &["vpc-1", "subnet-1"])
+                .unwrap()
                 .is_none()
         );
     })

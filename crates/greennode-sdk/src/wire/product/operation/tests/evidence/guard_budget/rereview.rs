@@ -47,6 +47,7 @@ async fn receipt_rereview_classified_proofs_share_storage_and_keep_their_own_pol
             let classified = error
                 .classified_source()
                 .unwrap()
+                .unwrap()
                 .for_target(status, op.id, "GET", op.template, &target)
                 .unwrap();
             let both = transport.clone().with_proofs_of(classified);
@@ -207,9 +208,9 @@ async fn receipt_rereview_classified_source_survives_a_matching_legacy_wrapper()
         let error = reply
             .classify_with_source(op.id, op.success, (true, false, op.retry), &[], &evidence)
             .unwrap_err();
-        assert!(error.classified_source().is_some());
+        assert!(error.classified_source().unwrap().is_some());
         let wrapped = reply.with_absence(*error);
-        assert!(wrapped.classified_source().is_some());
+        assert!(wrapped.classified_source().unwrap().is_some());
     })
     .await;
     assert_eq!(server.requests(), 1);

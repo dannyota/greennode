@@ -324,3 +324,44 @@ async fn listener_settlement_rechecks_a_missing_reply_before_the_next_poll() {
         assert_eq!(server.requests(), if reflected { 3 } else { 5 });
     }
 }
+
+#[tokio::test]
+async fn listener_create_with_a_full_receipt_pool_and_clean_busy_keeps_the_guard_mapping() {
+    let server = Server::start(vec![
+        response("200 OK", PARENT),
+        response(
+            "409 Conflict",
+            r#"{"message":"load balancer is not ready"}"#,
+        ),
+        response("200 OK", PARENT),
+        response("202 Accepted", r#"{"uuid":"listener-1"}"#),
+    ]);
+    let client = client(&server, CANARY);
+    let (ctx, _) = RequestContext::new();
+    let failure = super::receipt_fixtures::with_retained_receipts(511, async {
+        client.create_listener(&ctx, create()).await
+    })
+    .await
+    .unwrap_err();
+    super::receipt_fixtures::assert_guard_mapping(&failure, ErrorClass::InvalidInput);
+    assert_eq!(server.requests(), 2);
+}
+
+#[tokio::test]
+async fn listener_create_with_a_full_receipt_pool_and_clean_non_busy_keeps_the_conflict_error() {
+    let server = Server::start(vec![
+        response("200 OK", PARENT),
+        response("409 Conflict", r#"{"message":"name exists"}"#),
+        response("200 OK", PARENT),
+        response("202 Accepted", r#"{"uuid":"listener-1"}"#),
+    ]);
+    let client = client(&server, CANARY);
+    let (ctx, _) = RequestContext::new();
+    let failure = super::receipt_fixtures::with_retained_receipts(511, async {
+        client.create_listener(&ctx, create()).await
+    })
+    .await
+    .unwrap_err();
+    super::receipt_fixtures::assert_conflict_mapping(&failure, "name exists");
+    assert_eq!(server.requests(), 2);
+}

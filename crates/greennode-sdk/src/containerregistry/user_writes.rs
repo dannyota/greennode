@@ -219,7 +219,7 @@ impl Client {
                     return not_sent(error);
                 };
                 let message = format!("containerregistry.CreateUser: could not prove the requested user name is absent: {}", api.go_text());
-                not_sent(registry_error(api.operation(), api.status(), api.code(), &message).with_cause(error))
+                not_sent(Error::copying_api(api, &message).retaining_response_chain(error))
             })?;
             if found {
                 return Err(invalid_input(
@@ -345,15 +345,31 @@ impl Client {
                     &delete,
                     &[id],
                     &[],
-                    (Bytes::new(), source_options(&no_sources)),
+                    (
+                        Bytes::new(),
+                        Options {
+                            failure_rule: FailureRule::range(
+                                StatusCode::INTERNAL_SERVER_ERROR,
+                                StatusCode::from_u16(599)
+                                    .unwrap_or(StatusCode::INTERNAL_SERVER_ERROR),
+                                false,
+                            ),
+                            ..source_options(&no_sources)
+                        },
+                    ),
                     &mut evidence,
                 )
                 .await;
             let Err(original) = result else {
                 return result;
             };
-            let Some(trigger) = self.fallback_sources(original.error(), &delete, id) else {
-                return Err(original);
+            let trigger = match self.fallback_sources(original.error(), &delete, id) {
+                Ok(Some(trigger)) => trigger,
+                Ok(None) => return Err(original),
+                Err(refusal) => {
+                    let (error, _, dispatch) = original.into_parts();
+                    return Err(Failure::new(*refusal.into_error(error), None, dispatch));
+                }
             };
             let inventory = self
                 .fallback_inventory::<Users, ()>(

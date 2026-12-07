@@ -314,6 +314,29 @@ async fn create_quote_class_message_and_read_first_package_order() {
 }
 
 #[tokio::test]
+async fn create_quote_oversized_quota_read_stops_before_catalog() {
+    let oversized = "x".repeat((1 << 20) + 1);
+    let server = Server::start(vec![response("200 OK", &oversized)]);
+    let failure = client(&server)
+        .quote_create_synthetic_quota(
+            &RequestContext::new().0,
+            CreateSyntheticQuotaInput::new("class-1", "unit_1", 1),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(server.requests(), 1);
+    assert_eq!(
+        failure.write_dispatch(),
+        greennode_sdk::WriteDispatch::NotAWrite
+    );
+    assert_eq!(failure.error().class(), ErrorClass::Api);
+    assert_eq!(
+        failure.error().api_error().unwrap().code(),
+        "ResponseTooLarge"
+    );
+}
+
+#[tokio::test]
 async fn create_quote_404_with_invalid_body_says_invalid_structure() {
     let server = Server::start(vec![response("404 Not Found", r#"{"a":1,"a":2}"#)]);
     let (ctx, _) = RequestContext::new();
@@ -321,9 +344,12 @@ async fn create_quote_404_with_invalid_body_says_invalid_structure() {
         .quote_create_synthetic_quota(&ctx, CreateSyntheticQuotaInput::new("class-1", "unit_1", 1))
         .await
         .unwrap_err();
+    assert_eq!(error.error().class(), ErrorClass::NotFound);
     let api = error.error().api_error().unwrap();
     assert_eq!(api.status(), Some(404));
+    assert_eq!(api.code(), "NotFound");
     assert_eq!(api.message(), "quota response had invalid structure");
+    assert_eq!(server.requests(), 1);
 }
 
 #[tokio::test]

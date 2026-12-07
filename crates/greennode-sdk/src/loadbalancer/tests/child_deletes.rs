@@ -32,6 +32,24 @@ async fn listener_delete_rejects_unproven_parent_preflight_404() {
 }
 
 #[tokio::test]
+async fn listener_delete_rejects_truncated_parent_preflight_404() {
+    let server = Server::start(vec![crate::wire::test_server::Response::RawClose(
+        b"HTTP/1.1 404 Not Found\r\nContent-Length: 9\r\n\r\n{}".to_vec(),
+    )]);
+    let failure = client(&server, CANARY)
+        .delete_listener(&RequestContext::new().0, listener_input(true))
+        .await
+        .unwrap_err();
+    assert_eq!(failure.error().class(), ErrorClass::Api);
+    assert_eq!(
+        failure.error().api_error().unwrap().code(),
+        "InvalidResponse"
+    );
+    assert_eq!(failure.write_dispatch(), WriteDispatch::NotSent);
+    server.assert_trace(&['P']);
+}
+
+#[tokio::test]
 async fn pool_delete_rejects_lone_case_variants_and_collisions() {
     for (listeners, allowed) in [
         (
@@ -108,12 +126,7 @@ async fn a_busy_refusal_rereads_then_resends_the_delete_only_once() {
         .delete_listener(&ctx, listener_input(true))
         .await
         .unwrap_err();
-    assert!(
-        failure
-            .error()
-            .receipt_detail::<super::super::write::BusyRefusal>()
-            .is_none()
-    );
+    assert!(failure.error().classified_source().unwrap().is_none());
     assert_eq!(failure.error().api_error().unwrap().status(), Some(409));
     assert_eq!(failure.write_dispatch(), WriteDispatch::MayHaveBeenSent);
     server.assert_trace(&['P', 'C', 'D', 'P', 'C', 'D']);
@@ -524,6 +537,29 @@ async fn child_delete_does_not_retry_for_busy_text_that_reflects_a_bearer() {
 }
 
 #[tokio::test]
+async fn non_busy_conflict_never_resends_the_child_delete() {
+    let server = Server::start(vec![
+        lb_status("CREATED"),
+        response("200 OK", LISTENER_READY),
+        response(
+            "409 Conflict",
+            r#"{"message":"listener id listener-1 cannot be removed"}"#,
+        ),
+        lb_status("CREATED"),
+        response("200 OK", LISTENER_READY),
+        response("202 Accepted", ""),
+    ]);
+    let failure = client(&server, CANARY)
+        .delete_listener(&RequestContext::new().0, listener_input(true))
+        .await
+        .unwrap_err();
+    assert_eq!(failure.error().api_error().unwrap().status(), Some(409));
+    assert_eq!(failure.write_dispatch(), WriteDispatch::MayHaveBeenSent);
+    assert!(!failure.error().receipt_refused());
+    server.assert_trace(&['P', 'C', 'D']);
+}
+
+#[tokio::test]
 async fn child_delete_cannot_confirm_absence_from_an_oversized_404() {
     let server = Server::start(vec![
         lb_status("CREATED"),
@@ -600,7 +636,7 @@ async fn no_wait_child_delete_refuses_transport_reflection_in_accepted_body() {
 
 #[tokio::test]
 async fn receipt_regression_busy_delete_keeps_the_cap_refusal_and_dispatch() {
-    use crate::wire::product::{evidence::Evidence, exit, operation::RefusedGuard};
+    use crate::wire::product::operation::RefusedGuard;
     let server = Server::start(vec![
         lb_status("CREATED"),
         response("200 OK", LISTENER_READY),
@@ -611,18 +647,13 @@ async fn receipt_regression_busy_delete_keeps_the_cap_refusal_and_dispatch() {
     ]);
     let client = client(&server, CANARY);
     let (ctx, _) = RequestContext::new();
-    exit::scope(async {
-        let retained = Evidence::new();
-        let _kept: Vec<_> = (0..502)
-            .map(|_| retained.retain_test_receipt("test.guard", b"{}").unwrap())
-            .collect();
-        let failure = client
-            .delete_listener(&ctx, listener_input(true))
-            .await
-            .unwrap_err();
-        assert_eq!(failure.write_dispatch(), WriteDispatch::MayHaveBeenSent);
-        assert!(failure.error().detail::<RefusedGuard>().is_some());
+    let failure = super::receipt_fixtures::with_retained_receipts(502, async {
+        client.delete_listener(&ctx, listener_input(true)).await
     })
-    .await;
+    .await
+    .unwrap_err();
+    super::receipt_fixtures::assert_guard_mapping(&failure, ErrorClass::InvalidInput);
+    assert!(failure.error().detail::<RefusedGuard>().is_some());
+    assert!(failure.partial().is_none());
     server.assert_trace(&['P', 'C', 'D']);
 }

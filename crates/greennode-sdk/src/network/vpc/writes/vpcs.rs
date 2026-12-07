@@ -90,11 +90,22 @@ impl Client {
             let result = write.settle(CREATE_BOUND, INTERVAL,
             &format!("{}: {resource} did not reach ACTIVE within 3m0s; the VPC exists and this create must not be repeated", CREATE.id),
             async |write, ctx| {
-                vpc = match write.vpc(ctx, &id).await {
-                    Ok(row) => row,
-                    Err(error) if write.use_absence(&error, super::wire::VPC_ABSENCE, &[&id])? => return Ok(None),
-                    Err(error) => return Err(write.settled_error(&format!("{}: {resource}", CREATE.id), error)),
-                };
+                vpc = { let receipt_decision = {
+                    let result = write.vpc(ctx, &id).await;
+                    match result {
+                        Err(error) => {
+                            match write.use_absence(&error, super::wire::VPC_ABSENCE, &[&id]) {
+                                Ok(absent) => (Err(error), absent),
+                                Err(refusal) => return Err(refusal.map_terminal(error, |cause| write.settled_error(&format!("{}: {resource}", CREATE.id), cause))),
+                            }
+                        }
+                        Ok(value) => (Ok(value), false),
+                    }
+                }; match receipt_decision {
+                    (Ok(row), _) => row,
+                    (Err(_), true) => return Ok(None),
+                    (Err(error), _) => return Err(write.settled_error(&format!("{}: {resource}", CREATE.id), error)),
+                } };
                 match vpc.status.as_str() {
                     "ACTIVE" => Ok(Some(())),
                     "ERROR" => Err(write.status_error(CREATE.id, &resource)),
@@ -166,21 +177,26 @@ impl Client {
                 .map_err(not_sent)?;
             let row = write.locked_vpc(ctx, id).await.map_err(|error| {
                 if crate::wire::product::absence::is_not_found_diagnostic(&error) {
-                    if error
-                        .message_id_absence_sources(super::wire::VPC_ABSENCE, &[id])
-                        .is_some_and(|sources| {
-                            crate::wire::product::guard::decide_with_sources(
+                    match error.message_id_absence_sources(super::wire::VPC_ABSENCE, &[id]) {
+                        Ok(Some(sources))
+                            if crate::wire::product::guard::decide_with_sources(
                                 write.evidence(),
                                 &sources,
                                 |_| (),
                             )
-                            .is_ok()
-                        })
-                    {
-                        return not_sent(crate::wire::product::absence::proven_not_found(
-                            DELETE.id,
-                            write.evidence(),
-                        ));
+                            .is_ok() =>
+                        {
+                            return not_sent(crate::wire::product::absence::proven_not_found(
+                                DELETE.id,
+                                write.evidence(),
+                            ));
+                        }
+                        Err(refusal) => {
+                            return not_sent(refusal.map_preflight(error, |cause| {
+                                write.invalid(DELETE.id).with_cause(cause)
+                            }));
+                        }
+                        _ => {}
                     }
                     return not_sent(write.invalid(DELETE.id));
                 }
@@ -209,12 +225,23 @@ impl Client {
             }
             let result = write.settle(CREATE_BOUND, INTERVAL,
             &format!("{}: {resource} did not reach 404 within 3m0s; delete was sent and a rerun is safe", DELETE.id),
-            async |write, ctx| match write.vpc(ctx, id).await {
-                Ok(row) if row.status == "ERROR" => Err(write.status_error(DELETE.id, &resource)),
-                Ok(_) => Ok(None),
-                Err(error) if write.use_message_absence(&error, super::wire::VPC_ABSENCE, &[id])? => Ok(Some(())),
-                Err(error) => Err(write.settled_error(&format!("{}: {resource}", DELETE.id), error)),
-            }).await;
+            async |write, ctx| { let receipt_decision = {
+                    let result = write.vpc(ctx, id).await;
+                    match result {
+                        Err(error) => {
+                            match write.use_message_absence(&error, super::wire::VPC_ABSENCE, &[id]) {
+                                Ok(absent) => (Err(error), absent),
+                                Err(refusal) => return Err(refusal.map_terminal(error, |cause| write.settled_error(&format!("{}: {resource}", DELETE.id), cause))),
+                            }
+                        }
+                        Ok(value) => (Ok(value), false),
+                    }
+                }; match receipt_decision {
+                (Ok(row), _) if row.status == "ERROR" => Err(write.status_error(DELETE.id, &resource)),
+                (Ok(_), _) => Ok(None),
+                (Err(_), true) => Ok(Some(())),
+                (Err(error), _) => Err(write.settled_error(&format!("{}: {resource}", DELETE.id), error)),
+            } }).await;
             write.outcome(DELETE.id, (), result, |()| DeleteVpcOutput {})
         })
     }

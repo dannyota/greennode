@@ -233,12 +233,13 @@ async fn receipt_regression_classification_attaches_one_absence_witness() {
     exit::scope(async {
         let mut evidence = Evidence::new();
         let inner = classified_error(&server, &mut evidence, &[], false).await;
-        assert!(inner.classified_source().is_some());
+        assert!(inner.classified_source().unwrap().is_some());
         assert_eq!(
             inner
                 .chain()
                 .filter(|error| error
                     .own_receipt_detail::<absence::CleanAbsence>()
+                    .unwrap()
                     .is_some())
                 .count(),
             1
@@ -260,10 +261,11 @@ async fn receipt_regression_classification_attaches_one_absence_witness() {
             .classify_with_source(op.id, op.success, (true, false, op.retry), &[], &evidence)
             .unwrap_err()
             .classified_source()
+            .unwrap()
             .cloned()
             .unwrap();
         let upgraded = legacy.with_classified_source(source);
-        assert!(upgraded.classified_source().is_some());
+        assert!(upgraded.classified_source().unwrap().is_some());
         assert_eq!(
             upgraded
                 .chain()
@@ -288,7 +290,9 @@ async fn receipt_regression_remap_keeps_the_outer_absence_witness() {
         op.id = "test.outer";
         let response = raw_receipt(&server, &mut evidence, &op).await.unwrap();
         let wrapped = response.with_absence(inner);
-        let remapped = crate::Error::new(ErrorClass::Api).retaining_response_proof(&wrapped);
+        let remapped = crate::Error::new(ErrorClass::Api)
+            .retaining_response_proof(&wrapped)
+            .unwrap();
         assert!(absence::confirms_absence(
             &remapped,
             op.id,
@@ -296,7 +300,7 @@ async fn receipt_regression_remap_keeps_the_outer_absence_witness() {
             op.template
         ));
         let target = url::Url::parse(&format!("{}/items/first?page=2", server.origin)).unwrap();
-        let source = remapped.classified_source().unwrap();
+        let source = remapped.classified_source().unwrap().unwrap();
         let status = StatusCode::NOT_FOUND;
         assert!(
             source
@@ -386,6 +390,7 @@ async fn receipt_control_classified_guards_ignore_redaction_and_recheck_bearer()
             let target = url::Url::parse(&format!("{}/items/first?page=2", server.origin)).unwrap();
             let proof = error
                 .classified_source()
+                .unwrap()
                 .unwrap()
                 .for_target(status, op.id, "GET", op.template, &target)
                 .unwrap();

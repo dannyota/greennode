@@ -11,7 +11,7 @@ pub(in crate::wire::product) use exchange::Selected;
 pub(crate) use identity::{CallerIdentity, Gate, ProbeStatus, mark_probe, read_caller};
 pub(in crate::wire::product) use request::admit;
 
-use super::{exit, operation, options::Options};
+use super::{exit, guard::SourceSet, operation, options, options::Options};
 use crate::{Error, Secret};
 use hmac::{Hmac, KeyInit, Mac};
 use http::Method;
@@ -65,6 +65,12 @@ pub(crate) fn probe_status(error: &Error) -> Option<u16> {
     error
         .internal_detail::<ProbeStatus>()
         .map(|probe| probe.status)
+}
+
+pub(crate) fn probe_failure_sources(error: &Error) -> Option<&SourceSet> {
+    error
+        .internal_detail::<ProbeStatus>()
+        .and_then(|probe| probe.sources.as_ref())
 }
 
 pub(crate) fn revoked() -> bool {
@@ -137,6 +143,7 @@ pub(crate) struct Pass {
     base: String,
     probes: (String, String),
     expected: Option<String>,
+    probe_failures: Option<options::FailureRule>,
     state: Mutex<PassState>,
 }
 
@@ -166,6 +173,7 @@ impl Pass {
             base,
             probes,
             expected,
+            probe_failures: None,
             state: Mutex::new(PassState::default()),
         }
     }
@@ -236,6 +244,7 @@ impl Gate for Pass {
     fn options<'a>(&'a self, options: Options<'a>) -> Options<'a> {
         Options {
             decision: Some(self),
+            failure_rule: self.probe_failures.or(options.failure_rule),
             ..options
         }
     }

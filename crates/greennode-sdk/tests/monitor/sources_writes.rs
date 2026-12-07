@@ -1,3 +1,6 @@
+#[path = "sources_writes/classified.rs"]
+mod classified;
+
 use greennode_sdk::monitor::{
     CreateCheckInput, CreateLogAlarmInput, DeleteChannelInput, DeleteCheckInput,
     DeleteLogAlarmInput, DeleteLogProjectInput, PauseCheckInput, ResumeCheckInput,
@@ -304,6 +307,27 @@ async fn update_log_alarm_rechecks_alarm_project_and_settlement_sources() {
 }
 
 #[tokio::test]
+async fn truncated_log_alarm_delete_stops_before_inventory() {
+    let server = Server::start(vec![
+        response("200 OK", ALARM),
+        Response::RawClose(
+            b"HTTP/1.1 500 Internal Server Error\r\nContent-Length: 9\r\n\r\n{}".to_vec(),
+        ),
+    ]);
+    let failure = rotating(&server, usize::MAX, LATE)
+        .delete_log_alarm(
+            &RequestContext::new().0,
+            DeleteLogAlarmInput::new("alarm-1"),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(server.requests(), 2);
+    assert_eq!(failure.write_dispatch(), WriteDispatch::MayHaveBeenSent);
+    assert_eq!(failure.error().class(), ErrorClass::Api);
+    assert_eq!(failure.error().api_error().unwrap().code(), "");
+}
+
+#[tokio::test]
 async fn delete_log_alarm_rechecks_preflight_fallback_and_absence_walk_sources() {
     let (ctx, _) = RequestContext::new();
 
@@ -406,6 +430,32 @@ async fn delete_log_alarm_rechecks_preflight_fallback_and_absence_walk_sources()
     assert_eq!(failure.write_dispatch(), WriteDispatch::MayHaveBeenSent);
     assert!(!failure.error().has_identity(ErrorClass::NotFound));
     assert_eq!(server.requests(), 3);
+}
+
+#[tokio::test]
+async fn delete_log_alarm_fallback_is_limited_to_bad_request_and_server_errors() {
+    let (ctx, _) = RequestContext::new();
+    for (status, fallback) in [
+        ("400 Bad Request", true),
+        ("403 Forbidden", false),
+        ("599 Server Error", true),
+    ] {
+        let server = Server::start(vec![
+            response("200 OK", ALARM),
+            response(status, "{}"),
+            response("200 OK", EMPTY_ALARM_PAGE),
+        ]);
+        let failure = flow_check_scope(
+            "delete_log_alarm_fallback_status_scope",
+            None,
+            rotating(&server, 99, LATE).delete_log_alarm(&ctx, DeleteLogAlarmInput::new("alarm-1")),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(failure.error().has_identity(ErrorClass::NotFound), fallback);
+        assert_eq!(failure.write_dispatch(), WriteDispatch::MayHaveBeenSent);
+        assert_eq!(server.requests(), if fallback { 3 } else { 2 });
+    }
 }
 
 #[tokio::test]

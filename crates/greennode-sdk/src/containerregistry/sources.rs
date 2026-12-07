@@ -78,42 +78,28 @@ impl Client {
         error: &Error,
         operation: &Operation,
         id: &str,
-    ) -> Option<SourceSet> {
-        let classified = error.classified_source()?;
-        let status = StatusCode::from_u16(status(error)?).ok()?;
+    ) -> Result<Option<SourceSet>, crate::error::terminal::LookupFailure> {
+        error.check_receipt_refusal()?;
+        let Some(status) = status(error).and_then(|status| StatusCode::from_u16(status).ok())
+        else {
+            return Ok(None);
+        };
         if !status.is_server_error() {
-            return None;
+            return Ok(None);
         }
-        let base = self.session.endpoints().container_registry.as_ref()?;
-        let (prefix, suffix) = operation.template.split_once("{}")?;
-        let route = base.route(&format!("{prefix}{id}{suffix}"), &[]).ok()?;
-        let target = url::Url::parse(&route).ok()?;
-        let receipt = classified.for_target(
-            status,
+        let Some(base) = self.session.endpoints().container_registry.as_ref() else {
+            return Ok(None);
+        };
+        let target = operation::RequestTarget::new(
+            base,
             operation.id,
-            operation.method.as_str(),
+            operation.method.clone(),
             operation.template,
-            &target,
+            &[id],
+            &[],
         )?;
-        receipt.sources().ok().cloned()
+        error.declared_failure_sources(status, &target, |_| true)
     }
-}
-
-pub(super) fn classify_fallback(op: &Operation, response: &Response) -> Option<Box<Error>> {
-    if !matches!(op.id, GET_REPOSITORY | DELETE_USER) || !response.status.is_server_error() {
-        return None;
-    }
-    let evidence = Evidence::from_credentials(&response.credentials);
-    let error = response
-        .classify_with_source(
-            op.id,
-            op.success,
-            (true, op.sensitive, op.retry),
-            &[response.status],
-            &evidence,
-        )
-        .err()?;
-    error.classified_source().is_some().then_some(error)
 }
 
 pub(super) fn source_options(sources: &SourceSet) -> Options<'_> {

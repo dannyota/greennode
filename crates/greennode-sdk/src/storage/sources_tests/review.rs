@@ -265,6 +265,56 @@ async fn standalone_bucket_setting_stops_at_the_first_redirect() {
 }
 
 #[tokio::test]
+async fn storage_renewal_truncated_write_reconciles_and_keeps_terminal_error() {
+    let server = Server::start(vec![
+        response("200 OK", REGIONS),
+        response("200 OK", ACTIVE),
+        response("200 OK", AUTO),
+        response("200 OK", ACCOUNT),
+        Response::RawClose(b"HTTP/1.1 200 OK\r\nContent-Length: 9\r\n\r\n{}".to_vec()),
+        response("200 OK", ACTIVE),
+        response("200 OK", AUTO),
+    ]);
+    let failure = client(&server, usize::MAX)
+        .put_project_auto_renew(&RequestContext::new().0, disable_renewal())
+        .await
+        .unwrap_err();
+    assert_eq!(server.requests(), 7);
+    assert_eq!(failure.write_dispatch(), WriteDispatch::MayHaveBeenSent);
+    assert_eq!(failure.error().class(), ErrorClass::NotSettled);
+    assert!(failure.error().receipt_refused());
+    assert_eq!(
+        failure.error().api_error().unwrap().code(),
+        "InvalidResponse"
+    );
+    assert_eq!(
+        failure.partial().unwrap().state.as_ref().unwrap().enabled,
+        Some(true)
+    );
+}
+
+#[tokio::test]
+async fn storage_renewal_truncated_confirmation_stops_polling() {
+    let server = Server::start(vec![
+        response("200 OK", REGIONS),
+        response("200 OK", ACTIVE),
+        response("200 OK", AUTO),
+        response("200 OK", ACCOUNT),
+        response("200 OK", ACCEPTED),
+        Response::RawClose(b"HTTP/1.1 200 OK\r\nContent-Length: 9\r\n\r\n{}".to_vec()),
+    ]);
+    let failure = client(&server, usize::MAX)
+        .put_project_auto_renew(&RequestContext::new().0, disable_renewal())
+        .await
+        .unwrap_err();
+    assert_eq!(server.requests(), 6);
+    assert_eq!(failure.write_dispatch(), WriteDispatch::MayHaveBeenSent);
+    assert_eq!(failure.error().class(), ErrorClass::NotSettled);
+    assert!(failure.error().receipt_refused());
+    assert_eq!(failure.error().api_error().unwrap().code(), "");
+}
+
+#[tokio::test]
 async fn storage_renewal_uses_private_rejection_even_when_its_code_is_screened() {
     for (fill, requests, class) in [(0, 7, ErrorClass::Api), (508, 5, ErrorClass::NotSettled)] {
         let server = Server::start(

@@ -211,6 +211,45 @@ async fn incomplete_busy_response_never_authorizes_another_replacement() {
 }
 
 #[tokio::test]
+async fn busy_reply_reflecting_a_bearer_keeps_the_conflict_error() {
+    let replies = preflight(POOL, MEMBER).into_iter().chain([response(
+        "409 Conflict",
+        r#"{"message":"pool is updating","ignored":"toy-secret"}"#,
+    )]);
+    let server = Server::start(replies.collect());
+    let (ctx, _) = RequestContext::new();
+    let failure = client(&server, CANARY)
+        .add_pool_member(&ctx, add())
+        .await
+        .unwrap_err();
+    assert_eq!(failure.error().class(), ErrorClass::Api);
+    let api = failure.error().api_error().unwrap();
+    assert_eq!(api.status(), Some(409));
+    assert_eq!(api.code(), "Conflict");
+    assert_eq!(api.message(), "pool is updating");
+    assert_eq!(failure.write_dispatch(), WriteDispatch::MayHaveBeenSent);
+    assert_eq!(server.requests(), 4);
+}
+
+#[tokio::test]
+async fn non_busy_conflict_never_authorizes_another_replacement() {
+    let replies = preflight(POOL, MEMBER).into_iter().chain([response(
+        "409 Conflict",
+        r#"{"message":"member already exists"}"#,
+    )]);
+    let server = Server::start(replies.collect());
+    let (ctx, _) = RequestContext::new();
+    let failure = client(&server, CANARY)
+        .add_pool_member(&ctx, add())
+        .await
+        .unwrap_err();
+    assert_eq!(failure.error().api_error().unwrap().status(), Some(409));
+    assert_eq!(failure.write_dispatch(), WriteDispatch::MayHaveBeenSent);
+    assert!(!failure.error().receipt_refused());
+    assert_eq!(server.requests(), 4);
+}
+
+#[tokio::test]
 async fn confirmed_member_comparison_is_independent_of_list_order() {
     let confirmed = r#"{"data":[{"address":"192.0.2.11","protocolPort":80,"weight":1},{"address":"192.0.2.10","protocolPort":80,"weight":1}]}"#;
     let replies = preflight(POOL, MEMBER).into_iter().chain([
@@ -376,4 +415,42 @@ async fn member_send_step_refuses_an_expired_pre_write_bound_with_the_pool_only_
         Some(&WriteError::ResourceBusy)
     );
     assert_eq!(server.requests(), 0);
+}
+
+#[tokio::test]
+async fn member_write_with_a_full_receipt_pool_and_clean_busy_keeps_the_not_settled_mapping() {
+    let replies = preflight(POOL, MEMBER).into_iter().chain([response(
+        "409 Conflict",
+        r#"{"message":"pool is updating"}"#,
+    )]);
+    let server = Server::start(replies.collect());
+    let client = client(&server, CANARY);
+    let (ctx, _) = RequestContext::new();
+    let failure = super::receipt_fixtures::with_retained_receipts(509, async {
+        client.add_pool_member(&ctx, add()).await
+    })
+    .await
+    .unwrap_err();
+    super::receipt_fixtures::assert_guard_mapping(&failure, ErrorClass::NotSettled);
+    assert!(failure.error().has_identity(ErrorClass::NotSettled));
+    assert!(failure.partial().unwrap().changed);
+    assert_eq!(server.requests(), 4);
+}
+
+#[tokio::test]
+async fn member_write_with_a_full_receipt_pool_and_clean_non_busy_keeps_the_conflict_error() {
+    let replies = preflight(POOL, MEMBER)
+        .into_iter()
+        .chain([response("409 Conflict", r#"{"message":"name exists"}"#)]);
+    let server = Server::start(replies.collect());
+    let client = client(&server, CANARY);
+    let (ctx, _) = RequestContext::new();
+    let failure = super::receipt_fixtures::with_retained_receipts(509, async {
+        client.add_pool_member(&ctx, add()).await
+    })
+    .await
+    .unwrap_err();
+    super::receipt_fixtures::assert_conflict_mapping(&failure, "name exists");
+    assert!(failure.partial().unwrap().changed);
+    assert_eq!(server.requests(), 4);
 }

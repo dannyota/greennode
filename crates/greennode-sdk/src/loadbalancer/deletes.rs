@@ -1,6 +1,6 @@
 mod certificate;
 
-pub(super) use certificate::with_certificate_reconciliation;
+pub(super) use certificate::{certificate_failure_rule, preserve_certificate_failure};
 
 use crate::wire::product::guard::{
     Decision, Guarded, ReceiptClass, SourceSet, decide_with_sources, guarded_poll,
@@ -151,14 +151,23 @@ impl Client {
                             LB_ROUTE,
                         );
                         if crate::wire::product::absence::is_not_found_diagnostic(&error) {
-                            if error.message_id_absence_sources(target, &[id]).is_some_and(
-                                |sources| decide_with_sources(&evidence, &sources, |_| ()).is_ok(),
-                            ) {
-                                return Err(not_sent(
-                                    crate::wire::product::absence::proven_not_found(
-                                        DELETE_LB, &evidence,
-                                    ),
-                                ));
+                            match error.message_id_absence_sources(target, &[id]) {
+                                Ok(Some(sources))
+                                    if decide_with_sources(&evidence, &sources, |_| ()).is_ok() =>
+                                {
+                                    return Err(not_sent(
+                                        crate::wire::product::absence::proven_not_found(
+                                            DELETE_LB, &evidence,
+                                        ),
+                                    ));
+                                }
+                                Err(refusal) => {
+                                    return Err(not_sent(refusal.map_preflight(*error, |cause| {
+                                        operation::unsafe_guard_response(DELETE_LB)
+                                            .with_cause(cause)
+                                    })));
+                                }
+                                _ => {}
                             }
                             return Err(not_sent(operation::unsafe_guard_response(DELETE_LB)));
                         }
@@ -263,7 +272,7 @@ impl Client {
                     Ok((status.into_checked(&evidence)?, sources))
                 }) {
                     Err(error) => {
-                        if let Some(absence) = error.message_id_absence_sources(
+                        let absence = match error.message_id_absence_sources(
                             AbsenceRoute::in_project(
                                 "loadbalancer.GetLoadBalancer",
                                 "GET",
@@ -271,6 +280,16 @@ impl Client {
                             ),
                             &[id],
                         ) {
+                            Ok(absence) => absence,
+                            Err(refusal) => {
+                                break (
+                                    ErrorClass::NotSettled,
+                                    "confirmation read failed".into(),
+                                    Some(*refusal.into_error(*error)),
+                                );
+                            }
+                        };
+                        if let Some(absence) = absence {
                             let mut decision = preflight_gate.clone();
                             decision.extend(&absence);
                             match decide_with_sources(&evidence, &decision, |_| ()) {
@@ -355,72 +374,6 @@ impl Client {
                 .can_retain_partial()
                 .then_some(DeleteLoadBalancerOutput {});
             Err(Failure::new(error, partial, dispatch))
-        })
-    }
-
-    /// Deletes an unused certificate and requires a complete HTTP 204 response.
-    pub async fn delete_certificate(
-        &self,
-        ctx: &RequestContext,
-        input: DeleteCertificateInput,
-    ) -> Result<DeleteCertificateOutput, Failure<DeleteCertificateOutput>> {
-        crate::wire::product::exit::finish!("loadbalancer.DeleteCertificate", async {
-            #[cfg(any(test, feature = "test-support"))]
-            self.session
-                .record_origin_input(&input, Some(&DeleteCertificateInput::default()));
-            let id = input.certificate_id.as_str();
-            validate_ids(DELETE_CERT, &[("CertificateID", id)], PathIds::Strict)
-                .map_err(|error| not_sent(*error))?;
-            let mut evidence = Evidence::for_write();
-            let cert_sources = match self.check_certificate(ctx, id, &mut evidence).await {
-                Ok(sources) => sources,
-                Err(error) => {
-                    let error = if error.detail::<WriteError>().is_some() {
-                        *error
-                    } else {
-                        self.certificate_not_found(
-                            ctx,
-                            id,
-                            *error,
-                            WriteDispatch::NotSent,
-                            &mut evidence,
-                        )
-                        .await
-                    };
-                    return Err(not_sent(error));
-                }
-            };
-            let result = self
-                .send_delete::<()>(
-                    ctx,
-                    DELETE_CERT,
-                    CERT_ROUTE,
-                    id,
-                    &[StatusCode::NO_CONTENT],
-                    &cert_sources,
-                    &mut evidence,
-                )
-                .await;
-            let Err(failure) = result else {
-                return Ok(DeleteCertificateOutput {});
-            };
-            let (error, _, dispatch) = failure.into_parts();
-            if error.detail::<WriteError>() == Some(&WriteError::ResourceInUse) {
-                let mut detail = format!(
-                    "loadbalancer: certificate in use: {DELETE_CERT}: certificate {}",
-                    safe_text(id, &evidence),
-                );
-                if let Some(api) = error.api_error() {
-                    use std::fmt::Write as _;
-                    let _ = write!(detail, ": {}", api.go_text());
-                }
-                let error = local(ErrorClass::Api, &detail, &evidence).with_cause(error);
-                return Err(Failure::new(error, None, dispatch));
-            }
-            let error = self
-                .certificate_not_found(ctx, id, error, dispatch, &mut evidence)
-                .await;
-            Err(Failure::new(error, None, dispatch))
         })
     }
 
@@ -577,6 +530,11 @@ impl Client {
             &op,
             &Options {
                 target_lock,
+                failure_rule: if id == DELETE_CERT {
+                    certificate_failure_rule()
+                } else {
+                    None
+                },
                 ..Options::with_sources(sources)
             },
             &path,
@@ -613,21 +571,24 @@ impl Client {
         } else {
             None
         };
-        reply
-            .classify(id, success, (true, false, op.retry), false)
-            .map_err(|error| {
-                let mut error = screen(reply.with_absence(*error));
-                if let Some(in_use_sources) = in_use {
-                    error = decide_with_sources(evidence, &in_use_sources, |decision| {
-                        resource_in_use(decision, error)
-                    })
-                    .unwrap_or_else(|error| *error);
-                }
-                if id == DELETE_CERT {
-                    error = with_certificate_reconciliation(&reply, error, evidence);
-                }
-                Failure::new(error, None, WriteDispatch::MayHaveBeenSent)
-            })?;
+        let classified = if id == DELETE_CERT {
+            reply.classify_with_source(id, success, (true, false, op.retry), &[], evidence)
+        } else {
+            reply.classify(id, success, (true, false, op.retry), false)
+        };
+        classified.map_err(|error| {
+            let mut error = screen(reply.with_absence(*error));
+            if id == DELETE_CERT {
+                error = preserve_certificate_failure(error, status);
+            }
+            if let Some(in_use_sources) = in_use {
+                error = decide_with_sources(evidence, &in_use_sources, |decision| {
+                    resource_in_use(decision, error)
+                })
+                .unwrap_or_else(|error| *error);
+            }
+            Failure::new(error, None, WriteDispatch::MayHaveBeenSent)
+        })?;
         Ok(reply)
     }
 }

@@ -514,3 +514,38 @@ async fn check_screens_bare_authorization_schemes_from_ordinary_headers() {
         assert_eq!(server.requests(), 1);
     }
 }
+
+#[tokio::test]
+async fn toggle_confirmation_continues_after_clean_not_found() {
+    let disabled = CHECK.replace("ENABLED", "DISABLED");
+    for pause in [true, false] {
+        let (initial, target) = if pause {
+            (CHECK, disabled.as_str())
+        } else {
+            (disabled.as_str(), CHECK)
+        };
+        let server = Server::start(vec![
+            response("200 OK", initial),
+            response("200 OK", "{}"),
+            response("404 Not Found", "{}"),
+            response("200 OK", target),
+        ]);
+        let client = super::client(&server);
+        let ctx = RequestContext::new().0;
+        let changed = if pause {
+            client
+                .pause_check(&ctx, PauseCheckInput::new("chk-1"))
+                .await
+                .map(|output| output.changed)
+                .map_err(|_| ())
+        } else {
+            client
+                .resume_check(&ctx, ResumeCheckInput::new("chk-1"))
+                .await
+                .map(|output| output.changed)
+                .map_err(|_| ())
+        };
+        assert!(changed.is_ok_and(|changed| changed));
+        assert_eq!(server.requests(), 4);
+    }
+}

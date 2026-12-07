@@ -394,8 +394,11 @@ impl<'a> Write<'a> {
         let Err(error) = result else {
             return result;
         };
-        if let Some(trigger) = fallback_sources(&error) {
-            let trigger = trigger.clone();
+        let trigger = match fallback_sources(&error) {
+            Ok(trigger) => trigger,
+            Err(crate::error::terminal::Refused) => return Err(self.screen(error.into_terminal())),
+        };
+        if let Some(trigger) = trigger {
             let inventory = self.acl_inventory(ctx, &trigger).await;
             let mut sources = self.request_sources();
             sources.extend(&trigger);

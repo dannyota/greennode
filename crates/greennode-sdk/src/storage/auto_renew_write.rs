@@ -273,10 +273,10 @@ impl Client {
                     return Err(Failure::new(error, last.output(evidence, false), dispatch));
                 }
                 match billing_resources::renewal_rejection(&error) {
-                    Some(RenewalRejection::WithSource(acknowledgement)) => {
+                    Ok(Some(RenewalRejection::WithSource(acknowledgement))) => {
                         sources.extend(acknowledgement)
                     }
-                    Some(RenewalRejection::WithoutSource) => {
+                    Ok(Some(RenewalRejection::WithoutSource)) => {
                         return Err(unsettled(
                             PUT,
                             error,
@@ -285,9 +285,28 @@ impl Client {
                             evidence,
                         ));
                     }
-                    None => {}
+                    Ok(None) => {}
+                    Err(crate::error::terminal::Refused)
+                        if error
+                            .internal_detail::<crate::wire::product::operation::RefusedGuard>()
+                            .is_some()
+                            || error.is_credential_exhaustion() =>
+                    {
+                        return Err(unsettled(
+                            PUT,
+                            error.into_terminal(),
+                            last.output(evidence, false),
+                            RECOVERY,
+                            evidence,
+                        ));
+                    }
+                    Err(crate::error::terminal::Refused) => {}
                 }
-                Some(error)
+                Some(if error.receipt_refused() {
+                    error.into_terminal()
+                } else {
+                    error
+                })
             }
         };
         let timeout = if send_error.is_some() {
@@ -326,8 +345,13 @@ impl Client {
                         }
                     }
                     Err(error) => match error.receipt_detail::<RenewalContinuation>() {
-                        Some(continuation) if send_error.is_none() => next.extend(&continuation.0),
-                        _ => return Err(error),
+                        Ok(Some(continuation)) if send_error.is_none() => {
+                            next.extend(&continuation.0)
+                        }
+                        Ok(_) => return Err(error),
+                        Err(crate::error::terminal::Refused) => {
+                            return Err(Box::new((*error).into_terminal()));
+                        }
                     },
                 }
                 confirm.pause(evidence).await?;
@@ -344,13 +368,27 @@ impl Client {
                     evidence,
                 )
             }),
-            (Some(error), Ok(false)) if billing_resources::renewal_rejection(&error).is_some() => {
-                Err(Failure::new(
+            (Some(error), Ok(false)) => match billing_resources::renewal_rejection(&error) {
+                Ok(Some(_)) => Err(Failure::new(
                     error,
                     last.output(evidence, false),
                     WriteDispatch::MayHaveBeenSent,
-                ))
-            }
+                )),
+                Ok(None) => Err(unsettled(
+                    PUT,
+                    error,
+                    last.output(evidence, false),
+                    RECOVERY,
+                    evidence,
+                )),
+                Err(crate::error::terminal::Refused) => Err(unsettled(
+                    PUT,
+                    error.into_terminal(),
+                    last.output(evidence, false),
+                    RECOVERY,
+                    evidence,
+                )),
+            },
             (send_error, settled) => {
                 let cause = match (send_error, settled) {
                     (Some(error), Err(confirm)) => join_causes(error, *confirm),

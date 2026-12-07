@@ -515,17 +515,30 @@ impl Client {
                     Err(_) if lock.restart_after_unauthorized() => continue,
                     Err(error) => {
                         if crate::wire::product::absence::is_not_found_diagnostic(&error) {
-                            if error
+                            match error
                                 .message_id_absence_sources(super::inventory::VOLUME_ABSENCE, &[id])
-                                .is_some_and(|sources| {
-                                    decide_with_sources(&evidence, &sources, |_| ()).is_ok()
-                                })
                             {
-                                return Err(not_sent(Box::new(
-                                    crate::wire::product::absence::proven_not_found(
-                                        DELETE.id, &evidence,
-                                    ),
-                                )));
+                                Ok(Some(sources))
+                                    if decide_with_sources(&evidence, &sources, |_| ()).is_ok() =>
+                                {
+                                    return Err(not_sent(Box::new(
+                                        crate::wire::product::absence::proven_not_found(
+                                            DELETE.id, &evidence,
+                                        ),
+                                    )));
+                                }
+                                Err(refusal) => {
+                                    return Err(not_sent(Box::new(refusal.map_preflight(
+                                        *error,
+                                        |cause| {
+                                            crate::wire::product::operation::unsafe_guard_response(
+                                                DELETE.id,
+                                            )
+                                            .with_cause(cause)
+                                        },
+                                    ))));
+                                }
+                                _ => {}
                             }
                             return Err(not_sent(Box::new(
                                 crate::wire::product::operation::unsafe_guard_response(DELETE.id),

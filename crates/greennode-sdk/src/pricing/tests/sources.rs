@@ -321,3 +321,80 @@ async fn quote_source_and_price_from_refuse_dirty_quote_and_allow_clean_write() 
         }
     }
 }
+
+#[tokio::test]
+async fn estimate_failed_sibling_is_not_a_source_for_next_quote() {
+    use crate::{CredentialsProvider, Error, Token};
+    use std::{
+        future::Future,
+        pin::Pin,
+        sync::{
+            Arc,
+            atomic::{AtomicBool, Ordering},
+        },
+    };
+
+    struct Refresh(AtomicBool);
+    impl CredentialsProvider for Refresh {
+        fn token<'a>(
+            &'a self,
+            _: &'a RequestContext,
+        ) -> Pin<Box<dyn Future<Output = Result<Token, Error>> + Send + 'a>> {
+            Box::pin(async move {
+                Ok(Token::new(
+                    Secret::new(if self.0.load(Ordering::SeqCst) {
+                        "late-estimate-token"
+                    } else {
+                        "initial-estimate-token"
+                    }),
+                    None,
+                ))
+            })
+        }
+        fn invalidate<'a>(
+            &'a self,
+            _: &'a RequestContext,
+            _: &'a Secret,
+        ) -> Pin<Box<dyn Future<Output = Result<(), Error>> + Send + 'a>> {
+            Box::pin(async move {
+                self.0.store(true, Ordering::SeqCst);
+                Ok(())
+            })
+        }
+    }
+    for partial in [false, true] {
+        let server = Server::start(vec![
+            response("404 Not Found", r#"{"message":"late-estimate-token"}"#),
+            response("401 Unauthorized", ""),
+            response(OK, r#"{"optimumPrice":10}"#),
+        ]);
+        let config = config_with_project(
+            &server,
+            true,
+            Some(Arc::new(Refresh(AtomicBool::new(false)))),
+        );
+        let failure = Client::new(&config)
+            .estimate(
+                &RequestContext::new().0,
+                EstimateInput {
+                    allow_partial: partial,
+                    public_ips: vec![
+                        EstimatePublicIp::new("first", "public-vip", "public", 1),
+                        EstimatePublicIp::new("second", "public-vip", "public-vm", 1),
+                    ],
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap_err();
+        if partial {
+            let output = failure.partial().unwrap();
+            assert_eq!(output.items[0].price.status, "failed");
+            assert_eq!(output.items[1].price.status, "quoted");
+            assert_eq!(server.requests(), 3);
+        } else {
+            assert!(failure.partial().is_none());
+            assert_eq!(server.requests(), 1);
+        }
+    }
+}

@@ -199,6 +199,7 @@ pub(super) struct CredentialObserver<'a> {
 #[derive(Default)]
 pub(super) struct ReadGuards<'a> {
     pub(super) accept_not_found: bool,
+    pub(super) poll_failures: bool,
     pub(super) sources: Option<&'a SourceSet>,
     pub(super) receipt_class: ReceiptClass,
     pub(super) observe: Option<CredentialObserver<'a>>,
@@ -461,6 +462,17 @@ impl Client {
             base,
             &operation,
             &Options {
+                failure_rule: if guards.poll_failures {
+                    StatusCode::from_u16(599).ok().and_then(|last| {
+                        crate::wire::product::options::FailureRule::range(
+                            StatusCode::BAD_REQUEST,
+                            last,
+                            true,
+                        )
+                    })
+                } else {
+                    None
+                },
                 receipt_class: guards.receipt_class,
                 target_lock: guards.target_lock,
                 attempt_check: guards.observe.map(|_| AttemptCheck(&eligible)),

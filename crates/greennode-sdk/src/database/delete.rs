@@ -1,3 +1,5 @@
+mod reply_validation;
+
 use super::wire::{Data, valid_id};
 use super::write::{
     Settlement, api_error, local_error, not_sent, preflight, rejection, unsettled, write_operation,
@@ -14,6 +16,7 @@ use crate::wire::product::{
 use crate::wire::strict_json::{Shape, ShapeField};
 use crate::{Error, ErrorClass, Failure, RequestContext, WriteDispatch};
 use http::StatusCode;
+use reply_validation::valid_delete_reply;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::task::Poll;
@@ -344,17 +347,24 @@ impl Client {
                     "vdb-relational/v1/database-instances/id/{}",
                 );
                 if crate::wire::product::absence::is_not_found_diagnostic(error) {
-                    if error
-                        .database_absence_sources(target, &[id])
-                        .is_some_and(|sources| {
-                            crate::wire::product::guard::decide_with_sources(
-                                evidence,
-                                &sources,
-                                |_| (),
-                            )
+                    let absence = match error.database_absence_sources(target, &[id]) {
+                        Ok(absence) => absence,
+                        Err(refusal) => {
+                            return not_sent(refusal.map_preflight(
+                                failure.into_parts().0,
+                                |cause| {
+                                    crate::wire::product::operation::unsafe_guard_response(
+                                        "GetDatabaseInstance",
+                                    )
+                                    .with_cause(cause)
+                                },
+                            ));
+                        }
+                    };
+                    if absence.is_some_and(|sources| {
+                        crate::wire::product::guard::decide_with_sources(evidence, &sources, |_| ())
                             .is_ok()
-                        })
-                    {
+                    }) {
                         return not_sent(crate::wire::product::absence::proven_not_found(
                             DELETE, evidence,
                         ));
@@ -643,34 +653,6 @@ impl Output for DeleteReply {
             .transpose()?;
         Ok(Self { body, guarded })
     }
-}
-
-fn valid_delete_reply(body: &Value) -> bool {
-    let Value::Object(object) = body else {
-        return false;
-    };
-    object.iter().all(|(key, data)| {
-        if key != "data" {
-            return !crate::wire::strict_json::field_matches("data", key);
-        }
-        if data.is_null() {
-            return true;
-        }
-        let Some(rows) = data.as_array() else {
-            return false;
-        };
-        rows.iter().all(|row| match row {
-            Value::Null => true,
-            Value::Object(fields) => fields.iter().all(|(key, value)| {
-                if crate::wire::strict_json::field_matches("success", key) {
-                    key == "success" && (value.is_null() || value.is_boolean())
-                } else {
-                    true
-                }
-            }),
-            _ => false,
-        })
-    })
 }
 
 const SUCCESS_2XX: [StatusCode; 100] = {

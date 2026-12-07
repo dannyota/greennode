@@ -173,7 +173,17 @@ impl Client {
                 }
                 Err(error) => {
                     let absence = if matches!(target, Target::Create) {
-                        error.absence_sources(GET.absence(), &[id])
+                        match error.absence_sources(GET.absence(), &[id]) {
+                            Ok(absence) => absence,
+                            Err(refusal) => {
+                                break outcome(
+                                    ErrorClass::NotSettled,
+                                    &format!("{why}; {warning}"),
+                                    evidence,
+                                )
+                                .with_cause(*refusal.into_error(*error));
+                            }
+                        }
                     } else {
                         None
                     };

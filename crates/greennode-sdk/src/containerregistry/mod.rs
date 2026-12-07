@@ -15,7 +15,7 @@ use crate::wire::product::{
     evidence::Evidence,
     guard::{Guarded, SourceSet},
     operation::{self, Operation, Output},
-    options::Options,
+    options::{FailureRule, Options},
     output::{FieldScan, PublicOutput},
     redirect::{Classification, Retry},
     retry,
@@ -454,6 +454,8 @@ impl Client {
                     )
                     .with_cause(error)
                 } else if error.detail::<operation::RefusedGuard>().is_some()
+                    && !(operation.id == GET_REPOSITORY
+                        && error.detail::<operation::BodyReadFailure>().is_some())
                     && matches!(operation.class, Classification::Read)
                 {
                     registry_error(
@@ -498,9 +500,6 @@ impl<T: Output> Output for RegistryResponse<T> {
     }
 
     fn decode_response(op: &Operation, response: &Response) -> Result<Self, Box<Error>> {
-        if let Some(classified) = sources::classify_fallback(op, response) {
-            return Err(classified);
-        }
         if matches!(op.class, Classification::Read) && !op.sensitive {
             return T::decode_response(op, response).map(Self);
         }
@@ -591,15 +590,17 @@ fn withhold_registry_error(operation: &Operation, error: Error) -> Error {
         return error;
     }
     match error.api_error() {
-        Some(api) if api.observed_status().is_some() => Error::from_api(crate::ApiError::new(
-            operation.id,
-            api.observed_status(),
-            crate::error::SafeText::new(api.code(), &[]),
-            crate::error::SafeText::new("registry response withheld", &[]),
-            api.retryable(),
-        ))
-        .retain_status_visibility(Some(api))
-        .with_cause(error),
+        Some(api) if api.observed_status().is_some() => {
+            Error::from_api(crate::ApiError::new_copying(
+                api,
+                operation.id,
+                api.observed_status(),
+                crate::error::SafeText::new("registry response withheld", &[]),
+                api.retryable(),
+            ))
+            .retain_status_visibility(Some(api))
+            .retaining_response_chain(error)
+        }
         _ => error,
     }
 }
@@ -681,13 +682,11 @@ fn create_failure<T>(failure: Failure<T>, message: &'static str) -> Failure<T> {
     } else {
         message.to_owned()
     };
-    let error = registry_error(
-        api.map_or("", crate::ApiError::operation),
-        api.and_then(crate::ApiError::status),
-        api.map_or("", crate::ApiError::code),
-        &message,
-    )
-    .with_cause(error);
+    let replacement = match api {
+        Some(api) => Error::copying_api(api, &message),
+        None => registry_error("", None, "", &message),
+    };
+    let error = replacement.retaining_response_chain(error);
     Failure::new(error, partial, dispatch)
 }
 

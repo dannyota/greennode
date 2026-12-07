@@ -441,21 +441,37 @@ impl Client {
                 }
             }
             Err(failure) => {
-                if let Some(empty) = failure
+                let empty = match failure
                     .error()
                     .receipt_detail::<super::super::write_wire::EmptyWrite>()
                 {
+                    Ok(empty) => empty,
+                    Err(crate::error::terminal::Refused) => {
+                        let (error, _, dispatch) = failure.into_parts();
+                        return Err(Failure::new(error.into_terminal(), None, dispatch));
+                    }
+                };
+                if let Some(empty) = empty {
                     let mut sources = target.sources.clone();
                     sources.extend(&empty.0);
                     let probe = BucketTarget {
                         sources: &sources,
                         ..*target
                     };
-                    if let Some(error) = self
+                    match self
                         .probe_missing_bucket(ctx, &probe, change.op, evidence)
                         .await
                     {
-                        return Err(sent(error));
+                        Ok(Some(error)) => return Err(sent(error)),
+                        Ok(None) => {}
+                        Err(refusal) => {
+                            let (error, partial, dispatch) = failure.into_parts();
+                            return Err(Failure::new(
+                                error.into_terminal().with_cause(*refusal),
+                                partial,
+                                dispatch,
+                            ));
+                        }
                     }
                 }
                 Err(failure)

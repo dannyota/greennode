@@ -21,7 +21,7 @@ use super::super::{
 };
 
 mod raw;
-pub(super) use raw::{RawRead, attach_fallback_source, fallback_sources, text as read_text};
+pub(super) use raw::{FallbackTarget, RawRead, fallback_sources, text as read_text};
 
 const CAP: usize = 8 << 20;
 const MAX_PAGES: i64 = 50;
@@ -119,6 +119,22 @@ impl Read {
             self.id,
             status,
             SafeText::new(code, &[]),
+            SafeText::new(message, &[]),
+            retryable,
+        ))
+    }
+
+    fn api_copying(
+        self,
+        status: Option<u16>,
+        source: &ApiError,
+        message: &str,
+        retryable: bool,
+    ) -> Error {
+        Error::from_api(ApiError::new_copying(
+            source,
+            self.id,
+            status,
             SafeText::new(message, &[]),
             retryable,
         ))

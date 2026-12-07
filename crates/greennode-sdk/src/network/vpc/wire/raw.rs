@@ -20,51 +20,60 @@ use super::{CAP, Read, Style, read_deadline};
 
 const WITHHELD: &str = "security group response withheld";
 
-struct FallbackSource(SourceSet);
+pub(in crate::network::vpc) struct FallbackTarget(
+    pub(in crate::network::vpc) operation::RequestTarget,
+);
+crate::error::debug_record!(FallbackTarget unit);
 
-impl crate::error::ReceiptDetail for FallbackSource {}
+impl FallbackTarget {
+    pub(in crate::network::vpc) fn attach(
+        error: Error,
+        base: &Base,
+        operation: &Operation,
+        path: &[&str],
+    ) -> Error {
+        match operation::RequestTarget::new(
+            base,
+            operation.id,
+            operation.method.clone(),
+            operation.template,
+            path,
+            &[],
+        ) {
+            Ok(target) => error.with_private_detail(Self(target)),
+            Err(_) => error,
+        }
+    }
 
-pub(in crate::network::vpc) fn fallback_sources(error: &Error) -> Option<&SourceSet> {
-    error
-        .receipt_detail::<FallbackSource>()
-        .map(|source| &source.0)
+    pub(in crate::network::vpc) fn rule(
+        no_response: bool,
+    ) -> Option<crate::wire::product::options::FailureRule> {
+        crate::wire::product::options::FailureRule::range(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            StatusCode::from_u16(599).ok()?,
+            no_response,
+        )
+        .map(crate::wire::product::options::FailureRule::preserve_response_error)
+    }
 }
 
-pub(in crate::network::vpc) fn attach_fallback_source(
-    error: Error,
-    reply: &Response,
-    operation: &Operation,
-    (base, path): (&Base, &[&str]),
-    rules: (bool, bool, Retry),
-    evidence: &Evidence,
-) -> Error {
-    let source = (|| {
-        if !reply.status.is_server_error() {
-            return None;
-        }
-        let target = response_target(base, operation.template, path)?;
-        let classified = reply
-            .classify_with_source(
-                operation.id,
-                operation.success,
-                rules,
-                &[reply.status],
-                evidence,
-            )
-            .err()?;
-        let proof = classified.classified_source()?.for_target(
-            reply.status,
-            operation.id,
-            operation.method.as_str(),
-            operation.template,
-            &target,
-        )?;
-        Some(FallbackSource(proof.sources().ok()?.clone()))
-    })();
-    match source {
-        Some(source) => error.with_receipt_detail(source),
-        None => error,
-    }
+pub(in crate::network::vpc) fn fallback_sources(
+    error: &Error,
+) -> Result<Option<SourceSet>, crate::error::terminal::Refused> {
+    error.check_receipt_refusal()?;
+    let Some(target) = error.internal_detail::<FallbackTarget>() else {
+        return Ok(None);
+    };
+    let Some(status) = error
+        .api_error()
+        .and_then(|api| api.observed_response_status())
+        .and_then(|status| StatusCode::from_u16(status).ok())
+    else {
+        return Ok(None);
+    };
+    error
+        .declared_failure_sources(status, &target.0, |_| true)
+        .map_err(|_| crate::error::terminal::Refused)
 }
 
 pub(in crate::network::vpc) struct RawRead<'a> {
@@ -166,11 +175,15 @@ impl RawRead<'_> {
             report_redirect: protected,
             retry_config: retry::Config::default(),
         };
+        let mut options = *options;
+        if read.fallback_server_error && query.is_empty() {
+            options.failure_rule = FallbackTarget::rule(false);
+        }
         let reply = operation::execute_raw(
             runtime,
             base,
             &operation,
-            options,
+            &options,
             &path,
             query,
             RouteAuth::Bearer(session.bearer_source()),
@@ -189,8 +202,8 @@ impl RawRead<'_> {
                     && let Some(status) = api.observed_status()
                 {
                     return self.screen(
-                        read.api(Some(status), api.code(), WITHHELD, api.retryable())
-                            .retaining_response_proof(&err),
+                        read.api_copying(Some(status), api, WITHHELD, api.retryable())
+                            .retaining_response_mapping(err),
                     );
                 }
             }
@@ -204,38 +217,18 @@ impl RawRead<'_> {
             return Err(self.invalid(read));
         };
         let error = if protected && let Some(api) = error.api_error() {
-            read.api(api.observed_status(), api.code(), WITHHELD, api.retryable())
-                .retaining_response_proof(&error)
+            read.api_copying(api.observed_status(), api, WITHHELD, api.retryable())
+                .retaining_response_mapping(*error)
         } else {
             *error
         };
         let error = if read.fallback_server_error && query.is_empty() {
-            attach_fallback_source(
-                error,
-                &reply,
-                &operation,
-                (base, &path),
-                rules,
-                self.evidence,
-            )
+            FallbackTarget::attach(error, base, &operation, &path)
         } else {
             error
         };
         Err(self.screen(error))
     }
-}
-
-fn response_target(base: &Base, template: &str, path: &[&str]) -> Option<url::Url> {
-    let mut parts = template.split("{}");
-    let mut rendered = parts.next()?.to_owned();
-    for id in path {
-        rendered.push_str(id);
-        rendered.push_str(parts.next()?);
-    }
-    if parts.next().is_some() {
-        return None;
-    }
-    url::Url::parse(&base.route(&rendered, &[]).ok()?).ok()
 }
 
 #[expect(clippy::result_large_err, reason = "SDK errors are returned by value")]

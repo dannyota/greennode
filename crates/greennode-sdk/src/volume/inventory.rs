@@ -309,68 +309,6 @@ impl Client {
         Ok(current)
     }
 
-    pub(crate) async fn volume_absence_decision(
-        &self,
-        ctx: &RequestContext,
-        id: &str,
-        evidence: &mut Evidence,
-        sources: &SourceSet,
-    ) -> Result<(Result<Guarded<()>, Box<Error>>, SourceSet), Box<Error>> {
-        path_id(VOLUME.id, "VolumeID", id)?;
-        let project = self.project(ctx, evidence).await?;
-        let operation = VOLUME.operation(Reflection::Guard);
-        let route = crate::wire::product::decision::Route {
-            operation: operation.id,
-            method: operation.method.clone(),
-            template: operation.template,
-            product: "vserver",
-            probe_project: true,
-            recovery: operation.allow_recovery
-                && !matches!(operation.retry, crate::wire::product::redirect::Retry::Once),
-        };
-        let exchange = crate::wire::product::decision::Exchange::new(
-            &self.session,
-            ctx,
-            route,
-            Some(&project),
-            sources,
-        )?;
-        loop {
-            let pass = async {
-                let verified = exchange.verify(evidence).await?;
-                let result = self
-                    .read_inventory_source(
-                        ctx,
-                        VOLUME,
-                        &[&project, id],
-                        evidence,
-                        (&verified.options(), verified.source()),
-                        |raw, names| {
-                            Object::parse(raw, names)
-                                .map_err(|issue| VOLUME.decode_error(issue))?;
-                            Ok(())
-                        },
-                    )
-                    .await;
-                let mut joined = verified.sources().clone();
-                if let Ok(guarded) = &result {
-                    joined = verified.joined(guarded.sources()?);
-                } else if let Err(error) = &result
-                    && let Some(absence) = error.absence_sources(VOLUME_ABSENCE, &[id])
-                {
-                    joined = verified.joined(&absence);
-                }
-                Ok::<_, Box<Error>>((result, joined))
-            }
-            .await;
-            match pass {
-                Ok((Err(_), _)) if exchange.restart() => continue,
-                Err(_) if exchange.restart() => continue,
-                other => break other,
-            }
-        }
-    }
-
     /// Reads the backing volume mapping.
     pub async fn get_underlying_volume(
         &self,
@@ -465,7 +403,9 @@ impl Client {
         .await
     }
 
-    async fn read_inventory_source<T: Serialize + crate::wire::product::output::PublicOutput>(
+    pub(super) async fn read_inventory_source<
+        T: Serialize + crate::wire::product::output::PublicOutput,
+    >(
         &self,
         ctx: &RequestContext,
         read: Read,

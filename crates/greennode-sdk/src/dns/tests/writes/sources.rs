@@ -421,6 +421,27 @@ async fn record_update_retires_superseded_qualifying_poll_proofs() {
 }
 
 #[tokio::test]
+async fn delete_confirmation_stops_on_truncated_response() {
+    let server = Server::start(vec![
+        response("200 OK", ZONE),
+        response("204 No Content", ""),
+        Response::RawClose(b"HTTP/1.1 404 Not Found\r\nContent-Length: 9\r\n\r\n{}".to_vec()),
+    ]);
+    let failure = rotating(&server, usize::MAX)
+        .delete_hosted_zone(
+            &RequestContext::new().0,
+            DeleteHostedZoneInput::new("zone-1"),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(server.requests(), 3);
+    assert_eq!(failure.write_dispatch(), WriteDispatch::MayHaveBeenSent);
+    assert_eq!(failure.error().class(), ErrorClass::NotSettled);
+    assert!(failure.error().receipt_refused());
+    assert_eq!(failure.error().api_error().unwrap().code(), "");
+}
+
+#[tokio::test]
 async fn delete_confirmation_rechecks_the_response_that_allowed_another_probe() {
     let ctx = RequestContext::new().0;
     let zone = Server::start(vec![

@@ -34,6 +34,66 @@ pub(super) fn message_has_phrase(message: &str, phrases: &[&[u8]]) -> bool {
     })
 }
 
+pub(super) fn classified_refusal(
+    child: &Child<'_>,
+    status: StatusCode,
+    body: &[u8],
+) -> Option<(bool, bool)> {
+    if !matches!(child.kind, "listener" | "pool")
+        || !matches!(status, StatusCode::BAD_REQUEST | StatusCode::CONFLICT)
+        || body.len() > 4096
+        || std::str::from_utf8(body).is_err()
+    {
+        return None;
+    }
+    #[derive(serde::Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Refusal {
+        message: String,
+    }
+    let refusal: Refusal = crate::wire::product::lossy::from_slice(body).ok()?;
+    let message = crate::go_text::go_lower(refusal.message.trim());
+    let parent = crate::go_text::go_lower(child.load_balancer);
+    let id = crate::go_text::go_lower(child.id);
+    let parent_busy = ["not ready", "updating", "creating", "deleting"]
+        .iter()
+        .any(|state| message == format!("load balancer id {parent} is {state}"));
+    let child_busy = if child.kind == "listener" {
+        message == format!("listener id {id} is not ready")
+    } else {
+        message == format!("pool id {id} is updating")
+    };
+    Some((
+        parent_busy || child_busy,
+        message.contains("is used in listener"),
+    ))
+}
+
+pub(super) fn busy_refusal(
+    child: &Child<'_>,
+    status: StatusCode,
+    body: &[u8],
+    evidence: &Evidence,
+) -> bool {
+    let scoped = matches!(child.kind, "listener" | "pool");
+    (!scoped || classified_refusal(child, status, body).is_some_and(|value| value.0 && !value.1))
+        && crate::wire::product::response::inspect_error_body_message(
+            body,
+            evidence.credentials(),
+            |message| {
+                message_has_phrase(
+                    message,
+                    &[
+                        b"is not ready",
+                        b"is updating",
+                        b"is creating",
+                        b"is deleting",
+                    ],
+                )
+            },
+        ) == Some(true)
+}
+
 pub(super) fn canonical_field<T: WireField>(
     fields: &Envelope<'_>,
     read: &Read,
@@ -391,9 +451,10 @@ impl Child<'_> {
         let Some(PoolInUseRefusal(_private_message)) = error.detail::<PoolInUseRefusal>() else {
             return error;
         };
-        let Some(PoolInUseSource(sources)) = error.receipt_detail::<PoolInUseSource>().cloned()
-        else {
-            return error;
+        let sources = match error.receipt_detail::<PoolInUseSource>() {
+            Ok(Some(PoolInUseSource(sources))) => sources.clone(),
+            Ok(None) => return error,
+            Err(crate::error::terminal::Refused) => return error.into_terminal(),
         };
         let id = safe_text(self.id, evidence);
         let reason = error
@@ -435,5 +496,41 @@ impl Child<'_> {
             self.operation, self.kind
         );
         Box::new(local(ErrorClass::NotSettled, &message, evidence).with_cause(cause))
+    }
+}
+
+#[cfg(test)]
+mod refusal_tests {
+    use super::*;
+
+    #[test]
+    fn in_use_refusal_retains_terminal_original() {
+        let child = Child {
+            operation: "loadbalancer.DeletePool",
+            kind: "pool",
+            read: Read {
+                id: "loadbalancer.GetPool",
+                route: "v2/{}/pools/{}",
+            },
+            ids: &[],
+            load_balancer: "lb-1",
+            id: "pool-1",
+        };
+        let error = Error::from_api(crate::ApiError::without_fallback(
+            "loadbalancer.DeletePool",
+            Some(409),
+            crate::error::SafeText::new("Conflict", &[]),
+            crate::error::SafeText::new("withheld", &[]),
+            false,
+        ))
+        .with_outer_detail(PoolInUseRefusal(crate::error::SafeText::new(
+            "pool in use",
+            &[],
+        )))
+        .with_cause(operation::unsafe_guard_response("loadbalancer.DeletePool"));
+        let result = child.in_use_refusal(error, &Evidence::new());
+        assert_eq!(result.class(), ErrorClass::Api);
+        assert_eq!(result.api_error().unwrap().code(), "Conflict");
+        assert!(result.receipt_refused());
     }
 }

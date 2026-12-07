@@ -8,9 +8,9 @@ use super::wire::{Family, Read, input_error};
 use crate::model::wire::go_json;
 use crate::wire::product::{
     evidence::Evidence,
-    guard::{AcknowledgedId, ReceiptClass, SourceSet},
+    guard::{AcknowledgedId, SourceSet},
     operation::{Operation, Reflection, RouteAuth, execute_raw},
-    options::{DispatchObservation, DispatchObserver, Options},
+    options::{DispatchObservation, DispatchObserver, FailureRule, Options},
     redirect::{Classification, Retry},
     retry,
     sender::Response,
@@ -278,6 +278,11 @@ impl Client {
             base,
             &operation,
             &Options {
+                failure_rule: if mutation.fallback_absence {
+                    FailureRule::statuses(&FALLBACK_STATUSES, false)
+                } else {
+                    None
+                },
                 subordinate_write: mutation.route == super::channel_writes::VALIDATE_ROUTE,
                 dispatch_observer: guard.dispatch.map(DispatchObservation),
                 target_lock: guard.target_lock,
@@ -320,15 +325,6 @@ impl Client {
                         .with_bad_request_absence(target, (prefix, suffix), id, error)
                         .classify_bad_request_absence(resource, id, evidence);
                 }
-                if mutation.fallback_absence
-                    && (response.status == StatusCode::BAD_REQUEST
-                        || response.status.is_server_error())
-                    && let Some(receipt) = response.clean_receipt()
-                    && let Ok(proof) = receipt.guard_source((), ReceiptClass::Ordinary, evidence)
-                    && let Ok(sources) = proof.sources()
-                {
-                    error = error.with_receipt_detail(FallbackSource(sources.clone()));
-                }
                 maybe_sent(screen_details(error, evidence))
             })?;
         Ok(Reply {
@@ -338,14 +334,44 @@ impl Client {
     }
 }
 
-struct FallbackSource(SourceSet);
+const fn fallback_statuses() -> [StatusCode; 101] {
+    let mut statuses = [StatusCode::BAD_REQUEST; 101];
+    let mut index = 1;
+    while index < statuses.len() {
+        statuses[index] = match StatusCode::from_u16(499 + index as u16) {
+            Ok(status) => status,
+            Err(_) => StatusCode::BAD_REQUEST,
+        };
+        index += 1;
+    }
+    statuses
+}
 
-impl crate::error::ReceiptDetail for FallbackSource {}
+const FALLBACK_STATUSES: [StatusCode; 101] = fallback_statuses();
 
-pub(super) fn fallback_sources(error: &Error) -> Option<&SourceSet> {
-    error
-        .receipt_detail::<FallbackSource>()
-        .map(|source| &source.0)
+pub(super) fn fallback_sources(
+    error: &Error,
+    base: &crate::endpoint::Base,
+    mutation: &Mutation,
+    path: &[&str],
+) -> Result<Option<SourceSet>, crate::error::terminal::LookupFailure> {
+    error.check_receipt_refusal()?;
+    let Some(status) = error
+        .api_error()
+        .and_then(crate::ApiError::observed_response_status)
+        .and_then(|status| StatusCode::from_u16(status).ok())
+    else {
+        return Ok(None);
+    };
+    let target = crate::wire::product::operation::RequestTarget::new(
+        base,
+        mutation.id,
+        mutation.method.clone(),
+        mutation.route,
+        path,
+        &[],
+    )?;
+    error.declared_failure_sources(status, &target, |_| true)
 }
 
 pub(super) struct GuardedBody<'a, T> {
@@ -430,6 +456,84 @@ mod receipt_tests {
         test_server::{Response, Server},
     };
     use crate::{Config, ConfigOptions, EndpointOverrides, Secret};
+
+    #[test]
+    fn fallback_rule_accepts_only_bad_request_and_server_errors() {
+        let rule = FailureRule::statuses(&FALLBACK_STATUSES, false).unwrap();
+        for status in 400..=599 {
+            let code = StatusCode::from_u16(status).unwrap();
+            assert_eq!(rule.permits(code), status == 400 || status >= 500);
+        }
+        assert!(!rule.permits_no_response());
+    }
+
+    #[tokio::test]
+    async fn fallback_source_refuses_terminal_capture_failure() {
+        let server = Server::start(vec![Response::Http {
+            status: "400 Bad Request".into(),
+            headers: vec![("Content-Length".into(), "2".into())],
+            body: b"{}".to_vec(),
+        }]);
+        let config = Config::new(
+            ConfigOptions::default()
+                .with_region("hcm-3".into())
+                .with_static_token(Secret::new("toy-initial"))
+                .with_endpoint_overrides(EndpointOverrides {
+                    monitor: Some(server.origin.clone()),
+                    ..EndpointOverrides::default()
+                }),
+        )
+        .unwrap();
+        config
+            .session()
+            .set_test_product_root(server.root_der.clone());
+        let client = Client::new(&config);
+        let mutation = Mutation {
+            fallback_absence: true,
+            retry: Retry::Repeatable,
+            ..Mutation::standard("monitor.TestFallback", "fixture/{}", &Method::DELETE)
+        };
+        let base = client.session.endpoints().monitor.as_ref().unwrap();
+        exit::scope(async {
+            let mut evidence = Evidence::for_write();
+            let error = client
+                .mutate::<()>(
+                    &RequestContext::new().0,
+                    &mutation,
+                    &["one"],
+                    None,
+                    &mut evidence,
+                )
+                .await
+                .err()
+                .unwrap()
+                .into_parts()
+                .0;
+            assert!(
+                fallback_sources(&error, base, &mutation, &["one"])
+                    .unwrap()
+                    .is_some()
+            );
+            assert!(
+                fallback_sources(&error, base, &mutation, &["other"])
+                    .unwrap()
+                    .is_none()
+            );
+            let other_method = Mutation {
+                fallback_absence: true,
+                ..Mutation::standard("monitor.TestFallback", "fixture/{}", &Method::GET)
+            };
+            assert!(
+                fallback_sources(&error, base, &other_method, &["one"])
+                    .unwrap()
+                    .is_none()
+            );
+            let refused = error
+                .with_cause(Error::new(ErrorClass::InvalidInput).with_outer_detail(RefusedGuard));
+            assert!(fallback_sources(&refused, base, &mutation, &["one"]).is_err());
+        })
+        .await;
+    }
 
     #[tokio::test]
     async fn monitor_write_decode_ignores_dropped_fields() {

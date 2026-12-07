@@ -159,7 +159,7 @@ impl Read {
             let visible_status = details
                 .status()
                 .and_then(|value| StatusCode::from_u16(value).ok());
-            let code = if details.code() == "InvalidResponse"
+            let code = if details.is_invalid_response()
                 && (self.style != Style::Nat || details.observed_status().is_none())
             {
                 "InvalidResponse"
@@ -519,7 +519,7 @@ impl Client {
                 let error = if read.style == Style::NatCatalogProject
                     && !terminal
                     && error.api_error().is_some_and(|api| {
-                        api.code() == "InvalidResponse" && api.observed_status().is_none()
+                        api.is_invalid_response() && api.observed_status().is_none()
                     }) {
                     read.invalid_as(evidence, "NAT response had invalid structure")
                 } else {
@@ -552,7 +552,7 @@ impl Client {
             } else if matches!(
                 error.class(),
                 ErrorClass::Cancelled | ErrorClass::DeadlineExceeded
-            ) || api.is_some_and(|api| api.code() == "InvalidResponse")
+            ) || api.is_some_and(ApiError::is_invalid_response)
             {
                 error
             } else if status.is_some() {

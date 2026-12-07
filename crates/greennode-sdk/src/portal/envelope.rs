@@ -107,7 +107,7 @@ pub(super) fn withheld(operation: &Operation, error: Error) -> Error {
     let api = error.api_error();
     if error.has_class(ErrorClass::InvalidConfig)
         || error.has_class(ErrorClass::InvalidInput)
-        || api.is_some_and(|api| api.code() == "InvalidResponse")
+        || api.is_some_and(ApiError::is_invalid_response)
     {
         return error;
     }

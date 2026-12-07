@@ -416,6 +416,11 @@ impl Client {
                     bytes::Bytes::new(),
                     Options {
                         terminal_redirect: true,
+                        failure_rule: FailureRule::range(
+                            StatusCode::INTERNAL_SERVER_ERROR,
+                            StatusCode::from_u16(599).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR),
+                            false,
+                        ),
                         ..source_options(parents)
                     },
                 ),
@@ -425,10 +430,15 @@ impl Client {
         let Err(original) = result else {
             return result;
         };
-        let Some((trigger, original_api)) = self
-            .fallback_sources(original.error(), &get, id)
-            .zip(original.error().api_error())
-        else {
+        let trigger = match self.fallback_sources(original.error(), &get, id) {
+            Ok(Some(trigger)) => trigger,
+            Ok(None) => return Err(original),
+            Err(refusal) => {
+                let (error, _, dispatch) = original.into_parts();
+                return Err(Failure::new(*refusal.into_error(error), None, dispatch));
+            }
+        };
+        let Some(original_api) = original.error().api_error() else {
             return Err(original);
         };
         let mut request_sources = parents.clone();

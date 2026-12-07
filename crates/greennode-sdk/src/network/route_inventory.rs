@@ -163,6 +163,23 @@ impl InventoryRead {
         self.api(status, "", VPN_WITHHELD, retryable, evidence)
     }
 
+    fn api_copying(
+        self,
+        status: Option<StatusCode>,
+        source: &ApiError,
+        message: &str,
+        retryable: bool,
+        evidence: &Evidence,
+    ) -> Error {
+        evidence.screen_error(Error::from_api(ApiError::new_copying(
+            source,
+            self.id,
+            status.map(|status| status.as_u16()),
+            SafeText::new(message, &[]),
+            retryable,
+        )))
+    }
+
     fn api(
         self,
         status: Option<StatusCode>,
@@ -367,18 +384,12 @@ impl Client {
                     }
                     return read
                         .vpn_refused(status, api.retryable(), evidence)
-                        .retaining_response_proof(&error);
+                        .retaining_response_mapping(error);
                 }
                 if status.is_some() {
                     return read
-                        .api(
-                            status,
-                            api.code(),
-                            ROUTE_TABLE_WITHHELD,
-                            api.retryable(),
-                            evidence,
-                        )
-                        .retaining_response_proof(&error);
+                        .api_copying(status, api, ROUTE_TABLE_WITHHELD, api.retryable(), evidence)
+                        .retaining_response_mapping(error);
                 }
             }
             evidence.screen_error(error)
@@ -400,20 +411,20 @@ impl Client {
                     let retryable = matches!(status.as_u16(), 429 | 502..=504);
                     return read
                         .vpn_refused(Some(status), retryable, evidence)
-                        .retaining_response_proof(&error);
+                        .retaining_response_mapping(*error);
                 }
                 if read.kind == ResponseKind::RouteTable
                     && let Some(api) = error.api_error()
                 {
                     return read
-                        .api(
+                        .api_copying(
                             Some(status),
-                            api.code(),
+                            api,
                             ROUTE_TABLE_WITHHELD,
                             api.retryable(),
                             evidence,
                         )
-                        .retaining_response_proof(&error);
+                        .retaining_response_mapping(*error);
                 }
                 evidence.screen_error(*error)
             })

@@ -213,9 +213,12 @@ impl Client {
                     } else {
                         failure.error().absence_sources(route, &[id])
                     };
-                    let Some(absence) = absence else {
-                        let error = Box::new(failure.into_parts().0);
-                        return Err(refusal(error));
+                    let absence = match absence {
+                        Ok(Some(absence)) => absence,
+                        Ok(None) => return Err(refusal(Box::new(failure.into_parts().0))),
+                        Err(guard) => {
+                            return Err(refusal(guard.into_error(failure.into_parts().0)));
+                        }
                     };
                     sources.extend(&absence);
                     (None, absence)
@@ -271,7 +274,7 @@ pub(super) fn preflight<T, O>(failure: Failure<T>, operation: &'static str) -> F
         return not_sent(error);
     }
     if let Some(api) = error.api_error()
-        && api.code() == "InvalidResponse"
+        && api.is_invalid_response()
     {
         return not_sent(api_error(
             operation,

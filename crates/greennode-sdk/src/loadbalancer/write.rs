@@ -5,9 +5,9 @@ use zeroize::Zeroizing;
 
 use crate::wire::product::{
     evidence::Evidence,
-    guard::{CleanReceipt, Guarded, ReceiptClass, SourceSet},
+    guard::{ReceiptClass, SourceSet},
     operation::{self, Operation, RouteAuth},
-    options::Options,
+    options::{FailureRule, Options},
     redirect::{Classification, Retry},
     response, retry,
     sender::Response,
@@ -145,28 +145,61 @@ pub(super) fn reject<O>(
         })
 }
 
-#[derive(Clone)]
-pub(super) struct BusyRefusal(Guarded<()>);
+pub(super) fn busy_rule() -> Option<FailureRule> {
+    FailureRule::range(
+        StatusCode::BAD_REQUEST,
+        StatusCode::from_u16(499).ok()?,
+        false,
+    )
+    .map(FailureRule::preserve_response_error)
+}
 
-impl crate::error::ReceiptDetail for BusyRefusal {}
-
-impl BusyRefusal {
-    pub(super) fn from_receipt(
-        receipt: CleanReceipt<'_>,
-        evidence: &Evidence,
-        busy: impl FnOnce(&str) -> bool,
-    ) -> Result<Option<Self>, Box<Error>> {
-        if response::inspect_error_message(&receipt, evidence.credentials(), busy) == Some(true) {
-            return receipt
-                .guard_source((), ReceiptClass::Ordinary, evidence)
-                .map(Self)
-                .map(Some);
-        }
-        Ok(None)
+pub(super) fn busy_capture_failure(
+    reply: &Response,
+    error: &Error,
+    evidence: &Evidence,
+    busy: impl FnOnce(&[u8], &Evidence) -> bool,
+) -> Option<Box<Error>> {
+    if !reply.status.is_client_error() || !error.receipt_refused() {
+        return None;
     }
+    let receipt = reply.clean_receipt()?;
+    if !busy(receipt.body(), evidence) {
+        return None;
+    }
+    receipt
+        .guard_source((), ReceiptClass::Ordinary, evidence)
+        .err()
+}
 
-    pub(super) fn sources(&self) -> Result<&SourceSet, Box<Error>> {
-        self.0.sources()
+impl Client {
+    pub(super) fn fallback_sources(
+        &self,
+        error: &Error,
+        (operation, method, route, ids): (&'static str, Method, &'static str, &[(&str, &str)]),
+        (project, evidence): (Option<&str>, &Evidence),
+        predicate: impl FnOnce(StatusCode, &[u8], &Evidence) -> bool,
+    ) -> Result<Option<SourceSet>, crate::error::terminal::LookupFailure> {
+        error.check_receipt_refusal()?;
+        let Some(status) = error
+            .api_error()
+            .and_then(ApiError::observed_response_status)
+            .and_then(|status| StatusCode::from_u16(status).ok())
+            .filter(StatusCode::is_client_error)
+        else {
+            return Ok(None);
+        };
+        let Some(project) = project else {
+            return Ok(None);
+        };
+        let Some(base) = self.session.endpoints().vlb.as_ref() else {
+            return Ok(None);
+        };
+        let path: Vec<_> = std::iter::once(project)
+            .chain(ids.iter().map(|(_, id)| *id))
+            .collect();
+        let target = operation::RequestTarget::new(base, operation, method, route, &path, &[])?;
+        error.declared_failure_sources(status, &target, |body| predicate(status, body, evidence))
     }
 }
 

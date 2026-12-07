@@ -176,7 +176,7 @@ struct CacheWire {
 #[serde(default, rename_all = "camelCase")]
 struct ReportWire {
     #[serde(deserialize_with = "nullable")]
-    data: BTreeMap<String, f64>,
+    data: BTreeMap<String, Option<f64>>,
     #[serde(deserialize_with = "nullable")]
     domain_name: String,
     #[serde(deserialize_with = "nullable")]
@@ -341,18 +341,19 @@ impl Client {
                     }
                     let malformed = || Box::new(REPORT.unexpected(200));
                     let text = data.as_deref().ok_or_else(malformed)?.get();
-                    let rows: Vec<ReportWire> =
+                    let rows: Vec<Option<ReportWire>> =
                         crate::wire::product::lossy::from_slice(text.as_bytes())
                             .map_err(|_| malformed())?;
                     let mut items = Vec::with_capacity(rows.len());
-                    for mut row in rows {
-                        let series = sorted(row.data).ok_or_else(malformed)?;
+                    for row in rows {
+                        let mut row = row.unwrap_or_default();
+                        let series = sorted(std::mem::take(&mut row.data)).ok_or_else(malformed)?;
                         let points = series
                             .into_iter()
                             .map(|(time, value)| {
                                 let mut point = Sample {
                                     time: Field::Value(time),
-                                    value: Field::Value(value),
+                                    value: Field::Value(value.unwrap_or_default()),
                                 };
                                 point.time.redact(evidence);
                                 point.value.redact(evidence);
@@ -410,13 +411,14 @@ impl Client {
                 }
                 let malformed = || Box::new(call.unexpected(200));
                 let text = data.as_deref().ok_or_else(malformed)?.get();
-                let rows: BTreeMap<String, CacheWire> =
+                let rows: BTreeMap<String, Option<CacheWire>> =
                     crate::wire::product::lossy::from_slice(text.as_bytes())
                         .map_err(|_| malformed())?;
                 let rows = sorted(rows).ok_or_else(malformed)?;
                 let output: Vec<_> = rows
                     .into_iter()
                     .map(|(time, row)| {
+                        let row = row.unwrap_or_default();
                         let mut point = CacheSample {
                             time: Field::Value(time),
                             cached: Field::Value(row.cached),
@@ -462,9 +464,15 @@ impl Client {
                     _reply.record_projection(&counts);
                     return Ok(counts);
                 }
-                let mut counts: Option<BTreeMap<String, Field<f64>>> =
+                let decoded_counts: Option<BTreeMap<String, Option<f64>>> =
                     crate::wire::product::lossy::from_slice(decoded.as_bytes())
                         .map_err(|_| malformed())?;
+                let mut counts = decoded_counts.map(|counts| {
+                    counts
+                        .into_iter()
+                        .map(|(key, value)| (key, Field::Value(value.unwrap_or_default())))
+                        .collect::<BTreeMap<_, _>>()
+                });
                 if let Some(counts) = &mut counts {
                     counts.retain(|key, value| {
                         value.redact(evidence);

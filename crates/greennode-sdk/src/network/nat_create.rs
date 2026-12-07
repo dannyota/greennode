@@ -261,7 +261,7 @@ impl Client {
             if result.as_ref().is_err_and(|error| {
                 error
                     .api_error()
-                    .is_some_and(|api| api.code() == "InvalidResponse")
+                    .is_some_and(crate::ApiError::is_invalid_response)
             }) {
                 output.nat_instance = None;
             }
@@ -445,13 +445,22 @@ impl Client {
             Err(failure) => {
                 let error = failure.into_parts().0;
                 match billing_resources::renewal_rejection(&error) {
-                    Some(RenewalRejection::WithSource(acknowledgement)) => {
+                    Ok(Some(RenewalRejection::WithSource(acknowledgement))) => {
                         settlement_sources.extend(acknowledgement)
                     }
-                    Some(RenewalRejection::WithoutSource) => return Err(error),
-                    None => {}
+                    Ok(Some(RenewalRejection::WithoutSource)) => return Err(error),
+                    Ok(None) => {}
+                    Err(crate::error::terminal::Refused)
+                        if error
+                            .internal_detail::<crate::wire::product::operation::BodyReadFailure>()
+                            .is_some() => {}
+                    Err(crate::error::terminal::Refused) => return Err(error.into_terminal()),
                 }
-                Some(error)
+                Some(if error.receipt_refused() {
+                    error.into_terminal()
+                } else {
+                    error
+                })
             }
         };
         let confirm = ctx.child_with_deadline(clock.monotonic_now() + RENEWAL_WAIT);
@@ -573,6 +582,86 @@ mod renewal_source_tests {
         }
     }
     #[tokio::test]
+    async fn truncated_renewal_write_refreshes_partial_before_returning_error() {
+        let account = r#"{"code":200,"data":{"accountId":12580}}"#;
+        let manual = r#"{"code":200,"data":{"data":[{"product":"vserver","artifactType":"nat","artifactId":"nat-1","status":"active","billingType":"PREPAID","channel":3,"renewType":"MANUAL","renewPeriod":null,"billingElements":[{"sku":"nat.s-standard","quantity":1}]}]}}"#;
+        let response = |body: &str| Response::Http {
+            status: "200 OK".into(),
+            headers: vec![("Content-Length".into(), body.len().to_string())],
+            body: body.as_bytes().to_vec(),
+        };
+        let server = Server::start(vec![
+            response(account),
+            Response::RawClose(b"HTTP/1.1 200 OK\r\nContent-Length: 20\r\n\r\n{}".to_vec()),
+            response(manual),
+        ]);
+        let options = ConfigOptions::default()
+            .with_region("hcm-3".into())
+            .with_clock(retry_clock())
+            .with_static_token(Secret::new("toy-token"));
+        let config =
+            Config::new(with_product_loopback(Product::Billing, options, &server)).unwrap();
+        let client = Client::new(&config);
+        let mut auto_renew = None;
+        let result = crate::wire::product::exit::scope(async {
+            client
+                .disable_nat_renewal(
+                    &RequestContext::new().0,
+                    "nat-1",
+                    "nat.s-standard",
+                    3,
+                    (&mut auto_renew, &SourceSet::default()),
+                    &mut Evidence::for_write(),
+                )
+                .await
+        })
+        .await;
+        let error = result.unwrap_err();
+        assert_eq!(error.class(), ErrorClass::Api);
+        assert_eq!(error.api_error().unwrap().code(), "InvalidResponse");
+        assert_eq!(auto_renew, Some(false));
+        assert_eq!(server.requests(), 3);
+    }
+
+    #[tokio::test]
+    async fn transport_renewal_write_refreshes_partial_before_returning_error() {
+        let account = r#"{"code":200,"data":{"accountId":12580}}"#;
+        let manual = r#"{"code":200,"data":{"data":[{"product":"vserver","artifactType":"nat","artifactId":"nat-1","status":"active","billingType":"PREPAID","channel":3,"renewType":"MANUAL","renewPeriod":null,"billingElements":[{"sku":"nat.s-standard","quantity":1}]}]}}"#;
+        let response = |body: &str| Response::Http {
+            status: "200 OK".into(),
+            headers: vec![("Content-Length".into(), body.len().to_string())],
+            body: body.as_bytes().to_vec(),
+        };
+        let server = Server::start(vec![response(account), Response::Close, response(manual)]);
+        let options = ConfigOptions::default()
+            .with_region("hcm-3".into())
+            .with_clock(retry_clock())
+            .with_static_token(Secret::new("toy-token"));
+        let config =
+            Config::new(with_product_loopback(Product::Billing, options, &server)).unwrap();
+        let client = Client::new(&config);
+        let mut auto_renew = None;
+        let result = crate::wire::product::exit::scope(async {
+            client
+                .disable_nat_renewal(
+                    &RequestContext::new().0,
+                    "nat-1",
+                    "nat.s-standard",
+                    3,
+                    (&mut auto_renew, &SourceSet::default()),
+                    &mut Evidence::for_write(),
+                )
+                .await
+        })
+        .await;
+        let error = result.unwrap_err();
+        assert_eq!(error.class(), ErrorClass::Api);
+        assert_eq!(error.api_error().unwrap().code(), "");
+        assert_eq!(auto_renew, Some(false));
+        assert_eq!(server.requests(), 3);
+    }
+
+    #[tokio::test]
     async fn nat_renewal_requires_the_rejection_source_even_when_the_code_is_screened() {
         let server = Server::start(
             [
@@ -613,13 +702,11 @@ mod renewal_source_tests {
                 .await
         })
         .await;
+        let error = result.unwrap_err();
         assert_eq!(server.requests(), 2);
         assert!(auto_renew.is_none());
-        assert!(
-            result
-                .unwrap_err()
-                .api_error()
-                .is_some_and(|error| error.code().is_empty())
-        );
+        assert_eq!(error.class(), ErrorClass::Api);
+        assert!(error.receipt_refused());
+        assert_eq!(error.api_error().unwrap().code(), "");
     }
 }

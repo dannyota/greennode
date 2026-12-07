@@ -33,7 +33,6 @@ RECEIPT_CONSUMERS = {
     "containerregistry/repository_writes.rs": {"wait_repository": ("target", "ConfirmationTarget")},
     "iam/policy_writes.rs": {"confirm_created_policy": ("receipt", "AcknowledgedId")},
     "loadbalancer/child_writes.rs": {"acknowledged_id": ("reply", "Response")},
-    "loadbalancer/write.rs": {"from_receipt": ("receipt", "CleanReceipt")},
     "loadbalancer/wire.rs": {"pool_in_use_refusal": ("receipt", "CleanReceipt")},
     "compute/server_writes.rs": {"create_id": ("reply", "Response")},
     "containerregistry/reads.rs": {"complete_absence": ("receipt", "Guarded")},

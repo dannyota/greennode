@@ -89,7 +89,13 @@ impl Client {
                 Ok(Some(acl)) => reads.sanitize(GET_ACL, acl).map_err(failure)?,
                 Ok(None) => return Err(failure(reads.invalid(ACL_STATE))),
                 Err(error) => {
-                    if let Some(trigger) = fallback_sources(&error)
+                    let trigger = match fallback_sources(&error) {
+                        Ok(trigger) => trigger,
+                        Err(crate::error::terminal::Refused) => {
+                            return Err(failure(reads.screen(error.into_terminal())));
+                        }
+                    };
+                    if let Some(trigger) = &trigger
                         && let Ok((acls, mut sources)) = reads
                             .complete_in(
                                 ctx,

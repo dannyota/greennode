@@ -94,6 +94,79 @@ impl std::fmt::Debug for DispatchObservation<'_> {
 }
 
 #[derive(Clone, Copy, Debug)]
+enum FailureStatuses {
+    Set(&'static [http::StatusCode]),
+    Range(http::StatusCode, http::StatusCode),
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct FailureRule {
+    statuses: FailureStatuses,
+    no_response: bool,
+    preserve_response_error: bool,
+    transport_screening: bool,
+}
+
+impl FailureRule {
+    pub(crate) fn statuses(
+        statuses: &'static [http::StatusCode],
+        no_response: bool,
+    ) -> Option<Self> {
+        statuses
+            .iter()
+            .all(|status| status.is_client_error() || status.is_server_error())
+            .then_some(Self {
+                statuses: FailureStatuses::Set(statuses),
+                no_response,
+                preserve_response_error: false,
+                transport_screening: false,
+            })
+    }
+
+    pub(crate) fn range(
+        first: http::StatusCode,
+        last: http::StatusCode,
+        no_response: bool,
+    ) -> Option<Self> {
+        (first.as_u16() >= 400 && last.as_u16() <= 599 && first <= last).then_some(Self {
+            statuses: FailureStatuses::Range(first, last),
+            no_response,
+            preserve_response_error: false,
+            transport_screening: false,
+        })
+    }
+
+    pub(crate) fn preserve_response_error(mut self) -> Self {
+        self.preserve_response_error = true;
+        self
+    }
+
+    pub(super) fn preserves_response_error(self) -> bool {
+        self.preserve_response_error
+    }
+
+    pub(crate) fn transport_screening(mut self) -> Self {
+        self.transport_screening = true;
+        self
+    }
+
+    pub(super) fn screens_transport_only(self) -> bool {
+        self.transport_screening
+    }
+
+    pub(crate) fn permits(self, status: http::StatusCode) -> bool {
+        match self.statuses {
+            FailureStatuses::Set(statuses) => statuses.contains(&status),
+            FailureStatuses::Range(first, last) => (first..=last).contains(&status),
+        }
+    }
+
+    pub(crate) fn permits_no_response(self) -> bool {
+        self.no_response
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
 pub(crate) struct Options<'a> {
     pub(crate) path_ids: PathIds,
     pub(crate) storage_bucket_segment: Option<usize>,
@@ -116,6 +189,7 @@ pub(crate) struct Options<'a> {
     pub(crate) dispatch_observer: Option<DispatchObservation<'a>>,
     pub(crate) receipt_policy: super::guard::ReceiptPolicy,
     pub(crate) receipt_class: super::guard::ReceiptClass,
+    pub(crate) failure_rule: Option<FailureRule>,
 }
 
 impl<'a> Options<'a> {
@@ -142,6 +216,7 @@ impl<'a> Options<'a> {
             dispatch_observer: None,
             receipt_policy: super::guard::ReceiptPolicy::All,
             receipt_class: super::guard::ReceiptClass::Ordinary,
+            failure_rule: None,
         }
     }
 
@@ -173,6 +248,37 @@ impl<'a> Options<'a> {
 mod tests {
     use super::Options;
     use crate::wire::product::guard::SourceSet;
+
+    #[test]
+    fn failure_rules_admit_only_declared_error_statuses() {
+        use super::FailureRule;
+        use http::StatusCode;
+
+        let set = FailureRule::statuses(&[StatusCode::FORBIDDEN], true).unwrap();
+        assert!(set.permits(StatusCode::FORBIDDEN));
+        assert!(!set.permits(StatusCode::NOT_FOUND));
+        assert!(set.permits_no_response());
+        let range = FailureRule::range(
+            StatusCode::BAD_REQUEST,
+            StatusCode::INTERNAL_SERVER_ERROR,
+            false,
+        )
+        .unwrap();
+        assert!(range.permits(StatusCode::NOT_FOUND));
+        assert!(!range.permits(StatusCode::SERVICE_UNAVAILABLE));
+        assert!(!range.permits_no_response());
+        assert!(FailureRule::statuses(&[StatusCode::OK], false).is_none());
+        assert!(FailureRule::statuses(&[StatusCode::FOUND], false).is_none());
+        assert!(FailureRule::range(StatusCode::FOUND, StatusCode::BAD_REQUEST, false).is_none());
+        assert!(
+            FailureRule::range(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                StatusCode::BAD_REQUEST,
+                false
+            )
+            .is_none()
+        );
+    }
 
     #[test]
     fn portal_user_id_requires_ascii_digits() {

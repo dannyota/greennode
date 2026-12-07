@@ -474,11 +474,16 @@ fn partial_failure(
 }
 
 fn unsettled_send(error: Error) -> Error {
+    let error = if error.receipt_refused() {
+        error.into_terminal()
+    } else {
+        error
+    };
     let status = error.api_error().and_then(ApiError::observed_status);
     let cause = if status.is_some_and(|status| (300..400).contains(&status)) {
         None
     } else {
-        Some(super::safe_error(CREATE, &error))
+        Some(super::safe_error(CREATE, error))
     };
     unsettled(cause)
 }
@@ -530,6 +535,7 @@ fn create_operation() -> Operation {
 
 #[cfg(test)]
 mod tests {
+    mod terminal;
     use super::*;
 
     use crate::{Config, ConfigOptions, EndpointOverrides, IamUserAuth, Secret, TestClock};

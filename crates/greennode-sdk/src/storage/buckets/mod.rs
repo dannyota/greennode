@@ -37,15 +37,17 @@ const GET: Read = Read::get(BUCKET_READ, GET_ROUTE);
 const BUCKET_ROUTE: &str = "internal/v1/ceph/projects/{}/buckets/{}";
 const BUCKET_ABSENCE: AbsenceRoute = AbsenceRoute::global(BUCKET_READ, "GET", GET_ROUTE);
 
-fn bucket_absence(error: &Error, target: &BucketTarget<'_>) -> Option<SourceSet> {
-    error
-        .absence_sources(BUCKET_ABSENCE, &target.path())
-        .or_else(|| {
-            error
-                .receipt_detail::<BucketAbsent>()?
-                .sources(target.region, target.project, target.bucket)
-                .cloned()
-        })
+fn bucket_absence(
+    error: &Error,
+    target: &BucketTarget<'_>,
+) -> Result<Option<SourceSet>, crate::error::terminal::LookupFailure> {
+    if let Some(source) = error.absence_sources(BUCKET_ABSENCE, &target.path())? {
+        return Ok(Some(source));
+    }
+    Ok(error
+        .receipt_detail::<BucketAbsent>()?
+        .and_then(|receipt| receipt.sources(target.region, target.project, target.bucket))
+        .cloned())
 }
 
 #[derive(Clone, Copy)]
@@ -256,11 +258,18 @@ impl Client {
         target: &BucketTarget<'_>,
         op: &'static str,
         evidence: &mut Evidence,
-    ) -> Option<Error> {
-        let absence = self.read_bucket_source(ctx, target, evidence).await.err()?;
+    ) -> Result<Option<Error>, Box<Error>> {
+        let Err(absence) = self.read_bucket_source(ctx, target, evidence).await else {
+            return Ok(None);
+        };
+        let proof = match bucket_absence(&absence, target) {
+            Ok(proof) => proof,
+            Err(refusal) => return Err(refusal.into_error(*absence)),
+        };
+        let Some(proof) = proof else { return Ok(None) };
         let mut sources = target.sources.clone();
-        sources.extend(&bucket_absence(&absence, target)?);
-        decide_with_sources(evidence, &sources, |_| (*absence).with_api_operation(op)).ok()
+        sources.extend(&proof);
+        decide_with_sources(evidence, &sources, |_| (*absence).with_api_operation(op)).map(Some)
     }
 
     async fn read_bucket_setting<T: serde::Serialize>(
@@ -300,18 +309,24 @@ impl Client {
         evidence: &mut Evidence,
         error: Box<Error>,
     ) -> Box<Error> {
-        if let Some(empty) = error.receipt_detail::<EmptyRead>() {
+        let empty = match error.receipt_detail::<EmptyRead>() {
+            Ok(empty) => empty,
+            Err(crate::error::terminal::Refused) => return Box::new((*error).into_terminal()),
+        };
+        if let Some(empty) = empty {
             let mut sources = target.sources.clone();
             sources.extend(&empty.0);
             let probe = BucketTarget {
                 sources: &sources,
                 ..*target
             };
-            if let Some(absence) = self
+            match self
                 .probe_missing_bucket(ctx, &probe, request.id, evidence)
                 .await
             {
-                return Box::new(absence);
+                Ok(Some(absence)) => return Box::new(absence),
+                Ok(None) => {}
+                Err(refusal) => return Box::new((*error).into_terminal().with_cause(*refusal)),
             }
         }
         error

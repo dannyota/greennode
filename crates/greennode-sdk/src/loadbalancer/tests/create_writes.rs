@@ -146,6 +146,9 @@ async fn create_uses_no_ambiguous_id_for_confirmation_and_rejects_truncated_404(
     assert_eq!(server.requests(), 2);
     let failure = client.create_load_balancer(&ctx, input).await.unwrap_err();
     assert_eq!(failure.error().class(), ErrorClass::NotSettled);
+    assert_eq!(failure.write_dispatch(), WriteDispatch::MayHaveBeenSent);
+    assert!(failure.error().receipt_refused());
+    assert_eq!(failure.error().api_error().unwrap().code(), "");
     assert_eq!(failure.partial().unwrap().load_balancer.uuid, "lb-1");
     assert_eq!(server.requests(), 5);
 }

@@ -391,21 +391,37 @@ impl Client {
                     fallback_error = None;
                 }
                 Err(error) => {
-                    if let Some(inventory) = error
+                    let inventory = match error
                         .error()
                         .receipt_detail::<RepositoryAbsentFromInventory>()
                     {
+                        Ok(inventory) => inventory,
+                        Err(crate::error::terminal::Refused) => {
+                            let (cause, _, dispatch) = error.into_parts();
+                            return Err(Failure::new(cause.into_terminal(), None, dispatch));
+                        }
+                    };
+                    if let Some(inventory) = inventory {
                         if absent {
                             return Ok(None);
                         }
                         carried = inventory.sources.clone();
                         fallback_error = Some(inventory.original.clone());
                     } else {
-                        let Some(proofs) = error.error().absence_sources(
+                        let proofs = match error.error().absence_sources(
                             AbsenceRoute::global(GET_REPOSITORY, "GET", REPOSITORY_DETAIL),
                             &[id],
-                        ) else {
-                            return Err(error);
+                        ) {
+                            Ok(Some(proofs)) => proofs,
+                            Ok(None) => return Err(error),
+                            Err(refusal) => {
+                                let (cause, _, dispatch) = error.into_parts();
+                                return Err(Failure::new(
+                                    *refusal.into_error(cause),
+                                    None,
+                                    dispatch,
+                                ));
+                            }
                         };
                         parents.extend(&proofs);
                         decide_with_sources(evidence, &parents, |_| ()).map_err(refused)?;

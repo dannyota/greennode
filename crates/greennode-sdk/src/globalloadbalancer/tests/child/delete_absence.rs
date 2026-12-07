@@ -78,6 +78,33 @@ async fn listener_delete_rejects_unproven_parent_404() {
 }
 
 #[tokio::test]
+async fn listener_delete_rejects_truncated_parent_404() {
+    let (client, glb, regional) = servers(
+        vec![Response::RawClose(
+            b"HTTP/1.1 404 Not Found\r\nContent-Length: 9\r\n\r\n{}".to_vec(),
+        )],
+        vec![],
+        true,
+        TOKEN,
+    );
+    let failure = client
+        .delete_listener(
+            &RequestContext::new().0,
+            DeleteListenerInput::new("glb-1", "listener-1"),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(failure.error().class(), ErrorClass::Api);
+    assert_eq!(
+        failure.error().api_error().unwrap().code(),
+        "InvalidResponse"
+    );
+    assert_eq!(failure.write_dispatch(), WriteDispatch::NotSent);
+    assert_eq!(glb.requests(), 1);
+    assert_eq!(regional.requests(), 0);
+}
+
+#[tokio::test]
 async fn listener_delete_rejects_unproven_child_preflight_404() {
     let f = child_fixture();
     let mut replies = catalog(&f);
@@ -196,4 +223,122 @@ async fn delete_pool_requires_complete_group_list_after_pool_disappears() {
         assert_eq!(glb.requests(), 13);
         assert_eq!(regional.requests(), 0);
     }
+}
+
+#[tokio::test]
+async fn listener_fallback_capture_refusal_keeps_original_server_error() {
+    let (client, glb, regional) = servers(
+        vec![response(
+            "500 Internal Server Error",
+            r#"{"code":"internal_error","message":"provider detail"}"#,
+        )],
+        vec![],
+        true,
+        TOKEN,
+    );
+    crate::wire::product::exit::scope(async {
+        let evidence = crate::wire::product::evidence::Evidence::new();
+        let _held: Vec<_> = (0..511)
+            .map(|_| evidence.retain_test_receipt("test.occupy", b"{}").unwrap())
+            .collect();
+        let failure = client
+            .delete_listener(
+                &RequestContext::new().0,
+                DeleteListenerInput::new("glb-1", "listener-1"),
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(glb.requests(), 1);
+        assert_eq!(regional.requests(), 0);
+        assert_eq!(failure.write_dispatch(), WriteDispatch::NotSent);
+        assert_eq!(failure.error().class(), ErrorClass::Api);
+        assert_eq!(failure.error().api_error().unwrap().code(), "ServerError");
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn listener_invalid_fallback_body_keeps_original_server_error() {
+    let (client, glb, regional) = servers(
+        vec![response("500 Internal Server Error", r#"{"code":[]}"#)],
+        vec![],
+        true,
+        TOKEN,
+    );
+    let failure = client
+        .delete_listener(
+            &RequestContext::new().0,
+            DeleteListenerInput::new("glb-1", "listener-1"),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(glb.requests(), 1);
+    assert_eq!(regional.requests(), 0);
+    assert_eq!(failure.write_dispatch(), WriteDispatch::NotSent);
+    assert_eq!(failure.error().class(), ErrorClass::Api);
+    assert_eq!(failure.error().api_error().unwrap().code(), "ServerError");
+}
+
+#[tokio::test]
+async fn listener_parent_404_capture_refusal_keeps_invalid_response() {
+    let (client, glb, regional) =
+        servers(vec![response("404 Not Found", "{}")], vec![], true, TOKEN);
+    crate::wire::product::exit::scope(async {
+        let evidence = crate::wire::product::evidence::Evidence::new();
+        let _held: Vec<_> = (0..511)
+            .map(|_| evidence.retain_test_receipt("test.occupy", b"{}").unwrap())
+            .collect();
+        let failure = client
+            .delete_listener(
+                &RequestContext::new().0,
+                DeleteListenerInput::new("glb-1", "listener-1"),
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(glb.requests(), 1);
+        assert_eq!(regional.requests(), 0);
+        assert_eq!(failure.write_dispatch(), WriteDispatch::NotSent);
+        assert_eq!(failure.error().class(), ErrorClass::Api);
+        assert_eq!(
+            failure.error().api_error().unwrap().code(),
+            "InvalidResponse"
+        );
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn listener_child_404_capture_refusal_stays_terminal() {
+    let fixture = child_fixture();
+    let mut replies = catalog(&fixture);
+    let (ready_tx, ready_rx) = tokio::sync::oneshot::channel();
+    let (proceed_tx, proceed_rx) = tokio::sync::oneshot::channel();
+    replies.push(Response::Gated {
+        ready: ready_tx,
+        proceed: proceed_rx,
+        response: b"HTTP/1.1 404 Not Found\r\nContent-Length: 2\r\n\r\n{}".to_vec(),
+    });
+    let (client, glb, regional) = servers(replies, vec![], true, TOKEN);
+    crate::wire::product::exit::scope(async {
+        let ctx = RequestContext::new().0;
+        let operation = client.delete_listener(&ctx, DeleteListenerInput::new("glb-1", "listener-1"));
+        tokio::pin!(operation);
+        let mut held = Vec::new();
+        tokio::select! {
+            result = &mut operation => panic!("operation ended before gated response: {}", result.is_ok()),
+            ready = ready_rx => { ready.unwrap(); }
+        }
+        let evidence = crate::wire::product::evidence::Evidence::new();
+        while let Some(receipt) = evidence.retain_test_receipt("test.occupy", b"{}") {
+            held.push(receipt);
+        }
+        assert!(!held.is_empty());
+        proceed_tx.send(()).unwrap();
+        let failure = operation.await.unwrap_err();
+        assert_eq!(glb.requests(), 4);
+        assert_eq!(regional.requests(), 0);
+        assert_eq!(failure.write_dispatch(), WriteDispatch::NotSent);
+        assert_eq!(failure.error().class(), ErrorClass::InvalidInput);
+        assert_eq!(failure.error().api_error().unwrap().code(), "InvalidResponse");
+    }).await;
 }

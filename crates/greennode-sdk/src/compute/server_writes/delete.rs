@@ -1,5 +1,6 @@
 use super::*;
-use crate::wire::product::{absence::AbsenceRoute, guard::Decision};
+use crate::volume::Retained;
+use crate::wire::product::guard::Decision;
 use std::collections::HashSet;
 
 #[expect(
@@ -246,7 +247,7 @@ impl Client {
                 if !input.delete_volumes {
                     let mut kept = Vec::with_capacity(ids.len());
                     for volume_id in ids {
-                        let (result, sources) = match self
+                        let (outcome, sources) = match self
                             .volume
                             .volume_absence_decision(
                                 ctx,
@@ -256,23 +257,28 @@ impl Client {
                             )
                             .await
                         {
-                            Ok(result) => result,
-                            Err(error)
-                                if crate::wire::product::decision::probe_status(&error)
-                                    .is_some() =>
-                            {
-                                kept.push(volume_id);
-                                continue;
-                            }
-                            Err(error) => {
+                            Ok(decided) => decided,
+                            Err(failure) => {
+                                let partial = failure
+                                    .read
+                                    .then(|| {
+                                        decide_with_sources(
+                                            &evidence,
+                                            &settlement_sources,
+                                            |decision| delete_output(decision, kept, false),
+                                        )
+                                        .ok()
+                                        .flatten()
+                                    })
+                                    .flatten();
                                 return Err(Failure::new(
                                     settlement_error(
                                         DELETE.id,
-                                        *error,
+                                        *failure.error,
                                         "read the volume to confirm it was kept",
                                         &evidence,
                                     ),
-                                    None,
+                                    partial,
                                     WriteDispatch::MayHaveBeenSent,
                                 ));
                             }
@@ -291,62 +297,8 @@ impl Client {
                         })?;
                         volume_sources.extend(&sources);
                         settlement_sources.extend(&sources);
-                        match result {
-                            Ok(_) => kept.push(volume_id),
-                            Err(error) => {
-                                if error
-                                    .message_id_absence_sources(VOLUME_ABSENCE, &[&volume_id])
-                                    .is_some()
-                                {
-                                    continue;
-                                }
-                                if let Some(source) =
-                                    error.absence_sources(VOLUME_ABSENCE, &[&volume_id])
-                                {
-                                    decide_with_sources(&evidence, &source, |_| ()).map_err(
-                                        |error| {
-                                            Failure::new(
-                                                *error,
-                                                None,
-                                                WriteDispatch::MayHaveBeenSent,
-                                            )
-                                        },
-                                    )?;
-                                    volume_sources.extend(&source);
-                                    settlement_sources.extend(&source);
-                                    kept.push(volume_id);
-                                    continue;
-                                }
-                                if !error.is_body_too_large()
-                                    && !error.is_credential_exhaustion()
-                                    && error.api_error().is_some_and(|api| {
-                                        api.code() != "InvalidResponse"
-                                            && api.observed_status() != Some(403)
-                                            && (crate::wire::product::operation::is_scoped_read_failure(&error)
-                                                || crate::wire::product::operation::retryable_confirmation_read(&error))
-                                    })
-                                {
-                                    kept.push(volume_id);
-                                    continue;
-                                }
-                                let partial = decide_with_sources(
-                                    &evidence,
-                                    &settlement_sources,
-                                    |decision| delete_output(decision, kept, false),
-                                )
-                                .ok()
-                                .flatten();
-                                return Err(Failure::new(
-                                    settlement_error(
-                                        DELETE.id,
-                                        *error,
-                                        "read the volume to confirm it was kept",
-                                        &evidence,
-                                    ),
-                                    partial,
-                                    WriteDispatch::MayHaveBeenSent,
-                                ));
-                            }
+                        if !matches!(outcome, Retained::Absent) {
+                            kept.push(volume_id);
                         }
                     }
                     ids = kept;
@@ -420,9 +372,6 @@ pub(super) fn delete_output(
     })
 }
 
-pub(super) const VOLUME_ABSENCE: AbsenceRoute =
-    AbsenceRoute::in_project("volume.GetVolume", "GET", "v2/{}/volumes/{}");
-
 pub(super) fn preflight_error(
     failure: Failure<()>,
     id: &str,
@@ -430,13 +379,19 @@ pub(super) fn preflight_error(
 ) -> Failure<super::DeleteServerOutput> {
     let error = failure.into_parts().0;
     if crate::wire::product::absence::is_not_found_diagnostic(&error) {
-        if error
-            .message_id_absence_sources(super::super::inventory::GET_SERVER_ABSENCE, &[id])
-            .is_some_and(|sources| decide_with_sources(evidence, &sources, |_| ()).is_ok())
-        {
-            return not_sent(crate::wire::product::absence::proven_not_found(
-                DELETE.id, evidence,
-            ));
+        match error.message_id_absence_sources(super::super::inventory::GET_SERVER_ABSENCE, &[id]) {
+            Ok(Some(sources)) if decide_with_sources(evidence, &sources, |_| ()).is_ok() => {
+                return not_sent(crate::wire::product::absence::proven_not_found(
+                    DELETE.id, evidence,
+                ));
+            }
+            Err(refusal) => {
+                return not_sent(refusal.map_preflight(error, |cause| {
+                    crate::wire::product::operation::unsafe_guard_response(DELETE.id)
+                        .with_cause(cause)
+                }));
+            }
+            _ => {}
         }
         return not_sent(crate::wire::product::operation::unsafe_guard_response(
             DELETE.id,

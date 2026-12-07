@@ -1,4 +1,4 @@
-use super::{ApiProvenance, SafeText};
+use super::{ApiProvenance, CodeOrigin, SafeText};
 
 /// Sanitized details of a failed service request.
 #[derive(Clone)]
@@ -8,6 +8,7 @@ pub struct ApiError {
     pub(super) status: Option<u16>,
     pub(super) code: String,
     pub(super) invalid_response: bool,
+    pub(super) code_origin: CodeOrigin,
     pub(super) message: String,
     pub(super) retryable: bool,
     pub(super) public_route: bool,
@@ -45,6 +46,7 @@ impl ApiError {
             status,
             code: code.to_owned(),
             invalid_response: code == "InvalidResponse",
+            code_origin: CodeOrigin::Local,
             message: message.0,
             retryable,
             public_route: false,
@@ -68,6 +70,7 @@ impl ApiError {
             operation,
             status,
             invalid_response: code.as_str() == "InvalidResponse",
+            code_origin: CodeOrigin::Local,
             code: code.0,
             message: message.0,
             retryable,
@@ -80,6 +83,27 @@ impl ApiError {
             display: Default::default(),
         }
     }
+    pub(crate) fn new_copying(
+        source: &ApiError,
+        operation: &'static str,
+        status: Option<u16>,
+        message: SafeText,
+        retryable: bool,
+    ) -> Self {
+        Self {
+            code: source.code.clone(),
+            invalid_response: source.invalid_response,
+            code_origin: source.code_origin,
+            ..Self::without_fallback(
+                operation,
+                status,
+                SafeText::new("", &[]),
+                message,
+                retryable,
+            )
+        }
+    }
+
     pub(crate) fn with_formatted_message(mut self) -> Self {
         self.message_is_formatted = true;
         self

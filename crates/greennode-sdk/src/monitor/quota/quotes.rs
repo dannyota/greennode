@@ -543,8 +543,10 @@ async fn require_absent(
         Err(error) => {
             let target =
                 crate::wire::product::absence::AbsenceRoute::global(reader.read.id, "GET", route);
-            let Some(proof) = error.absence_sources(target, &[]) else {
-                return Err(error);
+            let proof = match error.absence_sources(target, &[]) {
+                Ok(Some(proof)) => proof,
+                Ok(None) => return Err(error),
+                Err(refusal) => return Err(*refusal.into_error(error)),
             };
             reader
                 .sources

@@ -292,3 +292,33 @@ fn rule_action_diagnostics_omit_names_and_values() {
         assert_eq!(server.requests(), 0);
     }
 }
+
+#[test]
+fn truncated_toggle_401_reports_status_unconfirmed_after_one_read() {
+    for operation in ["enable-web-accelerator", "disable-web-accelerator"] {
+        let enable = operation.starts_with("enable");
+        let server = Server::start(vec![
+            reply(if enable { DISABLED } else { ACTIVE }),
+            Response::RawClose(
+                b"HTTP/1.1 401 Unauthorized\r\nContent-Type: application/json\r\nContent-Length: 100\r\n\r\n{\"a\""
+                    .to_vec(),
+            ),
+            reply(wire_fixture!("webaccelerator-not-found.json")),
+        ]);
+        let mut args = vec!["cdn", operation];
+        args.extend_from_slice(CONFIRMED);
+        let (status, stdout, stderr) = invoke(&args, &server, false, Some(KEY), true);
+        assert_eq!(status, ExitCode::from(1), "{operation}");
+        assert!(stdout.is_empty(), "{operation}");
+        let envelope: serde_json::Value = serde_json::from_slice(&stderr).unwrap();
+        assert_eq!(
+            envelope,
+            serde_json::json!({"error": {
+                "code": "StatusUnconfirmed",
+                "message": "cdn: CDN status change not confirmed: the toggle was sent, or may have been sent, but no read showed the CDN changing; read the CDN before doing anything else"
+            }}),
+            "{operation}"
+        );
+        assert_eq!(server.requests(), 3);
+    }
+}

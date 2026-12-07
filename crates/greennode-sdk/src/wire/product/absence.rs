@@ -8,6 +8,9 @@ use std::sync::Arc;
 use url::Url;
 use zeroize::Zeroizing;
 
+mod accessors;
+mod classified;
+pub(super) use classified::NoResponseProof;
 mod shapes;
 use shapes::{database_absence_matches, glb_absence_matches, message_id_matches};
 
@@ -237,7 +240,13 @@ pub(crate) struct CleanAbsence {
     proof: Option<ClassifiedSource>,
 }
 
-impl crate::error::ReceiptDetail for CleanAbsence {}
+impl crate::error::ReceiptDetail for CleanAbsence {
+    fn covers_declared_status(&self, status: Option<u16>) -> bool {
+        self.proof
+            .as_ref()
+            .is_some_and(|source| source.covers(status))
+    }
+}
 
 pub(super) struct AbsenceWitness(Arc<RequestDescriptor>);
 
@@ -248,15 +257,17 @@ enum AbsenceLayer<'a> {
     Receipt(&'a CleanAbsence),
 }
 
-fn absence_layer(error: &Error) -> Option<AbsenceLayer<'_>> {
-    error
-        .own_receipt_detail::<CleanAbsence>()
+fn absence_layer(
+    error: &Error,
+) -> Result<Option<AbsenceLayer<'_>>, crate::error::terminal::Refused> {
+    Ok(error
+        .own_receipt_detail::<CleanAbsence>()?
         .map(AbsenceLayer::Receipt)
         .or_else(|| {
             error
                 .own_detail::<AbsenceWitness>()
                 .map(|witness| AbsenceLayer::Witness(&witness.0))
-        })
+        }))
 }
 
 #[derive(Clone)]
@@ -264,6 +275,7 @@ pub(crate) struct ClassifiedSource {
     request: RequestIdentity,
     status: StatusCode,
     proof: Guarded<()>,
+    failure_rule: Option<super::options::FailureRule>,
     message_id_absence: bool,
     empty_absence: bool,
     database_absence: bool,
@@ -271,6 +283,21 @@ pub(crate) struct ClassifiedSource {
 }
 
 impl ClassifiedSource {
+    fn same_request(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.request.descriptor, &other.request.descriptor)
+    }
+
+    pub(super) fn declared_for(&self, status: StatusCode) -> bool {
+        self.status == status && self.failure_rule.is_some_and(|rule| rule.permits(status))
+    }
+
+    fn covers(&self, status: Option<u16>) -> bool {
+        status
+            .and_then(|status| StatusCode::from_u16(status).ok())
+            .is_some_and(|status| self.declared_for(status))
+            && self.proof.sources().is_ok()
+    }
+
     fn decides(&self, target: AbsenceRoute, ids: &[&str]) -> bool {
         is_not_found_status(self.status) && self.request.decides(target, ids)
     }
@@ -281,6 +308,7 @@ impl ClassifiedSource {
         proof: Guarded<()>,
         body: &[u8],
         content_type: &str,
+        failure_rule: Option<super::options::FailureRule>,
     ) -> Self {
         let message_id_absence = request
             .path
@@ -290,6 +318,7 @@ impl ClassifiedSource {
             request,
             status,
             proof,
+            failure_rule,
             message_id_absence,
             empty_absence: body.is_empty() && content_type.is_empty(),
             database_absence: database_absence_matches(body, content_type),
@@ -313,9 +342,13 @@ impl ClassifiedSource {
     }
 }
 
-struct ServerStatusProof(ClassifiedSource);
+struct ClassifiedStatusProof(ClassifiedSource);
 
-impl crate::error::ReceiptDetail for ServerStatusProof {}
+impl crate::error::ReceiptDetail for ClassifiedStatusProof {
+    fn covers_declared_status(&self, status: Option<u16>) -> bool {
+        self.0.covers(status)
+    }
+}
 
 pub(crate) fn envelope_reports_not_found(code: Option<&str>) -> bool {
     code.and_then(|code| code.parse::<u64>().ok()) == Some(404)
@@ -344,10 +377,17 @@ fn matches_message_id(message: &str, prefix: &str, suffix: &str, id: &str) -> bo
 
 impl Response {
     pub(crate) fn clean_request(&self) -> Option<CleanRequest> {
+        self.clean_request_with(self.reflection)
+    }
+
+    pub(super) fn clean_request_with(
+        &self,
+        screen: super::response::Screen,
+    ) -> Option<CleanRequest> {
         if self.terminal_guard_redirect || !self.approval_current() || !self.work.charge(0) {
             return None;
         }
-        self.reflection.clean()?;
+        screen.clean()?;
         self.request.as_ref()?.direct()
     }
 
@@ -373,7 +413,7 @@ impl Response {
         {
             return match receipt.classified() {
                 Ok(proof) => error.with_receipt_detail(BadRequestAbsence(proof)),
-                Err(refusal) => refusal.with_cause(error),
+                Err(refusal) => refusal.with_cause(error.without_authorizing_receipts()),
             };
         }
         error
@@ -393,7 +433,7 @@ impl Response {
     pub(crate) fn with_absence(&self, error: Error) -> Error {
         let error = match self.clean_absence() {
             Ok(absence) => error.with_clean_absence(absence),
-            Err(refusal) => refusal.with_cause(error),
+            Err(refusal) => refusal.with_cause(error.without_authorizing_receipts()),
         };
         self.with_terminal_guard_redirect(error)
     }
@@ -406,8 +446,10 @@ impl Error {
         id: &str,
         evidence: &Evidence,
     ) -> Self {
-        if self.receipt_detail::<BadRequestAbsence>().is_none() {
-            return self;
+        match self.receipt_detail::<BadRequestAbsence>() {
+            Ok(Some(_)) => {}
+            Ok(None) => return self,
+            Err(_) => return self.into_terminal(),
         }
         let advice = self.api_error().and_then(|api| {
             let message = format!(
@@ -423,36 +465,129 @@ impl Error {
         }
     }
 
-    pub(crate) fn retaining_response_proof(self, classified: &Error) -> Self {
-        let remapped = self
-            .retain_status_visibility(classified.api_error())
-            .with_clean_absence(classified.clean_absence_proof());
-        let remapped = match classified.classified_source() {
-            Some(source) if !is_not_found_status(source.status) => {
-                remapped.with_classified_source(source.clone())
-            }
-            _ => remapped,
-        };
-        super::operation::TerminalGuardRedirect::preserve(remapped, classified)
+    pub(crate) fn retaining_response_mapping(self, original: Error) -> Self {
+        match self.retaining_response_proof(&original) {
+            Ok(mapped) => mapped,
+            Err((_, mapped)) => (*mapped)
+                .into_terminal()
+                .with_cause(original.into_terminal()),
+        }
     }
 
-    pub(crate) fn clean_absence_proof(&self) -> Option<CleanAbsence> {
-        self.chain()
-            .find_map(absence_layer)
-            .map(|layer| match layer {
-                AbsenceLayer::Receipt(absence) => absence.clone(),
-                AbsenceLayer::Witness(witness) => CleanAbsence {
-                    witness: witness.clone(),
-                    proof: None,
-                },
-            })
+    pub(crate) fn retaining_response_chain(self, original: Error) -> Self {
+        match self.retaining_response_proof(&original) {
+            Ok(mapped) => mapped.with_cause(original),
+            Err((_, mapped)) => (*mapped)
+                .into_terminal()
+                .with_cause(original.into_terminal()),
+        }
+    }
+
+    pub(crate) fn retaining_response_proof(
+        self,
+        classified: &Error,
+    ) -> Result<Self, (crate::error::terminal::Refused, Box<Self>)> {
+        let attempt = |this: Self| -> Result<Self, (crate::error::terminal::Refused, Box<Self>)> {
+            let absence = match classified.clean_absence_proof() {
+                Ok(absence) => absence,
+                Err(refusal) => return Err((refusal, Box::new(this))),
+            };
+            let declared = match classified.classified_source() {
+                Ok(Some(source))
+                    if classified
+                        .api_error()
+                        .is_some_and(crate::ApiError::is_provider_invalid_response) =>
+                {
+                    Some(source)
+                }
+                _ => None,
+            };
+            let remapped = this
+                .retain_status_visibility(classified.api_error())
+                .with_clean_absence(absence);
+            let source = match classified.classified_source() {
+                Ok(source) => source,
+                Err(refusal) => return Err((refusal, Box::new(remapped))),
+            };
+            let remapped = match source {
+                Some(source) if !is_not_found_status(source.status) => {
+                    remapped.with_classified_source(source.clone())
+                }
+                _ => remapped,
+            };
+            let proof = match classified.receipt_detail::<NoResponseProof>() {
+                Ok(proof) => proof,
+                Err(refusal) => return Err((refusal, Box::new(remapped))),
+            };
+            let remapped = match proof {
+                Some(proof) => remapped.with_receipt_detail(proof.clone()),
+                None => remapped,
+            };
+            let remapped = classified::preserve_failure_markers(remapped, classified);
+            if let Some(source) = declared
+                && !remapped.holds_classified_source(source)
+            {
+                return Err((crate::error::terminal::Refused, Box::new(remapped)));
+            }
+            Ok(super::operation::TerminalGuardRedirect::preserve(
+                remapped, classified,
+            ))
+        };
+        attempt(self).map_err(|(refusal, mapped)| (refusal, Box::new((*mapped).into_terminal())))
+    }
+
+    fn holds_classified_source(&self, source: &ClassifiedSource) -> bool {
+        matches!(self.classified_source(), Ok(Some(held)) if held.same_request(source))
+    }
+
+    pub(crate) fn clean_absence_proof(
+        &self,
+    ) -> Result<Option<CleanAbsence>, crate::error::terminal::Refused> {
+        self.check_receipt_refusal()?;
+        for error in self.chain() {
+            if let Some(layer) = absence_layer(error)? {
+                return Ok(Some(match layer {
+                    AbsenceLayer::Receipt(absence) => absence.clone(),
+                    AbsenceLayer::Witness(witness) => CleanAbsence {
+                        witness: witness.clone(),
+                        proof: None,
+                    },
+                }));
+            }
+        }
+        Ok(None)
     }
 
     pub(crate) fn with_clean_absence(self, proof: Option<CleanAbsence>) -> Self {
         let Some(absence) = proof else {
             return self;
         };
-        if self.clean_absence_proof().is_some_and(|earlier| {
+        let declared = absence
+            .proof
+            .as_ref()
+            .is_some_and(|source| source.declared_for(source.status));
+        let refused = if declared {
+            self.local_receipt_refusal()
+        } else {
+            self.receipt_refused()
+        };
+        if refused {
+            return self.into_terminal();
+        }
+        let earlier = self.chain().find_map(|layer| {
+            layer
+                .unchecked_receipt_detail::<CleanAbsence>()
+                .cloned()
+                .or_else(|| {
+                    layer
+                        .own_detail::<AbsenceWitness>()
+                        .map(|witness| CleanAbsence {
+                            witness: witness.0.clone(),
+                            proof: None,
+                        })
+                })
+        });
+        if earlier.is_some_and(|earlier| {
             Arc::ptr_eq(&earlier.witness, &absence.witness)
                 && (earlier.proof.is_some() || absence.proof.is_none())
         }) {
@@ -480,6 +615,11 @@ impl Error {
         self.remove_details::<AbsenceWitness>(|_| true);
     }
 
+    pub(super) fn remove_classified_proofs(&mut self) {
+        self.remove_absence();
+        self.remove_receipt_details::<ClassifiedStatusProof>();
+    }
+
     pub(super) fn with_classified_source(self, source: ClassifiedSource) -> Self {
         if is_not_found_status(source.status) {
             self.with_clean_absence(Some(CleanAbsence {
@@ -487,111 +627,8 @@ impl Error {
                 proof: Some(source),
             }))
         } else {
-            self.with_receipt_detail(ServerStatusProof(source))
+            self.with_receipt_detail(ClassifiedStatusProof(source))
         }
-    }
-
-    pub(crate) fn classified_source(&self) -> Option<&ClassifiedSource> {
-        for error in self.chain() {
-            match absence_layer(error) {
-                Some(AbsenceLayer::Receipt(absence)) => {
-                    return absence.proof.as_ref();
-                }
-                Some(AbsenceLayer::Witness(_)) => return None,
-                None => {}
-            }
-            if let Some(proof) = error.own_receipt_detail::<ServerStatusProof>() {
-                return Some(&proof.0);
-            }
-        }
-        None
-    }
-
-    pub(crate) fn absence_sources(&self, target: AbsenceRoute, ids: &[&str]) -> Option<SourceSet> {
-        self.absence_receipt(target, ids)?
-            .proof
-            .sources()
-            .ok()
-            .cloned()
-    }
-
-    pub(crate) fn message_id_absence_sources(
-        &self,
-        target: AbsenceRoute,
-        ids: &[&str],
-    ) -> Option<SourceSet> {
-        let source = self.absence_receipt(target, ids)?;
-        source.message_id_absence.then_some(())?;
-        source.proof.sources().ok().cloned()
-    }
-
-    pub(crate) fn empty_absence_sources(
-        &self,
-        target: AbsenceRoute,
-        ids: &[&str],
-    ) -> Option<SourceSet> {
-        let source = self.absence_receipt(target, ids)?;
-        source.empty_absence.then_some(())?;
-        source.proof.sources().ok().cloned()
-    }
-
-    pub(crate) fn database_absence_sources(
-        &self,
-        target: AbsenceRoute,
-        ids: &[&str],
-    ) -> Option<SourceSet> {
-        let source = self.absence_receipt(target, ids)?;
-        source.database_absence.then_some(())?;
-        source.proof.sources().ok().cloned()
-    }
-
-    pub(crate) fn glb_absence_sources(
-        &self,
-        target: AbsenceRoute,
-        ids: &[&str],
-    ) -> Option<SourceSet> {
-        let source = self.absence_receipt(target, ids)?;
-        source.glb_absence.then_some(())?;
-        source.proof.sources().ok().cloned()
-    }
-
-    pub(crate) fn bad_request_absence_sources(
-        &self,
-        target: AbsenceRoute,
-        id: &str,
-    ) -> Option<SourceSet> {
-        if target.resource_ids() != Some(1) {
-            return None;
-        }
-        let proof = self.receipt_detail::<BadRequestAbsence>()?;
-        let sources = proof.0.sources().ok()?;
-        let mut receipts = sources.receipts();
-        let (Some(receipt), None) = (receipts.next(), receipts.next()) else {
-            return None;
-        };
-        receipt
-            .request()
-            .is_some_and(|request| request.decides(target, &[id]))
-            .then(|| sources.clone())
-    }
-
-    fn absence_receipt(&self, target: AbsenceRoute, ids: &[&str]) -> Option<&ClassifiedSource> {
-        if target.resource_ids() != Some(ids.len()) {
-            return None;
-        }
-        self.chain()
-            .filter_map(Error::own_receipt_detail::<CleanAbsence>)
-            .filter(|absence| {
-                absence
-                    .witness
-                    .matches(target.operation, target.method, target.route)
-            })
-            .find_map(|absence| {
-                absence
-                    .proof
-                    .as_ref()
-                    .filter(|proof| proof.decides(target, ids))
-            })
     }
 
     pub(crate) fn without_response_sources(mut self) -> Self {
@@ -658,67 +695,4 @@ pub(crate) fn is_not_found_diagnostic(error: &Error) -> bool {
 }
 
 #[cfg(test)]
-mod route_shape_tests {
-    use super::*;
-
-    #[test]
-    fn message_shape_requires_exact_complete_id() {
-        let valid =
-            r#"{"message":"The volume volume-1 was not found in the requested project inventory"}"#;
-        assert!(message_id_matches(valid.as_bytes(), "volume-1"));
-        for body in [
-            "{}",
-            r#"{"message":"The volume volume-12 was not found in the requested project inventory"}"#,
-            r#"{"message":"The volume volume-1 was not found in the requested project inventory","extra":1}"#,
-        ] {
-            assert!(!message_id_matches(body.as_bytes(), "volume-1"));
-        }
-    }
-
-    #[test]
-    fn message_shape_decodes_surrogates_and_rejects_invalid_utf8() {
-        let body = b"{\"message\":\"The volume volume-1 was not found in the requested project \\uD800 inventory\"}";
-        assert!(message_id_matches(body, "volume-1"));
-        let invalid = b"{\"message\":\"The volume volume-1 was not found in the requested project \xff inventory\"}";
-        assert!(!message_id_matches(invalid, "volume-1"));
-    }
-
-    #[test]
-    fn database_shape_requires_exact_fields_and_json_media_type() {
-        let valid = br#"{"code":404,"message":"not_found","errors":[{"message":"Resource not found","fieldError":null,"typeError":null,"action":null,"request":null}]}"#;
-        assert!(database_absence_matches(
-            valid,
-            "application/json; charset=utf-8"
-        ));
-        assert!(!database_absence_matches(valid, "text/plain"));
-        assert!(!database_absence_matches(
-            br#"{"code":404,"message":"not_found","errors":[]}"#,
-            "application/json"
-        ));
-        assert!(!database_absence_matches(br#"{"code":404,"message":"not_found","errors":[{"message":"Resource not found","fieldError":null,"fieldError":null,"typeError":null,"action":null,"request":null}]}"#, "application/json"));
-    }
-
-    #[test]
-    fn glb_shape_requires_valid_media_type_and_exact_envelope() {
-        let valid = br#"{"code":"global_load_balancer_not_found","error":"not found"}"#;
-        assert!(glb_absence_matches(
-            valid,
-            "application/json; charset=utf-8"
-        ));
-        assert!(glb_absence_matches(valid, "application/json; note=\"a;b\""));
-        assert!(glb_absence_matches(
-            valid,
-            "application/json; charset = utf-8;"
-        ));
-        assert!(!glb_absence_matches(valid, "application/json; @@=x"));
-        assert!(!glb_absence_matches(
-            valid,
-            r#"application/json; name="x\y"; name=xy"#
-        ));
-        assert!(!glb_absence_matches(valid, "text/plain"));
-        assert!(!glb_absence_matches(
-            br#"{"code":"global_load_balancer_not_found","error":"x","extra":1}"#,
-            "application/json"
-        ));
-    }
-}
+mod route_shape_tests;

@@ -18,16 +18,28 @@ pub use parts::{ApiError, LoginError, ServiceAccountLoginError};
 mod display;
 #[path = "error/provenance.rs"]
 mod provenance;
-pub(crate) use provenance::ApiProvenance;
+pub(crate) use provenance::{ApiProvenance, CodeOrigin};
+#[path = "error/receipts.rs"]
+mod receipts;
 #[path = "error/recovery.rs"]
 mod recovery;
 pub use recovery::{RecoveryAction, RecoveryAdvice};
+#[path = "wire/product/operation/terminal.rs"]
+pub(crate) mod terminal;
 
-pub(crate) trait ReceiptDetail: Any + Send + Sync {}
+pub(crate) trait ReceiptDetail: Any + Send + Sync {
+    fn covers_declared_status(&self, _status: Option<u16>) -> bool {
+        false
+    }
+}
 
 struct PrivateReceipt<T>(T);
 
-impl<T: ReceiptDetail> DetailValue for PrivateReceipt<T> {}
+impl<T: ReceiptDetail> DetailValue for PrivateReceipt<T> {
+    fn covers_declared_status(&self, status: Option<u16>) -> bool {
+        self.0.covers_declared_status(status)
+    }
+}
 
 impl<T> fmt::Debug for PrivateReceipt<T> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -349,7 +361,8 @@ impl Error {
             self.display_reflected || reflects(&zeroize::Zeroizing::new(self.to_string()));
     }
 
-    pub(crate) fn screen_public(self, reflects: &impl Fn(&str) -> bool) -> Self {
+    pub(crate) fn screen_public(mut self, reflects: &impl Fn(&str) -> bool) -> Self {
+        self.remove_response_sources();
         let mut error = self.screen_api(reflects);
         let mut node = Some(&mut error);
         while let Some(current) = node {
@@ -449,27 +462,22 @@ impl Error {
         error
     }
 
-    pub(crate) fn with_receipt_detail<T: ReceiptDetail>(self, detail: T) -> Self {
-        self.with_private_detail(PrivateReceipt(detail))
-    }
-
-    pub(crate) fn receipt_detail<T: ReceiptDetail>(&self) -> Option<&T> {
-        self.chain().find_map(Self::own_receipt_detail)
-    }
-
-    pub(crate) fn own_receipt_detail<T: ReceiptDetail>(&self) -> Option<&T> {
-        self.own_detail::<PrivateReceipt<T>>()
-            .map(|receipt| &receipt.0)
-    }
-
-    pub(crate) fn remove_receipt_details<T: ReceiptDetail>(&mut self) {
-        self.remove_details::<PrivateReceipt<T>>(|_| true);
-    }
-
     pub(crate) fn remove_private_details(&mut self) {
         let mut error = Some(self);
         while let Some(node) = error {
             if node.detail.as_ref().is_some_and(Detail::is_private) {
+                node.detail = None;
+            }
+            error = node.cause.0.as_deref_mut();
+        }
+    }
+
+    fn remove_response_sources(&mut self) {
+        let mut error = Some(self);
+        while let Some(node) = error {
+            if node.detail.as_ref().is_some_and(Detail::is_private)
+                && node.own_detail::<CredentialExhaustion>().is_none()
+            {
                 node.detail = None;
             }
             error = node.cause.0.as_deref_mut();
@@ -484,7 +492,7 @@ impl Error {
     }
 
     pub(crate) fn is_body_too_large(&self) -> bool {
-        self.detail::<BodyTooLarge>().is_some()
+        self.internal_detail::<BodyTooLarge>().is_some()
     }
     pub(crate) fn with_body_too_large(self) -> Self {
         self.with_outer_detail(BodyTooLarge)

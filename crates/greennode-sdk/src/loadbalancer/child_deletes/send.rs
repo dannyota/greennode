@@ -9,9 +9,10 @@ impl Client {
         &self,
         ctx: &RequestContext,
         child: &Child<'_>,
-        (sources, target_lock): (
+        (sources, target_lock, project_slot): (
             &SourceSet,
             Option<&crate::wire::product::target_lock::TargetLock>,
+            &mut Option<String>,
         ),
         evidence: &mut Evidence,
     ) -> Result<crate::wire::product::sender::Response, Failure<()>> {
@@ -24,6 +25,7 @@ impl Client {
             .require_project_id_with_evidence(ctx, evidence)
             .await
             .map_err(|error| not_sent(evidence.screen_error(*error)))?;
+        let project = project_slot.insert(project);
         let path: Vec<_> = std::iter::once(project.as_str())
             .chain(child.ids.iter().map(|(_, id)| *id))
             .collect();
@@ -59,6 +61,7 @@ impl Client {
             &operation,
             &Options {
                 target_lock,
+                failure_rule: super::super::write::busy_rule(),
                 ..Options::with_sources(sources)
             },
             &path,
@@ -83,62 +86,9 @@ impl Client {
             return Ok(reply);
         }
         let scoped = matches!(child.kind, "listener" | "pool");
-        let classified =
-            if scoped && matches!(status, StatusCode::BAD_REQUEST | StatusCode::CONFLICT) {
-                reply.clean_receipt().and_then(|receipt| {
-                    #[derive(serde::Deserialize)]
-                    #[serde(deny_unknown_fields)]
-                    struct Refusal {
-                        message: String,
-                    }
-                    if receipt.body().len() > 4096 || std::str::from_utf8(receipt.body()).is_err() {
-                        return None;
-                    }
-                    let refusal: Refusal =
-                        crate::wire::product::lossy::from_slice(receipt.body()).ok()?;
-                    let message = crate::go_text::go_lower(refusal.message.trim());
-                    let parent = crate::go_text::go_lower(child.load_balancer);
-                    let id = crate::go_text::go_lower(child.id);
-                    let parent_busy = ["not ready", "updating", "creating", "deleting"]
-                        .iter()
-                        .any(|state| message == format!("load balancer id {parent} is {state}"));
-                    let child_busy = if child.kind == "listener" {
-                        message == format!("listener id {id} is not ready")
-                    } else {
-                        message == format!("pool id {id} is updating")
-                    };
-                    Some((
-                        parent_busy || child_busy,
-                        message.contains("is used in listener"),
-                    ))
-                })
-            } else {
-                None
-            };
-        let busy = if status.is_client_error()
-            && (!scoped || classified.is_some_and(|value| value.0 && !value.1))
-        {
-            reply
-                .clean_receipt()
-                .map(|receipt| {
-                    BusyRefusal::from_receipt(receipt, evidence, |message| {
-                        message_has_phrase(
-                            message,
-                            &[
-                                b"is not ready",
-                                b"is updating",
-                                b"is creating",
-                                b"is deleting",
-                            ],
-                        )
-                    })
-                })
-                .transpose()
-                .map_err(|error| Failure::new(*error, None, WriteDispatch::MayHaveBeenSent))?
-                .flatten()
-        } else {
-            None
-        };
+        let classified = reply
+            .clean_receipt()
+            .and_then(|receipt| super::reply::classified_refusal(child, status, receipt.body()));
         let in_use = if child.kind == "pool" && classified.is_some_and(|value| value.1) {
             reply.clean_receipt().and_then(|receipt| {
                 let refusal = PoolInUseRefusal(crate::error::SafeText::new("", &[]));
@@ -159,7 +109,16 @@ impl Client {
                 evidence.credentials().is_empty(),
             )
             .map_err(|error| {
-                let mut error = screen(reply.with_absence(*error));
+                let error = reply.with_absence(*error);
+                if let Some(guard) = super::super::write::busy_capture_failure(
+                    &reply,
+                    &error,
+                    evidence,
+                    |body, evidence| super::reply::busy_refusal(child, status, body, evidence),
+                ) {
+                    return Failure::new(*guard, None, WriteDispatch::MayHaveBeenSent);
+                }
+                let mut error = screen(error);
                 if scoped {
                     let code = crate::ApiError::fallback_code(Some(status.as_u16()));
                     let message = if classified.is_some_and(|value| value.0 || value.1) {
@@ -177,9 +136,6 @@ impl Client {
                         error.with_outer_detail(in_use).with_receipt_detail(source),
                         evidence,
                     );
-                }
-                if let Some(busy) = busy {
-                    error = error.with_receipt_detail(busy);
                 }
                 Failure::new(error, None, WriteDispatch::MayHaveBeenSent)
             })?;

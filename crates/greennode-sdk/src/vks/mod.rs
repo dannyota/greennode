@@ -232,7 +232,7 @@ impl Client {
         .map(|(_, output)| output)
         .map_err(|failure| {
             read_failure(
-                safe_error(operation.id, failure.error())
+                safe_error(operation.id, failure.into_parts().0)
                     .screen_api(&|text| evidence.text_reflects(text)),
             )
         })
@@ -300,7 +300,7 @@ fn malformed(operation: &'static str) -> Error {
     )
 }
 
-fn safe_error(operation: &'static str, error: &Error) -> Error {
+fn safe_error(operation: &'static str, error: Error) -> Error {
     let class = error.class();
     if let Some(login) = error.login_error() {
         const REASON: &str = "authentication failed; details withheld";
@@ -336,5 +336,5 @@ fn safe_error(operation: &'static str, error: &Error) -> Error {
     } else {
         Error::new(class).with_cause(safe)
     };
-    safe.with_clean_absence(error.clean_absence_proof())
+    safe.retaining_response_mapping(error)
 }

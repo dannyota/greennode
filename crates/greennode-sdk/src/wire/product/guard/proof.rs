@@ -93,6 +93,10 @@ impl Proof {
         guard_refusal(self.id)
     }
 
+    pub(in crate::wire::product) fn body(&self) -> &[u8] {
+        &self.body
+    }
+
     pub(in crate::wire::product) fn request(&self) -> Option<&RequestIdentity> {
         self.request.as_ref()
     }

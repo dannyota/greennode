@@ -251,12 +251,16 @@ pub(crate) enum RenewalRejection<'a> {
     WithoutSource,
 }
 
-pub(crate) fn renewal_rejection(error: &Error) -> Option<RenewalRejection<'_>> {
-    let rejected = error.receipt_detail::<RejectedRenewal>()?;
-    Some(rejected.0.as_ref().map_or(
+pub(crate) fn renewal_rejection(
+    error: &Error,
+) -> Result<Option<RenewalRejection<'_>>, crate::error::terminal::Refused> {
+    let Some(rejected) = error.receipt_detail::<RejectedRenewal>()? else {
+        return Ok(None);
+    };
+    Ok(Some(rejected.0.as_ref().map_or(
         RenewalRejection::WithoutSource,
         RenewalRejection::WithSource,
-    ))
+    )))
 }
 
 #[expect(
@@ -452,8 +456,20 @@ async fn exchange(
     let reply = result.map_err(|failure| {
         let (error, _, dispatch) = failure.into_parts();
         let terminal = operation::TerminalGuardRedirect::is_in(&error);
+        let body_failure = error
+            .internal_detail::<operation::BodyReadFailure>()
+            .is_some();
         let error =
             operation::TerminalGuardRedirect::mark(withheld_error(op, error, evidence), terminal);
+        let error = if body_failure
+            && error
+                .internal_detail::<operation::BodyReadFailure>()
+                .is_none()
+        {
+            error.with_outer_detail(operation::BodyReadFailure)
+        } else {
+            error
+        };
         Failure::new(error, None, dispatch)
     })?;
     let dispatch = if op.method == Method::PUT {

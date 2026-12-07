@@ -155,8 +155,106 @@ const STATE: Shape<'static> = Shape::Object(&[
         shape: Shape::Any,
     },
     ShapeField {
+        name: "type",
+        shape: Shape::Any,
+    },
+    ShapeField {
+        name: "domainName",
+        shape: Shape::Any,
+    },
+    ShapeField {
+        name: "cdnDomain",
+        shape: Shape::Any,
+    },
+    ShapeField {
+        name: "cName",
+        shape: Shape::Any,
+    },
+    ShapeField {
         name: "status",
         shape: Shape::Any,
+    },
+    ShapeField {
+        name: "statusName",
+        shape: Shape::Any,
+    },
+    ShapeField {
+        name: "sslId",
+        shape: Shape::Any,
+    },
+    ShapeField {
+        name: "lbType",
+        shape: Shape::Any,
+    },
+    ShapeField {
+        name: "originHostHeader",
+        shape: Shape::Any,
+    },
+    ShapeField {
+        name: "failOverErrorCode",
+        shape: Shape::Any,
+    },
+    ShapeField {
+        name: "useSsl",
+        shape: Shape::Any,
+    },
+    ShapeField {
+        name: "useSmallFile",
+        shape: Shape::Any,
+    },
+    ShapeField {
+        name: "enableGzip",
+        shape: Shape::Any,
+    },
+    ShapeField {
+        name: "childrenRule",
+        shape: Shape::Any,
+    },
+    ShapeField {
+        name: "childrenAdvanceRule",
+        shape: Shape::Any,
+    },
+    ShapeField {
+        name: "upstreams",
+        shape: Shape::Array(&Shape::Object(&[
+            ShapeField {
+                name: "cdnUpstreamId",
+                shape: Shape::Any,
+            },
+            ShapeField {
+                name: "priority",
+                shape: Shape::Any,
+            },
+            ShapeField {
+                name: "ipaddress",
+                shape: Shape::Any,
+            },
+            ShapeField {
+                name: "status",
+                shape: Shape::Any,
+            },
+        ])),
+    },
+    ShapeField {
+        name: "defaultRuleAction",
+        shape: Shape::Array(&Shape::Object(&[
+            ShapeField {
+                name: "id",
+                shape: Shape::Any,
+            },
+            ShapeField {
+                name: "actionName",
+                shape: Shape::Any,
+            },
+            ShapeField {
+                name: "value",
+                shape: Shape::Any,
+            },
+            ShapeField {
+                name: "order",
+                shape: Shape::Any,
+            },
+        ])),
     },
 ]);
 
@@ -294,8 +392,9 @@ impl Client {
         cdn_id: &str,
         sources: &SourceSet,
         evidence: &mut Evidence,
+        poll: bool,
     ) -> Result<Guarded<WebDetail>, Failure<()>> {
-        let guard = super::wire::GuardCall(Call { id, ..GET_WEB });
+        let guard = super::wire::GuardCall(Call { id, ..GET_WEB }, poll);
         let mut user_uuids = Vec::new();
         let detail = self
             .call_guard_source(ctx, &guard, &[cdn_id], sources, evidence, |call, data| {

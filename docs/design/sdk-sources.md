@@ -83,8 +83,18 @@ requested target, and retains the body in its status-specific screening mode.
 The existing capture serves both `CleanAbsence` and other classified-status
 proofs. Capture shares one receipt identity and charge with any specialized
 consumer. A body failure, missing receipt, unclean or indeterminate screen,
-indirect reply, guard refusal or `InvalidResponse` authorizes no continuation.
-Wrappers preserve both the proof and terminal refusal markers across remapping.
+indirect reply, guard refusal or local `InvalidResponse` authorizes no
+continuation. A provider's code text is not a local refusal: on a declared reply
+it is ordinary diagnostic text beside the captured proof, and on an undeclared
+reply `InvalidResponse` stays refused. A declaration may keep the original
+service error above a refused capture, and may screen its receipt with the
+route's transport policy; neither supplies sources after a refusal. Wrappers
+preserve both the proof and terminal refusal markers across remapping. A
+remapper that copies the provider's code does so from the original's error
+value, which marks it a provider code, and a locally chosen text stays local. No
+stored state lifts the refusal: a provider `InvalidResponse` is refused unless a
+declared classified receipt for the same status sits on or above its layer, so
+stripping a receipt by any path refuses the code again.
 
 The consumer checks the declared status and expected request: operation, method,
 route, exact target and path IDs; the project segment comes from the session. It

@@ -605,7 +605,7 @@ fn sign_in_failures_keep_only_the_baseline_safe_details() {
     let exchange = Error::new(ErrorClass::Auth).with_service_login(
         crate::ServiceAccountLoginError::new(provider_marker, Some(401)),
     );
-    let error = safe_error(super::QUOTA, &exchange);
+    let error = safe_error(super::QUOTA, exchange);
     assert!(error.has_identity(ErrorClass::Auth));
     assert!(error.service_account_login_error().is_none());
     let api = error.api_error().unwrap();
@@ -616,7 +616,7 @@ fn sign_in_failures_keep_only_the_baseline_safe_details() {
 
     let login =
         Error::new(ErrorClass::Auth).with_login(LoginError::new(provider_marker, Some(200), true));
-    let error = safe_error(super::VERSIONS, &login);
+    let error = safe_error(super::VERSIONS, login);
     let login = error.login_error().unwrap();
     assert_eq!(login.status(), Some(200));
     assert!(login.captcha_suspected());

@@ -22,6 +22,7 @@ pub(in crate::wire::product) struct RouteInputs<'a> {
     pub(in crate::wire::product) decision: Option<&'a super::super::decision::Pass>,
     pub(in crate::wire::product) catalogue_guard: bool,
     pub(in crate::wire::product) terminal_redirect: bool,
+    pub(in crate::wire::product) failure_rule: Option<super::super::options::FailureRule>,
     #[cfg(test)]
     pub(in crate::wire::product) before_handoff: Option<&'a (dyn Fn() + Sync)>,
     #[cfg(any(test, feature = "test-support"))]

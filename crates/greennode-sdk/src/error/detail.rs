@@ -4,7 +4,11 @@ use zeroize::Zeroizing;
 
 type Value = dyn Any + Send + Sync;
 
-pub(crate) trait DetailValue: Any + Send + Sync + Debug {}
+pub(crate) trait DetailValue: Any + Send + Sync + Debug {
+    fn covers_declared_status(&self, _status: Option<u16>) -> bool {
+        false
+    }
+}
 
 impl DetailValue for String {}
 
@@ -19,6 +23,7 @@ impl DetailValue for usize {}
 trait Erased: Debug + Send + Sync {
     fn value(&self) -> &Value;
     fn value_mut(&mut self) -> &mut Value;
+    fn covers_declared_status(&self, status: Option<u16>) -> bool;
 }
 
 impl<T: DetailValue> Erased for T {
@@ -29,12 +34,17 @@ impl<T: DetailValue> Erased for T {
     fn value_mut(&mut self) -> &mut Value {
         self
     }
+
+    fn covers_declared_status(&self, status: Option<u16>) -> bool {
+        DetailValue::covers_declared_status(self, status)
+    }
 }
 
 pub(super) struct Detail {
     value: Box<dyn Erased>,
     withheld: bool,
     private: bool,
+    receipt: bool,
 }
 
 impl Detail {
@@ -47,11 +57,24 @@ impl Detail {
             value,
             withheld: false,
             private: false,
+            receipt: false,
         }
     }
 
     pub(super) fn mark_private(&mut self) {
         self.private = true;
+    }
+
+    pub(super) fn mark_receipt(&mut self) {
+        self.receipt = true;
+    }
+
+    pub(super) fn is_receipt(&self) -> bool {
+        self.receipt
+    }
+
+    pub(super) fn covers_declared_status(&self, status: Option<u16>) -> bool {
+        self.receipt && self.value.covers_declared_status(status)
     }
 
     pub(super) fn is_private(&self) -> bool {

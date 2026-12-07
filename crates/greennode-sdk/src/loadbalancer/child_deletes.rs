@@ -8,7 +8,7 @@ mod send;
 mod timing;
 mod types;
 pub(super) use reply::valid_progress;
-use reply::{Child, busy, message_has_phrase};
+use reply::{Child, busy};
 pub use types::*;
 
 use timing::{check_confirm_time, check_ready_time};
@@ -47,8 +47,6 @@ const LISTENERS: Read = Read {
 };
 const INTERVAL: Duration = Duration::from_secs(5);
 const BOUND: Duration = Duration::from_secs(10 * 60);
-
-use super::write::BusyRefusal;
 
 type ChildFailure<T> = Result<T, Failure<T>>;
 
@@ -266,22 +264,40 @@ impl Client {
         }
         let pool_sources = write_sources.clone();
 
+        let mut project = None;
         let first = self
             .send_child_delete(
                 ctx,
                 &child,
-                (&write_sources, bound.as_ref().map(|bound| &bound.lock)),
+                (
+                    &write_sources,
+                    bound.as_ref().map(|bound| &bound.lock),
+                    &mut project,
+                ),
                 &mut evidence,
             )
             .await;
-        match first {
-            Err(failure)
-                if let Some(busy) = failure.error().receipt_detail::<BusyRefusal>().cloned() =>
-            {
-                let busy_sources = busy
-                    .sources()
-                    .map_err(|error| Failure::new(*error, None, failure.write_dispatch()))?
-                    .clone();
+        let (first, busy) = match first {
+            Err(failure) => match self.fallback_sources(
+                failure.error(),
+                (child.operation, Method::DELETE, child.read.route, child.ids),
+                (project.as_deref(), &evidence),
+                |status, body, evidence| reply::busy_refusal(&child, status, body, evidence),
+            ) {
+                Ok(busy) => (Err(failure), busy),
+                Err(refusal) => {
+                    let (error, partial, dispatch) = failure.into_parts();
+                    (
+                        Err(Failure::new(*refusal.into_error(error), partial, dispatch)),
+                        None,
+                    )
+                }
+            },
+            Ok(reply) => (Ok(reply), None),
+        };
+        match (first, busy) {
+            (Err(failure), Some(busy)) => {
+                let busy_sources = busy;
                 let mut retry_gate = pool_sources;
                 retry_gate.extend(&busy_sources);
                 let retry_ready = self
@@ -339,7 +355,11 @@ impl Client {
                 self.send_child_delete(
                     ctx,
                     &child,
-                    (&retry_sources, bound.as_ref().map(|bound| &bound.lock)),
+                    (
+                        &retry_sources,
+                        bound.as_ref().map(|bound| &bound.lock),
+                        &mut project,
+                    ),
                     &mut evidence,
                 )
                 .await
@@ -347,7 +367,7 @@ impl Client {
                     Failure::new(failure.into_parts().0, None, WriteDispatch::MayHaveBeenSent)
                 })
             }
-            first => first,
+            (first, _) => first,
         }
         .map(drop)
         .map_err(|failure| {
@@ -430,16 +450,23 @@ impl Client {
                 if matches!(child.kind, "listener" | "pool")
                     && crate::wire::product::absence::is_not_found_diagnostic(&error)
                 {
-                    if error
+                    match error
                         .message_id_absence_sources(LOAD_BALANCER.absence(), &[child.load_balancer])
-                        .is_some_and(|sources| {
-                            decide_with_sources(evidence, &sources, |_| ()).is_ok()
-                        })
                     {
-                        return Box::new(crate::wire::product::absence::proven_not_found(
-                            child.operation,
-                            evidence,
-                        ));
+                        Ok(Some(sources))
+                            if decide_with_sources(evidence, &sources, |_| ()).is_ok() =>
+                        {
+                            return Box::new(crate::wire::product::absence::proven_not_found(
+                                child.operation,
+                                evidence,
+                            ));
+                        }
+                        Err(refusal) => {
+                            return Box::new(refusal.map_preflight(*error, |cause| {
+                                operation::unsafe_guard_response(child.operation).with_cause(cause)
+                            }));
+                        }
+                        _ => {}
                     }
                     return Box::new(operation::unsafe_guard_response(child.operation));
                 }
@@ -559,10 +586,16 @@ impl Client {
                 .await;
             check_confirm_time(ctx, &wait, clock, child, evidence)?;
             match status {
-                Err(error)
-                    if let Some(absence) =
-                        error.absence_sources(child.read.absence(), &path_values(child.ids)) =>
-                {
+                Err(error) => {
+                    let absence = match error
+                        .absence_sources(child.read.absence(), &path_values(child.ids))
+                    {
+                        Ok(Some(absence)) => absence,
+                        Ok(None) => return Err(child.unconfirmed(evidence, *error)),
+                        Err(refusal) => {
+                            return Err(child.unconfirmed(evidence, *refusal.into_error(*error)));
+                        }
+                    };
                     let lb = self
                         .read_progress(
                             &wait,
@@ -594,7 +627,6 @@ impl Client {
                     }
                     continuation = decision;
                 }
-                Err(error) => return Err(child.unconfirmed(evidence, *error)),
                 Ok(status) => {
                     let status_sources = status
                         .sources()

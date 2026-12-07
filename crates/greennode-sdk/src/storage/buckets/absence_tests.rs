@@ -49,13 +49,18 @@ async fn a_bucket_absence_decides_only_its_exact_bucket() {
             target("project-1", "bucket-b", &sources),
             target("project-2", "bucket-a", &sources),
         ] {
-            assert!(bucket_absence(&error, &other).is_none());
+            assert!(bucket_absence(&error, &other).unwrap().is_none());
         }
         assert!(
-            decide_with_sources(&evidence, &bucket_absence(&error, &read).unwrap(), |_| ()).is_ok()
+            decide_with_sources(
+                &evidence,
+                &bucket_absence(&error, &read).unwrap().unwrap(),
+                |_| ()
+            )
+            .is_ok()
         );
         let public = evidence.screen_public_error(*error);
-        assert!(public.receipt_detail::<BucketAbsent>().is_none());
+        assert!(public.receipt_detail::<BucketAbsent>().unwrap().is_none());
     })
     .await;
     assert_eq!(server.requests(), 1);

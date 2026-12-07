@@ -373,7 +373,7 @@ fn failure_error(op: &'static str, failure: Error, evidence: &Evidence) -> Error
     ) {
         failure
     } else if let Some(api) =
-        api.filter(|api| api.is_for_operation(op) && api.code() != "InvalidResponse")
+        api.filter(|api| api.is_for_operation(op) && !api.is_invalid_response())
     {
         let retryable =
             api.retryable() && status.is_none_or(|status| matches!(status, 429 | 502 | 503 | 504));

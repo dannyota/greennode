@@ -158,3 +158,64 @@ async fn protected_network_rebuild_preserves_class_when_the_status_is_hidden() {
         "v2/{}/secgroups/{}"
     ));
 }
+
+#[tokio::test]
+async fn route_inventory_invalid_response_keeps_safe_diagnostics() {
+    protected_inventory_invalid_response_keeps_safe_diagnostics(false).await;
+}
+
+#[tokio::test]
+async fn vpn_inventory_invalid_response_keeps_safe_diagnostics() {
+    protected_inventory_invalid_response_keeps_safe_diagnostics(true).await;
+}
+
+async fn protected_inventory_invalid_response_keeps_safe_diagnostics(vpn: bool) {
+    {
+        let server = Server::start(vec![response(
+            "403 Forbidden",
+            r#"{"code":"InvalidResponse","message":"provider detail"}"#,
+        )]);
+        let product = if vpn {
+            Product::Vnetwork
+        } else {
+            Product::Vserver
+        };
+        let config = Config::new(with_product_loopback(
+            product,
+            options().with_project_id("proj-1".into()),
+            &server,
+        ))
+        .unwrap();
+        let client = Client::new(&config);
+        let error = if vpn {
+            client
+                .list_vpn_connections(&RequestContext::new().0, ListVpnConnectionsInput::default())
+                .await
+                .unwrap_err()
+                .into_parts()
+                .0
+        } else {
+            client
+                .get_route_table(&RequestContext::new().0, GetRouteTableInput::new("route-1"))
+                .await
+                .unwrap_err()
+                .into_parts()
+                .0
+        };
+        assert_eq!(error.class(), ErrorClass::PermissionDenied);
+        let api = error.api_error().unwrap();
+        assert_eq!(
+            api.code(),
+            if vpn { "Forbidden" } else { "InvalidResponse" }
+        );
+        assert_eq!(
+            api.message(),
+            if vpn {
+                "VPN request failed; server details withheld"
+            } else {
+                "security group response withheld"
+            }
+        );
+        assert_eq!(server.requests(), 1);
+    }
+}

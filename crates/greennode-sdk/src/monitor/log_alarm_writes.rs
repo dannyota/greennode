@@ -345,7 +345,18 @@ impl Client {
                 )
                 .await;
             if let Err(failure) = delete {
-                if let Some(fallback) = fallback_sources(failure.error()).cloned() {
+                let Some(base) = self.session.endpoints().monitor.as_ref() else {
+                    return Err(failure);
+                };
+                let fallback = match fallback_sources(failure.error(), base, &DELETE, &[id]) {
+                    Ok(source) => source,
+                    Err(refusal) => {
+                        let (error, _, dispatch) = failure.into_parts();
+                        let error = refusal.map_terminal(error, |error| screen_details(error, &evidence));
+                        return Err(Failure::new(error, None, dispatch));
+                    }
+                };
+                if let Some(fallback) = fallback {
                     let mut trigger = preflight;
                     trigger.extend(&fallback);
                     if self
