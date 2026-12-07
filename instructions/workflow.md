@@ -38,6 +38,10 @@ Give standing answers for routine ambiguity: pick the safer reading, list the ch
 - Run one `make check` at a time per worktree. Do not start workers to repeat verification.
 - When two branches change the same file, the primary merges the first, rebases the second onto `master`, and sends a behavior-changing conflict resolution to review.
 
+## Shared files
+
+The primary is the integration owner of the workspace `Cargo.toml`, `Cargo.lock`, each crate's `Cargo.toml`, `crates/greennode-sdk/src/lib.rs`, `crates/greennode/src/cli.rs` and `src/services/mod.rs`, the `Makefile`, the workflows, and the AGENTS.md code map. A brief may hand a worker named lines or one named shared file for that task only; the brief says exactly which. The primary regenerates the lockfile when merging. A new shared type, or a change to one, lands before the tasks that depend on it.
+
 ## Reviews
 
 Match review depth to risk.

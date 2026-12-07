@@ -9,7 +9,7 @@ of copying it.
 | Why was a choice made?                        | [`adr/`](adr/README.md)                                                        |
 | What did the Go CLI do?                       | [vngcloud](https://github.com/dannyota/vngcloud) at tag `v1.8.7`, the baseline |
 | What does the repository implement now?       | Code and tests                                                                 |
-| What runs next?                               | [`plans/`](plans/)                                                             |
+| What runs next?                               | A plan under `plans/`, when one is open                                        |
 | How should documents and comments be written? | [`standards/engineering.md`](standards/engineering.md)                         |
 
 An accepted ADR wins over design text. A greennode design wins over the baseline
