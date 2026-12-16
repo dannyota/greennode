@@ -622,3 +622,18 @@ async fn unrelated_dirty_receipt_does_not_block_portal_reads() {
     );
     assert_eq!(server.requests(), 2);
 }
+
+#[test]
+fn standalone_user_info_refuses_reserved_keys() {
+    for input in [
+        r#"{"$serde_json::private::RawValue":1}"#,
+        r#"{"ordinary":1,"$serde_json::private::RawValue":2}"#,
+        r#"{"nested":[{"ordinary":1,"$serde_json::private::RawValue":2}]}"#,
+    ] {
+        assert!(serde_json::from_str::<UserInfo>(input).is_err());
+    }
+    assert!(
+        serde_json::from_str::<UserInfo>(r#"{"ordinary":"$serde_json::private::RawValue"}"#)
+            .is_ok()
+    );
+}

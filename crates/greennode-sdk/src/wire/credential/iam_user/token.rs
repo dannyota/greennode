@@ -370,6 +370,24 @@ mod tests {
     }
 
     #[test]
+    fn reserved_key_uses_malformed_token_error() {
+        let now = time::OffsetDateTime::UNIX_EPOCH;
+        let bad = br#"{"accessToken":"toy","expiresIn":3600,"$serde_json::private::RawValue":0}"#;
+        let malformed = b"{";
+        let rejected = decode(bad, now, Duration::ZERO).err().unwrap();
+        let expected = decode(malformed, now, Duration::ZERO).err().unwrap();
+        assert_eq!(rejected.reason(), expected.reason());
+        assert!(
+            decode(
+                br#"{"accessToken":"toy","expiresIn":3600}"#,
+                now,
+                Duration::ZERO
+            )
+            .is_ok()
+        );
+    }
+
+    #[test]
     fn token_schema_and_lifetime() {
         let now = time::OffsetDateTime::UNIX_EPOCH;
         assert!(

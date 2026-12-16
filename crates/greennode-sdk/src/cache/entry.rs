@@ -287,3 +287,28 @@ pub(crate) fn write_hook(
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+#[test]
+fn object_in_token_or_timestamp_slot_is_invalid() {
+    for slot in ["accessToken", "expiresAt", "obtainedAt"] {
+        for object in [
+            r#"{"$serde_json::private::RawValue":1,"x":2}"#,
+            r#"{"x":1,"$serde_json::private::RawValue":2}"#,
+        ] {
+            let mut fields = std::collections::BTreeMap::from([
+                ("accessToken", r#""toy""#),
+                ("expiresAt", r#""2100-01-01T00:00:00Z""#),
+                ("obtainedAt", r#""2020-01-01T00:00:00Z""#),
+            ]);
+            fields.insert(slot, object);
+            let raw = format!(
+                r#"{{"accessToken":{},"expiresAt":{},"obtainedAt":{}}}"#,
+                fields["accessToken"], fields["expiresAt"], fields["obtainedAt"]
+            );
+            assert!(decode(&crate::Secret::new(raw), OffsetDateTime::UNIX_EPOCH, None).is_none());
+        }
+    }
+    let valid = crate::Secret::new(r#"{"accessToken":"toy","expiresAt":"2100-01-01T00:00:00Z"}"#);
+    assert!(decode(&valid, OffsetDateTime::UNIX_EPOCH, None).is_some());
+}

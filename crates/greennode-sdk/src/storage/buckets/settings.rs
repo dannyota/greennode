@@ -685,3 +685,16 @@ fn change_failure<T>(failure: Failure<()>) -> Failure<T> {
     let (error, _, dispatch) = failure.into_parts();
     Failure::new(error, None, dispatch)
 }
+
+#[test]
+fn policy_read_keeps_reserved_key_as_text() {
+    for text in [
+        r#"{"ordinary":1,"$serde_json::private::RawValue":2}"#,
+        r#"{"ordinary":1}"#,
+    ] {
+        let body = serde_json::json!({"data": text}).to_string();
+        let envelope: Envelope = serde_json::from_str(&body).unwrap();
+        let output = policy(envelope, &Evidence::new()).unwrap();
+        assert!(output.policy == text);
+    }
+}

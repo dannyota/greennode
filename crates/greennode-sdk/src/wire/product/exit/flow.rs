@@ -650,13 +650,8 @@ pub(in crate::wire::product) fn validate(
         for (index, (key, value)) in url.query_pairs().enumerate() {
             let key = wipe_cow(key);
             let value = wipe_cow(value);
-            let normalized =
-                Zeroizing::new(crate::model::wire::go_json(value.as_bytes()).into_owned());
             slot.push_str(&format!("query[{index}]"));
-            if let Ok(raw) = serde_json::from_str::<&RawValue>(&normalized) {
-                check_json(raw, &mut slot, &check, 0)?;
-            }
-            check(&slot, Scalar::Text(&value))?;
+            check_query(&value, &mut slot, &check)?;
             use zeroize::Zeroize;
             slot.zeroize();
             drop(key);
@@ -681,6 +676,20 @@ pub(in crate::wire::product) fn validate(
         }
         Ok(())
     })
+}
+
+fn check_query(
+    value: &str,
+    slot: &mut String,
+    check: &impl Fn(&str, Scalar<'_>) -> Result<(), Box<Error>>,
+) -> Result<(), Box<Error>> {
+    let normalized = Zeroizing::new(crate::model::wire::go_json(value.as_bytes()).into_owned());
+    if !crate::go_json::has_reserved_key(normalized.as_bytes())
+        && let Ok(raw) = serde_json::from_str::<&RawValue>(&normalized)
+    {
+        check_json(raw, slot, check, 0)?;
+    }
+    check(slot, Scalar::Text(value))
 }
 
 #[cfg(test)]

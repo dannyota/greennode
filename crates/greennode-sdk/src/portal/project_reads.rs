@@ -321,6 +321,9 @@ fn normalize_numbers(value: &mut PortalValue) -> Result<(), &'static str> {
 impl<'de> Deserialize<'de> for UserInfo {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         let raw = <&serde_json::value::RawValue>::deserialize(deserializer)?;
+        if crate::go_json::has_reserved_key(raw.get().as_bytes()) {
+            return Err(de::Error::custom("invalid portal object"));
+        }
         Ok(Self {
             fields: super::envelope::decode_object(raw).map_err(de::Error::custom)?,
         })
