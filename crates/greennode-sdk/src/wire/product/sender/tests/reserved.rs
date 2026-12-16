@@ -171,65 +171,56 @@ async fn reserved_key_in_not_found_stream_or_bom_is_never_clean() {
     }
 }
 
-#[test]
-fn reserved_key_screen_uses_the_same_work_as_malformed_body() {
+#[tokio::test]
+async fn reserved_key_screen_uses_the_same_work_as_malformed_body() {
     let original = br#"{"ordinary":1,"$serde_json::private::RawValue":0}"#;
     let mut malformed = vec![b' '; original.len()];
-    malformed[0] = b'{';
+    malformed[..8].copy_from_slice(b"{invalid");
+    let mut view = vec![b' '; original.len()];
+    view[0] = b'{';
     let op = operation(Method::GET, redirect::Retry::Once);
-    let credentials = SentCredentials::default();
-    let reply = send::Reply {
-        status: http::StatusCode::FORBIDDEN,
-        headers: HeaderMap::new(),
-        body: malformed,
-    };
-    let regular = super::super::super::response::ScanBudget::new(original.len());
-    let reserved = super::super::super::response::ScanBudget::new(original.len());
-    let left = op.screen_reply(false, &reply, &credentials, &credentials, &regular, None);
-    let right = op.screen_reply(
-        false,
-        &reply,
-        &credentials,
-        &credentials,
-        &reserved,
-        Some(original),
-    );
-    assert_eq!(left, right);
-    assert_eq!(regular.spent(), reserved.spent());
-    let classify = |budget: &super::super::super::response::ScanBudget| {
-        super::super::super::response::with_budget(budget, || {
-            super::super::super::response::classify(
-                "test",
-                reply.status,
-                Bytes::copy_from_slice(&reply.body),
-                &[],
-                (true, false, redirect::Retry::Once),
-                &credentials,
-            )
-            .unwrap_err()
-        })
-    };
-    let baseline = classify(&regular);
-    let allowance = regular.spent();
-    for raw in [None, Some(original.as_slice())] {
-        let budget = super::super::super::response::ScanBudget::new(original.len());
-        assert!(budget.charge(budget.remaining() - allowance));
-        let screen = op.screen_reply(false, &reply, &credentials, &credentials, &budget, raw);
-        let error = classify(&budget);
-        assert_eq!(screen, left);
-        assert_eq!(error.class(), baseline.class());
-        assert_eq!(
-            error.api_error().unwrap().code(),
-            baseline.api_error().unwrap().code()
-        );
-        assert_eq!(
-            error.api_error().unwrap().status(),
-            baseline.api_error().unwrap().status()
-        );
-        assert_eq!(
-            error.api_error().unwrap().message(),
-            baseline.api_error().unwrap().message()
-        );
+    let credentials = SentCredentials::for_test(vec![Secret::new("toy-secret")]);
+    for acknowledgement in [false, true] {
+        let mut observations = Vec::new();
+        for (body, raw) in [
+            (malformed.as_slice(), None),
+            (view.as_slice(), Some(original.as_slice())),
+        ] {
+            let reply = send::Reply {
+                status: http::StatusCode::FORBIDDEN,
+                headers: HeaderMap::new(),
+                body: body.to_vec(),
+            };
+            let budget = super::super::super::response::ScanBudget::new(original.len());
+            let screen = op.screen_reply(false, &reply, &credentials, &credentials, &budget, raw);
+            let url = url::Url::parse("https://example.test/").unwrap();
+            crate::wire::product::exit::scope(async {
+                let response = super::super::Response::from_exchange(
+                    (
+                        reply,
+                        budget,
+                        true,
+                        raw.map(|bytes| zeroize::Zeroizing::new(bytes.to_vec())),
+                    ),
+                    screen,
+                    credentials.clone(),
+                    &op,
+                    (&url, false),
+                    &url,
+                    RouteInputs::default(),
+                );
+                let before = response.work.spent();
+                let result = if acknowledgement {
+                    response.check_opaque_acknowledgement("test").is_ok()
+                } else {
+                    response.check_discarded_acknowledgement("test").is_ok()
+                };
+                assert!(response.work.spent() > before);
+                observations.push((screen, result, response.work.spent()));
+            })
+            .await;
+        }
+        assert_eq!(observations[0], observations[1]);
     }
 }
 
@@ -368,9 +359,55 @@ async fn reserved_response_still_scans_original_credential_bytes() {
 }
 
 #[tokio::test]
+async fn unauthenticated_reserved_not_found_has_no_absence_proof() {
+    for body in [
+        br#"{"$serde_json::private::RawValue":0,"ordinary":1}"#.as_slice(),
+        br#"{"ordinary":1,"$serde_json::private::RawValue":0}"#,
+        b"{invalid",
+    ] {
+        let server = Server::start(vec![Response::Http {
+            status: "404 Not Found".into(),
+            headers: vec![("Content-Length".into(), body.len().to_string())],
+            body: body.to_vec(),
+        }]);
+        let (ctx, clock, deadline) = ctx();
+        let sleeper = Immediate::default();
+        crate::wire::product::exit::scope(async {
+            let reply = super::super::run(
+                Runtime {
+                    configured_credentials: None,
+                    client: &client(&server),
+                    ctx: &ctx,
+                    clock: &clock,
+                    deadline,
+                    sleeper: &sleeper,
+                    discovery: None,
+                    jitter: &mut || 0,
+                },
+                &operation(Method::GET, redirect::Retry::Once),
+                Auth::None,
+                &request(&server.origin),
+                RouteInputs {
+                    descriptor: Some(("test.read", "")),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+            assert!(reply.clean_absence().unwrap().is_none());
+        })
+        .await;
+    }
+}
+
+#[tokio::test]
 async fn reserved_not_found_never_confirms_absence_for_a_direct_request() {
     for (body, clean) in [
         (b"{}".as_slice(), true),
+        (
+            b"\x0c{\"a\":1,\"$serde_json::private::RawValue\":0}".as_slice(),
+            false,
+        ),
         (
             br#"{} {"$serde_json::private::RawValue":0,"ordinary":1}"#.as_slice(),
             false,

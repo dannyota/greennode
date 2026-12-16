@@ -530,7 +530,7 @@ async fn run_inner(
                     }
                 }
             }
-            let original_body = reserved::malformed_view(&mut result, auth);
+            let original_body = reserved::malformed_view(&mut result, auth, op);
             let reply_budget =
                 super::response::reply_budget(result.as_ref().map_or(0, |reply| reply.body.len()));
             let body_reflection = result.as_ref().map_or(Screen::Indeterminate, |reply| {

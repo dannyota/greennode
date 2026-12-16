@@ -337,6 +337,44 @@ fn client_with_bearer(server: &Server, bearer: &str) -> Client {
 }
 
 #[tokio::test]
+async fn user_info_accepts_many_empty_arrays() {
+    let body = format!(r#"{{"items":[{}]}}"#, vec!["[]"; 40_000].join(","));
+    let server = Server::start(vec![response("200 OK", body.as_bytes())]);
+    let output = client(&server)
+        .get_user_info(&RequestContext::new().0, GetUserInfoInput::default())
+        .await
+        .unwrap();
+    let PortalValue::Array(items) = &output.user_info.fields["items"] else {
+        panic!("expected array")
+    };
+    assert_eq!(items.len(), 40_000);
+    assert!(
+        items
+            .iter()
+            .all(|item| matches!(item, PortalValue::Array(values) if values.is_empty()))
+    );
+}
+
+#[tokio::test]
+async fn quota_list_accepts_many_empty_arrays() {
+    let body = format!(r#"[{{"items":[{}]}}]"#, vec!["[]"; 40_000].join(","));
+    let server = Server::start(vec![response("200 OK", body.as_bytes())]);
+    let output = client(&server)
+        .list_quota_used(&RequestContext::new().0, ListQuotaUsedInput::default())
+        .await
+        .unwrap();
+    let PortalValue::Array(items) = &output.items[0].fields["items"] else {
+        panic!("expected array")
+    };
+    assert_eq!(items.len(), 40_000);
+    assert!(
+        items
+            .iter()
+            .all(|item| matches!(item, PortalValue::Array(values) if values.is_empty()))
+    );
+}
+
+#[tokio::test]
 async fn user_info_uses_portal_get_and_keeps_api_keys() {
     let server = Server::start(vec![response("200 OK", USER)]);
     let (ctx, _) = RequestContext::new();

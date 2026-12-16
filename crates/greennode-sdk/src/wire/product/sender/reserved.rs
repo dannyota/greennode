@@ -12,9 +12,12 @@ pub(super) type Exchange = (
 pub(super) fn malformed_view(
     result: &mut Result<send::Reply, send::Error>,
     auth: Auth<'_>,
+    op: &super::Operation<'_>,
 ) -> Option<Zeroizing<Vec<u8>>> {
     let Ok(reply) = result else { return None };
-    if matches!(auth, Auth::None) || !crate::go_json::has_reserved_key(&reply.body) {
+    if !op.consumes_json(matches!(auth, Auth::None), reply.status)
+        || !crate::go_json::has_reserved_key(&reply.body)
+    {
         return None;
     }
     let mut malformed = vec![b' '; reply.body.len()];

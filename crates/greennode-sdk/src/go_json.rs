@@ -340,10 +340,14 @@ pub(crate) fn raw_message(body: &[u8]) -> Result<Option<&[u8]>, ()> {
     }
 }
 
+pub(crate) fn stream_preamble(bytes: &[u8]) -> &[u8] {
+    let bytes = bytes.trim_ascii_start();
+    bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(bytes)
+}
+
 #[allow(missing_docs)]
 pub fn has_reserved_key(bytes: &[u8]) -> bool {
-    let bytes = trim_start(bytes);
-    let bytes = bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(bytes);
+    let bytes = stream_preamble(bytes);
     let mut scan = Scanner::new();
     let mut key_start = None;
     let mut index = 0;
@@ -427,6 +431,7 @@ mod tests {
             br#"null {"$serde_json::private::RawValue":0}"#,
             b"\xef\xbb\xbf{\"$serde_json::private::RawValue\":0}",
             b" \n\xef\xbb\xbf{\"$serde_json::private::RawValue\":0}",
+            b"\x0c{\"a\":1,\"$serde_json::private::RawValue\":0}",
         ] {
             assert!(super::has_reserved_key(input));
         }

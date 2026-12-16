@@ -557,6 +557,13 @@ pub(crate) struct ProjectDiscovery {
 }
 
 impl sender::Operation<'_> {
+    pub(super) fn consumes_json(&self, opaque: bool, status: StatusCode) -> bool {
+        !opaque
+            || self.project_discovery.is_some()
+            || super::absence::is_not_found_status(status)
+            || self.catalogue_stream
+    }
+
     pub(super) fn screen_reply(
         &self,
         opaque: bool,
@@ -577,7 +584,9 @@ impl sender::Operation<'_> {
         };
         let matcher = BodyMatcher::shared(credentials, budget);
         let original = original_body.unwrap_or(&reply.body);
-        if let Some(project) = self.project_discovery {
+        if !self.consumes_json(opaque, reply.status) {
+            matcher.scan(original, false)
+        } else if let Some(project) = self.project_discovery {
             Evidence::screen_discovery_with(
                 &matcher,
                 original,
@@ -589,8 +598,6 @@ impl sender::Operation<'_> {
         } else if self.catalogue_stream {
             super::screened_discovery_stream_with(original, &reply.body, known, sent, true, budget)
                 .map_or(Screen::Indeterminate, |_| Screen::Clean)
-        } else if opaque {
-            matcher.scan(original, false)
         } else {
             Evidence::screen_peer_with(&matcher, original, &reply.body, true)
         }
