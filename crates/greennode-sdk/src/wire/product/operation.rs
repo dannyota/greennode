@@ -290,6 +290,9 @@ async fn send_route<T>(
             dispatch,
         )
     };
+    if !body.is_empty() && crate::go_json::has_reserved_key(&body) {
+        return Err(invalid());
+    }
     if path.iter().enumerate().any(|(index, id)| {
         if options.storage_bucket_segment == Some(index) {
             !super::options::allows_bucket(id)
@@ -803,6 +806,33 @@ mod tests {
     mod evidence;
     mod failures;
     pub(super) mod status_flags;
+
+    #[tokio::test]
+    async fn encoded_body_rejects_reserved_key_before_dispatch() {
+        let server = Server::start(vec![response("200 OK", br#"{"id":"one"}"#)]);
+        let failure = call_with_body(
+            &server,
+            &declaration(),
+            &["one"],
+            &[],
+            bytes::Bytes::from_static(br#"{"ordinary":1,"$serde_json::private::RawValue":0}"#),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(failure.error().class(), crate::ErrorClass::InvalidInput);
+        assert_eq!(server.requests(), 0);
+        assert!(
+            call_with_body(
+                &server,
+                &declaration(),
+                &["one"],
+                &[],
+                bytes::Bytes::from_static(br#"{"ordinary":"$serde_json::private::RawValue"}"#)
+            )
+            .await
+            .is_ok()
+        );
+    }
 
     #[tokio::test]
     async fn bearer_matching_static_json_headers_sends() {

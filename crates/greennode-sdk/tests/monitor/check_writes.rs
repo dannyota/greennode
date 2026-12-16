@@ -549,3 +549,37 @@ async fn toggle_confirmation_continues_after_clean_not_found() {
         assert_eq!(server.requests(), 4);
     }
 }
+
+#[tokio::test]
+async fn check_writes_reject_reserved_map_keys_before_requests() {
+    let server = Server::start(vec![response("201 Created", CHECK)]);
+    let (ctx, _) = RequestContext::new();
+    let api = client(&server);
+    let mut create = CreateCheckInput::new("Probe", "https://example.test/", vec!["loc-1".into()]);
+    create.headers.insert("!ordinary".into(), "value".into());
+    create
+        .headers
+        .insert("$serde_json::private::RawValue".into(), "value".into());
+    let failure = api.create_check(&ctx, create).await.unwrap_err();
+    assert_eq!(failure.error().class(), ErrorClass::InvalidInput);
+    assert_eq!(failure.write_dispatch(), WriteDispatch::NotSent);
+    assert_eq!(server.requests(), 0);
+    let mut update = UpdateCheckInput::new("chk-1");
+    update.query = Some(
+        [
+            ("!ordinary".into(), "value".into()),
+            ("$serde_json::private::RawValue".into(), "value".into()),
+        ]
+        .into_iter()
+        .collect(),
+    );
+    let failure = api.update_check(&ctx, update).await.unwrap_err();
+    assert_eq!(failure.error().class(), ErrorClass::InvalidInput);
+    assert_eq!(failure.write_dispatch(), WriteDispatch::NotSent);
+    assert_eq!(server.requests(), 0);
+    let mut valid = CreateCheckInput::new("Probe", "https://example.test/", vec!["loc-1".into()]);
+    valid
+        .headers
+        .insert("!ordinary".into(), "$serde_json::private::RawValue".into());
+    assert!(api.create_check(&ctx, valid).await.is_ok());
+}

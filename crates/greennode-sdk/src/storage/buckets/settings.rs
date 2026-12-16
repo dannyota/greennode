@@ -308,6 +308,7 @@ impl Client {
         input: PutBucketPolicyInput,
     ) -> Result<PutBucketPolicyOutput, Failure<PutBucketPolicyOutput>> {
         crate::wire::product::exit::finish!("storage.PutBucketPolicy", async {
+            policy::check_policy(PUT_POLICY.op, &input.policy).map_err(|error| not_sent(*error))?;
             #[cfg(any(test, feature = "test-support"))]
             self.session.record_origin_input(
                 &(
@@ -318,7 +319,6 @@ impl Client {
                 ),
                 None,
             );
-            policy::check_policy(PUT_POLICY.op, &input.policy).map_err(|error| not_sent(*error))?;
             let mut evidence = self.write_evidence();
             self.put_bucket_setting(
                 ctx,

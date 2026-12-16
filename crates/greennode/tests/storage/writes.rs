@@ -398,3 +398,62 @@ fn bucket_policy_file_guard_precedes_read_only() {
     assert!(stdout.is_empty());
     assert_eq!(server.requests(), 0);
 }
+
+#[test]
+fn bucket_policy_reserved_key_is_invalid_inline_and_file() {
+    let policy = r#"{"Statement":[{"Effect":"Allow","Principal":"user","Action":"read","Resource":"bucket"}]}"#.replacen(
+        '{',
+        r#"{"ordinary":1,"$serde_json::private::RawValue":0,"#,
+        1,
+    );
+    let dir = TestDirectory::new();
+    let path = dir.join("policy.json");
+    std::fs::write(&path, &policy).unwrap();
+    let file = format!("file://{}", path.display());
+    for input in [&policy, &file] {
+        let server = Server::start(Vec::new());
+        let (status, stdout, stderr) = run(
+            &[
+                "--output",
+                "json",
+                "--project-id",
+                "proj-s1",
+                "storage",
+                "put-bucket-policy",
+                "--bucket",
+                "bucket-a",
+                "--policy",
+                input,
+            ],
+            &server,
+        );
+        assert_eq!(status, ExitCode::from(2));
+        assert!(stdout.is_empty());
+        let error: serde_json::Value = serde_json::from_slice(&stderr).unwrap();
+        assert_eq!(error["error"]["code"], "InvalidUsage");
+        assert_eq!(server.requests(), 0);
+        let output = std::process::Command::new(env!("CARGO_BIN_EXE_greennode"))
+            .current_dir(&dir.0)
+            .env_clear()
+            .env("HOME", &dir.0)
+            .env("USERPROFILE", &dir.0)
+            .args([
+                "--output",
+                "json",
+                "--project-id",
+                "proj-s1",
+                "storage",
+                "put-bucket-policy",
+                "--bucket",
+                "bucket-a",
+                "--policy",
+                input,
+            ])
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(2));
+        assert!(output.stdout.is_empty());
+        let error: serde_json::Value = serde_json::from_slice(&output.stderr).unwrap();
+        assert_eq!(error["error"]["code"], "InvalidUsage");
+    }
+}

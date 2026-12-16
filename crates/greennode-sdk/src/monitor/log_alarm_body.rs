@@ -148,7 +148,8 @@ pub(super) fn validate_filter(op: &str, query: &str, filter: &AlarmFilter) -> Re
         ));
     }
     if filter.0.as_ref().is_some_and(|raw| {
-        !raw.get().starts_with('{')
+        crate::go_json::has_reserved_key(raw.get().as_bytes())
+            || !raw.get().starts_with('{')
             || crate::wire::product::lossy::validate(
                 raw.get().as_bytes(),
                 raw.get().len(),

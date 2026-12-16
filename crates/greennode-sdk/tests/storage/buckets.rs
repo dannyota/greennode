@@ -629,3 +629,51 @@ fn bucket_policy_diagnostic_names_only_the_required_spelling() {
             .contains(r#"it has a member that must be spelled "Statement""#)
     }));
 }
+
+#[tokio::test]
+async fn bucket_policy_rejects_reserved_key_before_requests() {
+    let policy = POLICY.replacen(
+        '{',
+        r#"{"ordinary":1,"$serde_json::private::RawValue":0,"#,
+        1,
+    );
+    assert_eq!(
+        policy_has_public_principal(&policy).unwrap_err().class(),
+        ErrorClass::InvalidInput
+    );
+    let server = Server::start(vec![]);
+    let (ctx, _) = RequestContext::new();
+    let failure = client(&server)
+        .put_bucket_policy(
+            &ctx,
+            PutBucketPolicyInput {
+                project_id: project(),
+                bucket: target(),
+                policy,
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(failure.error().class(), ErrorClass::InvalidInput);
+    assert_eq!(failure.write_dispatch(), WriteDispatch::NotSent);
+    assert_eq!(server.requests(), 0);
+    let ordinary = POLICY.replacen('{', r#"{"ordinary":"$serde_json::private::RawValue","#, 1);
+    assert!(policy_has_public_principal(&ordinary).is_ok());
+    let server = Server::start(vec![response(REGIONS), response(OK)]);
+    assert!(
+        client(&server)
+            .put_bucket_policy(
+                &ctx,
+                PutBucketPolicyInput {
+                    project_id: project(),
+                    bucket: target(),
+                    policy: ordinary,
+                    ..Default::default()
+                }
+            )
+            .await
+            .is_ok()
+    );
+    assert_eq!(server.requests(), 2);
+}

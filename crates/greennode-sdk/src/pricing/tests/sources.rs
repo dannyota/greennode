@@ -398,3 +398,39 @@ async fn estimate_failed_sibling_is_not_a_source_for_next_quote() {
         }
     }
 }
+
+#[tokio::test]
+async fn quote_rejects_reserved_key_in_ignored_resource() {
+    let server = Server::start(vec![response(
+        OK,
+        include_str!("../../../tests/fixtures/pricing/GetQuoteSnapshot.json"),
+    )]);
+    let client = client(&server);
+    let (ctx, _) = RequestContext::new();
+    let mut input = GetQuoteInput::new(RESOURCE_SNAPSHOT);
+    input.resource_info = Some(
+        [(
+            "ignored".into(),
+            json!({"!ordinary": 1, "$serde_json::private::RawValue": 0}),
+        )]
+        .into_iter()
+        .collect(),
+    );
+    let error = client.get_quote(&ctx, input).await.unwrap_err();
+    assert_eq!(error.error().class(), ErrorClass::InvalidInput);
+    assert!(error.error().api_error().is_some_and(|api| {
+        api.message()
+            .contains("ResourceInfo contains a reserved JSON key")
+    }));
+    assert_eq!(server.requests(), 0);
+    let mut valid = GetQuoteInput::new(RESOURCE_SNAPSHOT);
+    valid.resource_info = Some(
+        [(
+            "ignored".into(),
+            json!({"!ordinary": "$serde_json::private::RawValue"}),
+        )]
+        .into_iter()
+        .collect(),
+    );
+    assert!(client.get_quote(&ctx, valid).await.is_ok());
+}
