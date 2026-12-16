@@ -1,6 +1,18 @@
 use super::{InputDescriptor, InputError, JsonChecks, ParsedOperationInput, merge_checked};
 use clap::ArgMatches;
 
+pub(crate) fn document_text(bytes: &[u8]) -> String {
+    let mut text = String::new();
+    for chunk in bytes.utf8_chunks() {
+        text.push_str(chunk.valid());
+        text.extend(std::iter::repeat_n(
+            char::REPLACEMENT_CHARACTER,
+            chunk.invalid().len(),
+        ));
+    }
+    text
+}
+
 pub(crate) async fn merge_file<T: Send + 'static>(
     descriptor: &'static InputDescriptor<T>,
     matches: ArgMatches,

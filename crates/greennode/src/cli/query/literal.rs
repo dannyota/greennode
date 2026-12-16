@@ -5,6 +5,9 @@ use crate::cli::render::{Value, decode_string};
 use super::lexer::SyntaxError;
 
 pub(super) fn parse(input: &str, offset: usize) -> Result<Value, SyntaxError> {
+    if greennode_sdk::json_intake::has_reserved_key(input.as_bytes()) {
+        return Err(SyntaxError { offset });
+    }
     let mut parser = JsonParser {
         input,
         position: 0,
@@ -202,5 +205,16 @@ impl JsonParser<'_> {
                 return Err(self.error());
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reserved_key_is_invalid_literal_syntax() {
+        assert!(parse(r#"{"a":1,"$serde_json::private::RawValue":2}"#, 0).is_err());
+        assert!(parse(r#"{"a":"$serde_json::private::RawValue"}"#, 0).is_ok());
     }
 }

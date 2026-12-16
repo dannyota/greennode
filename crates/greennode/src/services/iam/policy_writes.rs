@@ -294,6 +294,9 @@ fn read_document(path: &str) -> Result<Vec<sdk::Statement>, LocalError> {
     }
     let invalid = |_| LocalError::usage(DOCUMENT_ERROR);
     let text = document_text(&bytes);
+    if greennode_sdk::json_intake::has_reserved_key(text.as_bytes()) {
+        return Err(invalid(()));
+    }
     let raw: Option<&RawValue> = serde_json::from_str(&text).map_err(|_| invalid(()))?;
     raw.map_or_else(
         || Ok(Vec::new()),
@@ -427,6 +430,27 @@ fn condition_value(raw: &RawValue, depth: u8) -> Result<Value, ()> {
 #[cfg(test)]
 mod case_tests {
     use super::*;
+
+    #[test]
+    fn document_rejects_reserved_keys_in_condition() {
+        let path = std::env::temp_dir().join(format!(
+            "greennode-policy-reserved-{}",
+            getrandom::u64().unwrap()
+        ));
+        std::fs::write(
+            &path,
+            r#"{"statements":[{"condition":{"test":{"a":1,"$serde_json::private::RawValue":2}}}]}"#,
+        )
+        .unwrap();
+        assert!(read_document(path.to_str().unwrap()).is_err());
+        std::fs::write(
+            &path,
+            r#"{"statements":[{"condition":{"test":{"a":"$serde_json::private::RawValue","$serde_json::private::RawValue-extra":1}}}]}"#,
+        )
+        .unwrap();
+        assert!(read_document(path.to_str().unwrap()).is_ok());
+        std::fs::remove_file(path).unwrap();
+    }
 
     #[test]
     fn policy_fields_use_go_simple_fold() {

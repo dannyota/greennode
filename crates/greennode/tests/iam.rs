@@ -1,5 +1,7 @@
 #[path = "iam/group_writes.rs"]
 mod group_writes;
+#[path = "iam/reserved.rs"]
+mod reserved;
 #[path = "iam/service_account_writes.rs"]
 mod service_account_writes;
 #[path = "iam/user_writes.rs"]

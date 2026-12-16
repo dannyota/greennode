@@ -21,6 +21,25 @@ macro_rules! golden {
     };
 }
 #[test]
+fn reserved_key_in_ignored_quote_field_fails_before_request() {
+    let server = Server::start(vec![]);
+    let (status, _, stderr) = invoke(
+        &[
+            "quote-create-log-project",
+            "--name",
+            "toy",
+            "--cli-input-json",
+            r#"{"MaxPrice":{"a":1,"$serde_json::private::RawValue":2}}"#,
+        ],
+        &server,
+    );
+    assert_eq!(status, ExitCode::from(2));
+    let error: serde_json::Value = serde_json::from_slice(&stderr).unwrap();
+    assert_eq!(error["error"]["code"], "InvalidUsage");
+    assert_eq!(server.requests(), 0);
+}
+
+#[test]
 fn invalid_history_range_exits_two_without_request() {
     let server = Server::start(vec![]);
     let (status, _, _) = invoke(

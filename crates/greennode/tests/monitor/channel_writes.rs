@@ -79,6 +79,31 @@ macro_rules! golden {
     };
 }
 #[test]
+fn reserved_key_is_rejected_before_channel_guard_rereads_input() {
+    let server = Server::start(vec![]);
+    let (status, _, stderr) = invoke(
+        &[
+            "create-channel",
+            "--name",
+            "toy",
+            "--type",
+            "Email",
+            "--cli-input-json",
+            r#"{"Headers":[],"Other":{"a":1,"$serde_json::private::RawValue":2}}"#,
+        ],
+        &server,
+    );
+    assert_eq!(status, ExitCode::from(2));
+    let error: serde_json::Value = serde_json::from_slice(&stderr).unwrap();
+    assert_eq!(error["error"]["code"], "InvalidUsage");
+    assert_eq!(
+        error["error"]["message"],
+        "--cli-input-json: invalid JSON object"
+    );
+    assert_eq!(server.requests(), 0);
+}
+
+#[test]
 fn channel_writes_match_go_and_mask_file_credentials_before_queries_and_rendering() {
     let path = std::env::temp_dir().join(format!(
         "greennode-monitor-channel-{}.json",
