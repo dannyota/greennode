@@ -198,7 +198,7 @@ pub(crate) struct Field<'a> {
 }
 
 pub(crate) fn validate(body: &[u8], fields: &[Field<'_>], limit: usize) -> Result<(), Error> {
-    if body.len() > limit {
+    if body.len() > limit || crate::go_json::has_reserved_key(body) {
         return Err(Error);
     }
     let raw: &RawValue = serde_json::from_slice(body).map_err(|_| Error)?;
@@ -313,6 +313,12 @@ mod tests {
         assert!(validate_shape(br#"{"items":[{"id":1}]}"#, &shape, 1024).is_ok());
         assert!(validate_shape(br#"{"items":[[1]]}"#, &shape, 1024).is_err());
         assert!(validate_shape(br#"{"items":{}}"#, &shape, 1024).is_err());
+    }
+
+    #[test]
+    fn reserved_key_is_malformed() {
+        assert!(check(br#"{"ordinary":1,"$serde_json::private::RawValue":2}"#, &[]).is_err());
+        assert!(check(br#"{"ordinary":"$serde_json::private::RawValue"}"#, &[]).is_ok());
     }
 
     #[test]

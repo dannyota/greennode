@@ -14,7 +14,9 @@ use url::Url;
 mod auth;
 mod credentials;
 mod exchange;
+use exchange::Evidence;
 pub(super) use exchange::run;
+mod reserved;
 mod response_body;
 mod screening;
 pub(super) use screening::RouteInputs;
@@ -129,6 +131,7 @@ pub(crate) struct Response {
     pub(crate) status: http::StatusCode,
     pub(crate) headers: HeaderMap,
     body: zeroize::Zeroizing<Vec<u8>>,
+    original_body: Option<zeroize::Zeroizing<Vec<u8>>>,
     body_cap: usize,
     pub(super) work: super::response::ScanBudget,
     pub(super) approval: Option<(super::evidence::SharedIndex, u64)>,
@@ -182,7 +185,6 @@ impl Failure {
         crate::Failure::new(error, None, self.dispatch)
     }
 }
-
 pub(crate) trait Sleeper: Send + Sync {
     fn sleep(&self, duration: std::time::Duration)
     -> Pin<Box<dyn Future<Output = ()> + Send + '_>>;
@@ -216,7 +218,6 @@ async fn bounded<T, F: Future<Output = T>>(
     })
     .await
 }
-
 pub(crate) struct Clients {
     pub(crate) pooled: PooledClient,
     pub(crate) one_send: OneSendClient,
@@ -233,15 +234,6 @@ pub(crate) struct Runtime<'a> {
     pub(crate) jitter: &'a mut (dyn FnMut() -> u64 + Send),
 }
 
-struct Evidence {
-    terminal_guard_redirect: bool,
-    direct_attempt: bool,
-    status: Option<http::StatusCode>,
-    dispatch: crate::WriteDispatch,
-    sent: SentCredentials,
-    reflection: SentCredentials,
-}
-
 async fn run_inner(
     runtime: Runtime<'_>,
     op: &Operation<'_>,
@@ -249,7 +241,7 @@ async fn run_inner(
     request: &Request,
     route_inputs: RouteInputs<'_>,
     evidence: &mut Evidence,
-) -> Result<(send::Reply, Screen, Url, super::response::ScanBudget), Error> {
+) -> Result<reserved::Exchange, Error> {
     let sent = &mut evidence.sent;
     let reflection = &mut evidence.reflection;
     let Runtime {
@@ -501,7 +493,7 @@ async fn run_inner(
             {
                 evidence.dispatch = crate::WriteDispatch::MayHaveBeenSent;
             }
-            let result = result.map_err(|error| match error {
+            let mut result = result.map_err(|error| match error {
                 Error::Context(end) if observed.status.is_some() => Error::BodyContext(end),
                 Error::Context(end) if observed.attempted => Error::ActiveRequestContext(end),
                 _ => error,
@@ -538,6 +530,7 @@ async fn run_inner(
                     }
                 }
             }
+            let original_body = reserved::malformed_view(&mut result, auth, op);
             let reply_budget =
                 super::response::reply_budget(result.as_ref().map_or(0, |reply| reply.body.len()));
             let body_reflection = result.as_ref().map_or(Screen::Indeterminate, |reply| {
@@ -547,6 +540,7 @@ async fn run_inner(
                     reflection,
                     sent,
                     &reply_budget,
+                    original_body.as_deref().map(Vec::as_slice),
                 )
             });
             let refused = op.guard.filter(|_| {
@@ -685,9 +679,15 @@ async fn run_inner(
             }
             return result
                 .map(|reply| {
-                    let receipt_screen =
-                        op.receipt_screen(&reply, body_reflection, reflection, sent, &reply_budget);
-                    (reply, receipt_screen, url, reply_budget)
+                    let receipt_screen = op.receipt_screen(
+                        &reply,
+                        body_reflection,
+                        reflection,
+                        sent,
+                        &reply_budget,
+                        original_body.as_deref().map(Vec::as_slice),
+                    );
+                    (reply, receipt_screen, url, reply_budget, original_body)
                 })
                 .map_err(Error::Send);
         }

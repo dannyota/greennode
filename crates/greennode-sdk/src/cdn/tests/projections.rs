@@ -325,3 +325,28 @@ async fn purge_origin_excludes_paths_with_query_credentials() {
     .await;
     assert_eq!(server.requests(), 0);
 }
+
+#[tokio::test]
+async fn counts_reserved_key_matches_malformed_inner_json() {
+    let mut results = Vec::new();
+    for inner in [
+        r#"{"ok":1,"$serde_json::private::RawValue":2}"#,
+        "{",
+        r#"{"ok":1}"#,
+    ] {
+        let outer = json!({"success": true, "code": 200, "data": inner}).to_string();
+        let server = Server::start(vec![reply(&outer)]);
+        let client = cdn_client(&server);
+        let ctx = RequestContext::new().0;
+        let mut range = Range::new(vec!["cdn.example.test".into()]);
+        range.period = "24h".into();
+        let result = client.get_cache_status(&ctx, range).await;
+        results.push(result.err().map(|failure| {
+            let error = failure.error();
+            error.api_error().map(|api| api.code().to_owned())
+        }));
+    }
+    assert!(results[0].is_some());
+    assert_eq!(results[0], results[1]);
+    assert!(results[2].is_none());
+}

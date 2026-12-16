@@ -105,6 +105,17 @@ impl Client {
         input: GetQuoteInput,
     ) -> Result<GetQuoteOutput, Failure<GetQuoteOutput>> {
         crate::wire::product::exit::finish!("pricing.GetQuote", async {
+            if serde_json::to_vec(&input.resource_info)
+                .is_ok_and(|bytes| crate::go_json::has_reserved_key(&bytes))
+            {
+                return Err(Failure::new(
+                    Error::new(ErrorClass::InvalidInput).with_cause(request::api(
+                        "", None, "", "greennode: invalid input: pricing.GetQuote: ResourceInfo contains a reserved JSON key", false,
+                    )),
+                    None,
+                    WriteDispatch::NotAWrite,
+                ));
+            }
             #[cfg(any(test, feature = "test-support"))]
             self.session.record_origin_input(
                 &(

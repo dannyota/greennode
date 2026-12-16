@@ -495,3 +495,158 @@ async fn later_bearer_invalidates_an_earlier_name_search_page_before_duplicate_r
     assert_eq!(failure.write_dispatch(), WriteDispatch::NotSent);
     assert_eq!(server.requests(), 1);
 }
+
+#[tokio::test]
+async fn log_alarm_writes_reject_reserved_filter_key_before_requests() {
+    use greennode_sdk::monitor::AlarmFilter;
+    let server = Server::start(vec![]);
+    let api = client(&server);
+    let (ctx, _) = RequestContext::new();
+    let filter = || {
+        AlarmFilter(Some(
+            serde_json::from_str(r#"{"ordinary":1,"$serde_json::private::RawValue":0}"#).unwrap(),
+        ))
+    };
+    let mut create = CreateLogAlarmInput::new("Read alarm", "project-1", 0.0);
+    create.query_string = "*".into();
+    create.filter = filter();
+    let failure = api.create_log_alarm(&ctx, create).await.unwrap_err();
+    assert_eq!(failure.error().class(), ErrorClass::InvalidInput);
+    assert_eq!(failure.write_dispatch(), WriteDispatch::NotSent);
+    assert_eq!(server.requests(), 0);
+    let mut update = UpdateLogAlarmInput::new("alarm-1");
+    update.query_string = Some("*".into());
+    update.filter = Some(filter());
+    let failure = api.update_log_alarm(&ctx, update).await.unwrap_err();
+    assert_eq!(failure.error().class(), ErrorClass::InvalidInput);
+    assert_eq!(failure.write_dispatch(), WriteDispatch::NotSent);
+    assert_eq!(server.requests(), 0);
+    let server = Server::start(vec![response(
+        "200 OK",
+        r#"{"lstData":[{"id":"alarm-1","name":"Read alarm"}],"page":1,"pageSize":10000,"totalItem":1,"totalPage":1}"#,
+    )]);
+    let mut valid = CreateLogAlarmInput::new("Read alarm", "project-1", 0.0);
+    valid.query_string = "*".into();
+    valid.filter = AlarmFilter(Some(
+        serde_json::from_str(r#"{"ordinary":"$serde_json::private::RawValue"}"#).unwrap(),
+    ));
+    let _ = client(&server).create_log_alarm(&ctx, valid).await;
+    assert_eq!(server.requests(), 1);
+}
+
+#[tokio::test]
+async fn reserved_inputs_precede_signin_and_discovery() {
+    use greennode_sdk::monitor::{
+        AlarmFilter, CreateCheckInput, CreateLogAlarmInput, UpdateCheckInput, UpdateLogAlarmInput,
+    };
+    use greennode_sdk::testing::Product;
+    use greennode_sdk::testing::{
+        with_product_loopback, with_service_account_loopback, with_write_loopback,
+    };
+    use greennode_sdk::{Config, ConfigOptions, Secret, ServiceAccountAuth};
+    use greennode_sdk::{iam, pricing, storage};
+
+    let server = Server::start(vec![]);
+    let mut options = ConfigOptions::default()
+        .with_region("hcm-3".into())
+        .with_service_account(ServiceAccountAuth::new(
+            "toy-id".into(),
+            Secret::new("toy-secret"),
+        ));
+    options = with_service_account_loopback(options, &server);
+    for product in [
+        Product::Iam,
+        Product::Dashboard,
+        Product::Monitor,
+        Product::Storage,
+    ] {
+        options = with_write_loopback(product, options, &server);
+    }
+    for product in [Product::Portal, Product::Vserver] {
+        options = with_product_loopback(product, options, &server);
+    }
+    let config = Config::new(options).unwrap();
+    let (ctx, _) = RequestContext::new();
+    let condition = serde_json::Value::Object(
+        [
+            ("!ordinary".into(), 1.into()),
+            ("$serde_json::private::RawValue".into(), 0.into()),
+        ]
+        .into_iter()
+        .collect(),
+    );
+    let mut statement = iam::Statement::default();
+    statement.effect = "allow".into();
+    statement.actions = vec!["iam:ListActions".into()];
+    statement.resources = vec!["*".into()];
+    statement.condition = Some([("equals".into(), condition.clone())].into_iter().collect());
+    let iam = iam::Client::new(&config);
+    let failure = iam
+        .create_policy(
+            &ctx,
+            iam::CreatePolicyInput::new("reader", vec![statement.clone()]),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(failure.error().class(), ErrorClass::InvalidInput);
+    assert_eq!(failure.write_dispatch(), WriteDispatch::NotSent);
+    let mut update = iam::UpdatePolicyInput::new("policy");
+    update.statements = Some(vec![statement]);
+    let failure = iam.update_policy(&ctx, update).await.unwrap_err();
+    assert_eq!(failure.error().class(), ErrorClass::InvalidInput);
+    assert_eq!(failure.write_dispatch(), WriteDispatch::NotSent);
+    let monitor = greennode_sdk::monitor::Client::new(&config);
+    let mut create = CreateCheckInput::new("check", "https://example.test", vec!["loc".into()]);
+    create
+        .headers
+        .insert("$serde_json::private::RawValue".into(), "value".into());
+    let failure = monitor.create_check(&ctx, create).await.unwrap_err();
+    assert_eq!(failure.error().class(), ErrorClass::InvalidInput);
+    assert_eq!(failure.write_dispatch(), WriteDispatch::NotSent);
+    let mut update = UpdateCheckInput::new("check");
+    update.query = Some(
+        [("$serde_json::private::RawValue".into(), "value".into())]
+            .into_iter()
+            .collect(),
+    );
+    let failure = monitor.update_check(&ctx, update).await.unwrap_err();
+    assert_eq!(failure.error().class(), ErrorClass::InvalidInput);
+    assert_eq!(failure.write_dispatch(), WriteDispatch::NotSent);
+    let filter = || {
+        AlarmFilter(Some(
+            serde_json::from_str(r#"{"ordinary":0,"$serde_json::private::RawValue":1}"#).unwrap(),
+        ))
+    };
+    let mut create = CreateLogAlarmInput::new("alarm", "project", 0.0);
+    create.query_string = "*".into();
+    create.filter = filter();
+    let failure = monitor.create_log_alarm(&ctx, create).await.unwrap_err();
+    assert_eq!(failure.error().class(), ErrorClass::InvalidInput);
+    assert_eq!(failure.write_dispatch(), WriteDispatch::NotSent);
+    let mut update = UpdateLogAlarmInput::new("alarm");
+    update.query_string = Some("*".into());
+    update.filter = Some(filter());
+    let failure = monitor.update_log_alarm(&ctx, update).await.unwrap_err();
+    assert_eq!(failure.error().class(), ErrorClass::InvalidInput);
+    assert_eq!(failure.write_dispatch(), WriteDispatch::NotSent);
+    let mut quote = pricing::GetQuoteInput::new("snapshot");
+    quote.resource_info = Some([("ignored".into(), condition)].into_iter().collect());
+    let failure = pricing::Client::new(&config)
+        .get_quote(&ctx, quote)
+        .await
+        .unwrap_err();
+    assert_eq!(failure.error().class(), ErrorClass::InvalidInput);
+    let input = storage::PutBucketPolicyInput {
+        bucket: "bucket".into(),
+        project_id: "project".into(),
+        policy: r#"{"ordinary":0,"$serde_json::private::RawValue":1}"#.into(),
+        ..Default::default()
+    };
+    let failure = storage::Client::new(&config)
+        .put_bucket_policy(&ctx, input)
+        .await
+        .unwrap_err();
+    assert_eq!(failure.error().class(), ErrorClass::InvalidInput);
+    assert_eq!(failure.write_dispatch(), WriteDispatch::NotSent);
+    assert_eq!(server.requests(), 0);
+}

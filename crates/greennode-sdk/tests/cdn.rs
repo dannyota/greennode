@@ -48,6 +48,31 @@ fn client_with_docs_path(server: &Server, key: Option<&str>, docs_path: &str) ->
 }
 
 #[tokio::test]
+async fn ip_ranges_reserved_not_found_matches_malformed() {
+    let mut results = Vec::new();
+    for body in [
+        r#"{"$serde_json::private::RawValue":0,"ordinary":1}"#,
+        r#"{"ordinary":1,"$serde_json::private::RawValue":0}"#,
+        "{invalid",
+    ] {
+        let server = Server::start(vec![with_status("404 Not Found", body, "application/json")]);
+        let failure = client(&server, None)
+            .list_ip_ranges(&RequestContext::new().0, ListIpRangesInput)
+            .await
+            .unwrap_err();
+        let error = failure.error();
+        results.push((
+            error.class(),
+            error
+                .api_error()
+                .map(|api| (api.code().to_owned(), api.status())),
+        ));
+    }
+    assert_eq!(results[0], results[2]);
+    assert_eq!(results[1], results[2]);
+}
+
+#[tokio::test]
 async fn ip_ranges_register_decoded_values_for_later_requests() {
     use greennode_sdk::testing::flow_check_scope;
     let server = Server::start(vec![

@@ -249,6 +249,9 @@ impl Client {
         input: CreateCheckInput,
     ) -> Result<CreateCheckOutput, Failure<CreateCheckOutput>> {
         crate::wire::product::exit::finish!("monitor.CreateCheck", async {
+            if [&input.headers, &input.query].into_iter().any(|map| map.contains_key("$serde_json::private::RawValue")) {
+                return Err(not_sent(invalid(CREATE.id, "contains a reserved JSON key")));
+            }
             #[cfg(any(test, feature = "test-support"))]
             self.session.record_origin_input(&(&input, input.assertions.iter().map(|assertion| (&assertion.r#type, &assertion.operator)).collect::<Vec<_>>()), None);
             if input.name.is_empty() {
@@ -315,6 +318,9 @@ impl Client {
         input: UpdateCheckInput,
     ) -> Result<UpdateCheckOutput, Failure<UpdateCheckOutput>> {
         crate::wire::product::exit::finish!("monitor.UpdateCheck", async {
+            if [input.headers.as_ref(), input.query.as_ref()].into_iter().flatten().any(|map| map.contains_key("$serde_json::private::RawValue")) {
+                return Err(not_sent(invalid(UPDATE.id, "contains a reserved JSON key")));
+            }
             #[cfg(any(test, feature = "test-support"))]
             self.session.record_origin_input(&(&input, input.assertions.as_ref().map(|assertions| assertions.iter().map(|assertion| (&assertion.r#type, &assertion.operator)).collect::<Vec<_>>())), None);
             check_path_id(UPDATE.id, "CheckID", &input.check_id).map_err(before_write)?;

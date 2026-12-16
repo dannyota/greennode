@@ -557,6 +557,13 @@ pub(crate) struct ProjectDiscovery {
 }
 
 impl sender::Operation<'_> {
+    pub(super) fn consumes_json(&self, opaque: bool, status: StatusCode) -> bool {
+        !opaque
+            || self.project_discovery.is_some()
+            || super::absence::is_not_found_status(status)
+            || self.catalogue_stream
+    }
+
     pub(super) fn screen_reply(
         &self,
         opaque: bool,
@@ -564,6 +571,7 @@ impl sender::Operation<'_> {
         known: &SentCredentials,
         sent: &SentCredentials,
         budget: &ScanBudget,
+        original_body: Option<&[u8]>,
     ) -> Screen {
         let mut evidence = Evidence::from_credentials(known);
         evidence.absorb(sent);
@@ -575,21 +583,23 @@ impl sender::Operation<'_> {
             evidence.credentials()
         };
         let matcher = BodyMatcher::shared(credentials, budget);
-        if let Some(project) = self.project_discovery {
+        let original = original_body.unwrap_or(&reply.body);
+        if !self.consumes_json(opaque, reply.status) {
+            matcher.scan(original, false)
+        } else if let Some(project) = self.project_discovery {
             Evidence::screen_discovery_with(
                 &matcher,
+                original,
                 &reply.body,
                 project.accepted.contains(&reply.status),
             )
         } else if super::absence::is_not_found_status(reply.status) {
-            Evidence::screen_not_found_with(&matcher, &reply.body)
+            Evidence::screen_not_found_with(&matcher, original, &reply.body)
         } else if self.catalogue_stream {
-            super::screened_discovery_stream(&reply.body, known, sent, true, budget)
+            super::screened_discovery_stream_with(original, &reply.body, known, sent, true, budget)
                 .map_or(Screen::Indeterminate, |_| Screen::Clean)
-        } else if opaque {
-            matcher.scan(&reply.body, false)
         } else {
-            Evidence::screen_peer_with(&matcher, &reply.body, true)
+            Evidence::screen_peer_with(&matcher, original, &reply.body, true)
         }
     }
 
@@ -600,12 +610,14 @@ impl sender::Operation<'_> {
         known: &SentCredentials,
         sent: &SentCredentials,
         budget: &ScanBudget,
+        original_body: Option<&[u8]>,
     ) -> Screen {
         if self.project_discovery.is_some() && super::absence::is_not_found_status(reply.status) {
             let mut evidence = Evidence::from_credentials(known);
             evidence.absorb(sent);
             Evidence::screen_not_found_with(
                 &BodyMatcher::shared(evidence.credentials(), budget),
+                original_body.unwrap_or(&reply.body),
                 &reply.body,
             )
         } else {

@@ -10,6 +10,7 @@ use super::op::Field;
 use super::render::decode_string;
 
 pub(crate) mod file;
+pub(crate) use file::document_text;
 #[cfg(any(test, feature = "test-support"))]
 pub(crate) mod origin;
 
@@ -127,6 +128,11 @@ pub(crate) fn before_input<T>(
     matches: &ArgMatches,
     json: Option<&str>,
 ) -> Result<(), InputError> {
+    if json.is_some_and(|raw| {
+        !raw.starts_with("file://") && greennode_sdk::json_intake::has_reserved_key(raw.as_bytes())
+    }) {
+        return Err(InputError("--cli-input-json: invalid JSON object"));
+    }
     if let Some(guard) = descriptor.pre_guard {
         guard(matches, json)?;
     }
@@ -160,6 +166,9 @@ pub(crate) fn merge_checked<T>(
             None => error,
         })?;
         let text = document_text(&bytes);
+        if greennode_sdk::json_intake::has_reserved_key(text.as_bytes()) {
+            return Err(InputError("--cli-input-json: invalid JSON object"));
+        }
         if !checks.is_some_and(|checks| checks.custom_keys)
             && let Ok(raw) = serde_json::from_str::<&RawValue>(&text)
         {
@@ -620,18 +629,6 @@ fn input_string(raw: &str) -> serde_json::Result<String> {
     serde_json::from_str(raw).or_else(|error| decode_string(raw).map_err(|_| error))
 }
 
-pub(crate) fn document_text(bytes: &[u8]) -> String {
-    let mut text = String::new();
-    for chunk in bytes.utf8_chunks() {
-        text.push_str(chunk.valid());
-        text.extend(std::iter::repeat_n(
-            char::REPLACEMENT_CHARACTER,
-            chunk.invalid().len(),
-        ));
-    }
-    text
-}
-
 fn typed_document_text(text: &str) -> Result<Cow<'_, str>, ()> {
     let mut normalized = String::new();
     let mut copied = 0;
@@ -906,6 +903,31 @@ mod tests {
                 .value
                 .page,
             1
+        );
+    }
+
+    #[test]
+    fn reserved_keys_are_rejected_before_field_overrides() {
+        let args = matches(&["toy", "--name", "flag"]);
+        let hostile = r#"{"Name":"json","Secret":{"a":1,"$serde_json::private::RawValue":2}}"#;
+        let dir = TempDir::new();
+        let path = dir.0.join("input.json");
+        std::fs::write(&path, hostile).unwrap();
+        let file = format!("file://{}", path.display());
+        for raw in [hostile, file.as_str()] {
+            assert!(matches!(
+                parse(&descriptor(), &args, Some(raw), None),
+                Err(InputError("--cli-input-json: invalid JSON object"))
+            ));
+        }
+        assert!(
+            parse(
+                &descriptor(),
+                &args,
+                Some(r#"{"Name":"$serde_json::private::RawValue"}"#),
+                None
+            )
+            .is_ok()
         );
     }
 

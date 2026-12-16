@@ -340,6 +340,28 @@ impl PublicOutput for Value {
     }
 }
 
+impl PublicOutput for crate::portal::PortalNumber {
+    fn public_reflects(&self, scan: &FieldScan<'_>, identifier: bool) -> bool {
+        scan.text(self.as_str(), identifier)
+    }
+}
+
+impl PublicOutput for crate::portal::PortalValue {
+    fn public_reflects(&self, scan: &FieldScan<'_>, identifier: bool) -> bool {
+        match self {
+            Self::Null => scan.text("null", identifier),
+            Self::Bool(value) => value.public_reflects(scan, identifier),
+            Self::Number(value) => value.public_reflects(scan, identifier),
+            Self::String(value) => value.public_reflects(scan, identifier),
+            Self::Array(items) => items.public_reflects(scan, identifier),
+            Self::Object(fields) => fields.iter().any(|(key, value)| {
+                scan.text(key, identifier)
+                    || value.public_reflects(scan, identifier || identifier_key(key))
+            }),
+        }
+    }
+}
+
 impl<T: PublicOutput + ?Sized> PublicOutput for Box<T> {
     fn public_reflects(&self, scan: &FieldScan<'_>, identifier: bool) -> bool {
         self.as_ref().public_reflects(scan, identifier)

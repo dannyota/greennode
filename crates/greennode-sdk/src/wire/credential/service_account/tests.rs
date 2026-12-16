@@ -529,3 +529,21 @@ invalid!(
     r#"{"access_token":"toy","expires_in":9223372036854775808}"#
 );
 invalid!(truncated, r#"{"access_token":"toy","expires_in":1800"#);
+
+#[tokio::test]
+async fn reserved_key_uses_malformed_token_diagnostic() {
+    let body = br#"{"access_token":"toy","expires_in":1800,"$serde_json::private::RawValue":0}"#;
+    let (_, result) = attempt("200 OK", body, vec![]).await;
+    let error = result.err().unwrap();
+    let detail = error.service_account_login_error().unwrap();
+    assert_eq!(detail.reason(), "invalid token response");
+    assert_eq!(detail.status(), Some(200));
+    assert!(
+        decode(
+            br#"{"access_token":"toy","expires_in":1800}"#,
+            OffsetDateTime::UNIX_EPOCH,
+            Duration::ZERO
+        )
+        .is_some()
+    );
+}

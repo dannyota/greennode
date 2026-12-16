@@ -458,6 +458,9 @@ impl Client {
                 let text = data.as_deref().ok_or_else(malformed)?.get();
                 let decoded: String = crate::wire::product::lossy::from_slice(text.as_bytes())
                     .map_err(|_| malformed())?;
+                if crate::go_json::has_reserved_key(decoded.as_bytes()) {
+                    return Err(malformed());
+                }
                 if decoded.trim() == "[]" {
                     let counts: Option<BTreeMap<String, Field<f64>>> = Some(BTreeMap::new());
                     #[cfg(any(test, feature = "test-support"))]

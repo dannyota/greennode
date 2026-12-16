@@ -3,7 +3,9 @@
 mod envelope;
 mod go_value;
 mod project_reads;
+mod value;
 pub use project_reads::*;
+pub use value::{PortalNumber, PortalValue};
 #[cfg(test)]
 mod tests;
 
@@ -13,7 +15,6 @@ use std::time::Duration;
 
 use http::{Method, StatusCode};
 use serde::Serialize;
-use serde_json::Value;
 
 use crate::config::Session;
 use crate::wire::product::{
@@ -53,23 +54,14 @@ crate::wire::product::output::public_fields!(GetUserInfoOutput { user_info });
 #[derive(Clone, Default, PartialEq)]
 pub struct UserInfo {
     /// Account fields keyed by their API names.
-    pub fields: BTreeMap<String, Value>,
+    pub fields: BTreeMap<String, PortalValue>,
 }
 
 crate::wire::product::output::public_fields!(custom_debug UserInfo { fields });
 
 impl Serialize for UserInfo {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        use serde::ser::SerializeMap;
-        let mut map = serializer.serialize_map(Some(self.fields.len()))?;
-        for (key, value) in &self.fields {
-            if sensitive(key) {
-                map.serialize_entry(key, "<redacted>")?;
-            } else {
-                map.serialize_entry(key, &crate::model::sorted_value::sorted(&redacted(value)))?;
-            }
-        }
-        map.end()
+        value::serialize_fields(&self.fields, serializer)
     }
 }
 
@@ -95,27 +87,6 @@ fn sensitive(key: &str) -> bool {
     };
     let (full, folded) = crate::go_text::credential_key_forms(key.as_bytes());
     matches(&full) || matches(&folded)
-}
-
-fn redacted(value: &Value) -> Value {
-    match value {
-        Value::Object(map) => Value::Object(
-            map.iter()
-                .map(|(key, value)| {
-                    (
-                        key.clone(),
-                        if sensitive(key) {
-                            Value::String("<redacted>".into())
-                        } else {
-                            redacted(value)
-                        },
-                    )
-                })
-                .collect(),
-        ),
-        Value::Array(values) => Value::Array(values.iter().map(redacted).collect()),
-        value => value.clone(),
-    }
 }
 
 crate::error::debug_record!(UserInfo => |self, f| {

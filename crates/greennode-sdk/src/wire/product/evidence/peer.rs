@@ -101,8 +101,7 @@ fn stream_start(body: &[u8], require_json: bool) -> &[u8] {
     if require_json {
         body
     } else {
-        let trimmed = body.trim_ascii_start();
-        trimmed.strip_prefix(b"\xef\xbb\xbf").unwrap_or(trimmed)
+        crate::go_json::stream_preamble(body)
     }
 }
 

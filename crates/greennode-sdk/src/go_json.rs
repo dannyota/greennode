@@ -340,9 +340,190 @@ pub(crate) fn raw_message(body: &[u8]) -> Result<Option<&[u8]>, ()> {
     }
 }
 
+pub(crate) fn stream_preamble(bytes: &[u8]) -> &[u8] {
+    let bytes = bytes.trim_ascii_start();
+    bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(bytes)
+}
+
+#[allow(missing_docs)]
+pub fn has_reserved_key(bytes: &[u8]) -> bool {
+    let bytes = stream_preamble(bytes);
+    let mut scan = Scanner::new();
+    let mut key_start = None;
+    let mut index = 0;
+    while let Some(&byte) = bytes.get(index) {
+        let state = scan.state;
+        match scan.step(byte) {
+            Err(()) => return false,
+            Ok(Step::EndBefore) => {
+                scan = Scanner::new();
+                continue;
+            }
+            Ok(Step::Continue) => {}
+        }
+        if matches!(state, State::FirstObjectKey | State::ObjectKey) && byte == b'"' {
+            key_start = Some(index + 1);
+        } else if matches!(state, State::String)
+            && byte == b'"'
+            && let Some(start) = key_start.take()
+            && reserved_key(&bytes[start..index])
+        {
+            return true;
+        }
+        index += 1;
+    }
+    false
+}
+
+fn reserved_key(mut key: &[u8]) -> bool {
+    const RESERVED: &[u8] = b"$serde_json::private::RawValue";
+    for &expected in RESERVED {
+        let Some((&byte, rest)) = key.split_first() else {
+            return false;
+        };
+        let decoded = if byte == b'\\' {
+            let Some((&escape, tail)) = rest.split_first() else {
+                return false;
+            };
+            if escape == b'u' {
+                let Some(unit) = escaped_code_unit(key) else {
+                    return false;
+                };
+                let Ok(unit) = u8::try_from(unit) else {
+                    return false;
+                };
+                key = &key[6..];
+                unit
+            } else {
+                key = tail;
+                match escape {
+                    b'"' | b'\\' | b'/' => escape,
+                    b'b' => 8,
+                    b'f' => 12,
+                    b'n' => b'\n',
+                    b'r' => b'\r',
+                    b't' => b'\t',
+                    _ => return false,
+                }
+            }
+        } else {
+            key = rest;
+            byte
+        };
+        if decoded != expected {
+            return false;
+        }
+    }
+    key.is_empty()
+}
+
 #[cfg(test)]
 mod tests {
     use super::{raw_message, valid_stream};
+
+    #[test]
+    fn reserved_key_positions_and_stream_framing() {
+        for input in [
+            br#"{"$serde_json::private::RawValue":0}"#.as_slice(),
+            br#"{"a":0,"$serde_json::private::RawValue":0}"#,
+            br#"[{"$serde_json::private::RawValue":0}]"#,
+            br#"{"a":{"$serde_json::private::RawValue":0}}"#,
+            br#"null {"$serde_json::private::RawValue":0}"#,
+            b"\xef\xbb\xbf{\"$serde_json::private::RawValue\":0}",
+            b" \n\xef\xbb\xbf{\"$serde_json::private::RawValue\":0}",
+            b"\x0c{\"a\":1,\"$serde_json::private::RawValue\":0}",
+        ] {
+            assert!(super::has_reserved_key(input));
+        }
+        assert!(!super::has_reserved_key(br#"{"a":[{"b":0}]}"#));
+    }
+
+    #[test]
+    fn reserved_key_decodes_escapes() {
+        assert!(super::has_reserved_key(
+            br#"{"\u0024serde_json::private::Raw\u0056alue":0}"#
+        ));
+        assert!(!super::has_reserved_key(
+            br#"{"\u0024serde_json::private::RawValuf":0}"#
+        ));
+        assert!(!super::has_reserved_key(
+            br#"{"$serde_json::private::RawValue\uD800":0}"#
+        ));
+        assert!(!super::has_reserved_key(
+            br#"{"$serde_json::private::RawValue\uD834\uDD1E":0}"#
+        ));
+    }
+
+    #[test]
+    fn only_exact_object_keys_are_reserved() {
+        for input in [
+            br#"{"a":"$serde_json::private::RawValue"}"#.as_slice(),
+            br#"{"$serde_json::private::RawValues":0}"#,
+            br#"{"$serde_json::private::RawValu":0}"#,
+            br#"{"$serde_json::private::rawValue":0}"#,
+            br#"{"$serde_json::private::RawValue\u0061":0}"#,
+            b"{\"$serde_json::private::RawValue\xff\":0}",
+        ] {
+            assert!(!super::has_reserved_key(input));
+        }
+        assert!(super::has_reserved_key(
+            br#"{"$serde_json::private::RawValue":0}"#
+        ));
+    }
+
+    #[test]
+    fn stops_at_first_syntax_error() {
+        assert!(super::has_reserved_key(
+            br#"{"$serde_json::private::RawValue": false,"#
+        ));
+        assert!(!super::has_reserved_key(
+            br#"[false,] {"$serde_json::private::RawValue":0}"#
+        ));
+        assert!(super::has_reserved_key(
+            br#"null{"$serde_json::private::RawValue":0}"#
+        ));
+    }
+
+    #[test]
+    fn reserved_key_scan_uses_stream_value_boundaries() {
+        let later = br#"{"a":1,"$serde_json::private::RawValue":1}"#;
+        for (prefix, first) in [
+            (b"{}".as_slice(), b"{}".as_slice()),
+            (b"null", b"null"),
+            (b"1 ", b"1"),
+            (b"\"s\"", b"\"s\""),
+            (b"[]", b"[]"),
+        ] {
+            let mut input = prefix.to_vec();
+            input.extend_from_slice(later);
+            let values: Vec<_> = super::stream_values(&input).collect();
+            assert_eq!(values, [Ok(first), Ok(later.as_slice())]);
+            assert!(super::has_reserved_key(&input));
+        }
+        assert!(!super::has_reserved_key(
+            br#"{}!{"$serde_json::private::RawValue":0}"#
+        ));
+        assert!(!super::has_reserved_key(br#"{}{"a":1,"ordinary":1}"#));
+    }
+
+    #[test]
+    fn reserved_key_scan_stops_at_depth_limit() {
+        let mut input = vec![b'['; super::MAX_DEPTH];
+        input.extend_from_slice(br#"{"$serde_json::private::RawValue":0}"#);
+        assert!(!super::has_reserved_key(&input));
+        input.remove(0);
+        assert!(super::has_reserved_key(&input));
+    }
+
+    #[test]
+    fn empty_and_non_json_input_has_no_reserved_key() {
+        for input in [b"".as_slice(), b" \t\n", b"\xef\xbb\xbf", b"not json"] {
+            assert!(!super::has_reserved_key(input));
+        }
+        assert!(super::has_reserved_key(
+            br#"{"$serde_json::private::RawValue":0}"#
+        ));
+    }
 
     #[test]
     fn fast_string_prefix_agrees_with_scalar_at_every_byte_and_alignment() {

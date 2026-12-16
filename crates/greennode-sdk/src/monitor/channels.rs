@@ -7,7 +7,7 @@ use crate::wire::product::{
     guard::{SourceSet, decide_with_sources},
     identifier,
 };
-use crate::wire::strict_json::{Shape, ShapeField, validate};
+use crate::wire::strict_json::{Shape, ShapeField};
 use crate::{Error, ErrorClass, Failure, List, PagedList, RequestContext};
 use serde::ser::SerializeStruct;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
@@ -239,9 +239,13 @@ impl<'de> Deserialize<'de> for Channel {
     fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
         let wire = ChannelWire::deserialize(d)?;
         let header = go_json(wire.header.as_bytes());
-        let headers = if serde_json::from_str::<&serde_json::value::RawValue>(&header).is_ok() {
-            validate(header.as_bytes(), &[], header.len())
-                .map_err(|_| serde::de::Error::custom("duplicate response field"))?;
+        let headers = if !crate::go_json::has_reserved_key(header.as_bytes())
+            && crate::go_json::raw_message(header.as_bytes()).is_ok_and(|raw| raw.is_some())
+        {
+            let raw = header.trim();
+            if super::privacy::header_has_duplicates(raw, 0).unwrap_or(true) {
+                return Err(serde::de::Error::custom("duplicate response field"));
+            }
             let decoded = match serde_json::from_str::<Option<Vec<Field<HeaderWire>>>>(&header) {
                 Ok(value) => value.unwrap_or_default(),
                 Err(error) if error.to_string().starts_with("duplicate response field") => {
@@ -276,7 +280,10 @@ impl<'de> Deserialize<'de> for Channel {
 
 pub(super) fn decoded_headers(raw: &str) -> Vec<ChannelHeader> {
     let header = go_json(raw.as_bytes());
-    if validate(header.as_bytes(), &[], header.len()).is_ok() {
+    if !crate::go_json::has_reserved_key(header.as_bytes())
+        && crate::go_json::raw_message(header.as_bytes()).is_ok_and(|raw| raw.is_some())
+        && super::privacy::header_has_duplicates(header.trim(), 0) == Ok(false)
+    {
         serde_json::from_str::<Option<Vec<HeaderWire>>>(&header)
             .ok()
             .flatten()

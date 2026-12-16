@@ -1,5 +1,14 @@
 use super::*;
 
+pub(super) struct Evidence {
+    pub(super) terminal_guard_redirect: bool,
+    pub(super) direct_attempt: bool,
+    pub(super) status: Option<http::StatusCode>,
+    pub(super) dispatch: crate::WriteDispatch,
+    pub(super) sent: SentCredentials,
+    pub(super) reflection: SentCredentials,
+}
+
 #[allow(clippy::result_large_err)]
 pub(in crate::wire::product) async fn run(
     runtime: Runtime<'_>,
@@ -45,15 +54,17 @@ pub(in crate::wire::product) async fn run(
         };
         super::super::exit::record(&credentials, &evidence.sent, observed_write);
         match result {
-            Ok((reply, reflection, answered, budget)) => Ok(Response::from_exchange(
-                (reply, budget, !matches!(auth, Auth::None)),
-                reflection,
-                credentials,
-                op,
-                (&request.url, session_project),
-                &answered,
-                route_inputs,
-            )),
+            Ok((reply, reflection, answered, budget, original_body)) => {
+                Ok(Response::from_exchange(
+                    (reply, budget, !matches!(auth, Auth::None), original_body),
+                    reflection,
+                    credentials,
+                    op,
+                    (&request.url, session_project),
+                    &answered,
+                    route_inputs,
+                ))
+            }
             Err(error) => {
                 let no_response = if evidence.status.is_none()
                     && evidence.direct_attempt

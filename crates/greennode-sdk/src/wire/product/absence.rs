@@ -25,10 +25,12 @@ pub(super) enum ClassifiedMode {
 impl ClassifiedMode {
     pub(super) fn screen(self, matcher: &BodyMatcher<'_>, body: &[u8]) -> Screen {
         match self {
-            Self::NotFound => Evidence::screen_not_found_with(matcher, body),
-            Self::Json => Evidence::screen_peer_with(matcher, body, true),
+            Self::NotFound => Evidence::screen_not_found_with(matcher, body, body),
+            Self::Json => Evidence::screen_peer_with(matcher, body, body, true),
             Self::Opaque => matcher.scan(body, false),
-            Self::Stream(accepted) => Evidence::screen_discovery_with(matcher, body, accepted),
+            Self::Stream(accepted) => {
+                Evidence::screen_discovery_with(matcher, body, body, accepted)
+            }
         }
     }
 }

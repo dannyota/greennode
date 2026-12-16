@@ -1,6 +1,5 @@
 use std::{collections::BTreeMap, sync::LazyLock};
 
-use serde_json::value::RawValue;
 use zeroize::Zeroizing;
 
 use crate::error::SafeText;
@@ -61,6 +60,61 @@ pub(super) fn collect_json(
     visit_json(&text, false, 128, &sensitive_key, &mut collect)
 }
 
+fn values(raw: &str, object: bool) -> Result<Vec<(Option<String>, &str)>, ()> {
+    let mut rest = &raw[1..raw.len() - 1];
+    let mut values = Vec::new();
+    loop {
+        rest = rest.trim_start_matches([' ', '\n', '\r', '\t']);
+        if rest.is_empty() {
+            break;
+        }
+        let key = if object {
+            let part = crate::go_json::stream_values(rest.as_bytes())
+                .next()
+                .ok_or(())??;
+            let key = serde_json::from_slice::<String>(part).map_err(|_| ())?;
+            rest = &rest[part.len()..];
+            rest = rest
+                .trim_start_matches([' ', '\n', '\r', '\t'])
+                .strip_prefix(':')
+                .ok_or(())?;
+            Some(key)
+        } else {
+            None
+        };
+        rest = rest.trim_start_matches([' ', '\n', '\r', '\t']);
+        let part = crate::go_json::stream_values(rest.as_bytes())
+            .next()
+            .ok_or(())??;
+        let value = std::str::from_utf8(part).map_err(|_| ())?;
+        values.push((key, value));
+        rest = &rest[part.len()..];
+        rest = rest.trim_start_matches([' ', '\n', '\r', '\t']);
+        if rest.is_empty() {
+            break;
+        }
+        rest = rest.strip_prefix(',').ok_or(())?;
+    }
+    Ok(values)
+}
+
+pub(super) fn header_has_duplicates(raw: &str, depth: usize) -> Result<bool, ()> {
+    let object = raw.starts_with('{');
+    if !object && !raw.starts_with('[') {
+        return Ok(false);
+    }
+    if depth >= 128 {
+        return Err(());
+    }
+    let mut keys = std::collections::HashSet::new();
+    for (key, value) in values(raw, object)? {
+        if key.is_some_and(|key| !keys.insert(key)) || header_has_duplicates(value, depth + 1)? {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 fn visit_json(
     raw: &str,
     sensitive: bool,
@@ -71,16 +125,18 @@ fn visit_json(
     let depth = depth.checked_sub(1).ok_or(())?;
     match raw.as_bytes().first() {
         Some(b'[') => {
-            for item in serde_json::from_str::<Vec<&RawValue>>(raw).map_err(|_| ())? {
-                visit_json(item.get(), sensitive, depth, sensitive_key, collect)?;
+            for (_, item) in values(raw, false)? {
+                visit_json(item, sensitive, depth, sensitive_key, collect)?;
             }
         }
         Some(b'{') => {
-            for (key, item) in
-                serde_json::from_str::<BTreeMap<String, &RawValue>>(raw).map_err(|_| ())?
-            {
+            let mut fields = BTreeMap::new();
+            for (key, item) in values(raw, true)? {
+                fields.insert(key.ok_or(())?, item);
+            }
+            for (key, item) in fields {
                 visit_json(
-                    item.get(),
+                    item,
                     sensitive || sensitive_key(&key),
                     depth,
                     sensitive_key,
@@ -214,4 +270,34 @@ pub(super) fn privacy_limit(operation: &'static str, evidence: &Evidence) -> cra
         false,
     ))
     .screen_api(&|text| evidence.text_reflects(text))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{JsonValue, collect_json};
+
+    #[test]
+    fn walks_reserved_object_keys_and_inherits_sensitivity() {
+        for input in [
+            r#"{"password":{"normal":"toy"}}"#,
+            r#"{"password":{"$serde_json::private::RawValue":"toy"}}"#,
+            r#"{"password":{"first":1,"$serde_json::private::RawValue":"toy"}}"#,
+        ] {
+            let mut found = false;
+            assert!(
+                collect_json(
+                    input,
+                    |key| key == "password",
+                    |value, sensitive| {
+                        if let JsonValue::Text("toy") = value {
+                            found = sensitive;
+                        }
+                        Ok(())
+                    }
+                )
+                .is_ok()
+            );
+            assert!(found);
+        }
+    }
 }

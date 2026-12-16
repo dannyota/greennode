@@ -542,3 +542,19 @@ async fn json_origin_helper_excludes_nested_secret_capable_fields() {
         )
         .await;
 }
+
+#[test]
+fn reserved_query_json_is_plain_text() {
+    for (value, expected) in [
+        (r#"{"ordinary":1,"$serde_json::private::RawValue":2}"#, 1),
+        (r#"{"ordinary":1}"#, 2),
+    ] {
+        let calls = RefCell::new(0);
+        check_query(value, &mut String::new(), &|_, _| {
+            *calls.borrow_mut() += 1;
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(*calls.borrow(), expected);
+    }
+}

@@ -54,6 +54,12 @@ encoder][encoder] rules:
   too: U+061C, U+200E/U+200F, U+202A–U+202E and U+2066–U+2069. A wire codec
   handles invalid UTF-8 replacement where the baseline decoder does.
 
+The [portal number adapter](sdk-portal-values.md#projection-and-screening)
+accepts one validated JSON number through the portal marker, even inside a
+redacted dynamic map. Emit its original spelling in unqueried JSON and use the
+ordinary number path for query, table, and text. Refuse arbitrary raw JSON in
+dynamic maps.
+
 ## Redaction
 
 Reflection wins over passthrough. The SDK keeps the credentials it sent during
@@ -164,10 +170,11 @@ the write succeeded and must not be retried. Never turn a failed write into a
 claimed success; reconciliation and partial-output precedence live in
 [the dispatcher](cli.md#errors-and-exit-codes).
 
-`serde_json` 1.0.154 (MIT or Apache-2.0, October 2026) handles generic JSON
-values, not the exact plain output formatter. Its runtime dependencies include
-`serde_core`, `itoa`, `memchr` and `zmij`; no `preserve_order` feature is
-needed.
+`serde_json` 1.0.157 (MIT or Apache-2.0, December 2026) handles generic JSON
+values, not the exact plain output formatter. The tool enables its
+`preserve_order`, `arbitrary_precision` and `raw_value` features. Its runtime
+dependencies are `serde_core`, `itoa`, `memchr` and `zmij`, plus `indexmap` and
+`foldhash` from `preserve_order`.
 
 ## Goldens
 

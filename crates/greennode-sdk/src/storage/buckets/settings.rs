@@ -308,6 +308,7 @@ impl Client {
         input: PutBucketPolicyInput,
     ) -> Result<PutBucketPolicyOutput, Failure<PutBucketPolicyOutput>> {
         crate::wire::product::exit::finish!("storage.PutBucketPolicy", async {
+            policy::check_policy(PUT_POLICY.op, &input.policy).map_err(|error| not_sent(*error))?;
             #[cfg(any(test, feature = "test-support"))]
             self.session.record_origin_input(
                 &(
@@ -318,7 +319,6 @@ impl Client {
                 ),
                 None,
             );
-            policy::check_policy(PUT_POLICY.op, &input.policy).map_err(|error| not_sent(*error))?;
             let mut evidence = self.write_evidence();
             self.put_bucket_setting(
                 ctx,
@@ -684,4 +684,17 @@ fn encryption(
 fn change_failure<T>(failure: Failure<()>) -> Failure<T> {
     let (error, _, dispatch) = failure.into_parts();
     Failure::new(error, None, dispatch)
+}
+
+#[test]
+fn policy_read_keeps_reserved_key_as_text() {
+    for text in [
+        r#"{"ordinary":1,"$serde_json::private::RawValue":2}"#,
+        r#"{"ordinary":1}"#,
+    ] {
+        let body = serde_json::json!({"data": text}).to_string();
+        let envelope: Envelope = serde_json::from_str(&body).unwrap();
+        let output = policy(envelope, &Evidence::new()).unwrap();
+        assert!(output.policy == text);
+    }
 }

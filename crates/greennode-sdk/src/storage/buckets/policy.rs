@@ -86,6 +86,9 @@ fn check_policy_text(op: &str, text: &str) -> Result<bool, Box<Error>> {
     if text.is_empty() {
         return Err(invalid("it is empty"));
     }
+    if crate::go_json::has_reserved_key(text.as_bytes()) {
+        return Err(invalid("it is not valid JSON"));
+    }
     serde_json::from_str::<&RawValue>(text).map_err(|_| invalid("it is not valid JSON"))?;
     let top = parse_members(text).map_err(|why| invalid(&format!("it {why}")))?;
     let statements = top

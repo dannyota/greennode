@@ -2,6 +2,8 @@ use super::*;
 use crate::wire::test_server::{Response, Server};
 use crate::{ConfigOptions, EndpointOverrides, Secret};
 
+mod values;
+
 struct Rotating(std::sync::atomic::AtomicUsize);
 
 impl crate::CredentialsProvider for Rotating {
@@ -167,6 +169,18 @@ async fn zone_null_name_and_quota_number_rendering_match_baseline() {
 }
 
 #[tokio::test]
+async fn quota_rejects_numbers_outside_f64_range() {
+    let server = Server::start(vec![response("200 OK", br#"[{"nested":[1e400]}]"#)]);
+    let result = client(&server)
+        .list_quota_used(&RequestContext::new().0, ListQuotaUsedInput::default())
+        .await;
+    assert_eq!(
+        result.unwrap_err().error().api_error().unwrap().code(),
+        "InvalidResponse"
+    );
+}
+
+#[tokio::test]
 async fn quota_lookup_does_not_match_quoted_string_representation() {
     let server = Server::start(vec![response("200 OK", br#"[{"name":"cpu"}]"#)]);
     let (ctx, _) = RequestContext::new();
@@ -213,12 +227,22 @@ async fn project_reads_use_vserver_and_preserve_output() {
         .list_quota_used(&ctx, ListQuotaUsedInput::default())
         .await
         .unwrap();
-    assert_eq!(quotas.items[0].fields["used"], 2);
+    assert_eq!(
+        quotas.items[0].fields["used"]
+            .as_number()
+            .map(PortalNumber::as_str),
+        Some("2")
+    );
     let tag = client
         .get_tag_quota(&ctx, GetTagQuotaInput::default())
         .await
         .unwrap();
-    assert_eq!(tag.tag_quota.fields["limit"], 10);
+    assert_eq!(
+        tag.tag_quota.fields["limit"]
+            .as_number()
+            .map(PortalNumber::as_str),
+        Some("10")
+    );
     let heads = server.heads();
     assert!(heads[0].starts_with(b"GET /v1/project-1/zones "));
     assert!(heads[1].starts_with(b"GET /v2/project-1/quotas/quotaUsed "));
@@ -236,7 +260,12 @@ async fn quota_lookup_matches_names_case_insensitively() {
         .get_quota(&ctx, GetQuotaInput { name: "CPU".into() })
         .await
         .unwrap();
-    assert_eq!(output.quota.fields["used"], 2);
+    assert_eq!(
+        output.quota.fields["used"]
+            .as_number()
+            .map(PortalNumber::as_str),
+        Some("2")
+    );
 }
 
 #[test]
@@ -260,7 +289,12 @@ fn quota_lookup_runs_on_a_small_stack() {
                     )
                     .await
                     .unwrap();
-                assert_eq!(output.quota.fields["used"], 2);
+                assert_eq!(
+                    output.quota.fields["used"]
+                        .as_number()
+                        .map(PortalNumber::as_str),
+                    Some("2")
+                );
                 assert_eq!(server.requests(), 1);
             });
         })
@@ -303,6 +337,44 @@ fn client_with_bearer(server: &Server, bearer: &str) -> Client {
 }
 
 #[tokio::test]
+async fn user_info_accepts_many_empty_arrays() {
+    let body = format!(r#"{{"items":[{}]}}"#, vec!["[]"; 40_000].join(","));
+    let server = Server::start(vec![response("200 OK", body.as_bytes())]);
+    let output = client(&server)
+        .get_user_info(&RequestContext::new().0, GetUserInfoInput::default())
+        .await
+        .unwrap();
+    let PortalValue::Array(items) = &output.user_info.fields["items"] else {
+        panic!("expected array")
+    };
+    assert_eq!(items.len(), 40_000);
+    assert!(
+        items
+            .iter()
+            .all(|item| matches!(item, PortalValue::Array(values) if values.is_empty()))
+    );
+}
+
+#[tokio::test]
+async fn quota_list_accepts_many_empty_arrays() {
+    let body = format!(r#"[{{"items":[{}]}}]"#, vec!["[]"; 40_000].join(","));
+    let server = Server::start(vec![response("200 OK", body.as_bytes())]);
+    let output = client(&server)
+        .list_quota_used(&RequestContext::new().0, ListQuotaUsedInput::default())
+        .await
+        .unwrap();
+    let PortalValue::Array(items) = &output.items[0].fields["items"] else {
+        panic!("expected array")
+    };
+    assert_eq!(items.len(), 40_000);
+    assert!(
+        items
+            .iter()
+            .all(|item| matches!(item, PortalValue::Array(values) if values.is_empty()))
+    );
+}
+
+#[tokio::test]
 async fn user_info_uses_portal_get_and_keeps_api_keys() {
     let server = Server::start(vec![response("200 OK", USER)]);
     let (ctx, _) = RequestContext::new();
@@ -314,7 +386,12 @@ async fn user_info_uses_portal_get_and_keeps_api_keys() {
     let heads = server.heads();
     assert!(heads[0].starts_with(b"GET /v1/users/info "));
     assert!(String::from_utf8_lossy(&heads[0]).contains(&format!("Bearer {BEARER}")));
-    assert_eq!(output.user_info.fields["userId"], 100);
+    assert_eq!(
+        output.user_info.fields["userId"]
+            .as_number()
+            .map(PortalNumber::as_str),
+        Some("100")
+    );
     let json = serde_json::to_value(output).unwrap();
     assert_eq!(json["UserInfo"]["type"], "iam-user");
 }
@@ -460,7 +537,8 @@ async fn user_info_rejects_oversized_body_without_partial_output() {
 #[tokio::test]
 async fn user_info_preserves_number_spelling_without_creating_credential_text() {
     const NUMERIC_BEARER: &str = "+02";
-    let body = br#"{"data":{"count":1E02,"zero":-0}}"#;
+    let body =
+        br#"{"data":{"count":1E02,"zero":-0,"nested":[1.50,1e+21,18446744073709551616,1e400]}}"#;
     let server = Server::start(vec![response("200 OK", body)]);
     let (ctx, _) = RequestContext::new();
     let output = client_with_bearer(&server, NUMERIC_BEARER)
@@ -469,7 +547,10 @@ async fn user_info_preserves_number_spelling_without_creating_credential_text() 
         .unwrap();
     let json = serde_json::to_string(&output).unwrap();
     assert!(!json.contains(NUMERIC_BEARER));
-    assert_eq!(json, r#"{"UserInfo":{"count":1E02,"zero":-0}}"#);
+    assert_eq!(
+        json,
+        r#"{"UserInfo":{"count":1E02,"nested":[1.50,1e+21,18446744073709551616,1e400],"zero":-0}}"#
+    );
 }
 
 #[tokio::test]
@@ -486,7 +567,12 @@ async fn quota_lookup_uses_go_unicode_simple_fold() {
         )
         .await
         .unwrap();
-    assert_eq!(output.quota.fields["used"], 2);
+    assert_eq!(
+        output.quota.fields["used"]
+            .as_number()
+            .map(PortalNumber::as_str),
+        Some("2")
+    );
 }
 
 #[tokio::test]
@@ -527,14 +613,7 @@ fn sensitive_keys_screen_unicode_case_variants() {
 
 #[test]
 fn nested_portal_maps_serialize_in_sorted_order() {
-    let mut nested = serde_json::Map::new();
-    nested.insert("z".into(), Value::from(1));
-    nested.insert("a".into(), Value::from(2));
-    let info = UserInfo {
-        fields: [("data".into(), Value::Object(nested))]
-            .into_iter()
-            .collect(),
-    };
+    let info: UserInfo = serde_json::from_str(r#"{"data":{"z":1,"a":2}}"#).unwrap();
     assert_eq!(
         serde_json::to_string(&info).unwrap(),
         r#"{"data":{"a":2,"z":1}}"#
@@ -560,7 +639,12 @@ async fn unrelated_dirty_receipt_does_not_block_portal_reads() {
         .user_info_with_evidence(&ctx, &mut evidence)
         .await
         .unwrap();
-    assert_eq!(info.user_info.fields["userId"], 100);
+    assert_eq!(
+        info.user_info.fields["userId"]
+            .as_number()
+            .map(PortalNumber::as_str),
+        Some("100")
+    );
     let tag = client
         .project_read_with_evidence::<Envelope, GetTagQuotaOutput>(
             &ctx,
@@ -570,6 +654,24 @@ async fn unrelated_dirty_receipt_does_not_block_portal_reads() {
         )
         .await
         .unwrap();
-    assert_eq!(tag.0.fields["limit"], 10);
+    assert_eq!(
+        tag.0.fields["limit"].as_number().map(PortalNumber::as_str),
+        Some("10")
+    );
     assert_eq!(server.requests(), 2);
+}
+
+#[test]
+fn standalone_user_info_refuses_reserved_keys() {
+    for input in [
+        r#"{"$serde_json::private::RawValue":1}"#,
+        r#"{"ordinary":1,"$serde_json::private::RawValue":2}"#,
+        r#"{"nested":[{"ordinary":1,"$serde_json::private::RawValue":2}]}"#,
+    ] {
+        assert!(serde_json::from_str::<UserInfo>(input).is_err());
+    }
+    assert!(
+        serde_json::from_str::<UserInfo>(r#"{"ordinary":"$serde_json::private::RawValue"}"#)
+            .is_ok()
+    );
 }

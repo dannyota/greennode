@@ -167,10 +167,19 @@ fn boundary(allowance: usize, decide: impl Fn(&ScanBudget) -> bool) {
 fn body_and_alternate_views_refuse_when_one_unit_short() {
     let credentials = SentCredentials::for_test(vec![Secret::new("toy-token")]);
     let body = br#"{"projectId":"prj-public","count":123}"#;
+    fn peer(matcher: &BodyMatcher<'_>, body: &[u8], value: bool) -> Screen {
+        Evidence::screen_peer_with(matcher, body, body, value)
+    }
+    fn discovery(matcher: &BodyMatcher<'_>, body: &[u8], value: bool) -> Screen {
+        Evidence::screen_discovery_with(matcher, body, body, value)
+    }
+    fn not_found(matcher: &BodyMatcher<'_>, body: &[u8], _: bool) -> Screen {
+        Evidence::screen_not_found_with(matcher, body, body)
+    }
     for decide in [
-        Evidence::screen_peer_with as fn(&BodyMatcher<'_>, &[u8], bool) -> Screen,
-        Evidence::screen_discovery_with,
-        |matcher, body, _| Evidence::screen_not_found_with(matcher, body),
+        peer as fn(&BodyMatcher<'_>, &[u8], bool) -> Screen,
+        discovery,
+        not_found,
     ] {
         boundary(body.len(), |budget| {
             decide(&BodyMatcher::shared(&credentials, budget), body, true).is_clean()

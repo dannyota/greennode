@@ -134,3 +134,57 @@ async fn notification_quote_with_empty_kind_says_requires_kind_without_requests(
     );
     assert_eq!(server.requests(), 0);
 }
+
+#[tokio::test]
+async fn typed_reserved_header_names_and_values_round_trip() {
+    use greennode_sdk::monitor::{
+        ChannelHeader, CreateChannelInput, GetChannelInput, UpdateChannelInput,
+    };
+    const RESERVED: &str = "$serde_json::private::RawValue";
+    for (key, value) in [(RESERVED, "toy-value"), ("X-Hook", RESERVED)] {
+        let header = serde_json::json!([{"key":key,"value":value}]).to_string();
+        let ack = serde_json::json!({"id":"channel-new","name":"Alerts","address":"https://example.test/hook","header":header}).to_string();
+        let server = Server::start(vec![response("200 OK", &ack)]);
+        let mut input = CreateChannelInput::new("Alerts", "Webhook", "https://example.test/hook");
+        input.headers.push(ChannelHeader {
+            key: key.into(),
+            value: value.into(),
+        });
+        let result = super::channel_writes::client(&server)
+            .create_channel(&RequestContext::new().0, input)
+            .await
+            .unwrap();
+        assert!(result.channel.headers[0].key == key && result.channel.headers[0].value == value);
+        let sent: serde_json::Value = serde_json::from_slice(&server.bodies()[0]).unwrap();
+        let sent_header: serde_json::Value =
+            serde_json::from_str(sent["header"].as_str().unwrap()).unwrap();
+        assert!(sent_header == serde_json::json!([{"key":key,"value":value}]));
+
+        let current = include_str!("../fixtures/monitor/remaining_channels.json");
+        let mut page: serde_json::Value = serde_json::from_str(current).unwrap();
+        page["lstData"][0]["header"] = header.into();
+        let page = page.to_string();
+        let server = Server::start(vec![
+            response("200 OK", current),
+            response("200 OK", ""),
+            response("200 OK", &page),
+        ]);
+        let mut input = UpdateChannelInput::new("channel-1");
+        input.headers = Some(vec![ChannelHeader {
+            key: key.into(),
+            value: value.into(),
+        }]);
+        let client = super::channel_writes::client(&server);
+        let ctx = RequestContext::new().0;
+        client.update_channel(&ctx, input).await.unwrap();
+        let sent: serde_json::Value = serde_json::from_slice(&server.bodies()[1]).unwrap();
+        let sent_header: serde_json::Value =
+            serde_json::from_str(sent["header"].as_str().unwrap()).unwrap();
+        assert!(sent_header == serde_json::json!([{"key":key,"value":value}]));
+        let result = client
+            .get_channel(&ctx, GetChannelInput::new("channel-1"))
+            .await
+            .unwrap();
+        assert!(result.channel.headers[0].key == key && result.channel.headers[0].value == value);
+    }
+}

@@ -123,6 +123,12 @@ impl Client {
         input: CreatePolicyInput,
     ) -> Result<CreatePolicyOutput, Failure<CreatePolicyOutput>> {
         crate::wire::product::exit::finish!("iam.CreatePolicy", async {
+            if input.name.is_empty() {
+                return Err(guard_failed(invalid_input(format!(
+                    "{CREATE} requires Name"
+                ))));
+            }
+            validate_statements(CREATE, &input.statements)?;
             #[cfg(any(test, feature = "test-support"))]
             self.session.record_origin_input(
                 &(
@@ -138,12 +144,6 @@ impl Client {
                 ),
                 None,
             );
-            if input.name.is_empty() {
-                return Err(guard_failed(invalid_input(format!(
-                    "{CREATE} requires Name"
-                ))));
-            }
-            validate_statements(CREATE, &input.statements)?;
             let body = policy_body(
                 &input.name,
                 &input.description,
@@ -258,6 +258,9 @@ impl Client {
         input: UpdatePolicyInput,
     ) -> Result<UpdatePolicyOutput, Failure<UpdatePolicyOutput>> {
         crate::wire::product::exit::finish!("iam.UpdatePolicy", async {
+            if let Some(statements) = &input.statements {
+                validate_statements(UPDATE, statements)?;
+            }
             #[cfg(any(test, feature = "test-support"))]
             self.session.record_origin_input(
                 &(
@@ -276,9 +279,6 @@ impl Client {
                 None,
             );
             let id = input.policy_id.as_str();
-            if let Some(statements) = &input.statements {
-                validate_statements(UPDATE, statements)?;
-            }
             let mut evidence = self.write_evidence(
                 ctx,
                 UPDATE,
@@ -418,6 +418,14 @@ impl Client {
 #[expect(clippy::result_large_err, reason = "The SDK returns Failure by value")]
 fn validate_statements<O>(op: &str, statements: &[Statement]) -> Result<(), Failure<O>> {
     let invalid = |message| guard_failed(invalid_input(message));
+    if statements.iter().any(|statement| {
+        serde_json::to_vec(&statement.condition)
+            .is_ok_and(|bytes| crate::go_json::has_reserved_key(&bytes))
+    }) {
+        return Err(invalid(format!(
+            "{op}: condition contains a reserved JSON key"
+        )));
+    }
     if statements.is_empty() {
         return Err(invalid(format!("{op} requires Statements")));
     }

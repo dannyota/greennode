@@ -312,3 +312,69 @@ fn portal_checks_decimal_spelling_of_numeric_ids_before_query_projection() {
     assert_eq!(exit, ExitCode::FAILURE);
     assert!(stdout.is_empty());
 }
+
+#[test]
+fn user_info_keeps_number_spelling_and_redacts_array_members() {
+    let body = r#"{"data":{"values":[{"z":1E02,"a":1e5,"secret":"private-test-canary"},-0,1.50,123.4567890123456789,18446744073709551616,1e400],"$serde_json::private::Number":{"$serde_json::private::Number":1}}}"#;
+    let query_body = r#"{"data":{"values":[{"z":1E02,"a":1e5,"secret":"private-test-canary"}]}}"#;
+    let server = Server::start(vec![
+        response("200 OK", body),
+        response("200 OK", query_body),
+        response("200 OK", body),
+        response("200 OK", body),
+        response("200 OK", body),
+    ]);
+    let (status, stdout, _) = invoke(&server, &[]);
+    assert_eq!(status, ExitCode::SUCCESS);
+    let text = String::from_utf8(stdout).unwrap();
+    for number in [
+        "1E02",
+        "1e5",
+        "-0",
+        "1.50",
+        "123.4567890123456789",
+        "18446744073709551616",
+        "1e400",
+    ] {
+        assert!(text.contains(number));
+    }
+    assert!(!text.contains("private-test-canary"));
+    assert!(text.contains("$serde_json::private::Number"));
+    assert!(text.find("\"a\"").unwrap() < text.find("\"z\"").unwrap());
+    let (status, stdout, _) = invoke(&server, &["--query", "UserInfo.values[0]"]);
+    assert_eq!(status, ExitCode::SUCCESS);
+    assert!(!String::from_utf8_lossy(&stdout).contains("private-test-canary"));
+    for args in [
+        &["--query", "UserInfo.values"][..],
+        &["--output", "table"][..],
+        &["--output", "text"][..],
+    ] {
+        let (status, stdout, _) = invoke(&server, args);
+        assert_eq!(status, ExitCode::FAILURE);
+        assert!(stdout.is_empty());
+    }
+}
+
+#[test]
+fn portal_retained_depth_limit_applies_to_cli_output() {
+    for count in [125, 126] {
+        let nested = format!("{}1{}", "[".repeat(count - 1), "]".repeat(count - 1));
+        for command in ["get-user-info", "get-tag-quota", "list-quota-used"] {
+            let row = format!(r#"{{"value":{nested}}}"#);
+            let body = if command == "list-quota-used" {
+                format!(r#"{{"data":[{row}]}}"#)
+            } else {
+                format!(r#"{{"data":{row}}}"#)
+            };
+            let server = Server::start(vec![response("200 OK", &body)]);
+            let (status, stdout, _) = invoke_command(&server, command, &[]);
+            if count == 125 {
+                assert_eq!(status, ExitCode::SUCCESS, "{command}");
+                assert!(String::from_utf8_lossy(&stdout).contains('1'));
+            } else {
+                assert_eq!(status, ExitCode::FAILURE, "{command}");
+                assert!(stdout.is_empty());
+            }
+        }
+    }
+}
