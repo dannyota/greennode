@@ -129,6 +129,8 @@ impl<'de, T: Deserialize<'de> + RetainedRow> Deserialize<'de> for Collection<T> 
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         let raw = <&serde_json::value::RawValue>::deserialize(deserializer)?;
         let text = raw.get();
+        super::envelope::validate_wire_depth(text, super::envelope::MAX_WIRE_CONTAINERS)
+            .map_err(de::Error::custom)?;
         if text.trim_start().starts_with('[') {
             validate_rows::<T>(text).map_err(de::Error::custom)?;
             return serde_json::from_str(text)
@@ -245,7 +247,7 @@ impl RetainedRow for QuotaRow {
     const SCHEMA: Shape<'static> = Shape::Any;
 
     fn reflects(&self, evidence: &crate::wire::product::evidence::Evidence) -> bool {
-        evidence.serialized_output_reflects(&self.0.fields)
+        evidence.serialized_output_reflects(&super::value::unredacted_fields(&self.0.fields))
     }
 }
 
@@ -294,37 +296,33 @@ impl<'de> Deserialize<'de> for QuotaRow {
     }
 }
 
-fn normalize_numbers(value: &mut Value) -> Result<(), &'static str> {
-    match value {
-        Value::Number(number) => {
-            let float = number
-                .as_f64()
-                .filter(|number| number.is_finite())
-                .ok_or("invalid number")?;
-            let text = crate::output_number::f64(float, crate::output_number::Style::Json)
-                .ok_or("invalid number")?;
-            *number = serde_json::Number::from_string_unchecked(text);
-        }
-        Value::Array(values) => {
-            for value in values {
-                normalize_numbers(value)?;
+fn normalize_numbers(value: &mut PortalValue) -> Result<(), &'static str> {
+    let mut stack = vec![value];
+    while let Some(current) = stack.pop() {
+        match current {
+            PortalValue::Number(number) => {
+                let float = number.as_f64().ok_or("invalid number")?;
+                let text = crate::output_number::f64(float, crate::output_number::Style::Json)
+                    .ok_or("invalid number")?;
+                *number = PortalNumber::from_normalized(text)?;
             }
-        }
-        Value::Object(fields) => {
-            for value in fields.values_mut() {
-                normalize_numbers(value)?;
+            PortalValue::Array(values) => {
+                stack.extend(values.iter_mut());
             }
+            PortalValue::Object(fields) => {
+                stack.extend(fields.values_mut());
+            }
+            PortalValue::Null | PortalValue::Bool(_) | PortalValue::String(_) => {}
         }
-        _ => {}
     }
     Ok(())
 }
 
 impl<'de> Deserialize<'de> for UserInfo {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        let fields = BTreeMap::<String, &serde_json::value::RawValue>::deserialize(deserializer)?;
+        let raw = <&serde_json::value::RawValue>::deserialize(deserializer)?;
         Ok(Self {
-            fields: super::envelope::decode_fields(fields).map_err(de::Error::custom)?,
+            fields: super::envelope::decode_object(raw).map_err(de::Error::custom)?,
         })
     }
 }

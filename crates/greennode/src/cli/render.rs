@@ -221,6 +221,9 @@ impl ser::Serializer for Encoder {
             }
             return Ok(map);
         }
+        if name == "$greennode::portal-number" {
+            return v.serialize(number::Token::Portal);
+        }
         if name == raw::MARKER {
             if self.1 {
                 return Err(Error::Invalid("raw JSON inside a dynamic map".into()));

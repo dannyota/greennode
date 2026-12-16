@@ -204,10 +204,10 @@ Core never imports a service. Give models with multiple owners one definition in
 private `model/` and re-export them at their natural service paths. For example,
 `compute::Server` re-exports `model::server::Server`; network uses the same type
 without importing compute. Apply the same rule to project and pricing/discovery
-metadata. Share request building and quote/settlement logic only when two
-services need it. Move that logic below both callers in a contract owned by
-core; no service imports a sibling's implementation. Keep service-specific
-validation, envelope decoding, and path templates local.
+metadata. Share request and quote or settlement logic in core when two services
+need it. Keep each service's validation, envelopes, and paths local. Define the
+[portal value model](sdk-portal-values.md) in `portal`. A service never imports
+a sibling's implementation.
 
 ## Results and errors
 

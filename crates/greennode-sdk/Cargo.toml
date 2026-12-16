@@ -31,8 +31,8 @@ regex-lite = "0.1.9"
 rustls = { version = "0.23.46", default-features = false, features = ["std", "ring", "tls12"] }
 webpki-roots = "1.0.12"
 same-file = "1.0.6"
-serde = { version = "1.0.229", features = ["derive"] }
-serde_json = { version = "1.0.154", features = ["raw_value", "arbitrary_precision", "float_roundtrip"] }
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = { version = "1.0.157", features = ["raw_value", "arbitrary_precision", "float_roundtrip"] }
 sha2 = { version = "=0.11.1", features = ["zeroize"] }
 time = { version = "0.3.55", features = ["parsing", "formatting"] }
 tower-service = "0.3.3"
@@ -50,7 +50,7 @@ winapi-util = "0.1.11"
 windows-sys = { version = "0.61.2", features = ["Win32_Storage_FileSystem"] }
 
 [dev-dependencies]
-serde = { version = "1.0.229", features = ["rc"] }
+serde = { version = "1.0.230", features = ["rc"] }
 proc-macro2 = { version = "1.0.107", default-features = false }
 syn = { version = "3.0.10", default-features = false, features = ["full", "parsing", "visit"] }
 dhat = "0.3.3"

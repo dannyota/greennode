@@ -33,6 +33,11 @@ pub mod go_case {
     pub use crate::go_text::{credential_key_forms, go_equal_fold, go_lower, go_upper};
 }
 pub mod iam;
+#[doc(hidden)]
+#[allow(missing_docs)]
+pub mod json_intake {
+    pub use crate::go_json::has_reserved_key;
+}
 pub mod loadbalancer;
 mod model;
 pub mod monitor;
