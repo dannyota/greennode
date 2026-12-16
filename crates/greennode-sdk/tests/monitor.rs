@@ -12,6 +12,9 @@ mod channel_writes;
 #[path = "monitor/check_writes.rs"]
 mod check_writes;
 
+#[path = "monitor/check_reserved.rs"]
+mod check_reserved;
+
 #[path = "monitor/log_alarm_writes.rs"]
 mod log_alarm_writes;
 

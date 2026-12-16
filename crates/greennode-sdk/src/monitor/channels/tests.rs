@@ -120,3 +120,83 @@ fn webhook_mask_rejects_ambiguous_authority() {
         Some("https://example.test:8443/<redacted>".to_owned())
     );
 }
+
+#[test]
+fn reserved_header_key_uses_malformed_fallback() {
+    for header in [
+        r#"[{"$serde_json::private::RawValue":0,"key":"a","value":"b"}]"#,
+        r#"[{"key":"a","$serde_json::private::RawValue":0,"value":"b"}]"#,
+        r#"[{"$serde_json::private::RawValue":0,"key":"a","key":"b"}]"#,
+        "[broken",
+    ] {
+        let input = serde_json::json!({"header": header}).to_string();
+        let channel: Channel = serde_json::from_str(&input).unwrap();
+        assert!(channel.headers.is_empty());
+        assert!(channel.raw_header == header);
+        assert!(super::decoded_headers(header).is_empty());
+    }
+    assert_eq!(
+        super::decoded_headers(r#"[{"key":"a","value":"b"}]"#).len(),
+        1
+    );
+}
+
+#[test]
+fn duplicate_header_keys_and_reserved_header_names() {
+    let duplicate = serde_json::json!({"header": r#"[{"key":"a","key":"b"}]"#}).to_string();
+    assert!(serde_json::from_str::<Channel>(&duplicate).is_err());
+    assert!(super::decoded_headers(r#"[{"key":"a","key":"b"}]"#).is_empty());
+    let header =
+        r#"[{"key":"$serde_json::private::RawValue","value":"$serde_json::private::RawValue"}]"#;
+    let decoded = super::decoded_headers(header);
+    assert_eq!(decoded.len(), 1);
+    assert_eq!(decoded[0].key, "$serde_json::private::RawValue");
+    assert!(decoded[0].value == "$serde_json::private::RawValue");
+}
+
+#[test]
+fn header_depth_boundary_matches_master_validation() {
+    for (depth, valid) in [(128, true), (129, false)] {
+        let header = format!(
+            r#"[{{"key":"name","value":"value","extra":{}null{}}}]"#,
+            "[".repeat(depth - 2),
+            "]".repeat(depth - 2)
+        );
+        assert!(serde_json::from_str::<&serde_json::value::RawValue>(&header).is_ok());
+        assert_eq!(
+            crate::wire::strict_json::validate(header.as_bytes(), &[], header.len()).is_ok(),
+            valid
+        );
+        let input = serde_json::json!({"header": header}).to_string();
+        let channel = serde_json::from_str::<Channel>(&input);
+        assert_eq!(channel.is_ok(), valid);
+        if valid {
+            assert_eq!(channel.unwrap().headers.len(), 1);
+            assert_eq!(super::decoded_headers(&header).len(), 1);
+        } else {
+            assert!(
+                channel
+                    .unwrap_err()
+                    .to_string()
+                    .starts_with("duplicate response field")
+            );
+            assert!(super::decoded_headers(&header).is_empty());
+        }
+    }
+}
+
+#[test]
+fn reserved_header_key_at_depth_limit_uses_malformed_fallback() {
+    let header = format!(
+        r#"{}{{"$serde_json::private::RawValue":null}}{}"#,
+        "[".repeat(127),
+        "]".repeat(127)
+    );
+    let ordinary = header.replace("$serde_json::private::RawValue", "ordinary");
+    assert!(crate::wire::strict_json::validate(ordinary.as_bytes(), &[], ordinary.len()).is_ok());
+    let input = serde_json::json!({"header": header}).to_string();
+    let channel: Channel = serde_json::from_str(&input).unwrap();
+    assert!(channel.headers.is_empty());
+    assert!(channel.raw_header == header);
+    assert!(super::decoded_headers(&header).is_empty());
+}
