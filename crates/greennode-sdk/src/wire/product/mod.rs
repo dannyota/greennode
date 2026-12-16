@@ -32,10 +32,21 @@ pub(crate) fn screened_discovery_stream<'a>(
     check_syntax: bool,
     budget: &response::ScanBudget,
 ) -> Option<Cow<'a, str>> {
+    screened_discovery_stream_with(body, body, known, sent, check_syntax, budget)
+}
+
+pub(crate) fn screened_discovery_stream_with<'a>(
+    original: &[u8],
+    body: &'a [u8],
+    known: &SentCredentials,
+    sent: &SentCredentials,
+    check_syntax: bool,
+    budget: &response::ScanBudget,
+) -> Option<Cow<'a, str>> {
     let known_matcher = response::BodyMatcher::shared(known, budget);
     let sent_matcher = response::BodyMatcher::shared(sent, budget);
-    if known_matcher.raw(body)
-        || sent_matcher.raw(body)
+    if known_matcher.raw(original)
+        || sent_matcher.raw(original)
         || !budget.charge(body.len().saturating_mul(3))
     {
         return None;
@@ -47,7 +58,7 @@ pub(crate) fn screened_discovery_stream<'a>(
     let mut evidence = evidence::Evidence::from_credentials(known);
     evidence.absorb(sent);
     evidence
-        .normalized_discovery_body_screen(body, &normalized, check_syntax, budget)
+        .normalized_discovery_body_screen(original, &normalized, check_syntax, budget)
         .is_clean()
         .then_some(normalized)
 }

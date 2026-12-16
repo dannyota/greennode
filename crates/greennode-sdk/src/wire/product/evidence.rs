@@ -432,31 +432,34 @@ impl Evidence {
         Self::screen_discovery_with(
             &BodyMatcher::new(&self.credentials, body.len()),
             body,
+            body,
             accepted,
         )
     }
 
     pub(super) fn screen_discovery_with(
         matcher: &BodyMatcher<'_>,
+        original: &[u8],
         body: &[u8],
         accepted: bool,
     ) -> Screen {
         matcher
-            .scan(body, false)
+            .scan(original, false)
             .then(|| peer::discovery_stream_screen(matcher, body, accepted))
     }
 
     #[cfg(test)]
     pub(super) fn not_found_body_screen(&self, body: &[u8]) -> Screen {
-        Self::screen_not_found_with(&BodyMatcher::new(&self.credentials, body.len()), body)
+        Self::screen_not_found_with(&BodyMatcher::new(&self.credentials, body.len()), body, body)
     }
 
     pub(super) fn screen_not_found_with(
         matcher: &response::BodyMatcher<'_>,
+        original: &[u8],
         body: &[u8],
     ) -> Screen {
         matcher
-            .scan(body, false)
+            .scan(original, false)
             .then(|| peer::not_found_body_screen(matcher, body))
     }
 
@@ -472,16 +475,18 @@ impl Evidence {
         Self::screen_peer_with(
             &response::BodyMatcher::new(&self.credentials, body.len()),
             body,
+            body,
             go_compatible,
         )
     }
 
     pub(crate) fn screen_peer_with(
         matcher: &response::BodyMatcher<'_>,
+        original: &[u8],
         body: &[u8],
         go_compatible: bool,
     ) -> Screen {
-        matcher.scan(body, false).then(|| {
+        matcher.scan(original, false).then(|| {
             if !matcher.budget().charge(body.len()) {
                 return Screen::Indeterminate;
             }

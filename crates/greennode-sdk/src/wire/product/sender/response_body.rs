@@ -15,7 +15,12 @@ type Classifier = fn(
 
 impl Response {
     pub(super) fn from_exchange(
-        (reply, work, authenticated): (crate::wire::send::Reply, response::ScanBudget, bool),
+        (reply, work, authenticated, original_body): (
+            crate::wire::send::Reply,
+            response::ScanBudget,
+            bool,
+            Option<zeroize::Zeroizing<Vec<u8>>>,
+        ),
         reflection: response::Screen,
         credentials: super::SentCredentials,
         op: &super::Operation<'_>,
@@ -53,6 +58,9 @@ impl Response {
                 } else {
                     super::super::evidence::Evidence::screen_peer_with(
                         &response::BodyMatcher::shared(&transport, &work),
+                        original_body
+                            .as_deref()
+                            .map_or(reply.body.as_slice(), Vec::as_slice),
                         &reply.body,
                         true,
                     )
@@ -76,6 +84,7 @@ impl Response {
             status: reply.status,
             headers: reply.headers,
             body: zeroize::Zeroizing::new(reply.body),
+            original_body,
             body_cap: op.cap,
             work,
             approval,
@@ -487,6 +496,9 @@ impl Response {
             let credentials = self.credentials.wire_credentials();
             super::super::evidence::Evidence::screen_peer_with(
                 &response::BodyMatcher::shared(&credentials, &self.work),
+                self.original_body
+                    .as_deref()
+                    .map_or(self.body.as_slice(), Vec::as_slice),
                 &self.body,
                 true,
             )
@@ -521,7 +533,12 @@ impl Response {
         (self.approval_current()
             && self.work.charge(0)
             && response::BodyMatcher::shared(&self.credentials.wire_credentials(), &self.work)
-                .scan(&self.body, false)
+                .scan(
+                    self.original_body
+                        .as_deref()
+                        .map_or(self.body.as_slice(), Vec::as_slice),
+                    false,
+                )
                 .is_clean())
         .then_some(())
         .ok_or_else(|| self.unconfirmed_acknowledgement(operation))

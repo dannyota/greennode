@@ -189,11 +189,11 @@ impl Proof {
         let screen = if let Some(mode) = self.classified_mode {
             mode.screen(matcher, &self.body)
         } else if self.not_found_stream {
-            Evidence::screen_not_found_with(matcher, &self.body)
+            Evidence::screen_not_found_with(matcher, &self.body, &self.body)
         } else if self.discovery_stream {
-            Evidence::screen_discovery_with(matcher, &self.body, true)
+            Evidence::screen_discovery_with(matcher, &self.body, &self.body, true)
         } else {
-            Evidence::screen_peer_with(matcher, &self.body, true)
+            Evidence::screen_peer_with(matcher, &self.body, &self.body, true)
         };
         (!screen.is_clean()
             || (self.billing_history
